@@ -326,7 +326,7 @@ void test("the public workflow security gate rejects self-hosted PR jobs, forbid
     ["pull_request_target", valid.replace("pull_request:", "pull_request_target:")],
     ["issue_comment", valid.replace("pull_request:", "issue_comment:")],
     ["non-hosted PR runner", valid.replace("ubuntu-latest", "blacksmith-4vcpu-windows-2025")],
-  ]) {
+  ] as const) {
     assert.throws(() => assertPublicWorkflowSecurity("bad.yml", source, parse(source) as Workflow), assert.AssertionError, label);
   }
 });
