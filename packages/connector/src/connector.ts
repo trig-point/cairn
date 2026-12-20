@@ -1869,6 +1869,7 @@ export class FleetConnector {
     this.feedUnsubscribe = undefined;
     this.latestAgentList = undefined;
     this.slashCommandsUnsubscribe = undefined;
+    this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
       unsubscribeSlashCommands?.();
     } catch (error: unknown) {
