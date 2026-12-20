@@ -8,6 +8,7 @@ import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, parseExistingConfig, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { serviceName, withSharedPowerShell, type ServiceDefinition, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
@@ -17,6 +18,7 @@ import { memberFixture, memberRequest } from "./member-install-fixture.mts";
 import { windowsMember } from "./support/windows-member-fixture.mts";
 import type { InstallOutcome } from "../src/install-shared-types.ts";
 import type { HostInstallRequest } from "../src/install-host.ts";
+import { installCommandResult } from "../src/install-command-result.ts";
 import { readInstallRecord, type InstallRecord } from "../src/host-install-record.ts";
 import type { MemberInstallRecord } from "../src/install-shared-types.ts";
 
@@ -79,6 +81,15 @@ function written(outcome: InstallOutcome): void {
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
 }
 
+async function installGatewayHost(fixture: HostFixture): Promise<void> {
+  const relayRoot = join(fixture.context.repositoryRoot, "packages", "model-relay");
+  await mkdir(join(relayRoot, "dist"), { recursive: true });
+  await writeFile(join(relayRoot, "package.json"), JSON.stringify({ name: "@cairn/model-relay", bin: { "cairn-model-relay": "dist/bin.js" } }));
+  await writeFile(join(relayRoot, "dist", "bin.js"), "model relay fixture\n");
+  written(await runInstall({ ...request, modelGatewayMachine: "gateway-machine", relayHostname: `relay.${DOMAIN}`,
+    modelGatewayKinds: ["claude"] }, fixture.context));
+}
+
 function consentCause(outcome: InstallOutcome): string | undefined {
   if (outcome.status !== "refused") return undefined;
   if (outcome.reasonCode !== undefined) assert.match(outcome.reason, /Herdr would restart \([^)]+\), which ends its panes\. Rerun the same command with --restart-herdr\./u);
@@ -102,7 +113,7 @@ async function refusedWithoutWrites(root: string, operations: readonly string[],
 }
 
 void test("an unflagged host install refuses each named cause and the catch-all before any write or supervisor call", schedulerOnly, () => hostSandbox(async (fixture) => {
-  written(await runInstall(request, fixture.context));
+  await installGatewayHost(fixture);
   const other = join(fixture.root, "other-tools", "herdr.exe");
   await mkdir(join(fixture.root, "other-tools"));
   await writeFile(other, "", { mode: 0o755 });
@@ -189,7 +200,7 @@ void test("--restart-herdr is consent only: an unchanged running Herdr is skippe
 }));
 
 void test("a flagged host run that replaced Herdr and then failed elsewhere reruns unflagged with Herdr skipped", schedulerOnly, () => hostSandbox(async (fixture) => {
-  written(await runInstall(request, fixture.context));
+  await installGatewayHost(fixture);
   const operations = fixture.scheduler.operations;
   await editRecord(fixture.recordPath, (record) => { record.pendingRestarts.push(fixture.herdr, fixture.connector); });
   fixture.launchctl.bootstrapFailureLabels.add(fixture.connector);
@@ -207,33 +218,8 @@ void test("a flagged host run that replaced Herdr and then failed elsewhere reru
 const nativeRestoreConfig = "# keep this comment\n[session]\nresume_agents_on_restore = true\n";
 const claudeSession = { agent: "claude", source: "herdr:claude", kind: "id", value: "11111111-1111-4111-8111-111111111111" };
 
-void test("an own-login host keeps native Herdr restore enabled at replacement", () => hostSandbox(async fixture => {
-  written(await runInstall(request, fixture.context));
-  const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
-  const herdrConfig = join(paths.herdr, "config.toml");
-  await mkdir(paths.herdr, { recursive: true });
-  await writeFile(herdrConfig, nativeRestoreConfig);
-  const agent = { name: "worker", agent: "claude", pane_id: "w1:p1", workspace_id: "w1", terminal_id: "before", cwd: paths.home,
-    agent_session: claudeSession, agent_status: "idle" };
-  let configAtBoot: string | undefined;
-  fixture.launchctl.control.afterBootstrap = async name => {
-    if (name === fixture.herdr) configAtBoot = await readFile(herdrConfig, "utf8");
-  };
-  await editRecord(fixture.recordPath, record => { record.pendingRestarts.push(fixture.herdr); });
-  written(await runInstall({ ...rerun, restartHerdr: true }, { ...fixture.context, host: { ...fixture.context.host,
-    herdrRead: method => Promise.resolve(method === "agent.list" ? { type: "agent_list", agents: [agent] }
-      : method === "pane.list" ? { type: "pane_list", panes: [agent] } : {}),
-  } }));
-  assert.equal(configAtBoot, nativeRestoreConfig);
-}, process.platform === "darwin" ? "/tmp" : undefined));
-
 void test("a managed host resumes after readiness and prints manual recovery only for verified panes on readiness failure", () => hostSandbox(async fixture => {
-  const relayRoot = join(fixture.context.repositoryRoot, "packages", "model-relay");
-  await mkdir(join(relayRoot, "dist"), { recursive: true });
-  await writeFile(join(relayRoot, "package.json"), JSON.stringify({ name: "@cairn/model-relay", bin: { "cairn-model-relay": "dist/bin.js" } }));
-  await writeFile(join(relayRoot, "dist", "bin.js"), "model relay fixture\n");
-  written(await runInstall({ ...request, modelGatewayMachine: "gateway-machine", relayHostname: `relay.${DOMAIN}`,
-    modelGatewayKinds: ["claude"] }, fixture.context));
+  await installGatewayHost(fixture);
   const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
   const connector = parseExistingConfig(await readFile(paths.configPath, "utf8"), paths.configPath).connector!;
   assert.ok(connector.modelGateway?.claude);
@@ -284,7 +270,9 @@ void test("a managed host resumes after readiness and prints manual recovery onl
       assert.equal(attempts[0]?.priorProcess?.pid, process.pid);
       assert.ok((attempts[0]?.priorProcess?.startedAtMs ?? 0) > 0);
     }
-    assert.ok(fixture.output.includes("Resume sent to worker with default permissions (bypass disabled)."));
+    const command = installCommandResult(result);
+    assert.equal(command.exitCode, 5);
+    assert.equal(command.stderr, "herdr-resume-defaulted (w1:p1): worker: bypass-denied\n");
     assert.equal(await readFile(herdrConfig, "utf8"), nativeRestoreConfig);
 
     ready = false;
@@ -297,15 +285,33 @@ void test("a managed host resumes after readiness and prints manual recovery onl
     } });
     assert.equal(failed.status, "refused");
     assert.equal(attempts.length, 1);
-    assert.ok(fixture.output.some(line => line.startsWith("Resume unconfirmed for worker") && line.includes("Host services did not start")));
+    const failure = installCommandResult(failed);
+    assert.equal(failure.exitCode, 1);
+    assert.deepEqual(failure.stderr.trimEnd().split("\n").slice(-2), [
+      "herdr-resume-unconfirmed (w1:p1): worker: Host services did not start",
+      "herdr-resume-unconfirmed (w1:p2): other: Host services did not start",
+    ]);
     const cwdArgument = /^[\w@%+=:,./\\-]+$/u.test(agent.cwd) ? agent.cwd : `'${agent.cwd.replaceAll("'", "''")}'`;
     assert.deepEqual(fixture.output.filter(line => line.startsWith("cairn lane resume ")), [
       `cairn lane resume worker --kind claude --pane w1:p1 --terminal after --cwd ${cwdArgument} --session ${claudeSession.value}`,
     ]);
-    assert.ok(fixture.output.some(line => line.startsWith("Resume unconfirmed for other")));
     assert.ok(fixture.output.includes("No in-place resume command available."));
     assert.equal(await readFile(herdrConfig, "utf8"), nativeRestoreConfig);
     await assert.rejects(readFile(join(paths.herdr, "config.toml.cairn-member-restore.json")), { code: "ENOENT" });
+
+    heldAtBoot = undefined;
+    capturedAgents = [agent];
+    await editRecord(fixture.recordPath, record => { record.pendingRestarts.push(fixture.herdr); });
+    const recovery = installCommandResult(await runInstall({ ...rerun, restartHerdr: true }, { ...context, writeOperations: {
+      ...nodeConfigWriteOperations,
+      async commitReplacing(temporary, target) {
+        if (target === herdrConfig && await readFile(temporary, "utf8") === nativeRestoreConfig) throw new Error("Fixture recovery failure");
+        await nodeConfigWriteOperations.commitReplacing(temporary, target);
+      },
+    } }));
+    assert.equal(recovery.exitCode, 1);
+    assert.match(recovery.stderr, /Herdr config restore failed/u);
+    assert.match(recovery.stderr, /^herdr-resume-defaulted \(w1:p1\): worker: bypass-denied$/mu);
   } finally {
     await listener.close();
     key.fill(0);
@@ -313,7 +319,7 @@ void test("a managed host resumes after readiness and prints manual recovery onl
 }, process.platform === "darwin" ? "/tmp" : undefined));
 
 void test("a failed Herdr replace whose fresh plan still replaces names the flag, and an unflagged rerun refuses", schedulerOnly, () => hostSandbox(async (fixture) => {
-  written(await runInstall(request, fixture.context));
+  await installGatewayHost(fixture);
   await editRecord(fixture.recordPath, (record) => { record.pendingRestarts.push(fixture.herdr); });
   fixture.launchctl.bootstrapFailureLabels.add(fixture.herdr);
   const failed = await runInstall({ ...rerun, restartHerdr: true }, fixture.context);

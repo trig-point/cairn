@@ -205,9 +205,16 @@ void test("Windows host upgrade repoints the PATH launcher even when Claude regi
 for (const present of ["claude", "codex", "neither"]) void test(`Windows host installs with ${present} agent CLI`, () => sandbox(async (state) => {
   state.record.admissions = [];
   await writeInstallRecord(state.paths.recordPath, state.record);
+  const credentials = join(state.root, "tunnel.json");
+  await writeFile(credentials, "{}");
+  const gateway = { ...state.request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials,
+    modelGatewayMachine: "gateway-node", relayHostname: ["relay", "example", "test"].join("."), modelGatewayKinds: ["claude", "codex"] as const };
+  const host = { ...state.context.host, modelRelayDigest: () => "a".repeat(64),
+    readiness: () => Promise.resolve({ ready: true as const }), windowsKeyCheck: () => Promise.resolve(undefined),
+    tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }),
+    herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }) };
   const before = await treeBytes(state.root);
-  const outcome = await runHostInstall(state.request, { ...state.context, host: { ...state.context.host,
-    windowsKeyCheck: () => Promise.resolve(undefined), readiness: () => Promise.resolve({ ready: true }),
+  const outcome = await runHostInstall(present === "neither" ? state.request : gateway, { ...state.context, host: { ...host,
     resolveCli: (command) => Promise.resolve(["claude", "codex"].includes(command) && command !== present
       ? { found: false, command, detail: "not installed" }
       : { found: true, command, directory: dirname(process.execPath) }),
@@ -225,8 +232,7 @@ for (const present of ["claude", "codex", "neither"]) void test(`Windows host in
     assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
     state.rendered.length = 0;
     // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
-    const rerun = await runHostInstall({ ...state.request, restartHerdr: true }, { ...state.context, host: { ...state.context.host,
-      windowsKeyCheck: () => Promise.resolve(undefined), readiness: () => Promise.resolve({ ready: true }),
+    const rerun = await runHostInstall({ ...state.request, restartHerdr: true }, { ...state.context, host: { ...host,
       resolveCli: (command) => Promise.resolve({ found: true, command, directory: dirname(process.execPath) }),
     } });
     assert.equal(rerun.status, "written", rerun.status === "refused" ? rerun.reason : "");
