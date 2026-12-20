@@ -69,6 +69,10 @@ export class Launches {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE id = ?`).get(id) as LaunchRow | undefined;
   }
 
+  public held(nodeId: string): LaunchRow[] {
+    return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND held = 1`).all(nodeId) as LaunchRow[];
+  }
+
   public bind({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string): boolean {
     return this.#database.prepare(`UPDATE launches SET pane_id = ?, terminal_id = ?
       WHERE id = ? AND node_id = ? AND generation = ? AND phase IN ('pending', 'uncertain')
@@ -112,6 +116,12 @@ export class Launches {
     return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = CASE WHEN ? THEN 0 ELSE held END
       WHERE id = ? AND node_id = ? AND generation = ? AND pane_id IS ?`)
       .run(Number(clearSlot), id, nodeId, generation, paneId).changes === 1;
+  }
+
+  public reconcile(generationFor: (nodeId: string) => number | undefined): void {
+    for (const launch of this.#database.prepare(`${SELECT_LAUNCH} WHERE phase <> 'ended'`).all() as LaunchRow[]) {
+      if (generationFor(launch.nodeId) !== launch.generation) this.end(launch, launch.paneId, launch.armed === 0);
+    }
   }
 
   public lookup(nodeId: string, generation: number, paneId: string, name: string, terminalId?: string,

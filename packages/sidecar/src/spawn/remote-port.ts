@@ -649,6 +649,10 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (result.outcome !== "ok") {
       throw new SpawnAdapterFailure(`pane.close ${result.outcome}: ${settlementReason(result)}`, { dispatch: result.dispatch });
     }
+    const launch = entry.launch;
+    if (launch !== undefined && this.#launchTracking?.target(nodeId)?.generation === launch.generation) {
+      this.#launchTracking.reservations?.withLaunchStore(false, launches => launches.end(launch, entry.paneId, true));
+    }
   }
 
   /**
@@ -665,7 +669,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       : this.#offeredCapabilitiesFor(nodeId).includes("agent.start.attempt") ? await this.whenFenceReady(nodeId, callDeadline, send)
         : undefined;
     if (sent === undefined) return undefined;
-    const { outcome, protocolKnown, caller, isCurrent } = sent;
+    const { outcome, protocolKnown, caller, isCurrent, launch } = sent;
     const { settlement } = await outcome.settled;
     if (settlement.outcome !== "ok" || !isCurrent()) return undefined;
     const reply = settlement.result;
@@ -678,21 +682,22 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (result.kind === "bound" && result.settlement !== undefined && !protocolKnown) {
       return undefined;
     }
+    const recovered = { outcome: result, isCurrent, ...(launch === undefined ? {} : { launch }) };
     if (!revoke || result.kind !== "bound" || result.start !== "revoked" || result.settlement?.kind === "no-write") {
-      return { outcome: result, isCurrent };
+      return recovered;
     }
     const occupancy = this.#authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: result.pane.paneId },
       { deadline: callDeadline, mutation: false });
-    if (occupancy.kind === "refused") return { outcome: result, isCurrent };
+    if (occupancy.kind === "refused") return recovered;
     const proof = (await occupancy.settled).settlement;
     if (!isCurrent()) return undefined;
     if (proof.outcome === "refused" && typeof proof.reason === "object" && proof.reason !== null
-      && "code" in proof.reason && proof.reason.code === "not-found") return { outcome: result, isCurrent, startRevokedAndPaneEmpty: true };
+      && "code" in proof.reason && proof.reason.code === "not-found") return { ...recovered, startRevokedAndPaneEmpty: true };
     if (result.start === "revoked" && proof.outcome === "ok" && proof.result.status === "empty") {
       this.retainOrphan(nodeId, id, result.pane.paneId, "Reserved start was revoked");
-      return { outcome: result, isCurrent, startRevokedAndPaneEmpty: true };
+      return { ...recovered, startRevokedAndPaneEmpty: true };
     }
-    return { outcome: result, isCurrent };
+    return recovered;
   }
 
   // Every exit other than an acknowledged fence on the same leg is a miss, never a throw.
@@ -714,12 +719,14 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (!payload.revoke && !protocolKnown) return undefined;
     const leg = this.#authority.controlReadiness(nodeId).leg;
     const generation = this.#authority.inspect(nodeId).remoteGeneration;
+    const target = this.#launchTracking?.target(nodeId);
     const caller = spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: payload.attemptId });
     const outcome = this.#authority.dispatch(nodeId, caller, "agent.start.attempt", payload, { deadline, mutation });
     if (outcome.kind === "refused") return undefined;
     const isCurrent = () => this.#authority.controlReadiness(nodeId).leg === leg
       && this.#authority.inspect(nodeId).remoteGeneration === generation;
-    return { outcome, protocolKnown, caller, isCurrent };
+    const launch = target == null ? undefined : { id: payload.attemptId, nodeId, generation: target.generation };
+    return { outcome, protocolKnown, caller, isCurrent, launch };
   }
 
   public trackedCount(): number {

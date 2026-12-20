@@ -1217,6 +1217,20 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
   });
 });
 
+void test("a failed launch reconciliation still removes a revoked connector", async () => {
+  await withLocalWorld(async world => {
+    const sidecar = await composeWith(world, [world.remoteRow]);
+    try {
+      await openRawControlLeg(sidecar, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "revoked");
+      const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      try { database.exec("DROP TABLE launches"); } finally { database.close(); }
+      assert.equal((await sidecar.reloadFleet(world.configWith([]))).kind, "applied");
+      assert.equal(sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID), false);
+      assert.equal((await feedNodeIds(sidecar.address.port, "after-revoke")).has(REMOTE_NODE_ID), false);
+    } finally { await sidecar.close(); }
+  });
+});
+
 void test("management starts reserve one slot and keep it after an uncertain delivery", async () => {
   for (const scenario of ["director", "orchestrator", "unavailable", "management-store-failed", "member-no-store", "member-store-failed", "readiness-refused"] as const) await withLocalWorld(async (world) => {
     const role = scenario.startsWith("member") ? "member" : scenario === "orchestrator" ? "orchestrator" : "director";
@@ -1307,10 +1321,32 @@ void test("management starts reserve one slot and keep it after an uncertain del
       await stop();
       await boot();
       await checkRefused("management-after-restart");
+      if (role === "director") assert.equal((await sidecar!.reloadFleet(base)).kind, "applied");
+      else {
+        await stop();
+        await writeFile(world.remoteRow.credentialPath, JSON.stringify({ nodeId: REMOTE_NODE_ID, secret: LOCAL_SECOND_SECRET }));
+        sidecar = await composeSidecar(world, config, { allowManagementRoles: true });
+      }
       const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
       try {
-        assert.partialDeepStrictEqual(reader.prepare("SELECT phase, held FROM launches WHERE node_id = ?").get(REMOTE_NODE_ID),
-          { phase: "uncertain", held: 1 });
+        const read = () => reader.prepare("SELECT id, phase, held FROM launches WHERE node_id = ?").get(REMOTE_NODE_ID);
+        const old = read();
+        assert.partialDeepStrictEqual(old,
+          { phase: "ended", held: 1 });
+        if (role === "orchestrator") {
+          browser = await openBrowser(sidecar!.address.port, "after-rotation", protocols);
+          const release = async (confirmed: boolean, confirmationToken?: string) => {
+            browser!.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: String(confirmed),
+              nodeId: REMOTE_NODE_ID, startAttemptId: old?.id, confirmed, confirmationToken }));
+            await waitForCondition(() => browser!.messages.some(frame => frame.requestId === String(confirmed)), "old launch release");
+            return browser!.messages.find(frame => frame.requestId === String(confirmed));
+          };
+          const preview = await release(false);
+          assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken);
+          assert.equal(read()?.held, 1);
+          assert.partialDeepStrictEqual(await release(true, preview.confirmationToken), { outcome: "operator-release" });
+          assert.equal(read()?.held, 0);
+        }
       } finally { reader.close(); }
     } finally {
       await stop();
