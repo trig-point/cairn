@@ -1068,7 +1068,9 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
           browser.messages.find(
             (message) => message.type === "agent.state" && message.agentId === parentAgentId,
           )?.role,
-          parentName === leaderName ? "orchestrator" : "lane",
+          options.roleSeed === "designated" || options.roleSeed === "recorded"
+            ? "director"
+            : parentName === leaderName ? "orchestrator" : "lane",
         );
         assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read spawn parent roles")).length,
           options.roleSeed === "unreadable" ? 1 : 0);
