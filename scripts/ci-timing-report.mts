@@ -140,6 +140,13 @@ export function classifyRunner(job: Pick<WorkflowJob, "labels" | "runner_name">)
   return { kind: "other", name: job.runner_name ?? "runner unavailable", size: null };
 }
 
+function formatRunnerLabel(job: Pick<TimedJob, "runner" | "runner_name" | "runner_size">): string {
+  if (job.runner === "other") return job.runner_name ?? "runner unavailable";
+  if (job.runner === "github-hosted") return job.runner_size ?? "github-hosted";
+  if (job.runner === "ubicloud" || job.runner === "blacksmith") return `${job.runner}-${job.runner_size ?? "size-unknown"}`;
+  return "self-hosted";
+}
+
 export function classifyMode(job: WorkflowJob): JobMode {
   const selectedMode = selectionMode(job);
   if (selectedMode !== null) return selectedMode;
@@ -240,13 +247,7 @@ export function buildTimingReport(attempts: readonly WorkflowAttempt[], since: s
 
   const groupKeys = new Map<string, TimedJob[]>();
   for (const job of jobs) {
-    const runnerLabel = job.runner === "other"
-      ? job.runner_name ?? "runner unavailable"
-      : job.runner === "github-hosted"
-        ? job.runner_size ?? "github-hosted"
-        : job.runner === "ubicloud" || job.runner === "blacksmith"
-          ? `${job.runner}-${job.runner_size ?? "size-unknown"}`
-          : "self-hosted";
+    const runnerLabel = formatRunnerLabel(job);
     const key = `${job.runner}\u0000${runnerLabel}\u0000${job.mode}`;
     const group = groupKeys.get(key) ?? [];
     group.push(job);
