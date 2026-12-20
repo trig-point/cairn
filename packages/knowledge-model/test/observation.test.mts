@@ -15,7 +15,7 @@ import {
   UnsupportedObservationCombinationError,
   type ObservationClaim,
   type SourceId,
-} from "./index.ts";
+} from "../src/index.ts";
 
 function topicClaim(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
   return {

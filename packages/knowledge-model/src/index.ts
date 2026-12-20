@@ -47,8 +47,6 @@ export {
   type TopicJoinedEvent,
 } from "./store.ts";
 
-export {INITIAL_IDENTITY_EVENTS} from "./seed.ts";
-
 export {
   isSourceId,
   mintSourceId,

@@ -27,7 +27,7 @@ import {
   type IdentityEvent,
   type TermId,
   type TopicId,
-} from "./index.ts";
+} from "../src/index.ts";
 
 const temporaryDirectories: string[] = [];
 
