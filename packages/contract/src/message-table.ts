@@ -2753,6 +2753,9 @@ export const wireMessageTable = {
       epoch: epochField,
       waitedMs: { kind: "integer", min: 0 },
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // From a readable input box only: true when it still held the prompt after the Enter nudge,
+      // false when it was empty. Absent when the box was unreadable or held other text.
+      promptInComposer: { kind: "boolean", optional: true },
     },
     variants: [
       { sessionId: requiredIdentifier },

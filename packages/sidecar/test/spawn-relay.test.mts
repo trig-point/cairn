@@ -1120,3 +1120,36 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
   assert.deepEqual([actions.filter(action => action === "workspace.create").length, actions.filter(action => action === "pane.close").length],
     [1, 1], "one pane created and that pane closed");
 });
+
+void test("a typed brief with no seen start names whether it sat in the composer", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [promptInComposer, reasonCode] of [[true, "brief-in-composer"], [false, "start-not-observed"]] as const) {
+    const { options } = harness(undefined, null);
+    options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite) => {
+      onWrite?.();
+      return Promise.resolve({ type: "prompt.pending", requestId: "request", occurrenceId: "new", epoch: 1, waitedMs: 5_000, promptInComposer });
+    };
+    const reply = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+    assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "delivery-unconfirmed", reasonCode });
+  }
+});
+
+void test("an unconfirmed brief without composer evidence stays a bare delivery-unconfirmed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const pendingBase = { type: "prompt.pending" as const, requestId: "request", epoch: 1, waitedMs: 5_000 };
+  const pending = { ...pendingBase, occurrenceId: "new" };
+  const occurrence = harness(undefined, null);
+  occurrence.options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite) => { onWrite?.(); return Promise.resolve(pending); };
+  const session = harness();
+  session.options.input.handleClientMessage = (_message, _owner, _late, _delivered, _signal, _origin, _takeover, onWrite) => { onWrite?.(); return Promise.resolve({ ...pendingBase, sessionId: "session" }); };
+  const timedOut = harness(undefined, null);
+  const relayTimeout = new AbortController();
+  timedOut.options.timeoutSignal = () => relayTimeout.signal;
+  timedOut.options.input.deliverOccurrenceKeys = (_message, _owner, _late, _signal, _delivered, _origin, _takeover, onWrite) => {
+    onWrite?.(); relayTimeout.abort(); return Promise.resolve({ ...pending, promptInComposer: true });
+  };
+  const replies: Array<[string, string, string | undefined]> = [];
+  for (const [label, options, kind] of [["check skipped", occurrence.options, "codex"], ["session route", session.options, "claude"], ["relay timeout", timedOut.options, "codex"]] as const) {
+    const reply = await new SpawnRelay(options).relay("source", { ...frame, kind }, new AbortController().signal);
+    replies.push([label, reply.outcome, "reasonCode" in reply ? reply.reasonCode : undefined]);
+  }
+  assert.deepEqual(replies, [["check skipped", "delivery-unconfirmed", undefined], ["session route", "delivery-unconfirmed", undefined], ["relay timeout", "delivery-unconfirmed", undefined]]);
+});

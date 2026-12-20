@@ -224,7 +224,7 @@ export class SpawnRelay {
       if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
       stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
       const answer = await this.deliverFirstPrompt(frame, spawned, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => { sent = true; });
-      return this.deliveryReply(facts, answer, sent, leaseLost.signal);
+      return this.deliveryReply(facts, answer, sent, leaseLost.signal, signal);
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
         () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
@@ -381,10 +381,15 @@ export class SpawnRelay {
     });
   }
   // An accepted "text" start read above the composer confirms submission; a fast turn
-  // can finish before the feed reports running (CAI-3883).
-  private deliveryReply(facts: ReturnType<typeof spawnFacts>, answer: ServerMessage, sent: boolean, leaseLost: AbortSignal): SpawnRelayReply {
-    if (!sent || leaseLost.aborted || answer.type !== "prompt.accepted") return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered" };
-    return { ...facts, outcome: "started" };
+  // can finish before the feed reports running (CAI-3883). An unconfirmed reply names a
+  // reason only from a composer reading taken while the relay was still live.
+  private deliveryReply(facts: ReturnType<typeof spawnFacts>, answer: ServerMessage, sent: boolean, leaseLost: AbortSignal, startSignal: AbortSignal): SpawnRelayReply {
+    if (!sent) return { ...facts, outcome: "started-not-delivered" };
+    if (leaseLost.aborted) return { ...facts, outcome: "delivery-unconfirmed" };
+    if (answer.type === "prompt.accepted") return { ...facts, outcome: "started" };
+    const promptInComposer = answer.type === "prompt.pending" && !startSignal.aborted ? answer.promptInComposer : undefined;
+    if (promptInComposer === undefined) return { ...facts, outcome: "delivery-unconfirmed" };
+    return { ...facts, outcome: "delivery-unconfirmed", reasonCode: promptInComposer ? "brief-in-composer" : "start-not-observed" };
   }
   private async startupReason(nodeId: string, paneId: string): Promise<StartupDiagnosis> {
     const observer = this.#options.observer;

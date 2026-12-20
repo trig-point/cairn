@@ -93,11 +93,16 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     assert.equal(await runLaneStartCommand(args, options), 0);
     assert.equal(output.at(-1), "No parent orchestrator");
-    for (const [outcome, reasonCode] of [["started-not-delivered", "claude-theme-selection"], ["started-not-delivered", "shell-prompt"], ["delivery-unconfirmed", undefined]] as const) {
+    for (const [unconfirmed, brief] of [[{ outcome: "started-not-delivered", reasonCode: "claude-theme-selection" }, "brief not delivered"],
+      [{ outcome: "started-not-delivered", reasonCode: "shell-prompt" }, "brief not delivered"], [{ outcome: "delivery-unconfirmed" }, "brief delivery unconfirmed"],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "brief-in-composer" }, "brief typed, not submitted in pane w1:p1"],
+      [{ outcome: "delivery-unconfirmed", reasonCode: "start-not-observed" }, "brief sent, start not seen"]] as const) {
+      const { outcome } = unconfirmed;
+      const reasonCode = "reasonCode" in unconfirmed ? unconfirmed.reasonCode : undefined;
       output.length = warnings.length = 0;
-      hooks.reply = { ...facts, outcome, ...(reasonCode === undefined ? {} : { reasonCode }) };
+      hooks.reply = { ...facts, ...unconfirmed };
       assert.equal(await runLaneStartCommand(args, options), 1);
-      await context.test(`${outcome} marks standalone start and undelivered brief`, () => { assert.equal(output[0], "started worker on member in w1:p1 standalone; brief not delivered"); });
+      await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
       assert.deepEqual(warnings, [...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}; do not retry`]);
     }
@@ -112,12 +117,12 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.equal(warnings.at(-1), "cairn: unknown-machine: Machine missing");
     const refusedCli = await runCli([]);
     assert.deepEqual([refusedCli.exit, /unknown-machine/u.test(refusedCli.stderr)], [1, true]);
-    assert.equal(requests.length, 10);
+    assert.equal(requests.length, 12);
     assert.deepEqual([requests[1]?.permissionMode, requests[1]?.parentName], [undefined, undefined]);
     await context.test("Muse starts without a profile and names launch refusals", async () => {
       const muse = args.map(value => value === "codex" ? "muse" : value);
       assert.match((await runCli(["--bypass"], muse)).stderr, /Muse does not support bypass/u);
-      assert.equal(requests.length, 10);
+      assert.equal(requests.length, 12);
       hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
       assert.match((await runCli([], muse)).stderr, /Muse is not installed/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",

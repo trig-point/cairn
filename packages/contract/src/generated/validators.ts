@@ -2372,6 +2372,7 @@ const promptPendingValidator = zod.object({
   "epoch": zod.number().int().min(1),
   "waitedMs": zod.number().int().min(0),
   "deliveryNote": zod.string().min(1).optional(),
+  "promptInComposer": zod.boolean().optional(),
   "sessionId": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1).optional(),
 }).strip().superRefine((message, context) => {
