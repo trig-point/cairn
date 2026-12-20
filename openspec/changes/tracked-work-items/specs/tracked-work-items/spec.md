@@ -338,6 +338,14 @@ Item input updates SHALL compare the caller's item version with the stored versi
 - **WHEN** an orchestrator registers the project and changes its importance through the CLI
 - **THEN** the page and API show the same item with the updated importance and recomputed staleness
 
+#### Scenario: A started ticket has a linked pull request
+
+- **WHEN** a started ticket links to a ready pull request with checks pending
+- **THEN** the page and summary carry the PR and its pending checks on the ticket row
+- **AND** they show failure after a second ready read on the same commit at least one poll later, and show unknown checks when the latest confirmation is more than ten minutes old
+- **AND** removing the link or leaving the started category removes the PR status from the row
+- **AND** completion uses the existing merge evidence for delivery
+
 #### Scenario: An orchestrator supplies a state override
 
 - **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
