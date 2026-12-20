@@ -2475,3 +2475,11 @@ void test("an agent list keeps a well-formed active run and reads a malformed on
     assert.equal(parsedRun(malformed), undefined, JSON.stringify(malformed));
   }
 });
+
+void test("the hello acknowledgement carries start-only support when offered", () => {
+  const ack = { type: "connector.hello.ack", protocolVersion: 58, nodeId: "host", fence: 0 };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, startOnlyRelay: true })), { ...ack, startOnlyRelay: true });
+  for (const startOnlyRelay of [undefined, false, "true"]) {
+    assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, startOnlyRelay })), ack);
+  }
+});

@@ -279,7 +279,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         const { marker, caller, feedGeneration, outcome } = readyOutcome;
         if (outcome.kind === "refused") {
           if (requester.checkPlacement !== undefined && outcome.reason === "source-held") throw new ReservationRefused("Source held for move");
-          throw new SpawnAdapterFailure(`workspace.create refused: ${outcome.reason}`, { dispatch: "not dispatched" });
+          throw new SpawnAdapterFailure(`workspace.create refused: ${outcome.reason}`, {
+            dispatch: "not dispatched", ...startOnlyCode(requester, outcome.reason),
+          });
         }
         const result = await outcome.settled;
         const settlement = result.settlement;
@@ -287,13 +289,13 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         const dispatch = dispatchDetail(settlement, sent);
         settleCreateRefusal(requester, settlement, result.provenance === "bound", sent);
         if (result.provenance === "bound" && settlement.outcome === "refused") {
-          throwKnownCreateRefusal(settlement.reason, dispatch);
+          throwKnownCreateRefusal(settlement.reason, dispatch, requester);
         }
         if (result.settlement.outcome !== "ok" || result.provenance !== "bound") {
           this.retainOrphan(nodeId, marker, undefined, creationFailure(result));
           throw new SpawnAdapterFailure(
             `Remote workspace.create for marker ${marker} is unresolved; no pane id is proven: ${settlementReason(settlement)}`,
-            { dispatch },
+            { dispatch, ...(requester.startOnly === undefined ? {} : failureCodeField(settlement)) },
           );
         }
         const created = result.settlement.result;
@@ -368,7 +370,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       return deadlineResult(result.dispatch);
     }
     if (staleFenceReply(result) || (result.outcome === "unknown" && result.cause === "reply")) return { kind: "waiting" };
-    const error = new SpawnAdapterFailure(`pane.readiness ${result.outcome}: ${cause}`, { dispatch: result.dispatch });
+    const error = new SpawnAdapterFailure(`pane.readiness ${result.outcome}: ${cause}`, {
+      dispatch: result.dispatch, ...(requester.startOnly === undefined ? {} : failureCodeField(result)),
+    });
     return { kind: "failed", error, dispatch: result.dispatch };
   }
 
@@ -467,7 +471,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
       if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
         && entry.claudeProfilePinned !== true)) {
-        throw startFailure(result, entry.claudeProfilePinned === true);
+        throw this.startRefusal(result, entry, requester, options.name, forbiddenOccurrences);
       }
       const acknowledged = result.outcome === "ok" ? result.result : undefined;
       requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
@@ -503,9 +507,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         if (needsSessionProof && !sessionProvesStart(observation.record, entry.workspaceId, options, acknowledged)) return undefined;
         if (verified && (observation.record.agent !== "claude" || usableSessionId(observation.record) !== acknowledged.sessionId
           || acknowledged.sessionId !== options.resumeSessionId)) return undefined;
-        const observedStatus = observation.record.agent_status;
-        const startedState = verified && (observedStatus === "blocked" || observedStatus === "working")
-          ? observedStatus : startedStateFor(observation.record) ?? (verified ? "interactive_ready" : undefined);
+        const startedState = startedStateFor(observation.record, verified, requester.startOnly !== undefined);
         const agentKind = agentKindForSnapshot(observation.record);
         return startedState === undefined
           ? undefined
@@ -524,7 +526,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         reservationId: this.readsReadySettlement(nodeId, entry, requester, acknowledged) ? requester.reservation?.id : undefined };
       const started = await this.awaitStarted(watch, accept, candidates, () => this.nextCandidate(deliverCandidateSetter, options.deadlineMs));
       if (started !== undefined) {
-        entry.lifecycle = "settled";
+        this.setStartLifecycle(entry, requester, "settled");
         return started;
       }
       throw new SpawnStartUnobserved(
@@ -535,9 +537,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       // A busy pane may be retried and an empty or fence-refused one closed, so the spawn keeps owning them.
       const stillOwned = error instanceof SpawnAdapterFailure
         && (error instanceof SpawnLaunchFenced || error.code === "agent_pane_busy" || error.code === "stale-fence" || error.agentPresent === false);
-      entry.lifecycle = stillOwned
-        ? "starting"
-        : this.bindingIsCurrent(entry) ? "settled" : "orphaned";
+      this.setStartLifecycle(entry, requester, stillOwned ? "starting" : this.bindingIsCurrent(entry) ? "settled" : "orphaned");
       throw error;
     } finally {
       removeSubscription();
@@ -552,6 +552,21 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     ): void {
       deliverCandidate = resolve;
     }
+  }
+
+  private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
+    name: string, forbidden: ReadonlySet<string>): SpawnAdapterFailure {
+    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true);
+    const observed = this.currentRecord(entry.nodeId, entry.terminalId);
+    const occurrenceId = observed !== undefined && observed.generation === entry.feedGeneration
+      && observed.record.pane_id === entry.paneId && observed.record.name === name
+      && !forbidden.has(observed.occurrenceId) ? observed.occurrenceId : undefined;
+    return new SpawnAdapterFailure(`agent.start ${result.outcome}`, { dispatch: result.dispatch, ...failureCodeField(result),
+      ...(occurrenceId === undefined ? {} : { occurrenceId }) });
+  }
+
+  private setStartLifecycle(entry: RemoteEntry, requester: SpawnRequester, lifecycle: RemoteEntry["lifecycle"]): void {
+    if (requester.startOnly === undefined) entry.lifecycle = lifecycle;
   }
 
   private async readFencedStart(
@@ -585,10 +600,16 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const result = await this.dispatch(entry, "pane.close", {
       paneId: entry.paneId,
       ...(requireEmpty ? { requireEmpty } : {}),
-    }, closeDeadline?.earliest(callDeadline) ?? callDeadline, undefined, undefined, onSent);
+    }, closeDeadline?.earliest(callDeadline) ?? callDeadline, undefined, undefined, onSent).catch((error: unknown) => {
+      // A failed close must leave the disposable entry eligible for eviction.
+      if (requester.startOnly !== undefined) entry.lifecycle = "orphaned";
+      throw error;
+    });
     entry.lifecycle = result.outcome === "ok" ? "settled" : "orphaned";
     if (result.outcome !== "ok") {
-      throw new SpawnAdapterFailure(`pane.close ${result.outcome}: ${settlementReason(result)}`, { dispatch: result.dispatch });
+      throw new SpawnAdapterFailure(`pane.close ${result.outcome}: ${settlementReason(result)}`, {
+        dispatch: result.dispatch, ...(requester.startOnly === undefined ? {} : failureCodeField(result)),
+      });
     }
   }
 
@@ -1105,6 +1126,10 @@ function actionRefusalCode(reason: unknown): string | undefined {
     ? reason.code : undefined;
 }
 
+function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
+  return { code: ("reason" in settlement ? actionRefusalCode(settlement.reason) : undefined) ?? settlement.cause };
+}
+
 function isRefusalCode(reason: unknown, code: string): boolean {
   return reason === code || actionRefusalCode(reason) === code;
 }
@@ -1151,13 +1176,17 @@ function identityFields(result: AgentStartActionResult, mintedId: string | undef
   };
 }
 
-function throwKnownCreateRefusal(reason: unknown, dispatch: string): void {
+function startOnlyCode(requester: SpawnRequester, code: string): { code?: string } {
+  return requester.startOnly === undefined ? {} : { code };
+}
+
+function throwKnownCreateRefusal(reason: unknown, dispatch: string, requester: SpawnRequester): void {
   if (typeof reason !== "object" || reason === null || !("code" in reason)) return;
-  if (reason.code === "source-held") throw new SpawnAdapterFailure("Source held for move", { dispatch });
+  if (reason.code === "source-held") throw new SpawnAdapterFailure("Source held for move", { dispatch, ...startOnlyCode(requester, reason.code) });
   if (isProfileSpawnRefusal(reason.code)) throw new SpawnProfileFailure(reason.code, dispatch);
-  if (reason.code === "node-pin-unavailable") throw new SpawnAdapterFailure("Repository Node pin is unavailable", { dispatch });
+  if (reason.code === "node-pin-unavailable") throw new SpawnAdapterFailure("Repository Node pin is unavailable", { dispatch, ...startOnlyCode(requester, reason.code) });
   if (reason.code === "node-version-unavailable" && "requiredNodeVersion" in reason && typeof reason.requiredNodeVersion === "string") {
-    throw new SpawnAdapterFailure(`Node ${reason.requiredNodeVersion} is not installed`, { dispatch });
+    throw new SpawnAdapterFailure(`Node ${reason.requiredNodeVersion} is not installed`, { dispatch, ...startOnlyCode(requester, reason.code) });
   }
 }
 
@@ -1295,14 +1324,17 @@ function sessionProvesStart(record: RawAgentSnapshot, workspaceId: string, optio
     : acknowledged?.identity === "recorded" && record.cairn_agent_id_status === "bound" && record.cairn_agent_id === options.cairnAgentId;
 }
 
-function startedStateFor(record: RawAgentSnapshot): StartedAgentState | undefined {
-  if (record.interactive_ready === true) {
+function startedStateFor(record: RawAgentSnapshot, verified: boolean, startOnly: boolean): StartedAgentState | undefined {
+  const status = record.agent_status;
+  if (verified && (status === "blocked" || status === "working")) return status;
+  if (startOnly && status === "blocked") return "blocked";
+  if (record.interactive_ready === true || verified) {
     return "interactive_ready";
   }
   if (record.agent_status === "blocked") {
     return "blocked";
   }
-  if (usableSessionId(record) === undefined) {
+  if (startOnly || usableSessionId(record) === undefined) {
     return undefined;
   }
   if (record.agent_status === "working") {

@@ -1,6 +1,9 @@
 import type { AgentSpawnedMessage, AgentSpawnMessage, AgentStateMessage, ErrorMessage, ServerMessage, SessionPromptMessage, OccurrenceKeysMessage } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
@@ -1119,4 +1122,92 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
   assert.deepEqual(actions.slice(refusedActions).filter(action => action !== "agent.start.attempt"), [], "neither read creates or starts a pane");
   assert.deepEqual([actions.filter(action => action === "workspace.create").length, actions.filter(action => action === "pane.close").length],
     [1, 1], "one pane created and that pane closed");
+});
+
+const CREATE_REFUSALS: readonly string[] = ["source-held", "node-pin-unavailable", "node-version-unavailable"];
+
+function expectedCanaryResult(outcome: string) {
+  if (CREATE_REFUSALS.includes(outcome)) return { outcome: "start-only", ok: false, closed: false, stage: "workspace.create", code: outcome };
+  return { outcome: "start-only", ok: outcome === "ready", closed: outcome !== "close-unconfirmed",
+    ...(outcome.startsWith("ready") || outcome === "blocked" ? { occurrenceId: "canary-occurrence" } : {}),
+    ...(outcome === "refused" ? { stage: "agent.start", code: "daemon-unavailable" } : {}),
+    ...(outcome === "blocked" || outcome === "ready-gate" ? { stage: "startup", code: "folder-trust" } : {}),
+    ...(outcome.startsWith("ready-read-") ? { stage: "startup", code: "pane-read-unavailable" } : {}),
+    ...(outcome === "close-unconfirmed" ? { stage: "pane.close", code: "daemon-unavailable" } : {}),
+  };
+}
+
+void test("start-only success, refusal and blocked startup close their panes without prompt or attempt writes", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { firstPrompt, ...request } = frame;
+  void firstPrompt;
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
+  for (const policy of [undefined, { ceilings: { target: 0 }, loadAllowsStart: () => assert.fail("Admitted to capacity policy") }]) {
+    for (const outcome of ["ready", "ready-gate", "ready-read-rejected", "ready-read-expired", "refused", "blocked", "close-unconfirmed", ...CREATE_REFUSALS]) {
+      const reservations = LaneReservations.open(":memory:", policy, () => assert.fail("Read managed occupancy"));
+      context.after(() => reservations.close());
+      const before = reservations.readSavedAttempts(0);
+      const world = spawnHarness("target");
+      const forgotten: string[] = [];
+      const { options, calls, leases } = harness();
+      const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+        directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+        beginManagedLaunch: () => assert.fail("Held managed occupancy"), recordLaunch: () => assert.fail("Recorded a launch"),
+        forgetLaunch: (_node, paneId) => forgotten.push(paneId),
+      });
+      const readClock = steppedTimers();
+      const readDeadline = new AbortController();
+      const relay = new SpawnRelay({ ...options, canarySpawnRoot: root, spawn, timeoutSignal: milliseconds => {
+        readClock.timer(() => readDeadline.abort(), milliseconds);
+        return readDeadline.signal;
+      }, observer: { readRecent: () => {
+        if (outcome === "ready-read-rejected") return Promise.reject(new Error("Pane read failed"));
+        if (outcome === "ready-read-expired") {
+          queueMicrotask(() => readClock.stepTo(4_000));
+          return new Promise<string>(() => undefined);
+        }
+        return Promise.resolve(["blocked", "ready-gate"].includes(outcome) ? "Do you trust this folder?" : ">");
+      } } });
+      const createRefused = CREATE_REFUSALS.includes(outcome);
+      if (createRefused) world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: outcome, requiredNodeVersion: "22.23.4" } });
+      if (outcome === "refused") world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+      if (outcome === "close-unconfirmed") world.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+      world.dispatcher.onDispatch = action => {
+        if (action === "agent.start" && outcome !== "refused") world.records.emit(world.observation({
+          name: start.name, agent_status: outcome === "blocked" ? "blocked" : "idle", interactive_ready: outcome !== "blocked",
+        }, "canary-occurrence"));
+      };
+      const result = await relay.relay("target", start, context.signal);
+      assert.partialDeepStrictEqual(result, expectedCanaryResult(outcome), outcome);
+      assert.deepEqual(reservations.readSavedAttempts(0), before);
+      if (createRefused) { assert.deepEqual(world.dispatcher.actions, ["workspace.create"]); continue; }
+      assert.deepEqual(world.dispatcher.actions, ["workspace.create", "pane.readiness", "agent.start", "pane.close"]);
+      assert.deepEqual(forgotten, [(world.dispatcher.payloads.at(-1) as { paneId: string }).paneId]);
+      assert.equal(world.dispatcher.payloads.some(payload => "cairnAgentId" in (payload as object) || "attemptId" in (payload as object) || "attempt" in (payload as object)), false);
+      assert.deepEqual([calls, leases.heldLeases(), world.records.observerCount()], [[], [], 0]);
+    }
+  }
+});
+
+void test("the reserved canary directory refuses Git ancestry and directory links before launch", async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-folder-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, ".cairn-lane-canary");
+  const git = join(root, ".git");
+  const { firstPrompt, ...request } = frame;
+  void firstPrompt;
+  let starts = 0;
+  const relay = new SpawnRelay({ ...harness().options, canarySpawnRoot: root, spawn: {
+    handleClientMessage: () => assert.fail("Ordinary spawn called"),
+    handleStartOnly: () => { starts += 1; return assert.fail("Unsafe canary folder accepted"); },
+  } });
+  const start = { ...request, name: "cairn-lane-canary", startOnly: true as const, keepOpen: false as const, workingDirectory: folder };
+  await mkdir(git);
+  assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { outcome: "start-only", code: "invalid-canary-folder" });
+  await rm(git, { recursive: true });
+  await symlink(root, folder, process.platform === "win32" ? "junction" : "dir");
+  assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { outcome: "start-only", code: "invalid-canary-folder" });
+  assert.equal(starts, 0);
 });

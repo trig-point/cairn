@@ -32,6 +32,16 @@ import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 const workspace = await pinnedWorkspace();
 after(() => workspace.dispose());
 const WORKING_DIRECTORY = workspace.workingDirectory;
+
+void test("a start-only pane releases ownership when close dispatch throws", async () => {
+  const { port, capabilities } = spawnHarness();
+  const requester: SpawnRequester = { ...SPAWN_REQUESTER, startOnly: { diagnose: () => Promise.resolve("startup-unrecognized") } };
+  const pane = await port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  capabilities.delete("pane.close");
+  await assert.rejects(port.closePane(SPAWN_NODE_ID, pane, requester), /missing pane.close/u);
+  capabilities.add("pane.close");
+  await assert.rejects(port.closePane(SPAWN_NODE_ID, pane, requester), /ownership cannot be proven/u);
+});
 const PASS_THROUGH_DIRECTORY_RESOLVER: SpawnDirectoryResolver = {
   resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }),
 };

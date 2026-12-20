@@ -31,6 +31,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
+import { startOnlyFailure } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
@@ -950,6 +951,7 @@ export class FleetConnector {
   private claudeResumeRelayLink: OwnedSocket | undefined;
   private resumeParentMachineLink: OwnedSocket | undefined;
   private laneAttemptsReadLink: OwnedSocket | undefined;
+  private startOnlyRelayLink: OwnedSocket | undefined;
   private geminiKindLink: OwnedSocket | undefined;
   private directorRoleLink: OwnedSocket | undefined;
   private launchProofLink: OwnedSocket | undefined;
@@ -975,7 +977,18 @@ export class FleetConnector {
     return await launch;
   }
 
+  public startOnlyReady(): "ready" | "start-only-unsupported" | "machine-not-connected" {
+    const link = this.controlLink;
+    if (this.stopped || link === undefined || this.receiptAdmittedLink !== link) return "machine-not-connected";
+    if (this.startOnlyRelayLink !== link) return "start-only-unsupported";
+    return this.feedServingLink === link ? "ready" : "machine-not-connected";
+  }
+
   public relaySpawn(request: SpawnRelayRequest): Promise<SpawnRelayReply> {
+    if (request.startOnly === true) {
+      const readiness = this.startOnlyReady();
+      return readiness === "ready" ? this.spawnRelay.relay(request) : Promise.resolve(startOnlyFailure("relay", readiness));
+    }
     const link = this.controlLink;
     if (request.parentNode !== undefined && link !== undefined && this.receiptAdmittedLink === link && this.resumeParentMachineLink !== link) {
       return Promise.resolve({ relay: 1, outcome: "refused", code: "resume-parent-machine-unsupported",
@@ -2128,6 +2141,7 @@ export class FleetConnector {
     this.claudeResumeRelayLink = frame.claudeResumeRelay === true ? link : undefined;
     this.resumeParentMachineLink = frame.resumeParentMachine === true ? link : undefined;
     this.laneAttemptsReadLink = frame.laneAttemptsRead === true ? link : undefined;
+    this.startOnlyRelayLink = frame.startOnlyRelay === true ? link : undefined;
     this.launchProofLink = frame.startLaunchProof === true && this.offeredLaunchProofLink === link ? link : undefined;
     this.directWriteReceiptLink = frame.directWriteReceipts === true ? link : undefined;
     this.bindGeminiKind(link, frame.geminiKind);

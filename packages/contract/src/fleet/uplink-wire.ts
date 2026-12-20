@@ -1702,6 +1702,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   claudeResumeRelay?: true;
   resumeParentMachine?: true;
   laneAttemptsRead?: true;
+  startOnlyRelay?: true;
   type: "connector.hello.ack";
   geminiKind?: true;
   directorRole?: true;
@@ -3381,6 +3382,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.claudeResumeRelay === true ? { claudeResumeRelay: true as const } : {}),
     ...(record.resumeParentMachine === true ? { resumeParentMachine: true as const } : {}),
     ...(record.laneAttemptsRead === true ? { laneAttemptsRead: true as const } : {}),
+    ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
     protocolVersion,
