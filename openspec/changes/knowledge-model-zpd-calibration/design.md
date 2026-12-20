@@ -70,8 +70,8 @@ reads like an answered question, and the action policy treats it as knowledge.
 **A level never falls with time; only the operator's explicit statement lowers it.** Settled by the operator on
 Dec 20, 2026, replacing the August rule that recency outweighs age. Agents assume he is at the same
 level until he says otherwise ("it's been a while, take it down a notch"), and that statement is
-recorded as an attested observation, so a recorded correction wins without being repeated. Staleness
-shows in retrievability, never in the level.
+recorded as a new event type that the AIDB knowledge log task defines, so a recorded correction wins
+without being repeated. Staleness shows in retrievability, never in the level.
 
 **Early observations are flagged calibration-era.** Sparse, self-written, importer-seeded data is
 anchoring debt, and a wrong prior is worse than `NO_DATA` because `NO_DATA` still admits a guess.

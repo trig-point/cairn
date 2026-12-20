@@ -335,7 +335,7 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 | `authored-artifact` | `answered-question` | no | none | `encountered` | `unsupported` | An artifact cannot answer a question. |
 | `authored-artifact` | `corrected-model` | no | none | `follows` | `unsupported` | An artifact cannot correct a model. |
 | `authored-artifact` | `asked-term-meaning` | no | none | `unknown` term familiarity only; no subject floor | `unsupported` | An artifact cannot ask what a term means. |
-| `authored-artifact` | `authored-artifact` | yes | CAI-1162 has a named writer, but no current input | `fluent` when not calibration-era | `authored-artifact` position | |
+| `authored-artifact` | `authored-artifact` | yes | none until a later task names one; the importer (CAI-1162) was cancelled on Dec 20 | `fluent` when not calibration-era | `authored-artifact` position | |
 | `authored-artifact` | `attested` | no | none | `fluent`; calibration exit | `unsupported` | An artifact cannot attest a level. |
 | `authored-artifact` | `unprompted-reasoning` | no | none | `follows` for one observation | `unsupported` | An artifact cannot perform the operator's reasoning act. |
 | `authored-artifact` | `prompted-elaboration` | no | none | `follows` | `unsupported` | An artifact cannot provide the operator's prompted elaboration. |
@@ -355,9 +355,8 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 | `mined` | `prompted-elaboration` | yes | none in V1 | `follows` | `unsupported` | `mined` has no V1 writer or event path. |
 
 The `authored-artifact`/`authored-artifact` pair remains grammatical and retains its `fluent` ceiling
-and source rank. It is producerless for the current corpus because there is no input, but it is not
-writerless: CAI-1162 names a writer, and the operator may author an artifact in the future. Empty input is not
-an absent writer. The `self-report`/`attested` pair reopens `self-report` because its writer is named
+and source rank. It has no writer: the importer (CAI-1162) was cancelled on Dec 20 by operator
+decision, and the pair stays defined until a later task names a writer. Nothing depends on it. The `self-report`/`attested` pair reopens `self-report` because its writer is named
 here, in contrast to `mined`, which still has no writer. This distinction prevents a reliability rank
 from implying that a pair is live or supported.
 
@@ -478,8 +477,7 @@ source instance on each observation from that source. A `source-tombstoned` even
 observation with that `SourceId` while leaving those observations readable.
 
 A tombstone MUST NOT name a level, subject, or selected observation ids. It retracts a whole source,
-never a chosen subset. CAI-1160 owns the derivation of the resulting estimate, and CAI-1162 can use one
-source id for an import so a bad import can be retracted as a unit.
+never a chosen subset. CAI-1160 owns the derivation of the resulting estimate.
 
 Loaded observation state SHALL retain `observations` and `tombstones` separately. Loading and folding
 MUST NOT discard, destructively filter, or rewrite observations when applying a source tombstone.

@@ -241,12 +241,13 @@ malformed or truncated record MUST fail loudly rather than being skipped.
 
 ### Requirement: V1 does not support concurrent identity writes, and says so
 Every write to this store is downstream of one human's attention: a topic is created only on the operator's
-answer during placement, seeding is a one-off, the importer is a deliberate run, and every live
-observation requires an observable event in which the operator answered, corrected, asked, or authored.
+answer during placement, and every live observation requires an observable event in which the operator
+answered, corrected, asked, or authored. Seeding and the importer run are dropped (CAI-1162 was
+cancelled on Dec 20); topics grow from use.
 
-**One human gates when a write starts, not how long the process runs.** the operator can start the importer
-and then answer a placement question before that importer exits, so "there is one the operator" does not by
-itself prove that two processes never overlap. The operational claim is narrower and is the one this
+**One human gates when a write starts, not how long the process runs.** the operator can start a long write
+and then answer a placement question before it exits, so "there is one the operator" does not by itself prove
+that two processes never overlap. The operational claim is narrower and is the one this
 requirement makes: V1 does not ship overlapping writers, and **exclusive workflow execution is a
 stated precondition** of every appending caller rather than a property the store enforces.
 

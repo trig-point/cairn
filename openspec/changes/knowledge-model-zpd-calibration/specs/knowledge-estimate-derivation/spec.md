@@ -268,9 +268,9 @@ The derived `SubjectLevel` MUST NOT fall because a later admissible event carrie
 because time has passed. The admissible events evidence floors only: a lower floor remains readable
 without demoting a higher demonstrated floor, and asking what a term meant never writes the subject.
 Agents assume the operator is at the same level until he says otherwise. Only an explicit statement from him
-(for example "it's been a while, take it down a notch") lowers a level, and it is recorded as an
-attested observation through the AIDB write path. Recording that statement needs a new event type
-rather than a new interpretation of the existing events; the AIDB knowledge log task names it.
+(for example "it's been a while, take it down a notch") lowers a level. It is recorded through the
+AIDB write path as a new event type, not as a new interpretation of the existing events; the AIDB
+knowledge log task's own approach gate defines that event's name and shape.
 
 A source tombstone may retract invalid evidence, and a revised fold version may change the derived
 result when the next read applies the active fold version to the existing log. Those are evidence
@@ -294,7 +294,7 @@ retraction and rule revision, not an admissible event that evidences regression.
 #### Scenario: Only the operator's explicit statement lowers a level
 - **WHEN** a subject's last evidence is old and the operator has said nothing about it since
 - **THEN** the derived level is unchanged
-- **AND** the level falls only after the operator explicitly says to lower it, recorded as an attested observation
+- **AND** the level falls only after the operator explicitly says to lower it, recorded as the new lowering event
 
 #### Scenario: A tombstone retracts support rather than evidencing regression
 - **WHEN** a source tombstone removes the only evidence for a previously derived floor

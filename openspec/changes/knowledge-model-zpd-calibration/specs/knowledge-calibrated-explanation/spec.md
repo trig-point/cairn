@@ -74,9 +74,10 @@ long time, that is the blanket plainer-language downshift this change exists to 
 
 ### Requirement: A stated correction governs the exchange and accumulates in the record
 When the operator states his own level, the consumer MUST adopt it for the rest of the exchange regardless of
-what the stored estimate says. When the statement is explicit, the agent MUST record it as an attested
-observation through the AIDB write path. Otherwise, and for an agent that cannot write, the agent
-adopts the correction only for the current exchange.
+what the stored estimate says. When the statement is explicit, the agent MUST record it through the
+AIDB write path; a statement that lowers his level is recorded as the new event type that the AIDB
+knowledge log task defines. Otherwise, and for an agent that cannot write, the agent adopts the
+correction only for the current exchange.
 
 The exchange-scoped override is separate from the stored read. A recorded explicit statement moves the
 derived level, so that correcting the same thing twice is not required.

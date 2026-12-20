@@ -1,3 +1,6 @@
+> Cancelled with CAI-1162 on Dec 20 by operator decision: almost every corpus document is written by
+> an AI. This capability is kept for its history; no task builds it and nothing depends on it.
+
 ## ADDED Requirements
 
 ### Requirement: Mining requires a positive authorship signal, and its absence yields nothing

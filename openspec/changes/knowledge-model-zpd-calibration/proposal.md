@@ -35,7 +35,7 @@ the same failures back in. Both are cited in `design.md`.
 - **One level scale and one reliability scale**, each defined in a single place.
 - A **derived estimate** returning level, confidence, retrievability and conflict as separate fields.
   Confidence is reliability-weighted, so weak evidence cannot read as knowledge. A level never falls
-  with time; only the operator's explicit statement, recorded as an attested observation, lowers it.
+  with time; only the operator's explicit statement, recorded as a new event type, lowers it.
 - **Conflicts retained, not resolved.** The optimism bias moves to the action policy, governs depth
   only, and switches off below a confidence floor.
 - **Low confidence forces a gloss** whatever the level says, which is what stops a single weak reading
@@ -78,11 +78,11 @@ the same failures back in. Both are cited in `design.md`.
 
 ## Impact
 
-- New package `packages/knowledge-model`, following the `@cairn/loop-observability` shape.
+- New package `packages/knowledge-model`, following the `@cairn/fleet-settings` shape.
 - New tools on the `cairn-aidb` MCP server. That server is user-scope by deliberate convention; do not
   add a project-scoped entry.
 - The explain skill family gains a read step, gated on the artifact's audience.
-- The global agent rules gain the contract. **That file lives in the `claude-config` repository**, so
+- The global agent rules gain the contract. **That file lives in the `trig-point/agent-config` repository**, so
   that task needs its own worktree and PR there.
 - No Tauri surface.
 - Hard enforcement is out of reach until the ship-runner spike lands and the harness can carry a gate.
