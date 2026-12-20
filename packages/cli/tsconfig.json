@@ -1,0 +1,26 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "noEmit": true,
+    "paths": {
+      "@cairn/agent-environment": ["../agent-environment/src/index.ts"],
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/connect-retry": ["../contract/src/connect-retry.ts"],
+      "@cairn/contract/config-writer": ["../contract/src/config-writer.ts"],
+      "@cairn/contract/corpus-home-policy": ["../contract/src/corpus-home-policy.ts"],
+      "@cairn/contract/install-config": ["../contract/src/install-config.ts"],
+      "@cairn/connector": ["../connector/src/index.ts"],
+      "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
+      "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
+      "@cairn/host-service": ["../host-service/src/index.ts"],
+      "@cairn/host-service/cliproxy-install": ["../host-service/src/cliproxy-install.ts"],
+      "@cairn/host-service/cliproxy-management": ["../host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/native-file/testing": ["../host-service/src/native-file.testing.ts"],
+      "@cairn/sidecar": ["../sidecar/src/index.ts"],
+      "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"],
+  "exclude": ["dist"]
+}

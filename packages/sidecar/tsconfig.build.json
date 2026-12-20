@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "declarationMap": true,
+    "noEmit": false,
+    "noEmitOnError": true,
+    "outDir": "dist",
+    "paths": {
+      "@cairn/herdr-client": ["../herdr-client/dist/index.d.ts"],
+      "@cairn/contract": ["../contract/dist/index.d.ts"],
+      "@cairn/contract/config": ["../contract/dist/config.d.ts"],
+      "@cairn/contract/fleet": ["../contract/dist/fleet.d.ts"],
+      "@cairn/contract/fleet-revocation": ["../contract/dist/fleet-revocation.d.ts"],
+      "@cairn/contract/protocol": ["../contract/dist/protocol.d.ts"]
+    },
+    "rootDir": "src",
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["dist"]
+}

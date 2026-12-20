@@ -1,0 +1,41 @@
+    - A prior run is ready for its next step.
+  - The runner has a pending choice.
+    It will continue after a target is selected.
+
+  The current run needs a choice before it can continue.
+  The next steps depend on that choice.
+
+  The pending question has several options.
+  The screen below shows the current question.
+
+❯ Please ask about the next target.
+  ⎿  Found 27 new diagnostic issues in 9 files (ctrl+o to expand)
+
+⏺ The next step needs a target.
+
+  The runner is ready.
+  It is ready.
+
+  Next steps:
+  1. Select a target.
+     Read the choice.
+  2. Continue the run.
+  3. Check the result.
+
+  Choose the target for this run:
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+│ Which target should the runner use? Select one option for this run before continuing.
+│ Keep.
+
+❯ 1. Option one (Recommended)
+     Choose this option for the current run.
+  2. Option two
+     Keep the current run unchanged.
+  3. Option three
+     Leave the run open for review.
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

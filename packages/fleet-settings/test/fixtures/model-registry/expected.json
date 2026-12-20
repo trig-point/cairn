@@ -1,0 +1,33 @@
+{
+  "_comment": "Expected outcome per fixture, implementation-neutral. `resolve` maps a role to its setting (effort and pool are null when the file says `default`). `error.mentions` lists substrings the error message must contain, in any order; `error.stage` is parse (the whole file is refused) or resolve (only that role fails).",
+  "fixtures": {
+    "absent.env": {
+      "error": { "stage": "resolve", "role": "LANE_X", "mentions": ["LANE_X", "EFFORT_LANE_X"] }
+    },
+    "empty.env": {
+      "error": { "stage": "parse", "mentions": ["EFFORT_LANE_X", ":3", "is empty"] }
+    },
+    "nbsp-comment.env": {
+      "error": { "stage": "parse", "mentions": [":2"] }
+    },
+    "nbsp-blank.env": {
+      "error": { "stage": "parse", "mentions": [":2"] }
+    },
+    "omit.env": {
+      "resolve": { "LANE_X": { "model": "gpt-6.1-sol", "effort": null, "pool": null } },
+      "codexArgs": { "LANE_X": ["-m", "gpt-6.1-sol"] }
+    },
+    "malformed.env": {
+      "error": { "stage": "parse", "mentions": ["EFFORT_LANE_X", ":3"] }
+    },
+    "duplicate.env": {
+      "error": { "stage": "parse", "mentions": ["EFFORT_LANE_X", ":5", "line 3"] }
+    },
+    "shared-slug.env": {
+      "resolve": {
+        "APPROACH_MUSE": { "model": "muse-spark-1.3-contributor", "effort": "high", "pool": null },
+        "REVIEW_MUSE": { "model": "muse-spark-1.3-contributor", "effort": null, "pool": null }
+      }
+    }
+  }
+}

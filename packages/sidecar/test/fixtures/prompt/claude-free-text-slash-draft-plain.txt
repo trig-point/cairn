@@ -1,0 +1,36 @@
+ ▐▛███▛█   Claude Code v2.1.289
+▝▜██████▀  Sonnet 5.5 with high effort · Claude Max
+ ▝▝   ▝▝   /…/project
+
+⚠ Your login expires in 2 days · run /login to renew
+
+❯ Use AskUserQuestion once with one question "Which label?", header
+  "Label", and exactly two options: "Type something." (description "an
+  ordinary option") and "Blue" (description "a colour"). Do nothing else.
+
+⏺ User answered Claude's questions:
+  ⎿  · Which label? → line one
+     2. Blue
+
+⏺ The question was asked once, as requested. The answer came back as free
+  text: "line one\n2. Blue". It wasn't either of the two options verbatim.
+  I've done nothing else.
+
+✻ Worked for 4s · done 8:13 AM
+
+❯ Use AskUserQuestion once more: "Which command?", options "Red" and
+  "Blue". Do nothing else.
+───────────────────────────────────────────────────────────────────────────
+ ☐ Command
+
+Which command?
+
+  1. Red
+     a colour
+  2. Blue
+     a colour
+❯ 3. /clear
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · ctrl+g to edit in Vim · Esc to cancel

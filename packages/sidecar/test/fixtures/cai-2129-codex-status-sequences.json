@@ -1,0 +1,101 @@
+{
+  "_source": "Measured on the Mac 2026-09-29 with herdr 0.9.1 and Codex 0.158.0 in throwaway workspaces labelled cai-2129-repro-*. Each launch record is the agent object herdr agent start returned; each event is a pane.agent_status_changed line from an events.subscribe stream opened before the launch, verbatim. Logs: cairn-orchestration reports/2026-09-27-gap-review/cai-2129/.",
+  "unpromptedLaunch": {
+    "_log": "unprompted-1-status-sequence.log",
+    "launchRecord": {
+      "agent": "codex",
+      "agent_status": "idle",
+      "cwd": "/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cai-2129-repro-LwG8Un",
+      "focused": false,
+      "foreground_cwd": "/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cai-2129-repro-LwG8Un",
+      "interactive_ready": true,
+      "name": "cai2129-repro-codex",
+      "pane_id": "w26P:p1",
+      "revision": 1,
+      "state_change_seq": 3518,
+      "tab_id": "w26P:t1",
+      "terminal_id": "term_65c979335eaf5189",
+      "terminal_title": "cai-2129-repro-LwG8Un",
+      "terminal_title_stripped": "cai-2129-repro-LwG8Un",
+      "workspace_id": "w26P"
+    },
+    "events": [
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "working",
+          "pane_id": "w26P:p1",
+          "workspace_id": "w26P"
+        },
+        "event": "pane.agent_status_changed"
+      },
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "idle",
+          "pane_id": "w26P:p1",
+          "workspace_id": "w26P"
+        },
+        "event": "pane.agent_status_changed"
+      }
+    ]
+  },
+  "promptedLaunch": {
+    "_log": "attempt3-trusted-cwd-status-sequence.log; herdr reported the session 0.4 s into the turn, removed here to model a session hook that never reported",
+    "launchRecord": {
+      "agent": "codex",
+      "agent_status": "idle",
+      "cwd": "/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cai-2129-repro-LwG8Un",
+      "focused": false,
+      "foreground_cwd": "/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cai-2129-repro-LwG8Un",
+      "interactive_ready": true,
+      "name": "cai2129-repro-codex",
+      "pane_id": "w26M:p1",
+      "revision": 1,
+      "state_change_seq": 3508,
+      "tab_id": "w26M:t1",
+      "terminal_id": "term_65c97867567d6185",
+      "terminal_title": "cai-2129-repro-LwG8Un",
+      "terminal_title_stripped": "cai-2129-repro-LwG8Un",
+      "workspace_id": "w26M"
+    },
+    "events": [
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "working",
+          "pane_id": "w26M:p1",
+          "workspace_id": "w26M"
+        },
+        "event": "pane.agent_status_changed"
+      },
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "idle",
+          "pane_id": "w26M:p1",
+          "workspace_id": "w26M"
+        },
+        "event": "pane.agent_status_changed"
+      },
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "working",
+          "pane_id": "w26M:p1",
+          "workspace_id": "w26M"
+        },
+        "event": "pane.agent_status_changed"
+      },
+      {
+        "data": {
+          "agent": "codex",
+          "agent_status": "done",
+          "pane_id": "w26M:p1",
+          "workspace_id": "w26M"
+        },
+        "event": "pane.agent_status_changed"
+      }
+    ]
+  }
+}

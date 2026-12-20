@@ -1,0 +1,1055 @@
+    1     0 Ss   Thu Sep 24 14:16:56 2026     /sbin/launchd
+  354     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/logd
+  356     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/UserEventAgent
+  358     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+  359     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoted
+  362     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/systemstats
+  366     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/configd
+  368     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/CoreServices/powerd.bundle/powerd
+  369     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/IOMFB_bics_daemon
+  373     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/remoted
+  377     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd_system
+  379     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/watchdogd
+  383     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  385     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/kernelmanagerd
+  386     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/diskarbitrationd
+  391     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/syslogd
+  393     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/thermalmonitord
+  394     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/CoreDuetContext.framework/Resources/contextstored
+  395     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/xprotectd
+  396     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/opendirectoryd
+  397     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/ApplePushService.framework/apsd
+  398     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/CoreServices/launchservicesd
+  399     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/timed
+  400     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/MobileDevice.framework/Versions/A/Resources/usbmuxd
+  401     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/securityd
+  404     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/locationd
+  405     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/nesessionmanager
+  407     1 Ss   Thu Sep 24 14:34:53 2026     autofsd
+  408     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/dasd
+  409     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/corerepaird
+  411     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/distnoted
+  415     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/CoreServices/logind
+  416     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/PrivateFrameworks/GenerationalStorage.framework/Versions/A/Support/revisiond
+  417     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/KernelEventAgent
+  419     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/usermanagerd
+  421     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/bluetoothd
+  422     1 Ss   Thu Sep 24 14:34:53 2026     /usr/sbin/notifyd
+  424     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/corebrightnessd
+  425     1 Ss   Thu Sep 24 14:34:53 2026     /usr/libexec/AirPlayXPCHelper
+  426     1 Ss   Thu Sep 24 14:34:53 2026     /System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/com.apple.cmio.registerassistantservice
+  429     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  430     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  431     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/cfprefsd
+  432     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  433     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/CoreServices/coreservicesd
+  438     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/runningboardd
+  439     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/Frameworks/SystemExtensions.framework/Versions/A/Helpers/sysextd
+  441     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/mDNSResponder
+  442     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/coreaudiod
+  445     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/apfsd
+  446     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/nsurlsessiond
+  452     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/trustd
+  453     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/PrivateFrameworks/CoreAnalytics.framework/Support/analyticsd
+  456     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/lsd
+  462     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/airportd
+  465     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/eligibilityd
+  470     1 S    Thu Sep 24 14:34:54 2026     /usr/sbin/distnoted
+  471     1 S    Thu Sep 24 14:34:54 2026     /usr/sbin/distnoted
+  472     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/Frameworks/Security.framework/Versions/A/XPCServices/authd.xpc/Contents/MacOS/authd
+  478     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/syspolicyd
+  481     1 S    Thu Sep 24 14:34:54 2026     /usr/sbin/distnoted
+  524     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/symptomsd
+  525     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/ApplicationFirewall/socketfilterfw
+  527     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/mDNSResponderHelper
+  538     1 S    Thu Sep 24 14:34:54 2026     /usr/sbin/distnoted
+  542     1 S    Thu Sep 24 14:34:54 2026     /usr/sbin/distnoted
+  544     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/WirelessRadioManagerd
+  549     1 Ss   Thu Sep 24 14:34:54 2026     /Library/Application Support/org.pqrs/Karabiner-Elements/Karabiner-Core-Service.app/Contents/MacOS/Karabiner-Core-Service
+  551     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/com.apple.cmio.videodriverkithostextension.systemextension/Contents/MacOS/com.apple.cmio.videodriverkithostextension
+  554     1 Ss   Thu Sep 24 14:34:54 2026     /usr/libexec/cameracaptured
+  555     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources/UVCAssistant.systemextension/Contents/MacOS/UVCAssistant
+  558     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  559     1 Ss   Thu Sep 24 14:34:54 2026     /usr/sbin/appleh16camerad
+  571     1 Ss   Thu Sep 24 14:34:54 2026     /System/Library/CoreServices/Software Update.app/Contents/Resources/softwareupdated
+  574     1 Ss   Thu Sep 24 14:34:54 2026     /Library/PrivilegedHelperTools/com.creative.DriverXPCService
+  575     1 Ss   Thu Sep 24 14:34:54 2026     /Applications/Cloudflare WARP.app/Contents/Resources/CloudflareWARP
+  576     1 Ss   Thu Sep 24 14:34:54 2026     /Applications/Focusrite Control.app/Contents/Library/LoginItems/FocusriteControlServer.app/Contents/MacOS/FocusriteControlServer
+  579     1 Ss   Thu Sep 24 14:34:54 2026     /Library/PrivilegedHelperTools/com.docker.vmnetd
+  580     1 Ss   Thu Sep 24 14:34:54 2026     /Library/SystemExtensions/FE955C6E-B225-4A86-87DD-C0B411B9B606/com.jamf.protect.security-extension.systemextension/Contents/MacOS/com.jamf.protect.security-extension
+  587     1 S    Thu Sep 24 14:34:55 2026     /usr/sbin/distnoted
+  591     1 S    Thu Sep 24 14:34:55 2026     /usr/sbin/distnoted
+  592     1 Ss   Thu Sep 24 14:34:55 2026     /System/Library/CoreServices/Software Update.app/Contents/Resources/suhelperd
+  599     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/searchpartyd
+  604     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (ARK.driver)
+  605     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/audioclocksyncd
+  606     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/audiomxd
+  611     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (AcousticEngine.driver)
+  612     1 S    Thu Sep 24 14:34:55 2026     /usr/sbin/distnoted
+  613     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (Background Music Device.driver)
+  619     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (BoomAudio.driver)
+  622     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (CrystalVoice.driver)
+  623     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/modelmanagerd
+  624     1 Ss   Thu Sep 24 14:34:55 2026     Core Audio Driver (ParrotAudioPlugin.driver)
+  629     1 Ss   Thu Sep 24 14:34:55 2026     /System/Library/DriverExtensions/com.apple.DriverKit-IOUserDockChannelSerial.dext/com.apple.DriverKit-IOUserDockChannelSerial
+  634     1 Ss   Thu Sep 24 14:34:55 2026     /System/Library/DriverExtensions/com.apple.AppleUserHIDDrivers.dext/com.apple.AppleUserHIDDrivers
+  637     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/diagnosticd
+  642     1 S    Thu Sep 24 14:34:55 2026     /usr/sbin/distnoted
+  644     1 S    Thu Sep 24 14:34:55 2026     /usr/sbin/distnoted
+  645     1 Ss   Thu Sep 24 14:34:55 2026     /System/Library/CoreServices/appleeventsd
+  647     1 Ss   Thu Sep 24 14:34:55 2026     /usr/libexec/aned
+  662     1 Ss   Thu Sep 24 14:34:56 2026     /System/Library/DriverExtensions/AppleCentauriAlpha.dext/AppleCentauriAlpha
+  663     1 Ss   Thu Sep 24 14:34:56 2026     /System/Library/DriverExtensions/AppleCentauriControl.dext/AppleCentauriControl
+  665     1 Ss   Thu Sep 24 14:34:56 2026     /System/Library/DriverExtensions/AppleCentauriBeta.dext/AppleCentauriBeta
+  672     1 S    Thu Sep 24 14:34:56 2026     /usr/sbin/distnoted
+  701     1 Ss   Thu Sep 24 14:34:58 2026     /System/Library/Frameworks/LocalAuthentication.framework/Support/coreauthd
+  703     1 S    Thu Sep 24 14:34:58 2026     /usr/sbin/distnoted
+  705     1 S    Thu Sep 24 14:34:58 2026     /usr/sbin/cfprefsd
+  706     1 S    Thu Sep 24 14:34:58 2026     /usr/libexec/secd
+  710     1 S    Thu Sep 24 14:34:58 2026     /usr/libexec/UserEventAgent
+  713     1 S    Thu Sep 24 14:34:58 2026     /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+  716     1 S    Thu Sep 24 14:34:58 2026     /System/Library/CoreServices/audioaccessoryd
+  717     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/ContinuityCaptureAgent
+  721     1 S    Thu Sep 24 14:34:59 2026     /usr/sbin/universalaccessd
+  722     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/rapportd
+  723     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/pboard
+  725     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/BiomeStreams.framework/Support/BiomeAgent
+  727     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/lsd
+  728     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager
+  729     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/UserNotificationsCore.framework/Support/usernotificationsd
+  731     1 S    Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/Accounts.framework/Versions/A/Support/accountsd
+  733     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/Contents/MacOS/identityservicesd
+  734     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/containermanagerd
+  736     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+  738     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  739     1 Ss   Thu Sep 24 14:34:59 2026     /usr/sbin/filecoordinationd
+  741     1 S    Thu Sep 24 14:34:59 2026     /usr/sbin/distnoted
+  743     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/trustd
+  753     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer
+  754     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+  758     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/FileProvider.framework/Support/fileproviderd
+  765     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/IMCore.framework/imagent.app/Contents/MacOS/imagent
+  767     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/AccessibilityUIServer.app/Contents/MacOS/AccessibilityUIServer
+  768     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent
+  770     1 Ss   Thu Sep 24 14:34:59 2026     automountd
+  772     1 S    Thu Sep 24 14:34:59 2026     /System/Library/CoreServices/sharedfilelistd
+  775     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/AMPDevices.framework/Versions/A/Support/AMPDeviceDiscoveryAgent
+  778     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/CommunicationsFilter.framework/CMFSyncAgent
+  779     1 Ss   Thu Sep 24 14:34:59 2026     /usr/libexec/nearbyd
+  780     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary
+  781     1 S    Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/LocalAuthentication.framework/Support/coreauthd
+  782     1 Ss   Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/CryptoTokenKit.framework/ctkd
+  786     1 S    Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/ApplicationServices.framework/Frameworks/ATS.framework/Support/fontd
+  789     1 S    Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Support/fontworker
+  791     1 S    Thu Sep 24 14:34:59 2026     /usr/sbin/usernoted
+  792     1 Ss   Thu Sep 24 14:34:59 2026     /System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/MacOS/WallpaperAerialsExtension
+  798     1 S    Thu Sep 24 14:34:59 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+  799     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/nsurlsessiond
+  800     1 S    Thu Sep 24 14:34:59 2026     /usr/libexec/sharingd
+  802     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod
+  803     1 S    Thu Sep 24 14:34:59 2026     /System/Library/PrivateFrameworks/StatusKit.framework/StatusKitAgent
+  806     1 S    Thu Sep 24 14:35:00 2026     /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+  809     1 S    Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/FamilyCircle.framework/Versions/A/Resources/familycircled
+  812     1 Ss   Thu Sep 24 14:35:00 2026     /System/Library/Frameworks/CryptoTokenKit.framework/ctkahp.bundle/Contents/MacOS/ctkahp
+  818     1 Ss   Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex/Contents/MacOS/com.apple.CloudDocs.iCloudDriveFileProvider
+  820     1 S    Thu Sep 24 14:35:00 2026     /System/Library/Frameworks/CryptoTokenKit.framework/ctkahp.bundle/Contents/MacOS/ctkahp
+  824     1 S    Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/HomeKitDaemon.framework/Support/homed
+  830     1 S    Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd
+  833     1 S    Thu Sep 24 14:35:00 2026     /Applications/BetterMouse.app/Contents/MacOS/BetterMouse
+  842     1 S    Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/UserActivity.framework/Agents/useractivityd
+  847     1 S    Thu Sep 24 14:35:00 2026     /Applications/Cloudflare WARP.app/Contents/MacOS/Cloudflare WARP
+  848     1 S    Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/MediaRemote.framework/Support/mediaremoteagent
+  849     1 S    Thu Sep 24 14:35:00 2026     /usr/libexec/avconferenced
+  850     1 Ss   Thu Sep 24 14:35:00 2026     /usr/libexec/gamepolicyd
+  857     1 S    Thu Sep 24 14:35:00 2026     /System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight
+  859     1 S    Thu Sep 24 14:35:00 2026     /Applications/Hammerspoon.app/Contents/MacOS/Hammerspoon
+  861     1 S    Thu Sep 24 14:35:00 2026     /usr/sbin/distnoted
+  862     1 Ss   Thu Sep 24 14:35:00 2026     /System/Library/PrivateFrameworks/CloudTelemetry.framework/Versions/A/XPCServices/CloudTelemetryService.xpc/Contents/MacOS/CloudTelemetryService
+  864     1 S    Thu Sep 24 14:35:00 2026     /Applications/UM-LM^Hbersicht.app/Contents/MacOS/UM-LM^Hbersicht
+  872     1 S    Thu Sep 24 14:35:00 2026     /fixture/profile/Library/Application Support/Figma/FigmaAgent.app/Contents/MacOS/figma_agent
+  873     1 Ss   Thu Sep 24 14:35:00 2026     /usr/libexec/rosetta/oahd
+  874     1 S    Thu Sep 24 14:35:00 2026     /Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay
+  883   864 S    Thu Sep 24 14:35:00 2026     /bin/zsh
+  888   883 S    Thu Sep 24 14:35:00 2026     /Applications/UM-LM^Hbersicht.app/Contents/Resources/node-arm64
+  889     1 S    Thu Sep 24 14:35:01 2026     /System/Library/Frameworks/InputMethodKit.framework/Resources/imklaunchagent
+  890     1 S    Thu Sep 24 14:35:01 2026     /System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService
+  891     1 Ss   Thu Sep 24 14:35:01 2026     /System/Library/Input Methods/PressAndHold.app/Contents/PlugIns/PAH_Extension.appex/Contents/MacOS/PAH_Extension
+  894     1 Ss   Thu Sep 24 14:35:01 2026     /System/Library/CoreServices/Batteries.app/Contents/PlugIns/BatteriesAvocadoWidgetExtension.appex/Contents/MacOS/BatteriesAvocadoWidgetExtension
+  895     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Podcasts.app/Contents/PlugIns/PodcastsWidget.appex/Contents/MacOS/PodcastsWidget
+  896     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetPeople.appex/Contents/MacOS/FindMyWidgetPeople
+  897     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/VoiceMemos.app/Contents/PlugIns/RecordWidgetExtension.appex/Contents/MacOS/RecordWidgetExtension
+  899     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/News.app/Contents/PlugIns/NewsTag.appex/Contents/MacOS/NewsTag
+  901     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Journal.app/Contents/PlugIns/JournalWidgets.appex/Contents/MacOS/JournalWidgets
+  902     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex/Contents/MacOS/HomeEnergyWidgetsExtension
+  905     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Clock.app/Contents/PlugIns/WorldClockWidget.appex/Contents/MacOS/WorldClockWidget
+  915     1 S    Thu Sep 24 14:35:01 2026     2BUA8C4S2C.com.1password.browser-helper
+  923     1 S    Thu Sep 24 14:35:01 2026     /opt/homebrew/opt/borders/bin/borders
+  924     1 S    Thu Sep 24 14:35:01 2026     /System/Library/Image Capture/Support/icdd
+  925     1 S    Thu Sep 24 14:35:01 2026     node
+  928     1 S    Thu Sep 24 14:35:01 2026     /Applications/JamfProtect.app/Contents/Helpers/JamfProtectAgent.app/Contents/MacOS/JamfProtectAgent
+  933     1 S    Thu Sep 24 14:35:01 2026     /opt/homebrew/bin/litestream
+  936     1 S    Thu Sep 24 14:35:01 2026     /fixture/profile/Library/Application Support/com.grammarly.ProjectLlama/Grammarly Desktop Update Service.app/Contents/MacOS/Grammarly Desktop Update Service
+  940     1 S    Thu Sep 24 14:35:01 2026     /System/Library/CoreServices/AirPlayUIAgent.app/Contents/MacOS/AirPlayUIAgent
+  941     1 S    Thu Sep 24 14:35:01 2026     /bin/bash
+  947     1 S    Thu Sep 24 14:35:01 2026     /opt/homebrew/bin/node
+  948     1 S    Thu Sep 24 14:35:01 2026     /opt/homebrew/opt/postgresql@18/bin/postgres
+  951     1 S    Thu Sep 24 14:35:01 2026     /System/Library/CoreServices/diagnostics_agent
+  952     1 S    Thu Sep 24 14:35:01 2026     /System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent
+  954     1 S    Thu Sep 24 14:35:01 2026     node
+  957     1 S    Thu Sep 24 14:35:01 2026     /Applications/Grammarly Desktop.app/Contents/Library/LaunchAgents/Grammarly Desktop Helper.app/Contents/MacOS/Grammarly Desktop Helper
+  966     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/VoiceMemos.app/Contents/PlugIns/VoiceMemosSettingsWidgetExtension.appex/Contents/MacOS/VoiceMemosSettingsWidgetExtension
+  970     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Weather.app/Contents/PlugIns/WeatherIntents.appex/Contents/MacOS/WeatherIntents
+  972     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex/Contents/MacOS/StocksWidget
+  973     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex/Contents/MacOS/JournalWidgetsSecure
+  976     1 Ss   Thu Sep 24 14:35:01 2026     /System/Library/PrivateFrameworks/MobileTimer.framework/PlugIns/MobileTimerIntents.appex/Contents/MacOS/MobileTimerIntents
+  978     1 Ss   Thu Sep 24 14:35:01 2026     /System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex/Contents/MacOS/ScreenTimeWidgetExtension
+  979   941 S    Thu Sep 24 14:35:01 2026     ./externals/node20/bin/node
+  981     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/News.app/Contents/PlugIns/NewsToday2.appex/Contents/MacOS/NewsToday2
+  982     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/News.app/Contents/PlugIns/NewsTodayIntents.appex/Contents/MacOS/NewsTodayIntents
+  983     1 Ss   Thu Sep 24 14:35:01 2026     /System/Applications/Home.app/Contents/PlugIns/HomeWidget.appex/Contents/MacOS/HomeWidget
+  984     1 Ss   Thu Sep 24 14:35:02 2026     /System/Applications/FindMy.app/Contents/PlugIns/FindMyWidgetItems.appex/Contents/MacOS/FindMyWidgetItems
+  985     1 Ss   Thu Sep 24 14:35:02 2026     /System/Library/CoreServices/Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex/Contents/MacOS/ScreenTimeWidgetIntentsExtension
+  998     1 Ss   Thu Sep 24 14:35:02 2026     /System/Library/PrivateFrameworks/FamilyControls.framework/Resources/parentalcontrolsd
+  999     1 S    Thu Sep 24 14:35:02 2026     /Applications/1Password.app/Contents/MacOS/1Password
+ 1016     1 S    Thu Sep 24 14:35:02 2026     /Applications/Docker.app/Contents/MacOS/com.docker.backend
+ 1017   979 S    Thu Sep 24 14:35:02 2026     /fixture/profile/actions-runner-cairn/bin/Runner.Listener
+ 1033     1 Ss   Thu Sep 24 14:35:02 2026     /System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex/Contents/MacOS/RemindersWidgetExtension
+ 1037     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/CoreServices/ControlCenter.app/Contents/PlugIns/DisplayControls.appex/Contents/MacOS/DisplayControls
+ 1042     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/CoreServices/PeopleViewService.app/Contents/PlugIns/PeopleWidget_macOSExtension.appex/Contents/MacOS/PeopleWidget_macOSExtension
+ 1043     1 S    Thu Sep 24 14:35:03 2026     /System/Library/CoreServices/WiFiAgent.app/Contents/MacOS/WiFiAgent
+ 1046     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+ 1047     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/Frameworks/OpenGL.framework/Versions/A/Libraries/CVMServer
+ 1051     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+ 1060     1 Ss   Thu Sep 24 14:35:03 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+ 1061     1 Ss   Thu Sep 24 14:35:03 2026     /Applications/Microsoft PowerPoint.app/Contents/PlugIns/PowerPointWidget_mac.appex/Contents/MacOS/PowerPointWidget_mac
+ 1062   999 S    Thu Sep 24 14:35:03 2026     /Applications/1Password.app/Contents/Frameworks/1Password Helper.app/Contents/MacOS/1Password Helper
+ 1063   999 S    Thu Sep 24 14:35:03 2026     /Applications/1Password.app/Contents/Frameworks/1Password Helper.app/Contents/MacOS/1Password Helper
+ 1072     1 Ss   Thu Sep 24 14:35:03 2026     /System/Applications/Photos.app/Contents/PlugIns/PhotosReliveWidget.appex/Contents/MacOS/PhotosReliveWidget
+ 1084  1016 S    Thu Sep 24 14:35:03 2026     /Applications/Docker.app/Contents/MacOS/com.docker.backend
+ 1085  1016 S    Thu Sep 24 14:35:03 2026     /Applications/Docker.app/Contents/MacOS/com.docker.backend
+ 1088     1 Ss   Thu Sep 24 14:35:03 2026     /System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.WidgetExtension.appex/Contents/MacOS/com.apple.Notes.WidgetExtension
+ 1094     1 Ss   Thu Sep 24 14:35:03 2026     /System/Applications/Shortcuts.app/Contents/PlugIns/ShortcutsWidgetExtension.appex/Contents/MacOS/ShortcutsWidgetExtension
+ 1096     1 Ss   Thu Sep 24 14:35:03 2026     /Applications/System Status Monitor.app/Contents/PlugIns/SystemStatusWidgetExtension.appex/Contents/MacOS/SystemStatusWidgetExtension
+ 1136     1 Ss   Thu Sep 24 14:35:04 2026     /Applications/Microsoft Word.app/Contents/PlugIns/WordWidget_mac.appex/Contents/MacOS/WordWidget_mac
+ 1167     1 Ss   Thu Sep 24 14:35:04 2026     /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Extensions/SafariWidgetExtension.appex/Contents/MacOS/SafariWidgetExtension
+ 1195     1 Ss   Thu Sep 24 14:35:04 2026     /System/Applications/Tips.app/Contents/PlugIns/TipsWidgetExtension.appex/Contents/MacOS/TipsWidgetExtension
+ 1205     1 Ss   Thu Sep 24 14:35:04 2026     /System/Applications/Calendar.app/Contents/PlugIns/CalendarWidgetExtension.appex/Contents/MacOS/CalendarWidgetExtension
+ 1217     1 Ss   Thu Sep 24 14:35:05 2026     /System/Library/PrivateFrameworks/AmbientDisplay.framework/Versions/A/XPCServices/com.apple.AmbientDisplayAgent.xpc/Contents/MacOS/com.apple.AmbientDisplayAgent
+ 1229     1 S    Sun Sep 27 21:14:44 2026     /usr/libexec/replayd
+ 1248     1 S    Thu Sep 24 14:35:05 2026     /System/Library/PrivateFrameworks/MobileDevice.framework/Resources/MobileDeviceUpdater.app/Contents/MacOS/MobileDeviceUpdater
+ 1344   948 Ss   Thu Sep 24 14:35:06 2026     postgres: io worker 0
+ 1345   948 Ss   Thu Sep 24 14:35:06 2026     postgres: io worker 1
+ 1346   948 Ss   Thu Sep 24 14:35:06 2026     postgres: io worker 2
+ 1347   948 Ss   Thu Sep 24 14:35:06 2026     postgres: checkpointer 
+ 1348   948 Ss   Thu Sep 24 14:35:06 2026     postgres: background writer 
+ 1522   948 Ss   Thu Sep 24 14:35:06 2026     postgres: walwriter 
+ 1526   948 Ss   Thu Sep 24 14:35:06 2026     postgres: autovacuum launcher 
+ 1527   948 Ss   Thu Sep 24 14:35:06 2026     postgres: logical replication launcher 
+ 1660  1085 S    Thu Sep 24 14:35:06 2026     /Applications/Docker.app/Contents/MacOS/com.docker.build
+ 1664  1084 S    Thu Sep 24 14:35:06 2026     /Applications/Docker.app/Contents/MacOS/com.docker.virtualization
+ 1791     1 Ss   Thu Sep 24 14:35:06 2026     /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 2018     1 S    Thu Sep 24 14:35:07 2026     /usr/sbin/distnoted
+ 2282  1085 S    Thu Sep 24 14:35:07 2026     /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop
+ 2561     1 Ss   Sun Sep 27 21:14:51 2026     /System/Library/CoreServices/Siri.app/Contents/XPCServices/SiriNCService.xpc/Contents/MacOS/SiriNCService
+ 3717  2282 S    Thu Sep 24 14:35:08 2026     /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper.app/Contents/MacOS/Docker Desktop Helper
+ 3718     1 S    Sun Sep 27 21:14:58 2026     /System/Library/CoreServices/Keychain Circle Notification.app/Contents/MacOS/Keychain Circle Notification
+ 3732  2282 S    Thu Sep 24 14:35:08 2026     /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper.app/Contents/MacOS/Docker Desktop Helper
+ 5306     1 Ss   Thu Sep 24 14:35:09 2026     /System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver
+ 5309     1 Ss   Thu Sep 24 14:35:09 2026     /System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver
+ 5313     1 Ss   Thu Sep 24 14:35:09 2026     /System/Library/DriverExtensions/IOUserBluetoothSerialDriver.dext/IOUserBluetoothSerialDriver
+ 5322     1 SN   Thu Sep 24 14:35:09 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdbulkimport
+ 6840 91025 Ss   Sun Sep 27 21:29:42 2026     /bin/zsh
+ 7100  6840 S    Sun Sep 27 21:29:42 2026     node
+ 7101  6840 S    Sun Sep 27 21:29:42 2026     ugrep
+ 7107     1 S    Sun Sep 27 21:15:13 2026     /System/Library/PrivateFrameworks/CacheDelete.framework/deleted
+ 7118     1 Ss   Sun Sep 27 21:15:13 2026     /System/Library/PrivateFrameworks/CacheDelete.framework/deleted_helper
+ 7310     1 Ss   Thu Sep 24 14:35:13 2026     /usr/libexec/wifivelocityd
+ 7360     1 Ss   Sun Sep 27 21:15:15 2026     /System/Library/PrivateFrameworks/AppPredictionFoundation.framework/Versions/A/XPCServices/AppPredictionIntentsHelperService.xpc/Contents/MacOS/AppPredictionIntentsHelperService
+ 7512     1 S    Thu Sep 24 14:35:13 2026     /System/Library/Services/AppleSpell.service/Contents/MacOS/AppleSpell
+ 7601     1 S    Sun Sep 27 21:02:23 2026     /System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent
+ 7626     1 S    Thu Sep 24 14:35:15 2026     /fixture/profile/.local/opt/adguard-cli/adguard-cli
+ 7629     1 S    Thu Sep 24 14:35:15 2026     /bin/bash
+ 7646  7629 S    Thu Sep 24 14:35:16 2026     /fixture/profile/.local/share/herdr-mobile-relay/releases/0.21.3-a58f1fc63469995534f4ae7de8e55220ce10ffaa-darwin-arm64/herdr-mobile-relay
+ 7647  7629 S    Thu Sep 24 14:35:16 2026     /opt/homebrew/bin/cloudflared
+ 7710   925 S    Thu Sep 24 14:35:17 2026     fswatch
+ 7835     1 Ss   Thu Sep 24 14:35:19 2026     /System/Library/PrivateFrameworks/CoreFP.framework/Versions/A/fairplayd
+ 7887     1 Ss   Sun Sep 27 21:15:19 2026     /usr/libexec/triald_system
+ 7889     1 S    Sun Sep 27 21:15:19 2026     /usr/libexec/triald
+ 8223  7100 S    Sun Sep 27 21:29:42 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+ 8229     1 S    Thu Sep 24 14:35:34 2026     /usr/sbin/distnoted
+ 8261     1 Ss   Thu Sep 24 14:35:35 2026     /System/Library/CoreServices/CrashReporterSupportHelper
+ 8519   362 S    Thu Sep 24 14:35:37 2026     /usr/sbin/systemstats
+ 8750     1 S    Sun Sep 27 21:15:20 2026     /System/Library/PrivateFrameworks/GeoServices.framework/Versions/A/XPCServices/com.apple.geod.xpc/Contents/MacOS/com.apple.geod
+ 8762     1 S    Sun Sep 27 21:15:20 2026     /System/Library/PrivateFrameworks/GeoServices.framework/Versions/A/XPCServices/com.apple.geod.xpc/Contents/MacOS/com.apple.geod
+ 8771     1 S    Sun Sep 27 21:15:20 2026     /System/Library/PrivateFrameworks/GeoServices.framework/Versions/A/XPCServices/com.apple.geod.xpc/Contents/MacOS/com.apple.geod
+ 8787     1 S    Sun Sep 27 21:15:20 2026     /usr/libexec/trustd
+ 8788     1 S    Sun Sep 27 21:15:20 2026     /usr/libexec/trustd
+ 8794     1 S    Sun Sep 27 21:15:20 2026     /usr/libexec/containermanagerd
+ 8796     1 S    Sun Sep 27 21:15:20 2026     /usr/libexec/containermanagerd
+ 9135 19687 S    Sun Sep 27 06:37:16 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+ 9221     1 Ss   Sun Sep 27 21:15:21 2026     /usr/libexec/sandboxd
+10673     1 S    Sun Sep 27 04:00:00 2026     /usr/libexec/secinitd
+10868 19687 S    Sat Sep 26 22:23:05 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+10869 19687 S    Sat Sep 26 22:23:05 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+10870 19687 S    Sat Sep 26 22:23:05 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+11252 19687 S    Sat Sep 26 22:23:08 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+11256 19687 S    Sat Sep 26 22:23:08 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+11260 19687 S    Sat Sep 26 22:23:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+11302     1 Ss   Sun Sep 27 07:18:55 2026     /usr/libexec/mobileassetd
+11499     1 S    Sun Sep 27 21:15:31 2026     /System/Library/PrivateFrameworks/SessionCore.framework/Support/liveactivitiesd
+11870 19687 S    Sat Sep 26 22:23:13 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+12134     1 S    Sun Sep 27 19:17:44 2026     /System/Library/CoreServices/iconservicesagent
+12806 19687 S    Sat Sep 26 22:23:18 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+13210     1 Ss   Sun Sep 27 21:24:25 2026     /usr/sbin/systemsoundserverd
+13211     1 Ss   Sun Sep 27 21:24:25 2026     /System/Library/Frameworks/AudioToolbox.framework/AudioComponentRegistrar
+13213     1 Ss   Sun Sep 27 21:24:25 2026     /System/Library/Frameworks/AudioToolbox.framework/XPCServices/com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper
+13220     1 S    Sun Sep 27 21:24:26 2026     /System/Library/PrivateFrameworks/Categories.framework/Versions/A/XPCServices/CategoriesService.xpc/Contents/MacOS/CategoriesService
+13251     1 S    Sun Sep 27 21:24:26 2026     /System/Library/PrivateFrameworks/ContextKit.framework/Versions/A/XPCServices/ContextService.xpc/Contents/MacOS/ContextService
+13269     1 S    Sun Sep 27 21:24:27 2026     /System/Library/PrivateFrameworks/ContextKit.framework/Versions/A/XPCServices/ContextService.xpc/Contents/MacOS/ContextService
+13277     1 S    Sun Sep 27 07:19:01 2026     /usr/libexec/networkserviceproxy
+13432     1 S    Fri Sep 25 00:23:21 2026     /System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter
+13648     1 Ss   Thu Sep 24 14:35:41 2026     /System/Library/CoreServices/SubmitDiagInfo
+16057  7626 Z    Thu Sep 24 14:35:51 2026     <defunct>
+16305     1 S    Thu Sep 24 14:36:00 2026     /System/Library/PrivateFrameworks/People.framework/peopled
+16321     1 Ss   Thu Sep 24 14:36:01 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+16549     1 S    Thu Sep 24 14:36:18 2026     /usr/sbin/distnoted
+16551     1 Ss   Thu Sep 24 14:36:18 2026     /System/Library/ExtensionKit/Extensions/TGOnDeviceInferenceProviderService.appex/Contents/MacOS/TGOnDeviceInferenceProviderService
+16571     1 S    Sun Sep 27 19:01:34 2026     /System/Library/PrivateFrameworks/AppleMediaServices.framework/Resources/amsaccountsd
+16584     1 Ss   Thu Sep 24 14:36:24 2026     /System/Library/ExtensionKit/Extensions/GenerativeExperiencesSafetyInferenceProvider.appex/Contents/MacOS/GenerativeExperiencesSafetyInferenceProvider
+16634     1 Ss   Thu Sep 24 14:36:28 2026     /System/Library/ExtensionKit/Extensions/TGOnDeviceInferenceProviderService.appex/Contents/MacOS/TGOnDeviceInferenceProviderService
+16798     1 S    Sun Sep 27 21:02:51 2026     /usr/libexec/knowledge-agent
+16799  1085 S    Thu Sep 24 14:36:38 2026     /Applications/Docker.app/Contents/Resources/cli-plugins/docker-agent
+16938     1 S    Thu Sep 24 14:36:58 2026     /usr/sbin/distnoted
+16943     1 S    Sun Sep 27 19:18:02 2026     /fixture/profile/.git-ai/bin/git-ai
+17011     1 Ss   Sat Sep 26 00:28:41 2026     /fixture/profile/.codex/packages/app-server-daemon/releases/0.157.1-aarch64-apple-darwin/bin/codex
+17147     1 S    Thu Sep 24 14:37:21 2026     /Applications/Shottr.app/Contents/MacOS/Shottr
+17247     1 S    Sun Sep 27 21:02:52 2026     /usr/libexec/remindd
+17280     1 S    Thu Sep 24 14:37:41 2026     /Applications/Ghostty.app/Contents/MacOS/ghostty
+18981     1 S    Sat Sep 26 21:10:01 2026     /Applications/Kiro.app/Contents/MacOS/Kiro
+19051     1 S    Sat Sep 26 21:10:03 2026     /Applications/Kiro.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler
+19052 18981 S    Sat Sep 26 21:10:03 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper.app/Contents/MacOS/Kiro Helper
+19053 18981 S    Sat Sep 26 21:10:03 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper.app/Contents/MacOS/Kiro Helper
+19060 18981 S    Sat Sep 26 21:10:03 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Renderer).app/Contents/MacOS/Kiro Helper (Renderer)
+19151     1 S    Thu Sep 24 14:40:07 2026     /System/Cryptexes/App/usr/libexec/PasswordBreachAgent
+19393 18981 S    Sat Sep 26 21:10:04 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper.app/Contents/MacOS/Kiro Helper
+19395 18981 S    Sat Sep 26 21:10:04 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper.app/Contents/MacOS/Kiro Helper
+19613 18981 S    Sat Sep 26 21:10:05 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+19614 18981 S    Sat Sep 26 21:10:05 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+19617 18981 S    Sat Sep 26 21:10:05 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Renderer).app/Contents/MacOS/Kiro Helper (Renderer)
+19629     1 S    Sun Sep 27 21:16:12 2026     /System/Library/CoreServices/talagentd
+19687     1 S    Sat Sep 26 21:10:06 2026     /Applications/Brave Browser.app/Contents/MacOS/Brave Browser
+19779     1 Ss   Sat Sep 26 21:10:07 2026     /System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper
+19849     1 Ss   Sun Sep 27 21:16:13 2026     /usr/libexec/powerexperienced
+19937     1 SNs  Fri Sep 25 20:49:24 2026     /usr/sbin/netbiosd
+20064     1 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/chrome_crashpad_handler
+20207 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper
+20211 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper
+20220 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper
+20336 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20338 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20431 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20433 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20434 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20441 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20444 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20452 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20455 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20457 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20465 19687 S    Sat Sep 26 21:10:09 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20541 19687 S    Sat Sep 26 21:10:10 2026     /Applications/Claude.app/Contents/Helpers/chrome-native-host
+20542 19687 S    Sat Sep 26 21:10:10 2026     /Applications/Claude.app/Contents/Helpers/chrome-native-host
+20557 19687 S    Sat Sep 26 21:10:10 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20558 19687 S    Sat Sep 26 21:10:10 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+20574 19687 S    Sat Sep 26 21:10:10 2026     /Applications/1Password.app/Contents/Library/LoginItems/1Password Browser Helper.app/Contents/MacOS/1Password-BrowserSupport
+20583 19687 S    Sat Sep 26 21:10:10 2026     /Applications/1Password.app/Contents/Library/LoginItems/1Password Browser Helper.app/Contents/MacOS/1Password-BrowserSupport
+20701     1 Ss   Sun Sep 27 19:12:36 2026     /usr/libexec/biometrickitd
+20757     1 S    Sun Sep 27 19:12:37 2026     /System/Library/Frameworks/CryptoTokenKit.framework/ctkd
+20772     1 Ss   Sat Sep 26 21:10:12 2026     /System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper
+21195     1 Ss   Sun Sep 27 21:03:02 2026     /System/Library/Frameworks/NetFS.framework/Versions/A/XPCServices/PlugInLibraryService.xpc/Contents/MacOS/PlugInLibraryService
+21304 19687 S    Sat Sep 26 21:10:15 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper
+21305 19687 S    Sat Sep 26 21:10:15 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper
+21454     1 Ss   Fri Sep 25 20:50:47 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+21455     1 Ss   Fri Sep 25 20:50:47 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+21569     1 Ss   Sat Sep 26 02:25:29 2026     /bin/sh
+21611     1 Ss   Sat Sep 26 02:25:29 2026     /bin/sh
+22449     1 S    Thu Sep 24 15:04:57 2026     /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged
+23256     1 Ss   Sat Sep 26 21:10:54 2026     /System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService
+25563 44632 Ss   Sun Sep 27 21:16:28 2026     /bin/zsh
+25580 25563 S    Sun Sep 27 21:16:28 2026     node
+25887 25580 S    Sun Sep 27 21:16:28 2026     node
+25935 25887 S    Sun Sep 27 21:16:29 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+26391 19687 S    Sat Sep 26 21:12:22 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+26395 19687 S    Sat Sep 26 21:12:22 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+26398 19687 S    Sat Sep 26 21:12:22 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+26624 26622 Ss   Sat Sep 26 21:12:31 2026     /fixture/profile/.local/bin/herdr
+26650 25935 Ss   Sun Sep 27 21:16:31 2026     node
+26791 44632 Ss   Sun Sep 27 20:21:23 2026     /bin/zsh
+26801 26791 S    Sun Sep 27 20:21:23 2026     node
+26835 25935 Ss   Sun Sep 27 21:16:31 2026     grok
+26836 25935 Ss   Sun Sep 27 21:16:31 2026     node
+26886 26650 S    Sun Sep 27 21:16:31 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+27082 26836 S    Sun Sep 27 21:16:32 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+27091     1 S    Thu Sep 24 16:08:21 2026     /usr/sbin/distnoted
+27748 95126 S    Sun Sep 27 21:26:11 2026     git
+27749 27748 S    Sun Sep 27 21:26:11 2026     /opt/homebrew/opt/git/libexec/git-core/git
+27750 27749 S    Sun Sep 27 21:26:11 2026     /opt/homebrew/opt/git/libexec/git-core/git-remote-https
+27768 27748 S    Sun Sep 27 21:26:12 2026     node
+28095 27768 S    Sun Sep 27 21:26:14 2026     node
+28142     1 S    Fri Sep 25 17:22:18 2026     node
+28175 28095 S    Sun Sep 27 21:26:15 2026     node
+28184 28175 S    Sun Sep 27 21:26:15 2026     /fixture/profile/.herdr/worktrees/cairn/agent-cai-2051/node_modules/.pnpm/@turbo+darwin-arm64@2.9.14/node_modules/@turbo/darwin-arm64/bin/turbo
+28527     1 Ss   Thu Sep 24 22:26:39 2026     /usr/libexec/nehelper
+28537     1 S    Thu Sep 24 22:26:39 2026     /usr/libexec/neagent
+28640     1 S    Sun Sep 27 21:16:33 2026     /System/Library/PrivateFrameworks/GenerativeExperiencesRuntime.framework/Versions/A/generativeexperiencesd
+28743     1 S    Sun Sep 27 20:05:58 2026     /System/Library/PrivateFrameworks/DoNotDisturbServer.framework/Support/donotdisturbd
+28932     1 S    Sat Sep 26 00:58:46 2026     /usr/libexec/linkd
+29068   999 S    Sun Sep 27 17:24:20 2026     /Applications/1Password.app/Contents/Frameworks/1Password Helper (Renderer).app/Contents/MacOS/1Password Helper (Renderer)
+29117  2282 S    Fri Sep 25 23:41:25 2026     /Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/Frameworks/Docker Desktop Helper (Renderer).app/Contents/MacOS/Docker Desktop Helper (Renderer)
+29331     1 Ss   Sun Sep 27 21:26:25 2026     /System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/SpeechSynthesis.framework/Versions/A/XPCServices/SpeechSynthesisServerXPC.xpc/Contents/MacOS/SpeechSynthesisServerXPC
+29703     1 Ss   Sat Sep 26 00:58:59 2026     /System/Library/Frameworks/Security.framework/Versions/A/XPCServices/com.apple.CodeSigningHelper.xpc/Contents/MacOS/com.apple.CodeSigningHelper
+29992 19687 S    Sun Sep 27 21:29:56 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+30095     1 S    Sun Sep 27 21:29:57 2026     /System/Library/PrivateFrameworks/PrivateCloudCompute.framework/privatecloudcomputed.app/Contents/MacOS/privatecloudcomputed
+30096     1 S    Sun Sep 27 21:29:57 2026     /System/Library/PrivateFrameworks/GeoAnalytics.framework/geoanalyticsd
+30098     1 Ss   Sun Sep 27 21:29:57 2026     /usr/libexec/seputil
+30121     1 S    Sun Sep 27 21:29:57 2026     /usr/libexec/filevaultd
+30125     1 S    Sun Sep 27 21:29:57 2026     /System/Cryptexes/App/usr/libexec/AuthenticationServicesAgent
+30131     1 S    Sun Sep 27 21:29:58 2026     /System/Library/Frameworks/Security.framework/Versions/A/XPCServices/TrustedPeersHelper.xpc/Contents/MacOS/TrustedPeersHelper
+30496 28184 S    Sun Sep 27 21:26:37 2026     node
+30536 30496 S    Sun Sep 27 21:26:38 2026     node
+30611     1 S    Sun Sep 27 21:26:38 2026     /System/Library/PrivateFrameworks/CloudSubscriptionFeatures.framework/FeatureAccessAgent
+30625 19687 S    Sun Sep 27 17:24:28 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+30788     1 S    Sun Sep 27 21:26:39 2026     /System/Library/PrivateFrameworks/CoreFollowUp.framework/Versions/A/Support/followupd
+30843     1 Ss   Sun Sep 27 21:16:37 2026     /System/Library/PrivateFrameworks/ModelCatalogRuntime.framework/Versions/A/modelcatalogd
+30907     1 S    Fri Sep 25 20:51:52 2026     /Applications/Wispr Flow.app/Contents/MacOS/Wispr Flow
+31052     1 S    Fri Sep 25 20:05:48 2026     /System/Library/PrivateFrameworks/AssistantServices.framework/Versions/A/Support/assistantd
+31408     1 S    Fri Sep 25 20:51:56 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler
+31460 30907 S    Fri Sep 25 20:51:56 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper.app/Contents/MacOS/Wispr Flow Helper
+31461 30907 S    Fri Sep 25 20:51:56 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper.app/Contents/MacOS/Wispr Flow Helper
+31537 19687 S    Sun Sep 27 21:26:49 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+31607 30907 S    Fri Sep 25 20:51:57 2026     /Applications/Wispr Flow.app/Contents/Resources/swift-helper-app-dist/Wispr Flow.app/Contents/MacOS/Wispr Flow
+31636 30907 S    Fri Sep 25 20:51:58 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper (Renderer).app/Contents/MacOS/Wispr Flow Helper (Renderer)
+31647 30907 S    Fri Sep 25 20:51:58 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper (Renderer).app/Contents/MacOS/Wispr Flow Helper (Renderer)
+31676 30907 S    Fri Sep 25 20:51:58 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper (Renderer).app/Contents/MacOS/Wispr Flow Helper (Renderer)
+31688 30907 S    Fri Sep 25 20:51:58 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper (Renderer).app/Contents/MacOS/Wispr Flow Helper (Renderer)
+31729 31607 S    Fri Sep 25 20:51:58 2026     /usr/bin/perl
+31738 19687 S    Sun Sep 27 21:30:06 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+31749     1 S    Sun Sep 27 04:45:34 2026     /Applications/Mimestream.app/Contents/MacOS/Mimestream
+31777 30907 S    Fri Sep 25 20:51:59 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper.app/Contents/MacOS/Wispr Flow Helper
+31778 30907 S    Fri Sep 25 20:51:59 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper.app/Contents/MacOS/Wispr Flow Helper
+31790 19687 S    Sun Sep 27 21:30:06 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+31812 19687 S    Sun Sep 27 21:30:06 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+31924     1 Ss   Sun Sep 27 04:45:35 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+31926     1 Ss   Sun Sep 27 04:45:35 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+31964 30907 S    Fri Sep 25 20:52:01 2026     /Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper (Renderer).app/Contents/MacOS/Wispr Flow Helper (Renderer)
+32109     1 Ss   Sat Sep 26 07:52:53 2026     /bin/sh
+32167     1 Ss   Sat Sep 26 07:52:54 2026     /bin/sh
+32495     1 S    Sun Sep 27 21:16:40 2026     /System/Library/PrivateFrameworks/ModelCatalogRuntime.framework/Versions/A/ModelCatalogAgent
+32875     1 S    Thu Sep 24 15:31:34 2026     /System/Library/CoreServices/PowerChime.app/Contents/MacOS/PowerChime
+33591 30536 S    Sun Sep 27 21:26:59 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+34251 27082 S    Sun Sep 27 21:16:46 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+34780 77409 S    Sun Sep 27 21:30:14 2026     sleep
+35129 19687 S    Sun Sep 27 21:30:15 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+35197     1 S    Thu Sep 24 14:43:23 2026     /usr/bin/ssh-agent
+35270     1 S    Sun Sep 27 21:16:47 2026     /System/Library/PrivateFrameworks/SafariSafeBrowsing.framework/com.apple.Safari.SafeBrowsing.Service
+35656     1 Ss   Sun Sep 27 21:16:47 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/remotemanagementd
+35718     1 Ss   Sun Sep 27 19:52:43 2026     /System/Library/PrivateFrameworks/BiomeStreams.framework/Support/biomed
+35736     1 S    Sun Sep 27 21:27:08 2026     /System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter
+35748     1 S    Sun Sep 27 21:27:08 2026     /System/Library/PrivateFrameworks/TelephonyUtilities.framework/callservicesd
+35750     1 S    Sun Sep 27 21:27:08 2026     /System/Library/PrivateFrameworks/SyncedDefaults.framework/Support/syncdefaultsd
+35839     1 Ss   Sun Sep 27 21:27:08 2026     /System/Library/PrivateFrameworks/TelephonyUtilities.framework/XPCServices/com.apple.FaceTime.FTConversationService.xpc/Contents/MacOS/com.apple.FaceTime.FTConversationService
+35840     1 S    Sun Sep 27 21:27:08 2026     /System/Library/PrivateFrameworks/SiriTTSService.framework/sirittsd
+35841     1 Ss   Sun Sep 27 21:27:08 2026     /System/Library/Frameworks/Speech.framework/Versions/A/XPCServices/localspeechrecognition.xpc/Contents/MacOS/localspeechrecognition
+35842     1 S    Sun Sep 27 21:27:08 2026     /System/Library/Frameworks/Translation.framework/translationd
+35957     1 S    Sun Sep 27 21:27:09 2026     /System/Library/PrivateFrameworks/ScreenTimeCore.framework/Versions/A/ScreenTimeAgent
+35997     1 S    Sun Sep 27 21:16:48 2026     /System/Library/PrivateFrameworks/AppSSO.framework/Support/AppSSOAgent.app/Contents/MacOS/AppSSOAgent
+36004     1 Ss   Sun Sep 27 21:27:09 2026     /System/Library/Frameworks/Speech.framework/Versions/A/XPCServices/localspeechrecognition.xpc/Contents/MacOS/localspeechrecognition
+36026     1 S    Sun Sep 27 21:27:09 2026     /System/Library/Frameworks/Contacts.framework/Support/postersyncd
+36068     1 S    Sun Sep 27 21:27:09 2026     /System/Library/PrivateFrameworks/CoreRecents.framework/Versions/A/Support/recentsd
+36150     1 S    Sat Sep 26 21:35:51 2026     /System/Library/PrivateFrameworks/IMDPersistence.framework/IMAutomaticHistoryDeletionAgent.app/Contents/MacOS/IMAutomaticHistoryDeletionAgent
+36271     1 S    Sat Sep 26 21:35:54 2026     /usr/sbin/distnoted
+36317     1 Ss   Sun Sep 27 21:16:48 2026     /System/Library/Frameworks/GSS.framework/Helpers/GSSCred
+36319     1 Ss   Sun Sep 27 21:16:48 2026     /System/Library/PrivateFrameworks/AppSSO.framework/Support/AppSSODaemon
+36631     1 S    Sun Sep 27 15:21:04 2026     /System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/com.apple.hiservices-xpcservice
+36743     1 S    Sun Sep 27 21:16:49 2026     /System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/com.apple.hiservices-xpcservice
+36971     1 Ss   Sat Sep 26 21:36:15 2026     /usr/libexec/PerfPowerServices
+37157     1 Ss   Sun Sep 27 21:16:50 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/SecuritySubscriber.xpc/Contents/MacOS/SecuritySubscriber
+37907     1 S    Sun Sep 27 21:27:18 2026     /System/Library/PrivateFrameworks/IntelligenceFlowRuntime.framework/Versions/A/intelligenceflowd
+37943     1 Ss   Fri Sep 25 09:24:51 2026     /System/Library/PrivateFrameworks/DiskImages.framework/Resources/hdiejectd
+37954 19687 S    Sun Sep 27 02:35:46 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+38064     1 Ss   Fri Sep 25 09:24:51 2026     /System/Library/PrivateFrameworks/DiskImages.framework/Resources/diskimages-helper
+38281 33591 Ss   Sun Sep 27 21:27:20 2026     /fixture/profile/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell
+38299 38281 S    Sun Sep 27 21:27:20 2026     /fixture/profile/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell
+38300 38281 S    Sun Sep 27 21:27:20 2026     /fixture/profile/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell
+38371     1 Ss   Sun Sep 27 21:16:52 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/InteractiveLegacyProfilesSubscriber.xpc/Contents/MacOS/InteractiveLegacyProfilesSubscriber
+38383     1 Ss   Sun Sep 27 21:16:52 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/ScreenSharingSubscriber.xpc/Contents/MacOS/ScreenSharingSubscriber
+38609     1 Ss   Sun Sep 27 21:16:53 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/BackgroundTaskManagementSubscriber.xpc/Contents/MacOS/BackgroundTaskManagementSubscriber
+38664 27082 S    Sun Sep 27 21:16:53 2026     node
+38738 38664 S    Sun Sep 27 21:16:53 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+38739 38664 S    Sun Sep 27 21:16:53 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+38752     1 S    Sun Sep 27 19:53:13 2026     /usr/libexec/spotlightknowledged.updater
+38763     1 Ss   Sun Sep 27 21:16:53 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/DiskManagementSubscriber.xpc/Contents/MacOS/DiskManagementSubscriber
+38766     1 S    Sun Sep 27 19:53:13 2026     /usr/libexec/pkd
+38831     1 Ss   Sun Sep 27 21:16:54 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/LegacyProfilesSubscriber.xpc/Contents/MacOS/LegacyProfilesSubscriber
+38841 38739 S    Sun Sep 27 21:16:54 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+38848     1 Ss   Sun Sep 27 21:16:54 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/SoftwareUpdateSubscriber.xpc/Contents/MacOS/SoftwareUpdateSubscriber
+38926     1 S    Sun Sep 27 21:30:25 2026     /System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/AXVisualSupportAgent.app/Contents/MacOS/AXVisualSupportAgent
+38932     1 Ss   Sun Sep 27 21:16:54 2026     /usr/libexec/betaenrollmentd
+38951     1 Ss   Sun Sep 27 21:16:54 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/PasscodeSettingsSubscriber.xpc/Contents/MacOS/PasscodeSettingsSubscriber
+39149     1 Ss   Sun Sep 27 21:16:55 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/MigrationSubscriber.xpc/Contents/MacOS/MigrationSubscriber
+39203     1 Ss   Sun Sep 27 21:16:55 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/ManagedPreferencesSubscriber.xpc/Contents/MacOS/ManagedPreferencesSubscriber
+39283     1 Ss   Sun Sep 27 21:03:15 2026     /usr/libexec/amfid
+39298     1 S    Sun Sep 27 07:41:01 2026     /System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd
+39339     1 Ss   Sun Sep 27 21:16:56 2026     /System/Library/PrivateFrameworks/SystemMigration.framework/Resources/systemmigrationd
+39392     1 Ss   Sun Sep 27 21:16:56 2026     /System/Library/CoreServices/iconservicesagent
+39466     1 Ss   Sun Sep 27 21:16:56 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/PowerSubscriber.xpc/Contents/MacOS/PowerSubscriber
+39626     1 Ss   Sun Sep 27 21:16:56 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/ManagedAppsSubscriber.xpc/Contents/MacOS/ManagedAppsSubscriber
+39720     1 Ss   Sun Sep 27 21:16:57 2026     /System/Library/Frameworks/ManagedAppDistribution.framework/Support/managedappdistributiond
+39739     1 Ss   Sun Sep 27 17:04:00 2026     /System/Applications/Weather.app/Contents/PlugIns/WeatherWidget.appex/Contents/MacOS/WeatherWidget
+39753     1 Ss   Sun Sep 27 21:16:57 2026     /usr/libexec/containermanagerd_system
+39797     1 Ss   Sun Sep 27 21:16:57 2026     /System/Library/PrivateFrameworks/InstallCoordination.framework/Support/installcoordinationd
+39950     1 Ss   Sun Sep 27 21:16:58 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/ManagementTestSubscriber.xpc/Contents/MacOS/ManagementTestSubscriber
+40117     1 Ss   Sun Sep 27 21:16:58 2026     /System/Library/PrivateFrameworks/RemoteManagement.framework/XPCServices/ManagedConfigurationFilesSubscriber.xpc/Contents/MacOS/ManagedConfigurationFilesSubscriber
+40341     1 Ss   Sun Sep 27 07:20:03 2026     /System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/XPCServices/extensionkitservice.xpc/Contents/MacOS/extensionkitservice
+40593 91828 Ss   Sun Sep 27 21:30:32 2026     /bin/zsh
+40604 40593 S    Sun Sep 27 21:30:32 2026     node
+40788     1 Ss   Sat Sep 26 21:56:31 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+40809     1 S    Sun Sep 27 21:27:32 2026     /System/Library/Frameworks/AudioToolbox.framework/AudioComponentRegistrar
+40968     1 Ss   Sun Sep 27 21:27:33 2026     /System/Library/PrivateFrameworks/EcosystemAnalytics.framework/Support/ecosystemanalyticsd
+41044     1 Ss   Sat Sep 26 02:34:03 2026     /bin/sh
+41077     1 Ss   Sat Sep 26 02:34:03 2026     /bin/sh
+41122 19687 S    Sun Sep 27 21:30:33 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+41283     1 Ss   Sun Sep 27 21:27:34 2026     /System/Library/PrivateFrameworks/Ecosystem.framework/Support/ecosystemd
+41615 40604 S    Sun Sep 27 21:30:36 2026     node
+41722     1 S    Sun Sep 27 21:27:36 2026     /usr/libexec/GamePolicyAgent
+41743     1 Ss   Sun Sep 27 21:27:36 2026     /System/Library/Frameworks/NetFS.framework/Versions/A/XPCServices/PlugInLibraryService.xpc/Contents/MacOS/PlugInLibraryService
+41773   925 S    Sun Sep 27 21:30:36 2026     /bin/bash
+41782 41773 S    Sun Sep 27 21:30:36 2026     bash
+42064     1 S    Sun Sep 27 21:27:38 2026     /System/Library/PrivateFrameworks/OnDeviceStorage.framework/Support/amsondevicestoraged
+42065     1 S    Sun Sep 27 21:27:38 2026     /usr/libexec/siriknowledged
+42072     1 S    Sun Sep 27 21:27:38 2026     /usr/libexec/MTLAssetUpgraderD
+42073     1 S    Sun Sep 27 21:27:38 2026     /System/Library/Frameworks/MediaExtension.framework/Versions/A/Helpers/MENotificationAgent
+42074     1 S    Sun Sep 27 21:27:38 2026     /System/Library/PrivateFrameworks/BackgroundTaskManagement.framework/Support/BackgroundTaskManagementAgent.app/Contents/MacOS/BackgroundTaskManagementAgent
+42152  7587 Ss   Sun Sep 27 21:30:37 2026     /bin/zsh
+42154 42152 S    Sun Sep 27 21:30:37 2026     node
+42155 42152 S    Sun Sep 27 21:30:37 2026     tail
+42584  7629 S    Sun Sep 27 21:30:38 2026     sleep
+42861 19687 S    Sun Sep 27 21:17:07 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+42935     1 Ss   Sun Sep 27 21:03:17 2026     /usr/libexec/smd
+43007     1 Ss   Sun Sep 27 21:03:17 2026     /System/Library/PrivateFrameworks/BackgroundTaskManagement.framework/Resources/backgroundtaskmanagementd
+43070 41782 S    Sun Sep 27 21:30:38 2026     /opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+43132 85879 S    Sun Sep 27 21:30:39 2026     (sleep)
+43200 85957 S    Sun Sep 27 21:30:39 2026     sleep
+43227     1 Ss   Sun Sep 27 21:27:42 2026     /System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService
+43243  2282 S    Sun Sep 27 21:30:39 2026     /Applications/Docker.app/Contents/Resources/bin/docker
+43277 85878 S    Sun Sep 27 21:30:39 2026     sleep
+43278 32109 S    Sun Sep 27 21:30:39 2026     sleep
+43312 21569 S    Sun Sep 27 21:30:39 2026     sleep
+43346  2282 S    Sun Sep 27 21:30:39 2026     /Applications/Docker.app/Contents/Resources/bin/docker
+43447 41077 S    Sun Sep 27 21:30:39 2026     sleep
+43712 38281 S    Sun Sep 27 21:30:39 2026     /fixture/profile/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell
+43756 16943 S    Sun Sep 27 21:30:39 2026     /opt/homebrew/bin/git
+43759 91828 Ss   Sun Sep 27 21:30:39 2026     node
+43760 91828 Rs   Sun Sep 27 21:30:39 2026     node
+43763 43756 S    Sun Sep 27 21:30:39 2026     /opt/homebrew/opt/git/libexec/git-core/git
+43765 43763 S    Sun Sep 27 21:30:39 2026     /opt/homebrew/opt/git/libexec/git-core/git-remote-https
+43822 32167 S    Sun Sep 27 21:30:39 2026     sleep
+43912 21611 S    Sun Sep 27 21:30:40 2026     sleep
+43939 41044 S    Sun Sep 27 21:30:40 2026     sleep
+43991     1 Ss   Sat Sep 26 17:47:48 2026     /System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper
+44032 42154 R    Sun Sep 27 21:30:40 2026     ps
+44506     1 Ss   Sun Sep 27 21:17:13 2026     /usr/libexec/AssetCache/AssetCache
+44507     1 Ss   Sun Sep 27 21:17:13 2026     /System/Library/CoreServices/TimeMachine/backupd-helper
+44508     1 Ss   Sun Sep 27 21:17:13 2026     /System/Library/PrivateFrameworks/PackageKit.framework/Resources/installd
+44509     1 Ss   Sun Sep 27 21:17:13 2026     /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+44510     1 S    Sun Sep 27 21:17:13 2026     /System/Library/PrivateFrameworks/GeoServices.framework/geodMachServiceBridge
+44512     1 Ss   Sun Sep 27 21:17:13 2026     /System/Library/PrivateFrameworks/PackageKit.framework/Resources/system_installd
+44514     1 Ss   Sun Sep 27 21:17:13 2026     /System/Library/PrivateFrameworks/AssetCacheServicesExtensions.framework/XPCServices/AssetCacheTetheratorService.xpc/Contents/MacOS/AssetCacheTetheratorService
+44739     1 Ss   Fri Sep 25 14:22:05 2026     /System/Applications/Mail.app/Contents/PlugIns/com.apple.mail.SpotlightIndexExtension.appex/Contents/MacOS/com.apple.mail.SpotlightIndexExtension
+45189     1 Ss   Sun Sep 27 21:27:46 2026     /usr/libexec/assetsubscriptiond
+45610 43377 Ss   Sun Sep 27 21:11:28 2026     /bin/zsh
+45615     1 S    Sun Sep 27 21:17:19 2026     /System/Library/PrivateFrameworks/AuthKit.framework/Versions/A/Support/akd
+46049     1 Ss   Sat Sep 26 21:39:50 2026     /System/Library/ExtensionKit/Extensions/ImageThumbnailExtension.appex/Contents/MacOS/ImageThumbnailExtension
+46051     1 Ss   Sat Sep 26 21:39:50 2026     /System/Library/ExtensionKit/Extensions/PackageThumbnailExtension.appex/Contents/MacOS/PackageThumbnailExtension
+46102     1 Ss   Sun Sep 27 21:17:20 2026     /System/Library/PrivateFrameworks/CoreADI.framework/adid
+46620     1 S    Sun Sep 27 20:58:52 2026     /System/Library/PrivateFrameworks/HearingCore.framework/heard
+46853     1 S    Sun Sep 27 21:27:49 2026     /System/Library/PrivateFrameworks/AXAssetLoader.framework/Support/axassetsd
+47544     1 Ss   Sat Sep 26 21:40:16 2026     /System/Library/Frameworks/QuickLookUI.framework/Versions/A/PlugIns/QLPreviewGenerationExtension.appex/Contents/MacOS/QLPreviewGenerationExtension
+49064     1 S    Fri Sep 25 14:35:06 2026     /Applications/BetterDisplay.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate
+49065     1 S    Fri Sep 25 14:35:06 2026     /fixture/profile/Library/Caches/pro.betterdisplay.BetterDisplay/org.sparkle-project.Sparkle/Launcher/pfDOchKTo/Updater.app/Contents/MacOS/Updater
+49497     1 Ss   Thu Sep 24 22:57:48 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+49500     1 Ss   Thu Sep 24 22:57:48 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+49512     1 Ss   Sun Sep 27 21:12:44 2026     /usr/libexec/audioanalyticsd
+49850     1 Ss   Sun Sep 27 21:12:47 2026     /usr/libexec/historicalaudiod
+50236     1 S    Sun Sep 27 21:12:48 2026     /System/Library/PrivateFrameworks/VoiceShortcuts.framework/Versions/A/Support/siriactionsd
+50239     1 Ss   Sun Sep 27 21:12:48 2026     /System/Library/PrivateFrameworks/iCloudDriveService.framework/XPCServices/ContainerMetadataExtractor.xpc/Contents/MacOS/ContainerMetadataExtractor
+50270     1 S    Sun Sep 27 21:12:48 2026     /usr/libexec/dmd
+50593     1 S    Sun Sep 27 21:20:00 2026     /System/Library/PrivateFrameworks/Synapse.framework/Support/contentlinkingd
+52001 19687 S    Sun Sep 27 21:20:01 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+52304     1 S    Sun Sep 27 05:09:11 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+52373     1 S    Sat Sep 26 11:01:12 2026     /System/Library/Frameworks/QuickLookThumbnailing.framework/Support/com.apple.quicklook.ThumbnailsAgent
+52465     1 Ss   Sun Sep 27 21:17:54 2026     /System/Library/PrivateFrameworks/SafariFoundation.framework/Versions/A/XPCServices/CredentialProviderExtensionHelper.xpc/Contents/MacOS/CredentialProviderExtensionHelper
+52860     1 S    Sun Sep 27 21:17:56 2026     /System/Library/CoreServices/ReportCrash
+53153     1 Ss   Sun Sep 27 21:17:57 2026     /System/Library/PrivateFrameworks/CoreSymbolication.framework/coresymbolicationd
+54581     1 Ss   Sun Sep 27 21:20:03 2026     /System/Library/PrivateFrameworks/IntelligencePlatformCompute.framework/Versions/A/XPCServices/IntelligencePlatformComputeService.xpc/Contents/MacOS/IntelligencePlatformComputeService
+54743     1 Ss   Thu Sep 24 22:58:35 2026     /System/Library/Frameworks/CoreMediaIO.framework/Resources/VDC.plugin/Contents/Resources/VDCAssistant
+56240 45610 S    Sun Sep 27 21:18:09 2026     bash
+56291 56240 S    Sun Sep 27 21:18:09 2026     node
+56471 60906 S    Sat Sep 26 07:35:02 2026     /fixture/profile/.codex/packages/app-server-daemon/releases/0.157.1-aarch64-apple-darwin/bin/codex-code-mode-host
+56686 56291 S    Sun Sep 27 21:18:10 2026     node
+57128 56686 S    Sun Sep 27 21:18:11 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+57823     1 Ss   Sun Sep 27 19:57:52 2026     /usr/libexec/rtcreportingd
+58047     1 S    Thu Sep 24 21:05:38 2026     /usr/libexec/seserviced
+58629     1 S    Sun Sep 27 04:06:32 2026     /usr/sbin/distnoted
+58631     1 S    Sun Sep 27 04:06:32 2026     /usr/libexec/lsd
+58783     1 S    Fri Sep 25 19:46:44 2026     /fixture/profile/.local/bin/yo
+58876 57128 Ss   Sun Sep 27 21:18:18 2026     grok
+59550     1 Ss   Sun Sep 27 21:03:58 2026     /usr/libexec/storagekitd
+60734     1 Ss   Thu Sep 24 15:17:59 2026     /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/simdiskimaged
+60740     1 Ss   Thu Sep 24 15:17:59 2026     /usr/libexec/diskimagesiod
+60748     1 S    Thu Sep 24 15:18:00 2026     /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/SimLaunchHost.arm64.xpc/Contents/MacOS/SimLaunchHost.arm64
+60906 17011 Ss   Sat Sep 26 01:34:30 2026     /fixture/profile/.codex/packages/app-server-daemon/releases/0.157.1-aarch64-apple-darwin/bin/codex
+61244     1 Ss   Sun Sep 27 21:04:02 2026     /System/Library/CoreServices/iconservicesd
+61478     1 Ss   Sun Sep 27 04:06:58 2026     /System/Applications/System Settings.app/Contents/PlugIns/csimporter.appex/Contents/MacOS/csimporter
+61487     1 S    Sun Sep 27 04:06:58 2026     /usr/sbin/distnoted
+61906     1 S    Sun Sep 27 21:04:04 2026     /System/Library/PrivateFrameworks/iCloudDriveCore.framework/Versions/A/Support/bird
+61907     1 S    Sun Sep 27 21:04:04 2026     /usr/libexec/swcd
+62027 19687 S    Sun Sep 27 08:15:05 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+62099     1 Ss   Sun Sep 27 21:04:05 2026     /usr/libexec/mobileactivationd
+62463     1 Ss   Sun Sep 27 17:28:52 2026     /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+62723     1 Ss   Sun Sep 27 21:18:22 2026     /System/Library/PrivateFrameworks/CloudTelemetry.framework/Versions/A/XPCServices/CloudTelemetryService.xpc/Contents/MacOS/CloudTelemetryService
+62724     1 Ss   Sun Sep 27 21:18:22 2026     /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XProtectBridgeService.xpc/Contents/MacOS/XProtectBridgeService
+64288     1 Ss   Sun Sep 27 19:16:15 2026     /usr/libexec/logd_helper
+66506     1 S    Sun Sep 27 21:04:15 2026     /System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/ShortcutsViewService.xpc/Contents/MacOS/ShortcutsViewService
+66538     1 SN   Sun Sep 27 21:28:05 2026     herdr
+67659     1 S    Fri Sep 25 17:03:50 2026     /Applications/Okta Verify.app/Contents/MacOS/Okta Verify
+68749     1 S    Sat Sep 26 22:45:07 2026     /System/Library/CoreServices/UIKitSystem.app/Contents/MacOS/UIKitSystem
+70559 26886 S    Sun Sep 27 21:18:42 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+71482     1 S    Sun Sep 27 21:00:37 2026     /System/Library/PrivateFrameworks/Stickers.framework/Support/stickersd
+71923     1 S    Sun Sep 27 19:10:46 2026     /System/Library/PrivateFrameworks/CoreDuetContext.framework/Resources/ContextStoreAgent
+71930 19687 S    Sun Sep 27 06:21:56 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+72089     1 Ss   Sun Sep 27 21:13:11 2026     adb
+72423     1 S    Thu Sep 24 15:47:25 2026     node
+73317     1 Ss   Thu Sep 24 18:56:52 2026     /System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService
+74586     1 Ss   Fri Sep 25 15:15:49 2026     /System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper
+75104     1 Ss   Sun Sep 27 21:28:42 2026     /System/Library/PrivateFrameworks/MobileAccessoryUpdater.framework/Support/accessoryupdaterd
+75106     1 Ss   Sun Sep 27 21:28:42 2026     /System/Library/PrivateFrameworks/MobileAccessoryUpdater.framework/XPCServices/UARPUpdaterServiceUSBPD.xpc/Contents/MacOS/UARPUpdaterServiceUSBPD
+75760 19613 S    Sat Sep 26 21:22:59 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+75804 19613 S    Sat Sep 26 21:22:59 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+75805 19613 S    Sat Sep 26 21:22:59 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+75823     1 Ss   Sun Sep 27 21:20:41 2026     /usr/libexec/centaurid
+75835     1 S    Sun Sep 27 21:20:41 2026     /System/Library/PrivateFrameworks/DataAccess.framework/Support/dataaccessd
+75836     1 S    Sun Sep 27 21:20:41 2026     /usr/libexec/searchpartyuseragent
+75850 75805 S    Sat Sep 26 21:22:59 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+76127     1 S    Sun Sep 27 21:20:43 2026     /usr/libexec/inputanalyticsd
+76128     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/ContinuousDialogManagerService.framework/assistant_cdmd
+76131     1 S    Sun Sep 27 21:20:43 2026     /System/Library/Frameworks/Contacts.framework/Support/contactsd
+76175     1 S    Sun Sep 27 21:20:43 2026     /usr/libexec/findmylocateagent
+76196     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/PhotoLibraryServices.framework/Versions/A/Support/photolibraryd
+76207     1 S    Sun Sep 27 21:20:43 2026     /System/Library/CoreServices/ScopedBookmarkAgent
+76241     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/CoreParsec.framework/parsecd
+76248     1 Ss   Sun Sep 27 21:20:43 2026     /System/Library/Frameworks/NetFS.framework/Versions/A/XPCServices/PlugInLibraryService.xpc/Contents/MacOS/PlugInLibraryService
+76268     1 S    Sun Sep 27 21:20:43 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/managedcorespotlightd
+76269     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/IntelligenceFlowContextRuntime.framework/Versions/A/intelligencecontextd
+76272     1 S    Sun Sep 27 21:20:43 2026     /System/Library/Frameworks/ManagedSettings.framework/Versions/A/ManagedSettingsAgent
+76273     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/iTunesCloud.framework/Support/itunescloudd
+76274     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+76275     1 Ss   Sun Sep 27 21:20:43 2026     /System/Library/Frameworks/NetFS.framework/Versions/A/XPCServices/PlugInLibraryService.xpc/Contents/MacOS/PlugInLibraryService
+76278     1 S    Sun Sep 27 21:20:43 2026     /System/Library/PrivateFrameworks/PhotoAnalysis.framework/Versions/A/Support/photoanalysisd
+76286     1 S    Sun Sep 27 21:20:43 2026     cloudphotod
+76293     1 Ss   Sun Sep 27 21:20:44 2026     /System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/SpeechSynthesis.framework/Versions/A/XPCServices/SpeechSynthesisServerXPC.xpc/Contents/MacOS/SpeechSynthesisServerXPC
+76307     1 S    Sun Sep 27 21:20:44 2026     /System/Library/PrivateFrameworks/AssetCacheServices.framework/Versions/A/XPCServices/AssetCacheLocatorService.xpc/Contents/MacOS/AssetCacheLocatorService
+76353   999 S    Sun Sep 27 21:20:44 2026     /Applications/1Password.app/Contents/Frameworks/1Password Helper (Renderer).app/Contents/MacOS/1Password Helper (Renderer)
+76878 19613 S    Sat Sep 26 21:23:23 2026     /Applications/Kiro.app/Contents/Frameworks/Kiro Helper (Plugin).app/Contents/MacOS/Kiro Helper (Plugin)
+76893     1 Ss   Sun Sep 27 21:29:00 2026     /System/Library/Frameworks/AudioToolbox.framework/XPCServices/com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper
+76898     1 S    Sun Sep 27 21:29:00 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+76917     1 Ss   Sun Sep 27 21:29:00 2026     /System/Library/Frameworks/AudioToolbox.framework/XPCServices/com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper
+77091     1 Ss   Sun Sep 27 21:20:48 2026     /usr/libexec/findmybeaconingd
+77409 43377 Ss   Sun Sep 27 21:19:01 2026     /bin/zsh
+78385     1 Ss   Sun Sep 27 21:20:53 2026     /usr/libexec/online-auth-agent
+78468     1 S    Sun Sep 27 21:20:54 2026     /usr/libexec/assessmentagent
+78712     1 S    Sun Sep 27 21:20:55 2026     /usr/libexec/feedbackd
+78823     1 S    Sun Sep 27 21:20:55 2026     /System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/XPCServices/com.apple.iCloudHelper.xpc/Contents/MacOS/com.apple.iCloudHelper
+78937     1 Ss   Sun Sep 27 21:20:56 2026     /usr/libexec/gamecontrollerd
+79059     1 Ss   Sun Sep 27 21:20:57 2026     /usr/libexec/ospredictiond
+79229 26801 S    Sun Sep 27 21:29:26 2026     sleep
+79955     1 S    Sun Sep 27 21:21:01 2026     /usr/libexec/gamecontrolleragentd
+80638     1 S    Sun Sep 27 12:03:42 2026     /System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstoreagent
+80756     1 S    Sun Sep 27 21:21:06 2026     /usr/libexec/companiond
+80773     1 S    Sun Sep 27 21:21:06 2026     /System/Library/PrivateFrameworks/MobileTimer.framework/Executables/mobiletimerd
+80868     1 Ss   Sun Sep 27 21:21:07 2026     /System/Library/PrivateFrameworks/SystemStatusServer.framework/Support/systemstatusd
+80883     1 Ss   Sun Sep 27 21:21:07 2026     /System/Library/CoreServices/ControlCenter.app/Contents/XPCServices/ControlCenterHelper.xpc/Contents/MacOS/ControlCenterHelper
+81379     1 S    Sun Sep 27 21:21:10 2026     /System/Library/PrivateFrameworks/CoreAnalytics.framework/Support/analyticsagent
+81530     1 S    Sun Sep 27 21:21:11 2026     /System/Library/PrivateFrameworks/CommerceKit.framework/Versions/A/Resources/commerce
+81930     1 S    Fri Sep 25 17:12:32 2026     BackdropWallpaper
+82035     1 Ss   Fri Sep 25 17:12:33 2026     /System/Library/Frameworks/VideoToolbox.framework/Versions/A/XPCServices/VTDecoderXPCService.xpc/Contents/MacOS/VTDecoderXPCService
+82040     1 S    Sun Sep 27 19:16:27 2026     /System/Library/CoreServices/pbs
+82690 19687 S    Sat Sep 26 21:47:49 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+83321     1 S    Sat Sep 26 17:25:16 2026     /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+83448     1 S    Sat Sep 26 17:25:20 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/150.0.7871.125/Helpers/chrome_crashpad_handler
+83485 83321 S    Sat Sep 26 17:25:20 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/150.0.7871.125/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+83486 83321 S    Sat Sep 26 17:25:20 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/150.0.7871.125/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+83487 83321 S    Sat Sep 26 17:25:20 2026     /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/150.0.7871.125/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+84109     1 S    Thu Sep 24 14:52:25 2026     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdwrite
+85040     1 S    Sun Sep 27 21:13:48 2026     /System/Library/CoreServices/Siri.app/Contents/MacOS/Siri
+85181 19687 S    Sun Sep 27 15:51:25 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+85446     1 Ss   Fri Sep 25 18:17:45 2026     /usr/libexec/sysmond
+85560 19687 S    Sun Sep 27 17:22:21 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+85878     1 Ss   Fri Sep 25 04:48:42 2026     /bin/sh
+85879     1 Ss   Fri Sep 25 04:48:42 2026     /bin/sh
+85957     1 Ss   Fri Sep 25 04:48:43 2026     /bin/sh
+87947 19687 S    Sun Sep 27 17:22:53 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+88081 53844 Ss   Sun Sep 27 21:21:44 2026     /bin/zsh
+88084 88081 S    Sun Sep 27 21:21:44 2026     node
+88254     1 S    Sun Sep 27 19:32:03 2026     /usr/libexec/duetexpertd
+89185 19687 S    Sun Sep 27 02:21:43 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+89211     1 Ss   Sun Sep 27 19:32:09 2026     /usr/libexec/coreduetd
+89212     1 S    Sun Sep 27 19:32:09 2026     /System/Library/PrivateFrameworks/CoreSuggestions.framework/Versions/A/Support/suggestd
+89743     1 Ss   Sun Sep 27 19:12:07 2026     /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+90360     1 S    Fri Sep 25 04:22:39 2026     /usr/sbin/distnoted
+90545     1 S    Fri Sep 25 04:22:43 2026     /System/Library/PrivateFrameworks/KerberosHelper/Helpers/DiskUnmountWatcher
+90782 19687 S    Sat Sep 26 23:26:59 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+91669     1 S    Fri Sep 25 04:23:09 2026     /System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/universalAccessAuthWarn.app/Contents/MacOS/universalAccessAuthWarn
+93007     1 S    Sun Sep 27 18:24:08 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+93012 93007 S    Sun Sep 27 18:24:08 2026     ssh
+93013 93007 S    Sun Sep 27 18:24:08 2026     ssh
+93014 93007 S    Sun Sep 27 18:24:08 2026     ssh
+93015 93007 S    Sun Sep 27 18:24:08 2026     /usr/bin/tail
+93016 93013 S    Sun Sep 27 18:24:08 2026     /opt/homebrew/bin/cloudflared
+93017 93012 S    Sun Sep 27 18:24:08 2026     /opt/homebrew/bin/cloudflared
+93018 93014 S    Sun Sep 27 18:24:08 2026     /opt/homebrew/bin/cloudflared
+93212     1 Ss   Fri Sep 25 04:23:30 2026     /Library/PrivilegedHelperTools/ChromeRemoteDesktopHost.app/Contents/MacOS/remoting_agent_process_broker
+93217     1 S    Sun Sep 27 07:40:34 2026     /System/Library/CoreServices/CoreLocationAgent.app/Contents/MacOS/CoreLocationAgent
+93630     1 Ss   Sat Sep 26 10:19:13 2026     /System/Library/CoreServices/TimeMachine/backupd
+94229     1 Ss   Sat Sep 26 22:46:05 2026     /usr/libexec/wifip2pd
+94561     1 Ss   Sat Sep 26 21:00:51 2026     /System/Library/ExtensionKit/Extensions/AudiovisualThumbnailExtension.appex/Contents/MacOS/AudiovisualThumbnailExtension
+95030 19687 S    Sun Sep 27 15:52:16 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+95126 12143 Ss   Sun Sep 27 21:22:10 2026     /bin/zsh
+96656     1 Ss   Sun Sep 27 08:59:54 2026     /usr/libexec/securityd_system
+96671     1 S    Fri Sep 25 15:18:14 2026     /System/Library/CoreServices/Dock.app/Contents/MacOS/Dock
+96677     1 Ss   Fri Sep 25 15:18:14 2026     /System/Library/CoreServices/Dock.app/Contents/XPCServices/com.apple.dock.extra.xpc/Contents/MacOS/com.apple.dock.extra
+96678     1 Ss   Fri Sep 25 15:18:14 2026     /System/Library/CoreServices/Dock.app/Contents/XPCServices/com.apple.dock.external.extra.arm64.xpc/Contents/MacOS/com.apple.dock.external.extra.arm64
+97309 19687 S    Sun Sep 27 04:37:08 2026     /Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/300.1.96.59/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)
+99506     1 S    Sun Sep 27 21:14:37 2026     /usr/libexec/proactived
+26625 26624 Ss   Sat Sep 26 21:12:31 2026     -zsh
+80229 26625 S+   Sun Sep 27 21:29:31 2026     sleep
+26626 26624 Ss   Sat Sep 26 21:12:31 2026     -zsh
+41357 26626 R+   Sat Sep 26 21:38:25 2026     node
+26627 26624 Ss   Sat Sep 26 21:12:31 2026     -zsh
+41609 26627 S+   Sat Sep 26 21:38:30 2026     node
+26628 26624 Ss+  Sat Sep 26 21:12:31 2026     -zsh
+26631 26624 Ss   Sat Sep 26 21:12:31 2026     -zsh
+41026 26631 S+   Sat Sep 26 21:38:16 2026     caffeinate
+26633 26624 Ss+  Sat Sep 26 21:12:31 2026     -zsh
+26638 26624 Ss   Sat Sep 26 21:12:31 2026     -zsh
+92382 26638 S+   Sat Sep 26 23:09:48 2026     bash
+92384 92382 S+   Sat Sep 26 23:09:48 2026     node
+92385 92382 S+   Sat Sep 26 23:09:48 2026     tee
+26645 26624 Ss+  Sat Sep 26 21:12:31 2026     -zsh
+26652 26624 Ss+  Sat Sep 26 21:12:31 2026     -zsh
+26657 26624 Ss+  Sat Sep 26 21:12:31 2026     -zsh
+39083 26624 Ss+  Sun Sep 27 20:58:18 2026     zsh (kiro-cli-term)
+85788 26624 Ss   Sun Sep 27 20:35:04 2026     -zsh
+87552 85788 S+   Sun Sep 27 20:35:13 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+87633 87552 S+   Sun Sep 27 20:35:13 2026     node
+87634 87552 S+   Sun Sep 27 20:35:13 2026     node
+87978 87552 S+   Sun Sep 27 20:35:14 2026     /fixture/profile/.local/bin/uv
+88177 87978 S+   Sun Sep 27 20:35:14 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+88228 87552 S+   Sun Sep 27 20:35:14 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+88265 87552 S+   Sun Sep 27 20:35:14 2026     /fixture/profile/.local/bin/uv
+88269 88265 S+   Sun Sep 27 20:35:14 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+16841 72463 S    Sun Sep 27 06:22:51 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host
+70628 26624 Ss   Sun Sep 27 06:21:35 2026     -zsh
+72455 70628 S+   Sun Sep 27 06:22:05 2026     node
+72463 72455 S+   Sun Sep 27 06:22:05 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+72667 72463 S    Sun Sep 27 06:22:06 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+72684 72463 S    Sun Sep 27 06:22:06 2026     /fixture/profile/.local/bin/uv
+72692 72463 S    Sun Sep 27 06:22:06 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+72714 72463 S    Sun Sep 27 06:22:06 2026     /fixture/profile/.local/bin/uv
+72747 72463 S    Sun Sep 27 06:22:06 2026     node
+72750 72463 S    Sun Sep 27 06:22:06 2026     node
+72754 72463 S    Sun Sep 27 06:22:06 2026     npm exec xcodebuildmcp@latest mcp
+72926 72714 S    Sun Sep 27 06:22:07 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+72986 72684 S    Sun Sep 27 06:22:07 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+73885 72754 S    Sun Sep 27 06:22:09 2026     node
+39101 39083 Ss   Sun Sep 27 20:58:18 2026     /bin/zsh
+41210 39101 S+   Sun Sep 27 20:58:24 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+41518 41210 S+   Sun Sep 27 20:58:25 2026     node
+41520 41210 S+   Sun Sep 27 20:58:25 2026     node
+42278 41210 S+   Sun Sep 27 20:58:26 2026     /fixture/profile/.local/bin/uv
+42327 42278 S+   Sun Sep 27 20:58:26 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+42546 41210 S+   Sun Sep 27 20:58:27 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+42568 41210 S+   Sun Sep 27 20:58:27 2026     /fixture/profile/.local/bin/uv
+42592 42568 S+   Sun Sep 27 20:58:27 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+74879 41210 S+   Sun Sep 27 21:28:38 2026     caffeinate
+68384 26624 Ss   Sat Sep 26 23:29:33 2026     -zsh
+74453 68384 S+   Sat Sep 26 23:30:04 2026     node
+74489 74453 S+   Sat Sep 26 23:30:04 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+75143 74489 S    Sat Sep 26 23:30:05 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+75172 74489 S    Sat Sep 26 23:30:05 2026     /fixture/profile/.local/bin/uv
+75176 74489 S    Sat Sep 26 23:30:05 2026     /fixture/profile/.local/bin/uv
+75210 74489 S    Sat Sep 26 23:30:05 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+75219 74489 S    Sat Sep 26 23:30:05 2026     npm exec xcodebuildmcp@latest mcp
+75236 74489 S    Sat Sep 26 23:30:05 2026     node
+75239 74489 S    Sat Sep 26 23:30:05 2026     node
+75430 75176 S    Sat Sep 26 23:30:05 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+75493 75172 S    Sat Sep 26 23:30:05 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+75781 75219 S    Sat Sep 26 23:30:06 2026     node
+87268 74489 S    Sat Sep 26 23:31:03 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host
+90429 74489 S    Sun Sep 27 07:59:58 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+90472 74489 S    Sun Sep 27 07:59:58 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+90475 74489 S    Sun Sep 27 07:59:58 2026     /fixture/profile/.local/bin/uv
+90479 74489 S    Sun Sep 27 07:59:58 2026     /fixture/profile/.local/bin/uv
+90514 74489 S    Sun Sep 27 07:59:58 2026     node
+90517 74489 S    Sun Sep 27 07:59:59 2026     node
+90518 74489 S    Sun Sep 27 07:59:59 2026     npm exec xcodebuildmcp@latest mcp
+90670 90479 S    Sun Sep 27 07:59:59 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+90678 90475 S    Sun Sep 27 07:59:59 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+90749 90518 S    Sun Sep 27 08:00:00 2026     node
+69813 94652 S+   Sun Sep 27 21:28:12 2026     caffeinate
+93238 26624 Ss   Sun Sep 27 20:36:18 2026     -zsh
+93855 94652 S+   Sun Sep 27 20:44:15 2026     node
+93890 93855 S+   Sun Sep 27 20:44:15 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+93891 93855 S+   Sun Sep 27 20:44:15 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+94200 93891 S+   Sun Sep 27 20:44:16 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+94652 93238 S+   Sun Sep 27 20:36:26 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+94730 94652 S+   Sun Sep 27 20:36:27 2026     node
+94732 94652 S+   Sun Sep 27 20:36:27 2026     node
+95166 94652 S+   Sun Sep 27 20:36:27 2026     /fixture/profile/.local/bin/uv
+95168 95166 S+   Sun Sep 27 20:36:27 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+95296 94652 S+   Sun Sep 27 20:36:28 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+95323 94652 S+   Sun Sep 27 20:36:28 2026     /fixture/profile/.local/bin/uv
+95332 95323 S+   Sun Sep 27 20:36:28 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+74865 26624 Ss+  Sat Sep 26 22:17:24 2026     zsh (kiro-cli-term)
+27847 26624 Ss   Sat Sep 26 21:12:32 2026     -zsh
+44632 27847 S+   Sat Sep 26 23:27:58 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+45023 44632 S+   Sat Sep 26 23:28:01 2026     node
+45043 44632 S+   Sat Sep 26 23:28:01 2026     node
+45266 44632 S+   Sat Sep 26 23:28:01 2026     /fixture/profile/.local/bin/uv
+45280 45266 S+   Sat Sep 26 23:28:02 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+45367 44632 S+   Sat Sep 26 23:28:02 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+45525 44632 S+   Sat Sep 26 23:28:02 2026     /fixture/profile/.local/bin/uv
+45528 45525 S+   Sat Sep 26 23:28:02 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+66401 44632 S+   Sat Sep 26 23:29:24 2026     node
+66448 66401 S+   Sat Sep 26 23:29:25 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+66463 66401 S+   Sat Sep 26 23:29:25 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+66537 66463 S+   Sat Sep 26 23:29:25 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+36670 69439 S+   Sun Sep 27 06:31:05 2026     node
+36718 36670 S+   Sun Sep 27 06:31:06 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+36719 36670 S+   Sun Sep 27 06:31:06 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+36782 36719 S+   Sun Sep 27 06:31:06 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+69439 74875 S+   Sun Sep 27 04:52:58 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+69589 69439 S+   Sun Sep 27 04:52:59 2026     node
+69590 69439 S+   Sun Sep 27 04:52:59 2026     node
+69897 69439 S+   Sun Sep 27 04:53:00 2026     /fixture/profile/.local/bin/uv
+69907 69897 S+   Sun Sep 27 04:53:00 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+70017 69439 S+   Sun Sep 27 04:53:00 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+70029 69439 S+   Sun Sep 27 04:53:00 2026     /fixture/profile/.local/bin/uv
+70046 70029 S+   Sun Sep 27 04:53:00 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+74875 74865 Ss   Sat Sep 26 22:17:24 2026     /bin/zsh
+17282 17280 Ss   Thu Sep 24 14:37:41 2026     /usr/bin/login
+17283 17282 S    Thu Sep 24 14:37:41 2026     -/bin/zsh
+26622 17283 S+   Sat Sep 26 21:12:31 2026     herdr
+34494 26624 Ss   Sun Sep 27 18:18:47 2026     -zsh
+36119 34494 S+   Sun Sep 27 18:18:55 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+36203 36119 S+   Sun Sep 27 18:18:56 2026     node
+36204 36119 S+   Sun Sep 27 18:18:56 2026     node
+36551 36119 S+   Sun Sep 27 18:18:56 2026     /fixture/profile/.local/bin/uv
+36663 36119 S+   Sun Sep 27 18:18:56 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+36665 36119 S+   Sun Sep 27 18:18:56 2026     /fixture/profile/.local/bin/uv
+36667 36551 S+   Sun Sep 27 18:18:57 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+36668 36665 S+   Sun Sep 27 18:18:57 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+46609 36119 S+   Sun Sep 27 19:04:32 2026     node
+46630 46609 S+   Sun Sep 27 19:04:33 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+46631 46609 S+   Sun Sep 27 19:04:33 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+46713 46631 S+   Sun Sep 27 19:04:33 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+27970 26624 Ss   Sat Sep 26 21:12:32 2026     -zsh
+43377 27970 R+   Sat Sep 26 21:12:37 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+43983 43377 S+   Sat Sep 26 21:12:38 2026     node
+43985 43377 S+   Sat Sep 26 21:12:38 2026     node
+44102 43377 S+   Sat Sep 26 21:12:38 2026     /fixture/profile/.local/bin/uv
+44392 44102 S+   Sat Sep 26 21:12:38 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+44523 43377 S+   Sat Sep 26 21:12:39 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+44925 43377 S+   Sat Sep 26 21:12:39 2026     /fixture/profile/.local/bin/uv
+44948 44925 S+   Sat Sep 26 21:12:40 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+59596 43377 S+   Sun Sep 27 03:47:22 2026     node
+59617 59596 S+   Sun Sep 27 03:47:22 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+59628 59596 S+   Sun Sep 27 03:47:22 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+59704 59628 S+   Sun Sep 27 03:47:23 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+27993 26624 Ss   Sat Sep 26 21:12:32 2026     -zsh
+49408 69482 S+   Sat Sep 26 22:26:29 2026     node
+49449 49408 S+   Sat Sep 26 22:26:29 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+49450 49408 S+   Sat Sep 26 22:26:29 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+49493 49450 S+   Sat Sep 26 22:26:29 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+69482 27993 S+   Sat Sep 26 22:06:15 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+69579 69482 S+   Sat Sep 26 22:06:16 2026     node
+69599 69482 S+   Sat Sep 26 22:06:16 2026     node
+69778 69482 S+   Sat Sep 26 22:06:16 2026     /fixture/profile/.local/bin/uv
+69846 69778 S+   Sat Sep 26 22:06:17 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+69860 69482 S+   Sat Sep 26 22:06:17 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+69887 69482 S+   Sat Sep 26 22:06:17 2026     /fixture/profile/.local/bin/uv
+69888 69887 S+   Sat Sep 26 22:06:17 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+30612 26624 Ss   Sat Sep 26 23:12:28 2026     -zsh
+33628 30612 S+   Sat Sep 26 23:12:47 2026     node
+33659 33628 S+   Sat Sep 26 23:12:47 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+54629 33659 S    Sat Sep 26 23:13:38 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+54639 33659 S    Sat Sep 26 23:13:38 2026     /fixture/profile/.local/bin/uv
+54641 33659 S    Sat Sep 26 23:13:38 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+54658 33659 S    Sat Sep 26 23:13:38 2026     /fixture/profile/.local/bin/uv
+54664 33659 S    Sat Sep 26 23:13:38 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+54687 33659 S    Sat Sep 26 23:13:38 2026     node
+54691 33659 S    Sat Sep 26 23:13:38 2026     node
+54698 33659 S    Sat Sep 26 23:13:38 2026     npm exec xcodebuildmcp@latest mcp
+54874 54658 S    Sat Sep 26 23:13:39 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+54934 54639 S    Sat Sep 26 23:13:39 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+55151 54698 S    Sat Sep 26 23:13:40 2026     node
+59186 33659 S    Sat Sep 26 23:14:13 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host
+70196 17280 Ss   Thu Sep 24 18:56:26 2026     /usr/bin/login
+70206 70196 S+   Thu Sep 24 18:56:26 2026     -/bin/zsh
+  149 99972 S+   Sun Sep 27 20:37:40 2026     node
+  150 99972 S+   Sun Sep 27 20:37:40 2026     node
+  714 99972 S+   Sun Sep 27 20:37:40 2026     /fixture/profile/.local/bin/uv
+  724   714 S+   Sun Sep 27 20:37:40 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+  815 99972 S+   Sun Sep 27 20:37:41 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+  819 99972 S+   Sun Sep 27 20:37:41 2026     /fixture/profile/.local/bin/uv
+  822   819 S+   Sun Sep 27 20:37:41 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+28116 99972 S+   Sun Sep 27 20:46:02 2026     node
+28189 28116 S+   Sun Sep 27 20:46:02 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+28192 28116 S+   Sun Sep 27 20:46:02 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+28354 28192 S+   Sun Sep 27 20:46:03 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+98312 26624 Ss   Sun Sep 27 20:37:31 2026     -zsh
+99972 98312 S+   Sun Sep 27 20:37:39 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+42306 66538 SNs  Sun Sep 27 21:30:37 2026     -zsh
+43159 42306 SN+  Sun Sep 27 21:30:39 2026     node
+10526 26624 Ss   Sun Sep 27 20:38:44 2026     -zsh
+12143 10526 S+   Sun Sep 27 20:38:53 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+12219 12143 S+   Sun Sep 27 20:38:54 2026     node
+12221 12143 S+   Sun Sep 27 20:38:54 2026     node
+12813 12143 S+   Sun Sep 27 20:38:54 2026     /fixture/profile/.local/bin/uv
+12814 12813 S+   Sun Sep 27 20:38:54 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+12843 12143 S+   Sun Sep 27 20:38:54 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+12845 12143 S+   Sun Sep 27 20:38:55 2026     /fixture/profile/.local/bin/uv
+12869 12845 S+   Sun Sep 27 20:38:55 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+70709 12143 S+   Sun Sep 27 20:55:29 2026     node
+70758 70709 S+   Sun Sep 27 20:55:29 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+70759 70709 S+   Sun Sep 27 20:55:29 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+70896 70759 S+   Sun Sep 27 20:55:29 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+71553 26624 Ss+  Sun Sep 27 19:58:53 2026     zsh (kiro-cli-term)
+23269 33981 S+   Sun Sep 27 20:45:47 2026     node
+23313 23269 S+   Sun Sep 27 20:45:47 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+23314 23269 S+   Sun Sep 27 20:45:47 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+23381 23314 S+   Sun Sep 27 20:45:47 2026     /fixture/profile/.nvm/versions/node/v22.23.2/bin/node
+30708 26624 Ss   Sun Sep 27 20:40:41 2026     -zsh
+33981 30708 S+   Sun Sep 27 20:40:49 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+34211 33981 S+   Sun Sep 27 20:40:51 2026     node
+34229 33981 S+   Sun Sep 27 20:40:51 2026     node
+34476 33981 S+   Sun Sep 27 20:40:51 2026     /fixture/profile/.local/bin/uv
+34620 34476 S+   Sun Sep 27 20:40:52 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+35108 33981 S+   Sun Sep 27 20:40:53 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+35160 33981 S+   Sun Sep 27 20:40:53 2026     /fixture/profile/.local/bin/uv
+35209 35160 S+   Sun Sep 27 20:40:53 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+39375 33981 S+   Sun Sep 27 21:30:28 2026     caffeinate
+67704 26624 Ss   Sun Sep 27 20:47:37 2026     -zsh
+69880 67704 S+   Sun Sep 27 20:47:46 2026     node
+69894 69880 S+   Sun Sep 27 20:47:46 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+70141 69894 S    Sun Sep 27 20:47:47 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+70143 69894 S    Sun Sep 27 20:47:47 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+70192 69894 S    Sun Sep 27 20:47:47 2026     /fixture/profile/.local/bin/uv
+70193 69894 S    Sun Sep 27 20:47:47 2026     /fixture/profile/.local/bin/uv
+70195 69894 S    Sun Sep 27 20:47:47 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+70226 69894 S    Sun Sep 27 20:47:47 2026     node
+70231 69894 S    Sun Sep 27 20:47:47 2026     node
+70238 69894 S    Sun Sep 27 20:47:47 2026     npm exec xcodebuildmcp@latest mcp
+70588 70192 S    Sun Sep 27 20:47:48 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+70649 70193 S    Sun Sep 27 20:47:48 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+70966 70238 S    Sun Sep 27 20:47:48 2026     node
+88387 69894 S    Sun Sep 27 20:48:40 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host
+70069 26624 Ss+  Sun Sep 27 21:00:35 2026     zsh (kiro-cli-term)
+20500 26624 Ss   Sun Sep 27 19:24:40 2026     -zsh
+36147 53844 S+   Sun Sep 27 21:27:09 2026     caffeinate
+53844 20500 S+   Sun Sep 27 19:24:49 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+53934 53844 S+   Sun Sep 27 19:24:50 2026     node
+53936 53844 S+   Sun Sep 27 19:24:50 2026     node
+54394 53844 S+   Sun Sep 27 19:24:50 2026     /fixture/profile/.local/bin/uv
+54400 54394 S+   Sun Sep 27 19:24:50 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+54430 53844 S+   Sun Sep 27 19:24:50 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+54482 53844 S+   Sun Sep 27 19:24:50 2026     /fixture/profile/.local/bin/uv
+54499 54482 S+   Sun Sep 27 19:24:50 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+84175 53844 S+   Sun Sep 27 19:31:26 2026     node
+84233 84175 S+   Sun Sep 27 19:31:26 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+84234 84175 S+   Sun Sep 27 19:31:26 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+84353 84234 S+   Sun Sep 27 19:31:27 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+ 4841 71561 S+   Sun Sep 27 20:02:06 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+ 5502  4841 S+   Sun Sep 27 20:02:10 2026     node
+ 5504  4841 S+   Sun Sep 27 20:02:10 2026     node
+ 6070  4841 S+   Sun Sep 27 20:02:11 2026     /fixture/profile/.local/bin/uv
+ 6122  6070 S+   Sun Sep 27 20:02:11 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+ 6410  4841 S+   Sun Sep 27 20:02:12 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+ 6442  4841 S+   Sun Sep 27 20:02:12 2026     /fixture/profile/.local/bin/uv
+ 6444  6442 S+   Sun Sep 27 20:02:12 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+71561 71553 Ss   Sun Sep 27 19:58:53 2026     /bin/zsh
+70083 70069 Ss   Sun Sep 27 21:00:35 2026     /bin/zsh
+72844 70083 S+   Sun Sep 27 21:00:39 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+73238 72844 S+   Sun Sep 27 21:00:40 2026     node
+73240 72844 S+   Sun Sep 27 21:00:40 2026     node
+73690 72844 S+   Sun Sep 27 21:00:41 2026     /fixture/profile/.local/bin/uv
+73776 73690 S+   Sun Sep 27 21:00:41 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+74279 72844 S+   Sun Sep 27 21:00:42 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+74369 72844 S+   Sun Sep 27 21:00:42 2026     /fixture/profile/.local/bin/uv
+74391 74369 S+   Sun Sep 27 21:00:42 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+86238 26624 Ss+  Sun Sep 27 21:01:22 2026     zsh (kiro-cli-term)
+24704 91828 S+   Sun Sep 27 21:29:45 2026     caffeinate
+43715 91828 S+   Sun Sep 27 21:30:39 2026     gh
+86258 86238 Ss   Sun Sep 27 21:01:22 2026     /bin/zsh
+91828 86258 S+   Sun Sep 27 21:01:39 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+92392 91828 S+   Sun Sep 27 21:01:42 2026     node
+92425 91828 S+   Sun Sep 27 21:01:42 2026     node
+92907 91828 S+   Sun Sep 27 21:01:43 2026     /fixture/profile/.local/bin/uv
+92923 92907 S+   Sun Sep 27 21:01:43 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+93295 91828 S+   Sun Sep 27 21:01:44 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+93312 91828 S+   Sun Sep 27 21:01:44 2026     /fixture/profile/.local/bin/uv
+93317 93312 S+   Sun Sep 27 21:01:44 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+ 5759 26624 Ss   Sun Sep 27 21:15:09 2026     -zsh
+ 7587  5759 S+   Sun Sep 27 21:15:17 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+ 7876  7587 S+   Sun Sep 27 21:15:19 2026     node
+ 7885  7587 S+   Sun Sep 27 21:15:19 2026     node
+ 8358  7587 S+   Sun Sep 27 21:15:20 2026     /fixture/profile/.local/bin/uv
+ 8746  8358 S+   Sun Sep 27 21:15:20 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+ 8795  7587 S+   Sun Sep 27 21:15:20 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+ 8836  7587 S+   Sun Sep 27 21:15:21 2026     /fixture/profile/.local/bin/uv
+ 8903  8836 S+   Sun Sep 27 21:15:21 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+33259  7587 S+   Sun Sep 27 21:26:58 2026     node
+33333 33259 S+   Sun Sep 27 21:26:59 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+33335 33259 S+   Sun Sep 27 21:26:59 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+33755 33335 S+   Sun Sep 27 21:27:00 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+74757  7587 S+   Sun Sep 27 21:28:37 2026     caffeinate
+10423 91025 S+   Sun Sep 27 21:19:39 2026     node
+10568 10423 S+   Sun Sep 27 21:19:39 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+10573 10423 S+   Sun Sep 27 21:19:39 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+25074 10573 S+   Sun Sep 27 21:19:53 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+32724 91025 S+   Sun Sep 27 21:30:09 2026     caffeinate
+87615 26624 Ss   Sun Sep 27 21:08:41 2026     -zsh
+91025 87615 S+   Sun Sep 27 21:08:49 2026     /fixture/profile/.local/share/claude/versions/2.1.283
+91178 91025 S+   Sun Sep 27 21:08:50 2026     node
+91180 91025 S+   Sun Sep 27 21:08:50 2026     node
+91556 91025 S+   Sun Sep 27 21:08:51 2026     /fixture/profile/.local/bin/uv
+91648 91556 S+   Sun Sep 27 21:08:51 2026     /fixture/profile/.cache/uv/archive-v0/q8tWGbab-Shf4dwvZ2QEs/bin/python
+91942 91025 S+   Sun Sep 27 21:08:51 2026     /fixture/profile/.claudecodebrowser/.venv/bin/python
+91983 91025 S+   Sun Sep 27 21:08:51 2026     /fixture/profile/.local/bin/uv
+92007 91983 S+   Sun Sep 27 21:08:51 2026     /fixture/profile/Developer/monarch-mcp-server/.venv/bin/python
+ 7280 26624 Ss+  Sun Sep 27 09:01:12 2026     zsh (kiro-cli-term)
+ 7290  7280 Ss+  Sun Sep 27 09:01:12 2026     /bin/zsh
+79086 26624 Ss   Sun Sep 27 13:45:29 2026     -zsh
+82487 79086 S+   Sun Sep 27 13:45:40 2026     node
+82504 82487 S+   Sun Sep 27 13:45:40 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+82840 82504 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.nvm/versions/node/v22.22.2/bin/node
+82842 82504 S    Sun Sep 27 13:45:41 2026     /Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl
+82886 82504 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.local/bin/uv
+82903 82504 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.local/bin/uv
+82907 82504 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.local/share/uv/tools/notebooklm-mcp-cli/bin/python3
+82924 82504 S    Sun Sep 27 13:45:41 2026     npm exec xcodebuildmcp@latest mcp
+82928 82504 S    Sun Sep 27 13:45:41 2026     node
+82931 82504 S    Sun Sep 27 13:45:41 2026     node
+83107 82886 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.cache/uv/archive-v0/MXGwB1v6xsiiUPqabD9Ca/bin/python
+83145 82903 S    Sun Sep 27 13:45:41 2026     /fixture/profile/.cache/uv/archive-v0/70TNUsTBPs-Kuq9k5qMpC/bin/python
+83507 82924 S    Sun Sep 27 13:45:42 2026     node
+91075 82504 S    Sun Sep 27 13:46:10 2026     /fixture/profile/.bun/install/global/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host

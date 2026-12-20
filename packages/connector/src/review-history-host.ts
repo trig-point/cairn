@@ -1,0 +1,206 @@
+import { requireReviewHistoryDatabase, resolveConfigFilePath, type CairnConfig } from "@cairn/contract/config";
+import { backfillMode } from "@cairn/contract/review-history-tools";
+import { reviewBootIdentity } from "@cairn/critic-harness";
+import { randomUUID } from "node:crypto";
+import {
+  CORPUS_RELAY_LOCAL_VERSION, encodeReviewHistoryFrame, requiresJudgeWriter, REVIEW_HISTORY_ATTEMPT_MS, reviewHistoryDeliveryFailure, reviewHistoryOperationId,
+  type CorpusReadLocalReply, type CorpusReadLocalRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
+} from "@cairn/contract/fleet";
+import type { CanonicalDocumentRead, openReviewHistory, ReviewToolStore } from "@cairn/review-store";
+import type { CorpusReaderPort } from "./corpus/reader.ts";
+import type { ReviewHistoryRoute } from "./uplink/review-history.ts";
+
+type ReviewHistoryStore = ReviewToolStore & Pick<ReturnType<typeof openReviewHistory>, "readRound">;
+
+/** A data host reads from the canonical helper on its node or over the plane. */
+export function canonicalDocumentReader(
+  config: CairnConfig, relayRead: (request: CorpusReadLocalRequest, signal?: AbortSignal) => Promise<CorpusReadLocalReply>,
+  localReader?: Pick<CorpusReaderPort, "call">,
+): CanonicalDocumentRead {
+  return async (relativePath, signal) => {
+    const canonicalNodeId = config.corpus.canonicalNodeId;
+    if (canonicalNodeId === undefined) {
+      return { outcome: "refused", refusal: "not-canonical-host", message: "No canonical corpus host is configured" };
+    }
+    const arguments_ = { relative_path: relativePath, include_typed: true };
+    if (canonicalNodeId === config.daemon.nodeId) {
+      return localReader?.call("aidb_get", arguments_, signal) ?? noCanonicalRead(relativePath);
+    }
+    const request: CorpusReadLocalRequest = {
+      relay: CORPUS_RELAY_LOCAL_VERSION,
+      type: "connector.corpus.read",
+      requestId: randomUUID(), canonicalNodeId, tool: "aidb_get", arguments: arguments_,
+    };
+    const reply = await relayRead(request, signal);
+    return reply.result;
+  };
+}
+
+const noCanonicalRead: CanonicalDocumentRead = () => Promise.resolve(
+  { outcome: "refused", refusal: "not-canonical-host", message: "This data host has no canonical corpus read" });
+
+export async function configureReviewHistoryHost(options: Readonly<{
+  config: CairnConfig;
+  nodeId: string;
+  environment: NodeJS.ProcessEnv;
+  relayRead: Parameters<typeof canonicalDocumentReader>[1];
+  localReader?: Pick<CorpusReaderPort, "call"> | undefined;
+}>): Promise<ReviewHistoryRoute | undefined> {
+  const { config, nodeId, environment, relayRead, localReader } = options;
+  const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
+  if (config.reviewHistory?.serveOnDataHost !== true || dataHostNodeId !== nodeId || config.daemon.nodeId !== nodeId) {
+    return undefined;
+  }
+  const canonicalNodeId = config.corpus.canonicalNodeId;
+  if (canonicalNodeId === undefined || (canonicalNodeId === nodeId && localReader === undefined)) {
+    return undefined;
+  }
+  const { resolveReviewStorePath } = await import("@cairn/review-store");
+  return createReviewHistoryHost(config, resolveReviewStorePath(environment), resolveConfigFilePath(environment),
+    undefined, canonicalDocumentReader(config, relayRead, localReader));
+}
+
+const canonicalReadBudgetMs = REVIEW_HISTORY_ATTEMPT_MS - 5_000;
+
+function hostToolError(message: string): ReviewHistoryResult {
+  return { outcome: "tool-result", result: {
+    isError: true, content: [{ type: "text", text: JSON.stringify({ code: "STORE_ERROR", message }, null, 2) }],
+  } };
+}
+
+type MarkdownDispatch = typeof import("@cairn/review-store").dispatchScorecardMarkdown;
+type VerifyDispatch = typeof import("@cairn/review-store").dispatchScorecardVerify;
+
+async function serveMarkdownScorecard(input: unknown, dispatch: MarkdownDispatch, readCanonical: CanonicalDocumentRead,
+  readScorecard: Parameters<MarkdownDispatch>[2], deadline: number): Promise<ReviewHistoryResult> {
+  const message = "Markdown scorecard timed out";
+  const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())));
+  const expired = () => signal.aborted || performance.now() >= deadline;
+  if (expired()) return hostToolError(message);
+  const result = await dispatch(input, (path) => readCanonical(path, signal), (filters) => {
+    if (expired()) throw new Error(message);
+    return readScorecard(filters);
+  });
+  return expired() ? hostToolError(message) : result;
+}
+
+async function serveScorecardVerify(input: unknown, dispatch: VerifyDispatch, readCanonical: CanonicalDocumentRead,
+  deadline: number): Promise<ReviewHistoryResult> {
+  const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())));
+  const result = await dispatch(input, (path) => readCanonical(path, signal));
+  return signal.aborted || performance.now() >= deadline ? hostToolError("Scorecard verification timed out") : result;
+}
+
+export function createReviewHistoryHost(
+  config: CairnConfig,
+  legacyDatabasePath: string,
+  configPath: string,
+  dispatch?: (operation: ReviewHistoryOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
+  readCanonical: CanonicalDocumentRead = noCanonicalRead,
+): ReviewHistoryRoute {
+  const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
+  if (dataHostNodeId !== config.daemon.nodeId) throw new Error("Review history is assigned to another node");
+  const enabled = config.reviewHistory?.serveOnDataHost === true;
+  let judgeWrites = enabled && config.reviewHistory?.judgeWrites === true;
+  if (enabled && process.platform === "win32") {
+    try {
+      reviewBootIdentity();
+    } catch {
+      judgeWrites = false;
+      process.emitWarning("Windows review clock unavailable", { code: "CAIRN_REVIEW_BOOT" });
+    }
+  }
+  return {
+    dataHostNodeId,
+    ...(judgeWrites ? { acceptsJudgeWrites: true as const } : {}),
+    async serve({ callerNodeId, operation, requestId, largeReply, judgeWriter }, isCurrent) {
+      const deadline = performance.now() + canonicalReadBudgetMs;
+      let store: typeof import("@cairn/review-store");
+      try {
+        store = await import("@cairn/review-store");
+      } catch {
+        return reviewHistoryDeliveryFailure(false);
+      }
+      if (operation.name === "review_scorecard_verify") {
+        return serveScorecardVerify(operation.arguments, store.dispatchScorecardVerify, readCanonical, deadline);
+      }
+      // The database check waits for the first read or write; input errors and named refusals respond without one.
+      let preflightFailed = false;
+      const options = () => {
+        try {
+          return { databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites };
+        } catch (cause) {
+          preflightFailed = true;
+          throw cause;
+        }
+      };
+      const read = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result): Result => {
+        const reader = store.openReviewHistory(options());
+        try {
+          return run(reader);
+        } finally {
+          reader.close();
+        }
+      };
+      const write = <Result>(run: (writer: ReturnType<typeof store.openReviewRoundWriter>) => Result): Result => {
+        const writer = store.openReviewRoundWriter(options());
+        try {
+          return run(writer);
+        } finally {
+          writer.close();
+        }
+      };
+      const serveJudge = (): ReviewHistoryResult => {
+        // The lazy store import can finish after the authenticated leg has been replaced.
+        if (!judgeWrites || judgeWriter !== true || isCurrent?.() !== true || callerNodeId === dataHostNodeId) {
+          return { outcome: "denied", reason: "operation-denied" };
+        }
+        const result = operation.name === "judge.preflight"
+          ? store.readJudgePreflight(options(), callerNodeId, operation.arguments)
+          : write(writer => writer.writeJudge(callerNodeId, operation));
+        return { outcome: "judge-result", result };
+      };
+      const run = () => (dispatch ?? store.dispatchReviewHistoryTool)(operation, {
+        readRound: (roundKey) => read((reader) => reader.readRound(roundKey)),
+        queryRounds: (filters, now) => read((reader) => reader.queryRounds(filters, now)),
+        queryDispositions: (filters, now) => read((reader) => reader.queryDispositions(filters, now)),
+        queryDispositionFamilyLabels: () => read((reader) => reader.queryDispositionFamilyLabels()),
+        queryRecurrence: (filters, now) => read((reader) => reader.queryRecurrence(filters, now)),
+        listLegacyBatches: (filters) => read((reader) => reader.listLegacyBatches(filters)),
+        queryJudgeRuns: (roundKey, now) => read((reader) => reader.queryJudgeRuns(roundKey, now)),
+        queryJudgeRoutingCounts: (roundKey) => read((reader) => reader.queryJudgeRoutingCounts(roundKey)),
+        queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
+        write(request) {
+          const operationId = reviewHistoryOperationId(operation);
+          if (operationId === undefined) throw new Error("Review history write requires an operation ID");
+          return write(writer => writer.writeWithReceipt({ callerNodeId, operationId }, request));
+        },
+      });
+      try {
+        if (requiresJudgeWriter(operation)) return serveJudge();
+        if (operation.name === "review_scorecard_markdown") {
+          const result = await serveMarkdownScorecard(operation.arguments, store.dispatchScorecardMarkdown, readCanonical,
+            (filters) => store.readScorecardSnapshot(options(), filters), deadline);
+          return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
+        }
+        const preview = operation.name === "review_backfill" && backfillMode(operation.arguments) === "preview";
+        if (preview && readCanonical !== noCanonicalRead) {
+          const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())));
+          const result = await store.dispatchBackfillPreview(operation.arguments, readCanonical,
+            () => read((reader) => reader.readLegacyPreviewBaseline()), signal, deadline);
+          if (preflightFailed) return reviewHistoryDeliveryFailure(false);
+          if (largeReply !== true && encodeReviewHistoryFrame({ type: "connector.review-history.serve.reply", requestId, name: operation.name,
+            operationId: reviewHistoryOperationId(operation), result }) === undefined) {
+            return hostToolError("Review backfill preview exceeds the reply limit");
+          }
+          return performance.now() >= deadline ? hostToolError("Review backfill preview timed out") : result;
+        }
+        const result = run();
+        return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
+      } catch (cause) {
+        if (preflightFailed) return reviewHistoryDeliveryFailure(false);
+        throw cause;
+      }
+    },
+  };
+}

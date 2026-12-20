@@ -1,0 +1,446 @@
+import { z as zod } from "zod";
+
+const SINGLE_LINE = /^[^\r\n]*$/u;
+const label = (max: number) => zod.string().trim().min(1).max(max).regex(SINGLE_LINE);
+const timestamp = zod.iso.datetime({ offset: true });
+const sequence = zod.number().int().positive();
+const nonNegative = zod.number().int().nonnegative();
+const sourceUrl = zod.url({ protocol: /^https$/u });
+
+/** An opaque source ref; the connection names the configured account, so equal external IDs on two connections differ. */
+export const externalRefSchema = zod.object({ connectionId: label(200), externalId: label(500) }).strict();
+export type ExternalRef = zod.output<typeof externalRefSchema>;
+
+/** The deploy record has no configured connection, so deploy subjects use this one with the target key as external ID. */
+export const DEPLOY_RECORD_CONNECTION_ID = "host-deploy-record";
+
+/** The only V1 done check: every PR linked to the completed members is merged or closed, with at least one merged. */
+export const doneCheckSchema = zod.object({ kind: zod.literal("merged-prs") }).strict();
+export type DoneCheck = zod.output<typeof doneCheckSchema>;
+
+const wordsSchema = zod.string().trim().min(1).max(4000);
+const tierSchema = label(64);
+
+/** The label of the Linear project link that names a project's keel, and the directory its changes live in. */
+export const KEEL_LINK_LABEL = "Keel";
+export const KEEL_CHANGES_PATH = "openspec/changes";
+
+/**
+ * The OpenSpec change that holds a project's keel: a GitHub repository and one change directory name, never a path.
+ * `ref` is the branch (it may hold slashes) or commit a Keel link names; none reads the default branch.
+ */
+export const keelSourceSchema = zod.object({
+  repository: zod.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/u),
+  changeId: zod.string().max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
+  ref: zod.string().max(200).regex(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u).optional(),
+}).strict();
+export type KeelSource = zod.output<typeof keelSourceSchema>;
+
+/** The longest task number, task title, task text and section title the page carries, so the keel snapshot and the page agree. */
+export const KEEL_TASK_NUMBER_MAX = 32;
+export const KEEL_TASK_TITLE_MAX = 1000;
+export const KEEL_TASK_TEXT_MAX = 8000;
+/** A task's title is the start of its text up to this length, so the page sends each row's full text once. */
+export const KEEL_TASK_TITLE_CUT = 160;
+export const KEEL_SECTION_TITLE_MAX = 500;
+/** A Linear issue key, as a keel task names its ticket. */
+export const KEEL_TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
+/** A ticket key as typed, trimmed and uppercased once; undefined when it is not a Linear issue key. */
+export function normalizeTicketKey(raw: string): string | undefined {
+  const key = raw.trim().toUpperCase();
+  return key.length <= 64 && KEEL_TICKET_KEY.test(key) ? key : undefined;
+}
+
+/** A keel source left out keeps the stored one; null clears it. */
+const keelSourceInput = keelSourceSchema.nullable().optional();
+
+export const registrationSchema = zod.object({
+  projectRef: externalRefSchema,
+  words: wordsSchema,
+  tier: tierSchema,
+  doneCheck: doneCheckSchema,
+  keelSource: keelSourceInput,
+}).strict();
+export type Registration = zod.output<typeof registrationSchema>;
+
+/** A Linear initiative to track: every project under it is tracked as an item of its own, at this tier. */
+export const initiativeRegistrationSchema = zod.object({ initiativeRef: externalRefSchema, tier: tierSchema }).strict();
+export type InitiativeRegistration = zod.output<typeof initiativeRegistrationSchema>;
+
+/** The operator inputs an update may change; the project ref and every derived field are absent on purpose. */
+export const itemPatchSchema = zod.object({
+  words: wordsSchema.optional(),
+  tier: tierSchema.optional(),
+  doneCheck: doneCheckSchema.optional(),
+  abandoned: zod.boolean().optional(),
+  keelSource: keelSourceInput,
+}).strict();
+export type ItemPatch = zod.output<typeof itemPatchSchema>;
+
+/** The tracked initiative an item came from, by the host's own ID. Its projects are added and removed as Linear's list changes. */
+export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>;
+
+/**
+ * `projectRef.externalId` holds the project's slug, as the pasted URL gives it. `canonicalProjectId` holds Linear's
+ * lower-case project UUID, filled by the first accepted project read and null until then; registration and input
+ * updates cannot set it, and filling it does not change `version`.
+ */
+export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
+  keelSource: KeelSource | null;
+  canonicalProjectId: string | null;
+  /** Absent for a project tracked on its own. */
+  initiative?: TrackedInitiative;
+  itemId: string;
+  abandonment: Readonly<{ recordedAt: string }> | null;
+  registeredAt: string;
+  version: number;
+}>;
+
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel"]);
+export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
+
+export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
+export type WorkflowCategory = zod.output<typeof workflowCategorySchema>;
+
+export type TransitionKind = "start" | "complete" | "cancel" | "reopen" | "other";
+
+const OPEN_CATEGORIES: ReadonlySet<WorkflowCategory | null> = new Set([null, "triage", "backlog", "unstarted", "started"]);
+
+/**
+ * Classifies one workflow move by its categories alone. A move within one category is `other`, and a
+ * reopen needs a known terminal category on the way out; moves into review are the reducer's to name.
+ */
+export function classifyTransition(transition: Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory }>): TransitionKind {
+  const { fromCategory, toCategory } = transition;
+  if (fromCategory === toCategory) return "other";
+  if (toCategory === "completed") return "complete";
+  if (toCategory === "canceled") return "cancel";
+  if (!OPEN_CATEGORIES.has(fromCategory)) return "reopen";
+  return toCategory === "started" ? "start" : "other";
+}
+
+/** State names are absent on transitions stored before they were read, and null when the state no longer resolves. */
+const workflowTransitionSchema = zod.object({
+  fromStateId: label(200).nullable(),
+  fromCategory: workflowCategorySchema.nullable(),
+  fromStateName: label(200).nullable().optional(),
+  toStateId: label(200),
+  toCategory: workflowCategorySchema,
+  toStateName: label(200).nullable().optional(),
+  changedAt: timestamp,
+}).strict();
+
+/** The keel's ticket classes, which are also the Linear class labels. `clerical` is a helper-lane role label, not a class. */
+export const TICKET_CLASSES = ["mechanical", "standard", "judgment"] as const;
+export const ticketClassSchema = zod.enum(TICKET_CLASSES);
+export type TicketClass = zod.output<typeof ticketClassSchema>;
+/** One cap for who and why in storage and on the page, sized so the real-size project's summary stays under its cap. */
+export const CLASS_CHANGE_ACTOR_MAX = 64;
+export const CLASS_CHANGE_REASON_MAX = 400;
+/** The page carries a member's latest class changes up to this many, and counts the rest. */
+export const CLASS_CHANGES_SHOWN = 20;
+
+const changeAt = { historyId: label(200), changedAt: timestamp };
+const swap = { ...changeAt, from: ticketClassSchema, to: ticketClassSchema };
+
+/**
+ * One class label swap from Linear's history, with who and why from its matched reclassification comment. `none`
+ * is a complete comment read that found no match; it is settled once that read started a day after the change.
+ * `not-read` is retried on every read; `truncated` (too many comment pages) is not. `unreadable` is a history row
+ * with two or more classes on one side, so it carries only its time.
+ */
+export const classChangeSchema = zod.discriminatedUnion("record", [
+  zod.object({ record: zod.literal("matched"), ...swap, commentId: label(200), actor: label(CLASS_CHANGE_ACTOR_MAX), reason: label(CLASS_CHANGE_REASON_MAX) }).strict(),
+  zod.object({ record: zod.literal("none"), ...swap, settled: zod.boolean() }).strict(),
+  zod.object({ record: zod.literal("not-read"), ...swap }).strict(),
+  zod.object({ record: zod.literal("truncated"), ...swap }).strict(),
+  zod.object({ record: zod.literal("unreadable"), ...changeAt }).strict(),
+]).refine((change) => change.record === "unreadable" || change.from !== change.to, { message: "a class change names two classes" });
+export type ClassChange = zod.output<typeof classChangeSchema>;
+
+const blockingIssueSchema = zod.object({
+  issueRef: externalRefSchema,
+  identifier: label(200),
+  category: workflowCategorySchema,
+  stateName: label(200),
+}).strict();
+
+const presentMemberShape = {
+  issueRef: externalRefSchema,
+  presence: zod.literal("present"),
+  identifier: label(200),
+  title: label(1000),
+  url: sourceUrl,
+  teamId: label(200),
+  workflowStateId: label(200),
+  workflowStateName: label(200),
+  category: workflowCategorySchema,
+  /** Lower is sooner; null when the issue has no priority, so readers never see a vendor's numbering. */
+  priorityRank: zod.number().int().nonnegative().nullable(),
+  transitions: zod.array(workflowTransitionSchema),
+  blockedBy: zod.array(blockingIssueSchema),
+  sourceChangedAt: timestamp,
+  completedAt: timestamp.nullable(),
+  /** The issue's current class labels, sorted; absent on rows stored before class history, which are read again once. */
+  classLabels: zod.array(ticketClassSchema).optional(),
+  classChanges: zod.array(classChangeSchema).min(1).optional(),
+  /** Reclassification comments on the issue whose fence could not be read. */
+  classCommentsUnreadable: zod.number().int().positive().optional(),
+};
+const absentMemberSchema = zod.object({ issueRef: externalRefSchema, presence: zod.literal("absent") }).strict();
+
+/**
+ * History from a member's earlier accepted reads that its current read no longer carries, kept by the host so a read
+ * whose history starts later (a cancellation, a deleted state) never erases progress already seen. Never empty.
+ */
+const retainedHistorySchema = zod.object({ transitions: zod.array(workflowTransitionSchema), completedAt: timestamp.nullable() }).strict()
+  .refine((retained) => retained.transitions.length > 0 || retained.completedAt !== null, { message: "retained history is empty" });
+
+/** Where the host first saw a member's completion: the source time plus the membership read that observed it. */
+export const completionObservationSchema = zod.object({
+  sourceChangedAt: timestamp,
+  sequence,
+  startedAt: timestamp,
+}).strict();
+export type CompletionObservation = zod.output<typeof completionObservationSchema>;
+
+const linkInputSchema = zod.object({ prRef: externalRefSchema }).strict();
+const storedLinkSchema = zod.object({ prRef: externalRefSchema, linkGeneration: sequence }).strict();
+
+const unmergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.enum(["open", "closed-unmerged", "superseded-unmerged"]) }).strict();
+const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.literal("merged"), deliveredRevision: label(200) }).strict();
+
+/** The merge agreement: state, repository and delivered revision. The page's `merge` object is exactly this. */
+export const mergeSnapshotSchema = zod.discriminatedUnion("state", [unmergedSnapshot, mergedSnapshot]);
+
+/** The keel read failure for a change whose tasks.md is not on the default branch yet; it is waiting, not broken. */
+export const KEEL_NOT_FOUND = "keel-not-found";
+
+/** A PR read as anything but open is never read again under the same scope, so the read is final. */
+export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "closed-unmerged" | "superseded-unmerged" | "merged" }>): boolean => snapshot.state !== "open";
+
+/** What a merge read stores: the agreement plus the PR title, which is display only and never part of the agreement. */
+const storedMergeSchema = zod.discriminatedUnion("state", [
+  unmergedSnapshot.extend({ title: label(1000).optional() }),
+  mergedSnapshot.extend({ title: label(1000).optional() }),
+]);
+
+/** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
+const deploySnapshotSchema = zod.object({
+  targetKey: label(200),
+  coverage: zod.array(zod.object({
+    repositoryRef: externalRefSchema,
+    deployedRevision: label(200),
+    verifiedAt: timestamp,
+    contains: zod.array(zod.object({ revision: label(200), contained: zod.boolean() }).strict()),
+  }).strict()),
+}).strict();
+
+const keelTaskNumber = label(KEEL_TASK_NUMBER_MAX);
+
+/** The facts one tasks.md holds. The plan (waves, state, ready) is not stored: the page derives it from current membership. */
+const keelSnapshotSchema = zod.object({
+  sections: zod.array(zod.object({ section: nonNegative, title: label(KEEL_SECTION_TITLE_MAX) }).strict()),
+  tasks: zod.array(zod.object({
+    task: keelTaskNumber,
+    section: nonNegative,
+    title: label(KEEL_TASK_TITLE_MAX),
+    text: label(KEEL_TASK_TEXT_MAX),
+    checked: zod.boolean(),
+    ticket: zod.string().regex(KEEL_TICKET_KEY).nullable(),
+    noPr: zod.enum(["OPS", "SPIKE"]).nullable(),
+    dependsOn: zod.array(keelTaskNumber),
+    complexity: ticketClassSchema.nullable(),
+  }).strict()),
+}).strict();
+
+/** The project's name and link, plus the OpenSpec change its Keel link names, or that the link does not name one; absent on reads stored before the link was read. */
+const projectSnapshotSchema = zod.object({ name: label(500), url: sourceUrl, keelSource: keelSourceSchema.nullable().optional(), keelLinkUnreadable: zod.literal(true).optional() }).strict();
+
+/** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
+export const sourceSnapshotSchemas = {
+  project: projectSnapshotSchema,
+  membership: zod.object({
+    members: zod.array(zod.union([zod.object(presentMemberShape).strict(), absentMemberSchema])),
+  }).strict().superRefine(checkMembers),
+  links: zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks),
+  merge: storedMergeSchema,
+  deploy: deploySnapshotSchema,
+  keel: keelSnapshotSchema,
+} as const;
+
+/** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
+export const storedSnapshotSchemas = {
+  project: sourceSnapshotSchemas.project,
+  membership: zod.object({
+    members: zod.array(zod.union([
+      zod.object({ ...presentMemberShape, completion: completionObservationSchema.nullable(), retainedHistory: retainedHistorySchema.optional() }).strict(),
+      absentMemberSchema,
+    ])),
+  }).strict().superRefine(checkMembers),
+  links: zod.object({ links: zod.array(storedLinkSchema) }).strict().superRefine(checkLinks),
+  merge: storedMergeSchema,
+  deploy: deploySnapshotSchema,
+  keel: keelSnapshotSchema,
+} as const;
+
+export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
+export type StoredSnapshot<Role extends EvidenceRole> = zod.output<(typeof storedSnapshotSchemas)[Role]>;
+
+type CheckedMember = { issueRef: ExternalRef } & (
+  | { presence: "absent" }
+  | { presence: "present"; category: WorkflowCategory; completedAt: string | null; completion?: { sourceChangedAt: string } | null }
+);
+
+/**
+ * A completion time exists exactly for a completed member, and a stored completion observation exactly
+ * when it does, stamped with that same time so a reopened and recompleted member cannot keep its old one.
+ * Times are compared as instants, as the store compares them, so one instant written two ways matches.
+ * Retained history is exempt: its completion time belongs to an earlier read, so a member of any category may hold it.
+ */
+function checkMembers(snapshot: { members: readonly CheckedMember[] }, context: zod.RefinementCtx): void {
+  checkDistinctRefs(snapshot.members.map((member) => member.issueRef), "members", context);
+  snapshot.members.forEach((member, index) => {
+    if (member.presence === "absent") return;
+    const completed = member.completedAt !== null;
+    if ((member.category === "completed") !== completed || (member.completion !== undefined && (member.completion !== null) !== completed)) {
+      context.addIssue({ code: "custom", message: "completion does not match the member's category", path: ["members", index] });
+    }
+    if (member.completion && (member.completedAt === null || Date.parse(member.completion.sourceChangedAt) !== Date.parse(member.completedAt))) {
+      context.addIssue({ code: "custom", message: "stored completion is from another completion", path: ["members", index] });
+    }
+  });
+}
+
+function checkLinks(snapshot: { links: readonly { prRef: ExternalRef }[] }, context: zod.RefinementCtx): void {
+  checkDistinctRefs(snapshot.links.map((link) => link.prRef), "links", context);
+}
+
+/** A source page read while items move can repeat an entry; one ref listed twice makes the whole read unusable. */
+function checkDistinctRefs(refs: readonly ExternalRef[], field: string, context: zod.RefinementCtx): void {
+  const seen = new Set<string>();
+  refs.forEach((ref, index) => {
+    const key = JSON.stringify([ref.connectionId, ref.externalId]);
+    if (seen.has(key)) context.addIssue({ code: "custom", message: "ref listed more than once", path: [field, index] });
+    seen.add(key);
+  });
+}
+
+const deployRevisionSchema = zod.object({ repositoryRef: externalRefSchema, revision: label(200) }).strict();
+
+export const refreshScopeSchema = zod.discriminatedUnion("role", [
+  zod.object({ role: zod.literal("project") }).strict(),
+  zod.object({ role: zod.literal("membership") }).strict(),
+  zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
+  zod.object({
+    role: zod.literal("merge"),
+    memberRef: externalRefSchema,
+    completion: completionObservationSchema,
+    linkGeneration: sequence,
+  }).strict(),
+  zod.object({ role: zod.literal("keel"), repository: keelSourceSchema.shape.repository, changeId: keelSourceSchema.shape.changeId, ref: keelSourceSchema.shape.ref }).strict(),
+  zod.object({
+    role: zod.literal("deploy"),
+    targetKey: label(200),
+    revisions: zod.array(deployRevisionSchema).min(1).superRefine((revisions, context) => {
+      const keys = revisions.map(revisionOrderKey);
+      if (new Set(keys).size !== keys.length) context.addIssue({ code: "custom", message: "duplicate deploy revision" });
+    }),
+  }).strict(),
+]);
+export type RefreshScope = zod.output<typeof refreshScopeSchema>;
+export type ScopeFor<Role extends EvidenceRole> = Extract<RefreshScope, { role: Role }>;
+
+function revisionOrderKey(entry: zod.output<typeof deployRevisionSchema>): string {
+  return JSON.stringify([entry.repositoryRef.connectionId, entry.repositoryRef.externalId, entry.revision]);
+}
+
+/**
+ * The one storage key for a refresh scope, used at begin, commit and readback. Parsing fixes object
+ * key order to the schema's; deploy revisions are a set, so they are sorted. Throws on an invalid scope.
+ */
+export function scopeKey(scope: RefreshScope): string {
+  const parsed = refreshScopeSchema.parse(scope);
+  if (parsed.role !== "deploy") return JSON.stringify(parsed);
+  const revisions = [...parsed.revisions].sort((left, right) => compareText(revisionOrderKey(left), revisionOrderKey(right)));
+  return JSON.stringify({ ...parsed, revisions });
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** A reader's result for one begun refresh. A partial or unverifiable read is `failed`, never a short `read`. */
+export type RefreshResult<Role extends EvidenceRole> =
+  | Readonly<{ outcome: "read"; snapshot: SourceSnapshot<Role>; readAt: string; sourceChangedAt: string | null }>
+  | Readonly<{ outcome: "absent"; readAt: string; sourceChangedAt: string | null }>
+  | Readonly<{ outcome: "failed"; failure: string; readAt: string }>;
+
+type ReadTimes = Readonly<{ sequence: number; startedAt: string; readAt: string; sourceChangedAt: string | null }>;
+
+export type ObservationAttempt = ReadTimes & Readonly<{ outcome: "read" | "absent" | "failed"; failure: string | null }>;
+export type ConfirmedResult<Role extends EvidenceRole> = ReadTimes & Readonly<
+  { outcome: "read"; snapshot: StoredSnapshot<Role> } | { outcome: "absent"; snapshot: null }
+>;
+export type GoodResult<Role extends EvidenceRole> = ReadTimes & Readonly<{ snapshot: StoredSnapshot<Role> }>;
+
+/** One scope row of a subject as stored: the latest attempt, the latest confirmed result and the last good read. */
+export type Observation<Role extends EvidenceRole> =
+  | Readonly<{ outcome: "unread" }>
+  | Readonly<{
+    scope: ScopeFor<Role>;
+    latest: ObservationAttempt;
+    confirmed: ConfirmedResult<Role> | null;
+    lastGood: GoodResult<Role> | null;
+  }>;
+
+/** Board states. Missing is a confirmed absence; Not read yet means a required project or membership read was never confirmed. */
+export const TRACKED_STATES = ["abandoned", "not-started", "in-progress", "in-review", "done", "missing", "not-read-yet"] as const;
+export type TrackedState = (typeof TRACKED_STATES)[number];
+
+/** Configured evaluation inputs. `reviewStates` maps a team ID to its review workflow state IDs. */
+export type DerivePolicy = Readonly<{
+  refreshIntervalMs: Readonly<{ project: number; membership: number }>;
+  reviewStates: ReadonlyMap<string, ReadonlySet<string>>;
+}>;
+
+/** Evidence the board shows beside the state; codes with refs, so each surface renders its own words. */
+export type EvidenceNote =
+  | Readonly<{ code: "review-state-not-set"; issueRef: ExternalRef; teamId: string }>
+  | Readonly<{ code: "linked-pr-missing"; prRef: ExternalRef }>;
+
+/** Why a keel check could not run: its read was never confirmed, confirmed the source gone, failed last, aged out, or trails membership. */
+export const KEEL_CHECK_UNAVAILABLE_REASONS = ["unread", "absent", "failed", "stale", "behind-membership"] as const;
+
+/** Every keel note code; a reply to a client below the keel notes protocol leaves these out. */
+export const KEEL_NOTE_CODES = ["keel-check-unavailable", "ticket-not-in-keel", "task-without-ticket", "keel-ticket-not-member", "task-state-disagrees", "dependency-disagrees"] as const satisfies readonly KeelNote["code"][];
+
+/**
+ * Where a project's keel and its Linear project disagree, in the EvidenceNote shape. Tasks are keel task numbers and
+ * `ticket` and `blocker` are Linear identifiers; `edgeIn` names the side that holds a dependency the other lacks.
+ */
+export type KeelNote =
+  | Readonly<{ code: "keel-check-unavailable"; read: "keel" | "membership"; reason: (typeof KEEL_CHECK_UNAVAILABLE_REASONS)[number]; failure: string | null }>
+  | Readonly<{ code: "ticket-not-in-keel"; issueRef: ExternalRef }>
+  | Readonly<{ code: "task-without-ticket"; task: string }>
+  | Readonly<{ code: "keel-ticket-not-member"; task: string; ticket: string }>
+  | Readonly<{ code: "task-state-disagrees"; task: string; issueRef: ExternalRef; checked: boolean }>
+  | Readonly<{ code: "dependency-disagrees"; task: string; issueRef: ExternalRef; blocker: string; edgeIn: "keel" | "linear" }>;
+
+/** A read the item needs. `inconsistent` means current rows exist but contradict each other. */
+export type RefreshRequest = Readonly<{
+  role: EvidenceRole;
+  subject: ExternalRef;
+  scope: RefreshScope;
+  reason: "unread" | "stale" | "failed" | "inconsistent";
+}>;
+
+export type DerivedResult = Readonly<{
+  itemId: string;
+  inputVersion: number;
+  evaluatedAt: number;
+  state: TrackedState;
+  decidedAtStep: 1 | 2 | 3 | 4 | 5;
+  notes: readonly EvidenceNote[];
+  refreshRequests: readonly RefreshRequest[];
+}>;

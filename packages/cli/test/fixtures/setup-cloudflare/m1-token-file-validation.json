@@ -1,0 +1,74 @@
+{
+  "machine": "M1",
+  "head": "a34201ec4db20f8f8ab05214f338df226a437631",
+  "outcome": "token-file-refused",
+  "tokenFileValidation": {
+    "regularFile": true,
+    "symlink": false,
+    "ownerMatches": true,
+    "ownerOnly": true,
+    "withinSizeLimit": true,
+    "nonempty": true,
+    "surroundingWhitespace": false,
+    "internalWhitespace": true,
+    "acceptedFormat": false
+  },
+  "cloudflareRequests": 0,
+  "beforeAfterMetadataEqual": true,
+  "createdCloudflareResources": [],
+  "adoptedCloudflareResources": [],
+  "probeFilesRemoved": true,
+  "boxLockReleased": true,
+  "before": [
+    {
+      "artifact": "operator-token",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501,
+      "size": 72
+    },
+    {
+      "artifact": "cloudflared-directory",
+      "directory": true,
+      "symlink": false,
+      "mode": 448,
+      "uid": 501,
+      "size": 64
+    },
+    {
+      "artifact": "host-install-output",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501,
+      "size": 6488
+    }
+  ],
+  "after": [
+    {
+      "artifact": "operator-token",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501,
+      "size": 72
+    },
+    {
+      "artifact": "cloudflared-directory",
+      "directory": true,
+      "symlink": false,
+      "mode": 448,
+      "uid": 501,
+      "size": 64
+    },
+    {
+      "artifact": "host-install-output",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501,
+      "size": 6488
+    }
+  ]
+}

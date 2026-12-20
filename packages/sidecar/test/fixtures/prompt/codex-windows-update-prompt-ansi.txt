@@ -1,0 +1,9 @@
+
+  [0m[1mUpdate available[0m[2m · 0.159.0 → 0.159.2[0m
+  [0m[2mRelease notes: [0m[2m[4mhttps://github.com/openai/codex/releases/latest[0m
+
+[0m[1m[7m› 1. Update now (runs `npm install -g @openai/codex`)                                                                                                                                            [0m
+  2. Skip
+  3. Skip until next version
+
+  [0m[1menter[0m[2m continue · [0m[1mesc[0m[2m skip[0m

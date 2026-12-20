@@ -1,0 +1,33 @@
+{
+  "source": {
+    "machine": "M1",
+    "run": "setup-test-2860-fe1658e4",
+    "redactedFields": [
+      "accessTeamDomain",
+      "browserHostname"
+    ]
+  },
+  "browser": {
+    "status": 302,
+    "location": "https://tester.cloudflareaccess.com/cdn-cgi/access/login/browser.example.test"
+  },
+  "liveBrowser": {
+    "source": {
+      "capture": "round3-live-access-redirect.txt",
+      "capturedAtEastern": "Oct 19, 8:04 AM ET",
+      "request": "anonymous GET of the production browser hostname",
+      "redactedFields": [
+        { "field": "accessTeamDomain", "originalForm": "team-specific Cloudflare Access hostname", "replacement": "tester.cloudflareaccess.com" },
+        { "field": "browserHostname", "originalForm": "production browser hostname", "replacement": "browser.example.test" },
+        { "field": "kid", "originalForm": "64 lowercase hex", "replacement": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      ],
+      "alreadyRedactedInCapture": ["meta", "redirect_url"]
+    },
+    "status": 302,
+    "location": "https://tester.cloudflareaccess.com/cdn-cgi/access/login/browser.example.test?kid=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&meta=<redacted>&redirect_url=<redacted>"
+  },
+  "connector": {
+    "connectorStatus": 403,
+    "refusal": "denied"
+  }
+}

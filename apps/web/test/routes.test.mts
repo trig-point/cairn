@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import test, { before } from "node:test";
+
+import {
+  createMemoryHistory,
+  type RouterHistory,
+} from "@tanstack/react-router";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+interface ProductionRouter {
+  parseLocation(location: RouterHistory["location"]): ParsedRouterLocation;
+  matchRoutes(location: ParsedRouterLocation): Array<{ routeId: string; search: Record<string, unknown> }>;
+  buildLocation(options: { to: string; search: Record<string, unknown> }): { href: string };
+}
+
+interface ParsedRouterLocation {
+  readonly pathname: string;
+  readonly search: Record<string, unknown>;
+}
+
+interface ProductionRouterModule {
+  createAppRouter(history: RouterHistory): ProductionRouter;
+}
+
+let productionRouterModule!: ProductionRouterModule;
+let markdownModule!: typeof import("../src/features/chat/AgentMarkdown.tsx");
+
+before(async function setupProductionRouterModule() {
+  [productionRouterModule, markdownModule] = await loadWebSsrModules([
+    "/src/app/router.tsx",
+    "/src/features/chat/AgentMarkdown.tsx",
+  ]) as [ProductionRouterModule, typeof markdownModule];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+function matchRouteIds(initialEntry: string): string[] {
+  const history = createMemoryHistory({ initialEntries: [initialEntry] });
+  const testRouter = productionRouterModule.createAppRouter(history);
+  const location = testRouter.parseLocation(history.location);
+
+  return testRouter.matchRoutes(location).map((match) => String(match.routeId));
+}
+
+void test("unknown agent ids still resolve to the agent route", () => {
+  assert.deepEqual(matchRouteIds("/agents/unknown-agent"), [
+    "__root__",
+    "/_authenticated",
+    "/_authenticated/agents/$sessionId",
+  ]);
+});
+
+void test("a starting occurrence resolves through its pinned pre-session route", () => {
+  assert.deepEqual(
+    matchRouteIds("/agents/on/machine-a/lane-one?occurrence=occurrence-lane-one"),
+    [
+      "__root__",
+      "/_authenticated",
+      "/_authenticated/agents/on/$nodeId/$agentId",
+    ],
+  );
+});
+
+void test("chat links bare AIDB paths to the validated corpus route and keeps surrounding text", () => {
+  const path = "_global/trig-point/cairn/postmortems/foo.md";
+  const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, {
+    text: `Open ${path}. Then (${path}), ${path}; ${path}:`,
+  }));
+  const hrefs = [...markup.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/gu)];
+  assert.deepEqual(hrefs.map((match) => [match[1], match[2]]), Array.from({ length: 4 }, () => [
+    "/corpus?relativePath=_global%2Ftrig-point%2Fcairn%2Fpostmortems%2Ffoo.md", path,
+  ]));
+  assert.match(markup, /<\/a>\. Then \(<a.*<\/a>\), <a.*<\/a>; <a.*<\/a>:/u);
+  const history = createMemoryHistory({ initialEntries: [hrefs[0]![1]!] });
+  const router = productionRouterModule.createAppRouter(history);
+  const corpusMatch = router.matchRoutes(router.parseLocation(history.location)).find(({ routeId }) => routeId === "/_authenticated/corpus");
+  assert.equal(corpusMatch?.search.relativePath, path);
+});
+
+void test("the corpus route decodes the path query once", () => {
+  const history = createMemoryHistory({ initialEntries: ["/corpus?relativePath=_global%252Fpersonal%252Fnotes.md"] });
+  const router = productionRouterModule.createAppRouter(history);
+  const match = router.matchRoutes(router.parseLocation(history.location)).find(({ routeId }) => routeId === "/_authenticated/corpus");
+  assert.equal(match?.search.relativePath, "_global%2Fpersonal%2Fnotes.md");
+});
+
+void test("chat corpus links open in the current tab and accept prefixed, topic and suffixed paths", () => {
+  const text = "Open ./_global/personal/notes.md:42, _topics/work.md and _global/personal/notes.md#summary.";
+  const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, { text }));
+  const hrefs = [...markup.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/gu)];
+  assert.deepEqual(hrefs.map((match) => [match[1], match[2]]), [
+    ["/corpus?relativePath=_global%2Fpersonal%2Fnotes.md", "./_global/personal/notes.md:42"],
+    ["/corpus?relativePath=_topics%2Fwork.md", "_topics/work.md"],
+    ["/corpus?relativePath=_global%2Fpersonal%2Fnotes.md", "_global/personal/notes.md#summary"],
+  ]);
+  assert.ok(hrefs.every((match) => !match[0].includes("target=")));
+});
+
+void test("chat keeps code, linked paths, URLs, and invalid or local paths out of corpus links", () => {
+  const path = "_global/trig-point/cairn/postmortems/foo.md";
+  const external = `https://${["example", "com"].join(".")}`;
+  const home = ["", "Users", "operator", path].join("/");
+  const windowsPath = ["C:", "Users", "operator", path].join("\\");
+  const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, {
+    text: [
+      `\`${path}\` and <code>${path}</code>`, "", "```", path, "```", "",
+      `[${path}](${external}) and ${external}/${path}`, "",
+      `[${path}](${home}) and [drive](${windowsPath}) and [file](file://${home})`, "",
+      `[local](/corpus?path=${path}) and [relative](reports/foo.md)`, "",
+      `${home} ${windowsPath} _global/../foo.md _global/%2e%2e/foo.md _global/fo\u0001o.md`,
+    ].join("\n"),
+  }));
+  const links = [...markup.matchAll(/<a\b[^>]*href="([^"]+)"/gu)].map((match) => match[1]);
+  assert.deepEqual(links, [external, `${external}/${path}`]);
+  assert.equal((markup.match(/data-chat-local-link=/gu) ?? []).length, 5);
+});
+
+void test("unclosed raw chat markup leaves later Corpus links and local path markers intact", () => {
+  const path = "_global/trig-point/cairn/postmortems/foo.md";
+  const local = "reports/local.md";
+  for (const text of [
+    `Raw <code> followed by ${path} and ${local} and [file](${local}).`,
+    `Raw <a> followed by ${path} and ${local} and [file](${local}).`,
+    `<pre>\nraw code\n</pre>\n\nThen ${path} and ${local} and [file](${local}).`,
+  ]) {
+    const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, { text }));
+    assert.match(markup, /href="\/corpus\?relativePath=_global%2Ftrig-point%2Fcairn%2Fpostmortems%2Ffoo.md"/u, text);
+    assert.equal((markup.match(/data-chat-path="reports\/local.md"/gu) ?? []).length, 2, text);
+    assert.equal((markup.match(/data-chat-local-link=/gu) ?? []).length, 1, text);
+  }
+});

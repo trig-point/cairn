@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { reconcileRunningTotalsRows, renderCostPerFinding, renderPerSeatDrift, renderSeatOverlap } from "../src/index.ts";
+
+type OracleCases<TInput> = readonly { name: string; input: TInput; expected: string }[];
+
+const cases = JSON.parse(readFileSync(new URL("./fixtures/scorecard-markdown-oracle.json", import.meta.url), "utf8")) as {
+  cost: OracleCases<Parameters<typeof renderCostPerFinding>[0]>;
+  drift: OracleCases<Parameters<typeof renderPerSeatDrift>[0]>;
+  overlap: OracleCases<Parameters<typeof renderSeatOverlap>[0]>;
+};
+
+void test("renders cost per finding byte-for-byte with the pinned oracle", () => {
+  assert.equal(cases.cost.length, 3);
+  for (const { name, input, expected } of cases.cost) assert.equal(renderCostPerFinding(input), expected, name);
+});
+
+void test("renders per-seat drift byte-for-byte with the pinned oracle", () => {
+  assert.equal(cases.drift.length, 5);
+  for (const { name, input, expected } of cases.drift) assert.equal(renderPerSeatDrift(input), expected, name);
+});
+
+void test("renders seat overlap byte-for-byte with the pinned oracle", () => {
+  assert.equal(cases.overlap.length, 7);
+  for (const { name, input, expected } of cases.overlap) assert.equal(renderSeatOverlap(input), expected, name);
+});
+
+type RowInput = Parameters<typeof reconcileRunningTotalsRows>[0];
+type RowSeat = RowInput["scorecard"]["seats"][number];
+
+const rowOracle = JSON.parse(readFileSync(new URL("./fixtures/scorecard-markdown-rows-oracle.json", import.meta.url), "utf8")) as {
+  targetPath: string;
+  baseSeat: Omit<RowSeat, "seat">;
+  reconciliations: readonly {
+    name: string;
+    previousDocument: string;
+    retired: RowInput["retired"];
+    rounds: RowInput["scorecard"]["rounds"];
+    seats: readonly (Partial<RowSeat> & Pick<RowSeat, "seat">)[];
+    expected: ReturnType<typeof reconcileRunningTotalsRows>;
+  }[];
+};
+
+void test("reconciles stale, missing and matching scorecard rows against the pinned oracle", () => {
+  assert.equal(rowOracle.reconciliations.length, 8);
+  for (const { name, previousDocument, retired, rounds, seats, expected } of rowOracle.reconciliations) {
+    const scorecard = { rounds, seats: seats.map((seat) => ({ ...rowOracle.baseSeat, ...seat })) };
+    assert.deepEqual(reconcileRunningTotalsRows({ scorecard, previousDocument, retired, targetPath: rowOracle.targetPath }), expected, name);
+  }
+});
+
+void test("blocks a ledger row that would overwrite a retired published row", () => {
+  const label = "Codex (gpt-5.6-sol, since 2026-07-11)";
+  const notes = "**keep** \\| operator note";
+  const previousRow = `| **${label}** | 74 | 228 | 1 | 2 | 3 | 4 | ${notes} |`;
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath,
+    previousDocument: `## Running totals\n${previousRow}`,
+    retired: [{ label, reason: "rotation" }],
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat: "codex", reviewedRounds: 2, hits: 7 }] },
+  });
+  assert.deepEqual(result.problems.map(({ code, severity, row }) => [code, severity, row]), [
+    ["RETIRED_ROW_COLLISION", "blocking", label],
+    ["MARKDOWN_ONLY_ROW", "warning", label],
+  ]);
+  assert.deepEqual(result.totals[label], { reviews: 74, hits: 228, misses: 1, falsePositives: 2, hallucinations: 3, unreachable: 4 });
+  assert.deepEqual(result.diff, [{
+    row: label, change: "carried-forward", changedColumns: [], before: previousRow,
+    after: `| **${label}** | 74 | 228 | 1 | 2 | 3 | 4 | \u2014 | retired | ${notes} |`,
+  }]);
+});

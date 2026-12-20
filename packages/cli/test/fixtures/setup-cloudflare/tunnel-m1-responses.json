@@ -1,0 +1,164 @@
+{
+  "metadata": {
+    "identifiersReplaced": true,
+    "changes": "Only identifying values were replaced; captured fields and response shapes are unchanged.",
+    "capture": "The smoke driver records selected non-secret response fields. HTTP status and pagination metadata were not captured. Token endpoint responses were excluded."
+  },
+  "fixtures": [
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": []
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": []
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "POST",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "account_tag": "11111111111111111111111111111111",
+          "name": "cairn-setup-test-host",
+          "config_src": "local",
+          "deleted_at": null,
+          "created_at": "2026-10-19T06:32:57.415695Z",
+          "status": "inactive"
+        }
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "account_tag": "11111111111111111111111111111111",
+            "name": "cairn-setup-test-host",
+            "config_src": "local",
+            "deleted_at": null,
+            "created_at": "2026-10-19T06:32:57.415695Z",
+            "status": "inactive"
+          }
+        ]
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "account_tag": "11111111111111111111111111111111",
+          "name": "cairn-setup-test-host",
+          "config_src": "local",
+          "deleted_at": null,
+          "created_at": "2026-10-19T06:32:57.415695Z",
+          "status": "inactive"
+        }
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "account_tag": "11111111111111111111111111111111",
+            "name": "cairn-setup-test-host",
+            "config_src": "local",
+            "deleted_at": null,
+            "created_at": "2026-10-19T06:32:57.415695Z",
+            "status": "inactive"
+          }
+        ]
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "account_tag": "11111111111111111111111111111111",
+          "name": "cairn-setup-test-host",
+          "config_src": "local",
+          "deleted_at": null,
+          "created_at": "2026-10-19T06:32:57.415695Z",
+          "status": "inactive"
+        }
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001/connections",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002"
+          }
+        ]
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001",
+      "method": "DELETE",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "account_tag": "11111111111111111111111111111111",
+          "name": "cairn-setup-test-host",
+          "deleted_at": "2026-10-19T06:33:03.086034Z",
+          "created_at": "2026-10-19T06:32:57.415695Z",
+          "status": "down"
+        }
+      }
+    },
+    {
+      "path": "/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel",
+      "method": "GET",
+      "response": {
+        "success": true,
+        "errors": [],
+        "messages": [],
+        "result": []
+      }
+    }
+  ]
+}

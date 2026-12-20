@@ -1,0 +1,476 @@
+import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
+import type { ReviewPool } from "@cairn/contract/review-panel";
+import { spawnSync } from "node:child_process";
+import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { CliSeatCommand } from "./seat-cli-process.ts";
+import { readRegularFile, within } from "./seat-repo-tools.ts";
+import type { ToolSchema } from "./core/tool-schema.ts";
+import { externalToolPath, repositoryTools, seatToolList, type SeatToolDiscovery } from "./seat-tools.ts";
+import { museQualifiedVersion } from "./review-launcher.ts";
+import { fileStamp, readBounded, verifyCredentialAncestors } from "./seat-credential.ts";
+
+export const committedServerName = "committed_view";
+export const committedToolPrefix = `mcp__${committedServerName}__`;
+const toolNames = (tools: readonly ToolSchema[]) => tools.map(tool => tool.function.name);
+const committedToolNames = (tools: readonly ToolSchema[]) => toolNames(tools).map(tool => `${committedToolPrefix}${tool}`);
+export const viewProgram = fileURLToPath(import.meta.url.endsWith(".ts")
+  ? new URL("./seat-tools-server.ts", import.meta.url) : new URL("./seat-tools-server.js", import.meta.url));
+
+type Binary = "codex" | "claude" | "muse";
+type Json = Record<string, unknown>;
+
+export type CodexGatewayRoute = Readonly<{ flags: readonly string[]; pool: ReviewPool; metered: boolean }>;
+
+export class SeatUnavailable extends Error {
+  public readonly axis: "policy" | "login" | undefined;
+  public constructor(message: string, axis?: "policy" | "login") {
+    super(message);
+    this.axis = axis;
+  }
+}
+
+export type ReviewPreflight = Pick<ReviewCredentials[number], "policy" | "version" | "cliVersion" | "login">;
+type Qualification = Pick<ReviewPreflight, "version" | "cliVersion" | "login">;
+
+function meetsVersionFloor(version: string, floor: string): boolean {
+  const components = version.split("-")[0]!.split(".").map(Number);
+  const minimum = floor.split(".").map(Number);
+  for (const [index, component] of components.entries()) {
+    if (component !== minimum[index]) return component > minimum[index]!;
+  }
+  return version === floor;
+}
+
+export function reviewCliQualification(binary: Binary, version: string, login = ""): Qualification {
+  const cliVersion = harnessVersionIn(version);
+  const qualified = binary === "muse" ? version === `Muse Code ${museQualifiedVersion.split("-")[0]} (${museQualifiedVersion})`
+    : cliVersion !== undefined && (binary === "codex"
+      ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
+      : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, "2.1.330"));
+  return {
+    version: qualified ? "qualified" : "unsupported",
+    ...(cliVersion === undefined ? {} : { cliVersion }),
+    login: qualified && login !== "" ? qualifyingLogin(binary, login) : "unknown",
+  };
+}
+
+function qualifyingLogin(binary: Binary, output: string): Qualification["login"] {
+  if (binary === "codex") return output.split(/\r?\n/u).includes("Logged in using ChatGPT") ? "signed-in" : "unqualified";
+  if (binary !== "claude") return "unknown";
+  try {
+    const login = JSON.parse(output) as Json;
+    return login.loggedIn === true && login.authMethod === ["claude", "ai"].join(".") && login.apiProvider === "firstParty"
+      ? "signed-in" : "unqualified";
+  } catch { return "unknown"; }
+}
+export class SeatVersionUnavailable extends SeatUnavailable {}
+
+export class SeatQualificationError extends Error {}
+
+interface CliProfile {
+  binary: Binary;
+  command: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  scratch: string;
+  /** Full MCP names of the reading tools this launch offers; empty when none. */
+  toolSurface: readonly string[];
+  gateway?: CodexGatewayRoute;
+  codexStore?: ReviewCodexStore;
+  review(model: string, effort: string, prompt: string, useTools?: boolean): CliSeatCommand;
+}
+
+export const codexFeaturesOff = [
+  "hooks", "plugins", "remote_plugin", "plugin_sharing", "apps", "tool_suggest", "tool_search",
+  "shell_tool", "unified_exec", "view_image", "image_generation", "in_app_browser", "multi_agent", "multi_agent_v2",
+  "skill_search", "skill_mcp_dependency_install", "sleep_tool", "realtime_conversation", "code_mode", "code_mode_only",
+];
+export const claudeSettings = JSON.stringify({ disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
+  "cc-plugin-agents-md@builtin": false,
+  "cc-plugin-privacy@builtin": false,
+  "cc-plugin-plugin-authoring@builtin": false,
+  "cc-plugin-verbs@builtin": false,
+} });
+
+function absent(path: string): boolean {
+  try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; }
+  catch { return false; }
+}
+
+function emptyClaudePolicy(home: string): boolean {
+  const config = join(home, ".claude");
+  const blocked = ["managed-settings.json", "managed-settings.d", "policy-settings.json"];
+  if (blocked.some((name) => !absent(join(config, name)))) return false;
+  for (const [name, check] of [
+    ["remote-settings.json", (path: string) => {
+      const stat = lstatSync(path);
+      return stat.isFile() && stat.size <= 1024 && /^\s*\{\s*\}\s*$/u.test(readFileSync(path, "utf8"));
+    }],
+    ["state", (path: string) => lstatSync(path).isDirectory() && !readdirSync(path).some((entry) => entry.startsWith("hybrid-settings"))],
+  ] as const) {
+    const path = join(config, name);
+    try { if (!absent(path) && !check(path)) return false; }
+    catch { return false; }
+  }
+  return true;
+}
+
+function checkMachineStartup(binary: Binary, home: string): void {
+  const candidatePaths = process.platform === "win32" ? windowsStartupPaths(binary) : binary === "codex" ? ["/etc/codex"]
+    : binary === "claude" ? ["/etc/claude-code", "/Library/Application Support/ClaudeCode"]
+    : ["/etc/muse", "/Library/Application Support/Muse"];
+  if (process.platform === "darwin" && binary !== "muse") {
+    const domain = binary === "codex" ? ["com", "openai", "codex"] : ["com", "anthropic", "claudecode"];
+    const preferencesFile = [...domain, "plist"].join(".");
+    const managed = "/Library/Managed Preferences";
+    candidatePaths.push(join(managed, preferencesFile), join(managed, userInfo().username, preferencesFile),
+      join(home, "Library", "Managed Preferences", preferencesFile));
+  }
+  if (binary === "claude" && !emptyClaudePolicy(home)) throw new SeatUnavailable("Claude managed policy is unqualified", "policy");
+  if (!candidatePaths.every(absent)) throw new SeatUnavailable("CLI startup configuration is unqualified", "policy");
+}
+
+function windowsStartupPaths(binary: Binary): string[] {
+  const { ProgramData, ProgramFiles } = process.env;
+  if (binary === "muse") throw new SeatUnavailable("Muse is not qualified on Windows", "policy");
+  if (!isAbsolute(ProgramData ?? "") || !isAbsolute(ProgramFiles ?? "")) {
+    throw new SeatUnavailable("Windows CLI startup paths are unavailable", "policy");
+  }
+  if (binary === "codex") return [join(ProgramData!, "OpenAI", "Codex")];
+  return [join(ProgramFiles!, "ClaudeCode"), join(ProgramData!, "ClaudeCode")];
+}
+
+export function reviewMachinePolicy(binary: Binary, home: string): ReviewPreflight["policy"] {
+  try { checkMachineStartup(binary, home); return "allowed"; }
+  catch { return "unavailable"; }
+}
+
+function checkCheckoutStartup(cwd: string, home: string): void {
+  const names = [".git", ".codex", ".claude", ".muse", ".mcp.json", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "MUSE.md"];
+  for (let directory = cwd; ; directory = join(directory, "..")) {
+    if (process.platform === "win32" && directory.toLowerCase() === home.toLowerCase()) break;
+    if (!names.every(name => absent(join(directory, name)))) throw new SeatUnavailable("CLI startup configuration is unqualified");
+    if (join(directory, "..") === directory) break;
+  }
+}
+
+export type ReviewCodexStore = { path: string; stamp: string };
+
+export function windowsReviewDirectory(path: string): string {
+  for (let directory = path; ; directory = dirname(directory)) {
+    if (!lstatSync(directory, { bigint: true }).isDirectory()) throw new Error("Review directory ownership unknown");
+    if (directory === dirname(directory)) break;
+  }
+  return realpathSync.native(path);
+}
+
+function storeStamp(path: string): string | undefined {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile()) return undefined;
+  if (process.platform === "win32" ? info.nlink !== 1n
+    : info.uid !== BigInt(process.geteuid?.() ?? -1) || (info.mode & 0o022n) !== 0n) return undefined;
+  return `${info.dev}:${info.ino}:${info.ctimeNs}:${info.mtimeNs}`;
+}
+
+export function reviewCodexStore(home = homedir(), configured = process.env.CODEX_HOME): ReviewCodexStore | undefined {
+  try {
+    const authority = configured ?? join(home, ".codex");
+    if (!isAbsolute(authority)) return undefined;
+    const directory = process.platform === "win32" ? windowsReviewDirectory(authority) : realpathSync.native(authority);
+    const path = join(directory, "auth.json");
+    const identity = storeStamp(path);
+    return identity === undefined ? undefined : { path, stamp: identity };
+  } catch { return undefined; }
+}
+
+function preserveCodexLogin(repo: string, home: string, profile: string, excluded: readonly string[]): ReviewCodexStore {
+  const store = reviewCodexStore(home);
+  if (store === undefined) throw new SeatUnavailable("Codex subscription login is unavailable", "login");
+  const authority = dirname(store.path);
+  if ([repo, ...excluded].some(root => within(root, authority) || within(authority, root))) {
+    throw new SeatUnavailable("Codex subscription login is unavailable");
+  }
+  try {
+    // Codex rotates the credential in place and serializes refreshes with this lock.
+    for (const name of ["auth.json", "auth.lock"]) {
+      const target = join(authority, name);
+      if (name === "auth.lock" && absent(target)) {
+        try { writeFileSync(target, "", { mode: 0o600, flag: "wx" }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
+      const stat = lstatSync(target, { bigint: true });
+      if (!stat.isFile() || (process.platform === "win32" ? stat.nlink !== 1n
+        : stat.uid !== BigInt(process.getuid?.() ?? -1) || (stat.mode & 0o022n) !== 0n)) {
+        throw new Error("Untrusted authentication file");
+      }
+      linkCodexLogin(target, join(profile, name));
+    }
+    return store;
+  } catch (error) {
+    if (error instanceof SeatUnavailable) throw error;
+    throw new SeatUnavailable("Codex subscription login is unavailable", "login");
+  }
+}
+
+function linkCodexLogin(target: string, link: string): void {
+  try { symlinkSync(target, link); }
+  catch (error) {
+    if (process.platform === "win32" && ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw new SeatUnavailable("Codex login requires Windows file symlink permission", "login");
+    }
+    throw error;
+  }
+}
+
+function museConfigDirectory(home: string): string {
+  return join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "muse");
+}
+
+export function readMuseContributorMode(repo: string, home = homedir()): boolean {
+  try {
+    const settings = join(museConfigDirectory(home), "settings.json");
+    const resolved = externalToolPath(repo, settings, "Muse settings path");
+    const stat = lstatSync(settings);
+    const limit = 64 * 1024;
+    if (!stat.isFile() || stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o022) !== 0 || stat.size > limit) return false;
+    const { body, size } = readRegularFile(resolved, limit);
+    if (size > limit) return false;
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === "object" && parsed !== null &&
+      "contributor_mode_enabled" in parsed && parsed.contributor_mode_enabled === true;
+  } catch { return false; }
+}
+
+function stageMuseAuth(target: string, auth: string): boolean {
+  const original = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  if (!original) return false;
+  verifyCredentialAncestors(dirname(target));
+  const source = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(source, { bigint: true });
+    if (fileStamp(stat) !== fileStamp(original) || !stat.isFile() || stat.nlink !== 1n ||
+      stat.uid !== BigInt(process.getuid?.() ?? -1) || (stat.mode & 0o022n) !== 0n) throw new Error("Untrusted auth file");
+    const metadata = readBounded(source, 64 * 1024);
+    if (fileStamp(fstatSync(source, { bigint: true })) !== fileStamp(stat) || realpathSync.native(target) !== target) {
+      throw new Error("Muse auth file changed");
+    }
+    const login = JSON.parse(metadata) as { providers?: { meta?: { mechanism?: string; storage?: string } } } | null;
+    if (login?.providers?.meta?.mechanism !== "oauth") throw new Error("Expected a Muse OAuth login");
+    writeFileSync(auth, metadata, { mode: 0o600, flag: "wx" });
+    return login.providers.meta.storage === "keychain";
+  } finally { closeSync(source); }
+}
+
+function prepareMuse(scratch: string, repo: string, home: string, env: NodeJS.ProcessEnv, excluded: readonly string[]): void {
+  const config = join(scratch, "config");
+  const privateHome = join(scratch, "home");
+  const auth = join(config, "muse", "auth.json");
+  mkdirSync(join(config, "muse"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(privateHome, "Library"), { recursive: true, mode: 0o700 });
+  const authority = process.env.MUSE_AUTH_PATH ?? join(museConfigDirectory(home), "auth.json");
+  Object.assign(env, { HOME: privateHome, XDG_CONFIG_HOME: config, XDG_CACHE_HOME: join(scratch, "cache"),
+    XDG_DATA_HOME: join(scratch, "data"), XDG_STATE_HOME: join(scratch, "state"), MUSE_AUTH_PATH: auth, MUSE_NO_AUTO_UPDATE: "1" });
+  try {
+    const target = externalToolPath(repo, authority, "Muse auth path");
+    for (const root of excluded) externalToolPath(root, authority, "Muse auth path");
+    if (stageMuseAuth(target, auth) && process.platform === "darwin" && process.env.MUSE_AUTH_PATH === undefined) {
+      const keychains = join(home, "Library", "Keychains");
+      const directory = externalToolPath(repo, keychains, "Muse Keychain path");
+      for (const root of excluded) externalToolPath(root, keychains, "Muse Keychain path");
+      const stat = lstatSync(directory, { throwIfNoEntry: false });
+      if (stat) {
+        if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0 ||
+            lstatSync(keychains).isSymbolicLink()) throw new Error("Untrusted Keychain directory");
+        verifyCredentialAncestors(directory);
+        symlinkSync(directory, join(privateHome, "Library", "Keychains"));
+      }
+    }
+  } catch { throw new SeatUnavailable("Muse auth path is unqualified"); }
+}
+
+export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
+  standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
+  discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute): CliProfile {
+  checkMachineStartup(binary, home);
+  onPolicy?.();
+  checkCheckoutStartup(cwd, home);
+  const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
+  const env: NodeJS.ProcessEnv = { HOME: home, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM, PATH: path, TMPDIR: scratch };
+  if (process.platform === "win32") {
+    const { SystemRoot, SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR } = process.env;
+    Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
+      USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
+  }
+  const offered = discovery ? seatToolList(discovery, false) : repositoryTools;
+  const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
+  const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
+  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolNames(offered) };
+  if (binary === "codex") {
+    const privateHome = join(scratch, "home");
+    const config = join(scratch, "codex");
+    mkdirSync(privateHome, { mode: 0o700 });
+    mkdirSync(config, { mode: 0o700 });
+    const codexStore = gateway ? undefined : preserveCodexLogin(repo, home, config, excluded);
+    Object.assign(env, { HOME: privateHome, CODEX_HOME: config, CODEX_SQLITE_HOME: join(scratch, "state") });
+    if (process.platform === "win32") env.USERPROFILE = privateHome;
+    const schema = join(scratch, "schema.json");
+    writeFileSync(schema, JSON.stringify({
+      type: "object", properties: { review: { type: "string", minLength: 1 } }, required: ["review"], additionalProperties: false,
+    }), { mode: 0o600 });
+    return { ...base, ...(codexStore && { codexStore }), ...(gateway && { gateway }), review: (model, effort, input, useTools = true) => ({ command, cwd, env, input, args: [
+      "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
+      ...codexFeaturesOff.flatMap((feature) => ["--disable", feature]),
+      "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", view === undefined || !useTools ? "mcp_servers={}" :
+        `mcp_servers={${committedServerName}={command=${JSON.stringify(process.execPath)},args=${JSON.stringify(viewArgs)},required=true,enabled_tools=${JSON.stringify(toolNames(offered))},default_tools_approval_mode="approve"}}`,
+      "-c", "project_doc_max_bytes=0", "-c", "check_for_update_on_startup=false", "-c", 'history.persistence="none"',
+      ...(gateway?.flags ?? ["-c", 'cli_auth_credentials_store="file"']), "-c", "tools.update_plan.enabled=false",
+      "-c", `model_catalog_json=${JSON.stringify(join(scratch, "models.json"))}`,
+      ...(standardTier ? ["-c", 'service_tier="default"'] : []),
+      "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "--model", model, "--sandbox", "read-only",
+      "--output-schema", schema, "-o", join(scratch, "review.json"), "--json", "-",
+    ] }) };
+  }
+  if (binary === "claude") {
+    Object.assign(env, { MAX_THINKING_TOKENS: "20000", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", XDG_CACHE_HOME: join(scratch, "cache") });
+    if (view !== undefined) Object.assign(env, { CLAUDE_CODE_DISABLE_CLAUDE_MD: "1" });
+    // A panel seat keeps the default profile: a new config directory has no login (the macOS keychain entry is per directory).
+    if (view !== undefined && !discovery) {
+      const config = join(scratch, "claude");
+      mkdirSync(config, { mode: 0o700 });
+      Object.assign(env, { CLAUDE_CONFIG_DIR: config });
+    }
+    return { ...base, review: (model, effort, input) => ({ command, cwd, env, input, args: [
+      "-p", "--model", model, "--effort", effort, "--permission-mode", "plan",
+      "--restricted", ...(view === undefined ? ["--safe-mode"] : []), "--tools", "", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: mcpConfig }),
+      ...(view === undefined ? [] : ["--allowedTools", base.toolSurface.join(",")]),
+      "--setting-sources", "", "--disable-slash-commands", "--settings", claudeSettings,
+      "--no-session-persistence", "--output-format", "stream-json", "--verbose",
+    ] }) };
+  }
+  prepareMuse(scratch, repo, home, env, excluded);
+  return { ...base, review: (model, effort, prompt) => {
+    const promptPath = join(scratch, "prompt.txt");
+    writeFileSync(promptPath, prompt, { mode: 0o600, flag: "wx" });
+    return { command, cwd, env, args: ["exec", "--provider", "meta", "--json", "--contributor-mode", contributorMode ? "on" : "off", "--model", model,
+      "--reasoning-effort", effort, "--prompt-file", promptPath, "--preset", "empty", "--worktree", "off",
+      "--max-model-steps", "1",
+      "--approval-mode", "never", "--disable-shell", "--disable-write", "--disable-web-tools", "--disable-reminders",
+      "--disable-request-user-input", "--no-foreign-personal-context", "--no-session-log", "--no-parallel-tool-calls",
+      "--sandbox-network", "restricted"] };
+  } };
+}
+
+async function qualifyMuse(profile: CliProfile, signal: AbortSignal, gate?: SeatProcessGate,
+  unverifiedDrain?: () => void, checkLaunch?: () => void): Promise<void> {
+  const expected = `Muse Code ${museQualifiedVersion.split("-")[0]} (${museQualifiedVersion})`;
+  const preparation: SeatProcessGate | undefined = gate && (start => gate(start, "preparation").catch(error => {
+    if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
+    throw new SeatQualificationError("Muse version probe could not be admitted");
+  }));
+  let output = "";
+  const probe = await runSeatCli({ ...profile, args: ["--version"] }, signal, {
+    record(line) { if (line.trim()) output = output ? "unexpected output" : line.trim(); },
+    finish(exit) {
+      return exit.code === 0 && !exit.droppedRow && (output || exit.diagnostic.trim()) === expected
+        ? { status: "reviewed", text: expected, usage: null } : { status: "unavailable", reason: "Muse version is unqualified" };
+    },
+  }, preparation, checkLaunch);
+  if (!probe.canRemoveScratch) unverifiedDrain?.();
+  if (probe.outcome.status === "reviewed") return;
+  if (probe.outcome.status === "harness_error") throw new SeatQualificationError(probe.outcome.reason);
+  throw new SeatUnavailable("Muse version could not be verified");
+}
+
+export async function qualifyCli(profile: CliProfile, model: string, deadline: number, signal: AbortSignal,
+  gate?: SeatProcessGate, unverifiedDrain?: () => void, checkLaunch?: () => void,
+  observe?: (reading: Qualification) => void): Promise<void> {
+  if (profile.binary === "muse") {
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now())));
+    return qualifyMuse(profile, AbortSignal.any([signal, timeout]), gate, unverifiedDrain, checkLaunch);
+  }
+  let drainUnverified = false;
+  async function inspect(args: string[], loginStatus = false): Promise<string> {
+    signal.throwIfAborted();
+    const timeout = Math.max(1, Math.min(5_000, deadline - Date.now()));
+    if (gate) {
+      let loginExit: number | null = 0;
+      const output = (await runReviewPreparation({ command: profile.command, args, cwd: profile.cwd, env: profile.env,
+        ...(gate.windowsPreparation && { windowsDeadline: Math.min(deadline, Date.now() + timeout), checkLaunch,
+          ...(loginStatus && { seatExit: (code: number | null) => { loginExit = code; } }) }),
+        limit: 2 * 1024 * 1024, stderrFallback: true, unverifiedDrain: unverifiedDrain && (() => {
+          drainUnverified = true;
+          unverifiedDrain();
+        }) }, AbortSignal.any([signal, AbortSignal.timeout(timeout)]), gate)).toString("utf8").trim();
+      if (loginExit === 0 || loginExit === 1 && qualifyingLogin(profile.binary, output) === "unqualified") return output;
+      throw new Error("CLI preflight failed");
+    }
+    if (process.platform === "win32") throw new SeatUnavailable("Windows CLI qualification requires review admission");
+    const result = spawnSync(profile.command, args, {
+      cwd: profile.cwd, env: profile.env, timeout, maxBuffer: 2 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", windowsHide: true,
+    });
+    if (result.error) throw new Error("CLI preflight failed");
+    const output = result.stdout.trim() || result.stderr.trim();
+    if (result.status === 0 || loginStatus && result.status === 1 && qualifyingLogin(profile.binary, output) === "unqualified") return output;
+    throw new Error("CLI preflight failed");
+  }
+  let check = "version";
+  let seenVersion = "unknown version";
+  try {
+    const version = await inspect(["--version"]);
+    const prior = reviewCliQualification(profile.binary, version);
+    seenVersion = prior.cliVersion ?? seenVersion;
+    observe?.(prior);
+    if (prior.version !== "qualified") throw new Error();
+    check = "subscription login";
+    if (profile.binary === "codex") {
+      if (!profile.gateway) {
+        const login = qualifyingLogin("codex", await inspect(["-c", 'cli_auth_credentials_store="file"', "login", "status"], true));
+        observe?.({ ...prior, login });
+        if (login !== "signed-in") throw new Error();
+      }
+      check = "bundled model catalog";
+      const catalog = JSON.parse(await inspect(["debug", "models", "--bundled"])) as { models: Json[] };
+      const selected = catalog.models.find(({ slug }) => slug === model);
+      if (!selected) throw new Error();
+      check = "model catalog setup";
+      writeFileSync(join(profile.scratch, "models.json"), JSON.stringify({ models: [{
+        ...selected, apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false, tool_mode: null,
+      }] }), { mode: 0o600, flag: "wx" });
+      return;
+    }
+    const login = qualifyingLogin("claude", await inspect(["auth", "status", "--json"], true));
+    observe?.({ ...prior, login });
+    if (login !== "signed-in") throw new Error();
+  } catch {
+    const name = profile.binary === "codex" ? "Codex" : "Claude";
+    const message = `${name} CLI ${check} check failed (${seenVersion})`;
+    if (check === "version" && !drainUnverified && !signal.aborted) throw new SeatVersionUnavailable(message);
+    throw new SeatUnavailable(message);
+  }
+}
+
+export async function qualifyCodexGateway(profile: CliProfile, model: string, effort: string, signal: AbortSignal,
+  gate: SeatProcessGate, unverifiedDrain: () => void): Promise<void> {
+  const marker = "Cairn gateway ready";
+  const launch = profile.review(model, effort, `Write exactly "${marker}" in the review field.`, false);
+  const capturePath = join(profile.scratch, "review.json");
+  let safeToRemove = true;
+  try {
+    const result = await runReviewPreparation({ ...launch, limit: 1_048_576, unverifiedDrain: () => {
+      safeToRemove = false;
+      unverifiedDrain();
+    } }, signal, gate);
+    if ((JSON.parse(readRegularFile(capturePath).body) as Json).review !== marker ||
+        !result.toString("utf8").split("\n").some(line => line && (JSON.parse(line) as Json).type === "turn.completed")) {
+      throw new Error("Gateway did not complete qualification");
+    }
+  } catch { throw new SeatUnavailable("Codex gateway qualification failed"); }
+  finally { if (safeToRemove) rmSync(capturePath, { force: true }); }
+}

@@ -1,0 +1,144 @@
+import { isAbsolute, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { defaultReviewPanelSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import type { PanelEnvelope } from "./panel-envelope.ts";
+
+const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
+
+export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path> --request-id <id> [options]
+       cairn review-panel --mode approach --help
+       cairn review-panel activate
+       cairn review-panel calibrate --help
+       cairn review-panel ship --help
+
+  --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
+                                    8 to 128 characters. A retry with the same ID returns that run.
+
+  --repo <path>                     Checkout under review (default: cwd)
+  --target-branch <name>            Base branch (default: main)
+  --base-remote <name>              Base remote (default: origin)
+  --include <ids>                   Select caller-facing seat IDs
+  --exclude <ids>                   Omit caller-facing seat IDs
+  --timeout-ms <number>             Review budget (default: 1200000)
+  --expected-head <sha>             Require this exact commit and a clean checkout
+  --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
+  --codex-command <absolute path>    Signed-in Codex executable
+  --tool-capability <value>         full, degraded, or undetermined
+  --disposition needs-rewrite       Requires --disposition-reason <text>
+                                    and --surviving-requirements <text>
+  --harness-path, --harness-runner   Accepted for callers using the previous runtime
+
+For API seats on macOS and Linux, launch through the installed credential owner:
+  cairn-review-credential-owner --gateway --google <approved-google-base-url> -- cairn review-panel ...
+Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
+On Windows, use ${windowsCredentialOwner} --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
+For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions with --timeout-ms up to 7200000.
+
+Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
+
+const API_STAGE_BUDGET_MS = 20 * 60 * 1000;
+const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
+const defaultSeats = process.platform === "win32"
+  ? defaultReviewPanelSeats.filter(seat => seat.kind === "direct" || (seat.transport === "cli" && seat.kind !== "muse"))
+  : defaultReviewPanelSeats;
+
+const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
+  "deepseek-v4.1-1017-gw", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon"]);
+
+function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {
+  const filters = new Set(options?.flatMap(option => option.split(",").map(id => id.trim())));
+  for (const id of filters) {
+    if (name === "exclude" && retired.has(id)) continue;
+    if (!reviewPanelRoster.some(seat => seat.callerId === id)) throw new Error(`Unknown or retired seat in --${name}: ${id || "(empty)"}`);
+  }
+  return filters;
+}
+
+interface PanelOptions {
+  readonly repo: string;
+  readonly promptFile: string;
+  readonly requestId: string;
+  readonly expectedHead?: string;
+  readonly baseRemote: string;
+  readonly targetBranch: string;
+  readonly sidecarDir?: string;
+  readonly codexCommand?: string;
+  readonly timeoutMs: number;
+  readonly seats: readonly ReviewPanelSeat[];
+  readonly toolCapability: PanelEnvelope["toolCapability"];
+  readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
+}
+
+export function requestIdOption(value: string | undefined): string {
+  if (!value || !/^[a-z0-9][a-z0-9._-]{7,127}$/u.test(value)) throw new Error("--request-id must be 8 to 128 lowercase letters, digits, '.', '_' or '-'");
+  return value;
+}
+
+export function reviewHeadOption(value: string | undefined): string {
+  if (!value || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value)) throw new Error("--expected-head must be a full lowercase commit SHA");
+  return value;
+}
+
+function optionalReviewHead(value: string | undefined): { expectedHead?: string } {
+  return value === undefined ? {} : { expectedHead: reviewHeadOption(value) };
+}
+
+function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
+  const candidates = include.size === 0 ? defaultSeats : reviewPanelRoster.filter(seat => include.has(seat.callerId));
+  return candidates.filter(seat => !exclude.has(seat.callerId));
+}
+
+export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
+  const { values } = parseArgs({ args, options: {
+    "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
+    "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
+    "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
+    "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
+    "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
+    "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
+    include: { type: "string", multiple: true }, exclude: { type: "string", multiple: true },
+    "request-id": { type: "string" }, "expected-head": { type: "string" }, help: { type: "boolean" },
+  } });
+  if (values.help) return "help";
+  const promptFile = values["prompt-file"];
+  if (!promptFile?.trim()) throw new Error("--prompt-file is required");
+  const requestId = requestIdOption(values["request-id"]);
+  const include = seatFilters(values.include, "include");
+  const exclude = seatFilters(values.exclude, "exclude");
+  const seats = selectPanelSeats(include, exclude);
+  if (!seats.length) throw new Error("Review panel selection is empty");
+  const timeout = values["timeout-ms"];
+  const timeoutMs = timeout === undefined ? API_STAGE_BUDGET_MS : Number(timeout);
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? API_STAGE_BUDGET_MS : CLI_STAGE_BUDGET_MS;
+  if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
+    throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
+  }
+  const toolCapability = values["tool-capability"];
+  if (toolCapability !== "full" && toolCapability !== "degraded" && toolCapability !== "undetermined") {
+    throw new Error("Invalid --tool-capability");
+  }
+  const disposition = values.disposition;
+  const dispositionReason = values["disposition-reason"]?.trim();
+  const survivingRequirements = values["surviving-requirements"]?.trim();
+  let finalDisposition: PanelOptions["finalDisposition"];
+  if (disposition !== undefined || dispositionReason !== undefined || survivingRequirements !== undefined) {
+    if (disposition !== "needs-rewrite" || !dispositionReason || !survivingRequirements) {
+      throw new Error("Expected needs-rewrite, a disposition reason, and surviving requirements");
+    }
+    finalDisposition = { disposition, dispositionReason, survivingRequirements };
+  }
+  if (values["sidecar-dir"] !== undefined && !values["sidecar-dir"].trim()) throw new Error("--sidecar-dir is empty");
+  const codexCommand = values["codex-command"];
+  if (codexCommand !== undefined && !isAbsolute(codexCommand)) throw new Error("--codex-command must be absolute");
+  const targetBranch = values["target-branch"].trim();
+  const baseRemote = values["base-remote"].trim();
+  if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
+  return {
+    promptFile: resolve(promptFile), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    targetBranch, baseRemote,
+    ...optionalReviewHead(values["expected-head"]),
+    ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
+    ...(codexCommand !== undefined ? { codexCommand } : {}),
+    ...(finalDisposition ? { finalDisposition } : {}),
+  };
+}

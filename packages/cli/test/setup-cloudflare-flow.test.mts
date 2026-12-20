@@ -1,0 +1,359 @@
+import { ABSENT_DOCKER } from "./support/fake-docker.mts";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import assert from "node:assert/strict";
+import { test, mock, type TestContext } from "node:test";
+import { readdir, readFile, realpath, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tryTakeRunLock } from "@cairn/host-service";
+import { DEFAULT_INSTALL_WEBHOOK_PORT, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { SETUP_CLOUDFLARE_TUNNEL_SUFFIX, type CairnConfigInput } from "@cairn/contract/config";
+import { cloudflareSetup } from "../src/setup/cloudflare-steps.ts";
+import { cloudflareSetupFlow } from "../src/setup/cloudflare-flow.ts";
+import type { PlannedWebhookRoute } from "../src/setup/webhook-route.ts";
+import { planWebhookRoute } from "../src/webhook-route-plan.ts";
+import { checkHostReachability } from "../src/setup-host-runtime.ts";
+import * as setupHost from "../src/setup-host.ts";
+import { verifySetupLegacyCorpus } from "../src/setup-host-corpus.ts";
+import * as setupTools from "../src/setup-tools.ts";
+import * as setupMcp from "../src/setup-mcp.ts";
+import { runSetupSteps } from "../src/setup-runner.ts";
+import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { createStatefulCloudflareApiFake } from "./support/setup-cloudflare-api.mts";
+import { refusePublication } from "./support/publication-refusal.mts";
+
+const hostArguments: (readonly string[])[] = [];
+const toolVersions = new Map([["herdr", "herdr 0.9.5"], ["cloudflared", "cloudflared version 2026.10.0"], ["codex", "codex-cli 0.119.0"]]);
+mock.module("../src/setup-tools.ts", { namedExports: {
+  ...setupTools,
+  createSetupToolSteps: (select: (answers: SetupAnswers) => SetupAnswers) => setupTools.createSetupToolSteps(select, "arm64", () => ({
+    resolve: tool => Promise.resolve(tool),
+    version: path => { const version = toolVersions.get(path); assert.ok(version); return Promise.resolve(version); },
+    install: () => assert.fail("Tools are already installed in this Cloudflare fixture."),
+  })),
+} });
+mock.module("../src/setup-host.ts", { namedExports: {
+  ...setupHost,
+  setupGatewayReadinessSteps: () => setupHost.setupGatewayReadinessSteps().map(step => ({ ...step,
+    check: () => Promise.resolve({ state: "done-and-ours" as const }), action: () => assert.fail("Agents are signed in in this Cloudflare fixture."),
+  })),
+  setupHostSteps: (options: Parameters<typeof setupHost.setupHostSteps>[0]): ReturnType<typeof setupHost.setupHostSteps> => [{
+    id: "host-install", applies: ({ answers }) => answers.role === "host",
+    check: async (_context, signal) => { hostArguments.push(await options.hostInstallArguments(signal)); return { state: "done-and-ours" }; },
+    action: () => assert.fail("Host installation is stubbed."),
+  }],
+  setupHostConfigStep: (): ReturnType<typeof setupHost.setupHostConfigStep> => ({ id: "host-config", applies: ({ answers }) => answers.role === "host",
+    check: () => Promise.resolve({ state: "done-and-ours" as const }), action: () => assert.fail("Host installation is stubbed.") }),
+} });
+mock.module("../src/setup-host-corpus.ts", { namedExports: { setupHostCorpusSteps: () => [], verifySetupLegacyCorpus } });
+mock.module("../src/setup-mcp.ts", { namedExports: {
+  ...setupMcp,
+  setupMcpSteps: () => setupMcp.setupMcpSteps().map(step => ({ ...step,
+    check: () => Promise.resolve({ state: "done-and-ours" as const }), action: () => assert.fail("MCP registration is installed in this Cloudflare fixture."),
+  })),
+} });
+const { runSetupCommand } = await import("../src/setup-command.ts");
+
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  testInputs: { uplinkUrl: string; corpusRepository: string };
+  dns: { id: string; name: string; content: string };
+  app: { id: string; aud: string; allowed_idps: string[] };
+  policy: { include: { email: { email: string } }[] };
+  zone: { id: string; name: string; account: { id: string } };
+  organization: { auth_domain: string };
+};
+const timeout = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+// A cancelled run returns while the interrupted step may still be writing, and the setup lock frees only once that write settles.
+// Teardown hooks do not inherit the test timeout on Node 22, so the wait carries its own deadline.
+async function untilInterruptedWorkSettles(environment: Record<string, string>): Promise<void> {
+  const deadline = performance.now() + BACKUP_TEST_HANG_CEILING_MILLISECONDS;
+  for (;;) {
+    const attempt = await tryTakeRunLock(resolveSetupLockPath(environment));
+    if (attempt.kind === "held") { attempt.lock.release(); return; }
+    assert.equal(attempt.kind, "busy");
+    assert.ok(performance.now() < deadline, "The setup lock was still held at teardown.");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+async function fixture(context: TestContext) {
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "cai2891-flow-")));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  context.after(async () => { try { await untilInterruptedWorkSettles(environment); } finally { await rm(root, { recursive: true, force: true }); } });
+  await writeFile(join(root, ".nvmrc"), "22.23.4\n");
+  const tokenFile = join(root, "token");
+  await writeFile(tokenFile, "synthetic".repeat(5), { mode: 0o600 });
+  const answers: SetupAnswers = { version: 1, role: "host", nodeId: "test-host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "test-host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "test-host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
+    cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } };
+  const api = createStatefulCloudflareApiFake("synthetic".repeat(5), recorded);
+  const fetcher = api.fetcher;
+  const readiness = cloudflareSetup({ tokenFile, fetcher, interactive: false, prompt: () => assert.fail("Unexpected prompt") });
+  context.after(() => { readiness.dispose(); });
+  const setupContext = { answers, environment, platform: "darwin" as const, repositoryRoot: root };
+  const route = { final: { config: { sidecar: { webhooks: { port: DEFAULT_INSTALL_WEBHOOK_PORT } } } as CairnConfigInput, ports: [] as number[] }, plans: 0 };
+  const plannedWebhookRoute: PlannedWebhookRoute = (context) => { route.plans += 1; return Promise.resolve(planWebhookRoute({ requested: context.answers.cloudflare?.webhookHostname, final: route.final })); };
+  const flow = () => cloudflareSetupFlow({ ...setupContext, readiness, plannedWebhookRoute });
+  return { root, tokenFile, fetcher, answers, environment, readiness, setupContext, flow, route, plannedWebhookRoute, calls: api.calls, writes: api.writes, others: api.others, dns: api.dns, tunnelId: api.tunnelId, gone: api.gone, leave: api.leave,
+    set failReady(value: boolean) { api.failReady = value; }, set onTunnel(value: () => void) { api.onTunnel = value; } };
+}
+await test("default command creates tunnel, DNS and Access in order and fresh flow adopts them", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  let requestsAllowed = true;
+  const progress: string[] = [];
+  context.mock.method(process.stderr, "write", (text: string) => { progress.push(text); return true; });
+  context.mock.method(globalThis, "fetch", (...argumentsList: Parameters<typeof fetch>) => requestsAllowed ? input.fetcher(...argumentsList) : assert.fail("Completed setup must not call Cloudflare."));
+  const file = join(input.root, "answers.json");
+  await writeFile(file, JSON.stringify({ answers: input.answers, confirmed: true }), { mode: 0o600 });
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand(["--answers", file, "--cloudflare-token-file", input.tokenFile], { docker: ABSENT_DOCKER, ...input.setupContext, environment: { ...input.setupContext.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: input.answers.agents, gateway: false }) },
+    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => lines.push(line) }), 0, lines.join("\n"));
+  assert.deepEqual([lines.includes("Setup complete."), lines.some(line => line.startsWith("setup-plane-agents"))], [true, false], lines.join("\n"));
+  assert.deepEqual(input.writes.map((path) => path.split("/").at(-1)), ["cfd_tunnel", "dns_records", "dns_records", "apps"]);
+  for (const label of ["checking Cloudflare token", "creating Cloudflare tunnel", "creating Cloudflare DNS", "creating Cloudflare Access"]) {
+    assert.ok(progress.join("").includes(`cairn: ${label}\n`), label);
+    assert.ok(progress.join("").includes(`cairn: ${label}: done\n`), label);
+  }
+  assert.ok(progress.every(line => !line.includes(input.tokenFile)));
+  assert.ok(lines.indexOf("cloudflare-identity-provider: Checked") < lines.indexOf("cloudflare-tunnel: Checked"));
+  assert.ok(lines.indexOf("cloudflare-tunnel: Checked") < lines.indexOf("cloudflare-dns-browserHostname: Checked"));
+  assert.ok(lines.includes("cloudflare-install-arguments: Checked"));
+  const readiness = context.mock.method(input.readiness, "getReadiness"); const flow = input.flow();
+  assert.equal((await runSetupSteps(flow.steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  const credentials = join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId, "credentials.json");
+  const expected = ["--tunnel-id", input.tunnelId, "--tunnel-credentials-file", credentials,
+    "--access-team-domain", recorded.organization.auth_domain, "--access-audience-tag", recorded.app.aud];
+  const reads = readiness.mock.callCount(); assert.deepEqual(await flow.hostInstallArguments(), expected); assert.equal(readiness.mock.callCount() - reads, 0);
+  assert.deepEqual(hostArguments, [expected]);
+  const completed = join(dirname(credentials), "completed.json");
+  assert.deepEqual(JSON.parse(await readFile(completed, "utf8")), { version: 1, nodeId: input.answers.nodeId, cloudflare: input.answers.cloudflare, arguments: expected });
+  assert.equal(input.writes.length, 4);
+  hostArguments.length = 0;
+  requestsAllowed = false;
+  lines.length = 0;
+  assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, ...input.setupContext,
+    environment: { ...input.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: input.answers.agents, gateway: false }) },
+    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: line => lines.push(line) }), 0, lines.join("\n"));
+  assert.deepEqual(hostArguments, [expected]);
+});
+await test("readiness failure stops before tunnel and resource writes", timeout, async (context) => {
+  const input = await fixture(context); input.failReady = true;
+  const result = await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined });
+  assert.equal(result.exitCode, 1); assert.equal(result.stepId, "cloudflare-account"); assert.deepEqual(input.writes, []);
+});
+await test("the webhook route plan refuses a covering Access app or a taken final listener port before any write, and on a completed setup too", timeout, async (context) => {
+  const zone = recorded.zone.name;
+  const webhook = `webhooks.${zone}`;
+  const other = (change: object) => ({ ...recorded.app, id: "33333333-4444-4555-8666-777777777777", name: "Other", domain: `other.${zone}`, self_hosted_domains: [], destinations: [], ...change });
+  const rows: { name: string; apps?: unknown[]; ports?: number[] }[] = [
+    { name: "exact Access app", apps: [other({ domain: webhook })] },
+    { name: "wildcard Access app", apps: [other({ domain: `*.${zone}` })] },
+    { name: "path Access app", apps: [other({ destinations: [{ type: "public", uri: `${webhook}/linear` }] })] },
+    { name: "final listener port", ports: [DEFAULT_INSTALL_WEBHOOK_PORT] },
+  ];
+  for (const row of rows) await context.test(row.name, async (subtest) => {
+    const input = await fixture(subtest);
+    input.answers.cloudflare!.webhookHostname = webhook;
+    input.others.push(...row.apps ?? []);
+    input.route.final.ports.push(...row.ports ?? []);
+    const result = await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined });
+    assert.deepEqual([result.exitCode, result.stepId, input.writes], [1, "cloudflare-webhook-route", []]);
+    await assert.rejects(readdir(join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare")), { code: "ENOENT" });
+  });
+  await context.test("accepted route, then a covering Access app on the completed setup", { skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (subtest) => {
+    const input = await fixture(subtest);
+    input.answers.cloudflare!.webhookHostname = webhook;
+    input.others.push(other({ domain: `*.${webhook}` }), other({ domain: zone }));
+    assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+    assert.ok(input.dns.has(webhook));
+    const [writes, plans] = [input.writes.length, input.route.plans];
+    const listed = () => input.calls.filter((call) => call.method === "GET" && call.path.split("?")[0]!.endsWith("/access/apps")).length;
+    const before = listed();
+    input.others.push(other({ domain: webhook }));
+    const result = await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined });
+    assert.deepEqual([result.exitCode, result.stepId, input.writes.length, input.route.plans - plans, listed() - before], [1, "cloudflare-webhook-route", writes, 1, 1]);
+  });
+});
+await test("cancellation after tunnel creation reads back and prevents DNS and Access writes", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  const controller = new AbortController(); input.onTunnel = () => controller.abort();
+  const result = await runSetupSteps(input.flow().steps, input.setupContext, { signal: controller.signal, print: () => undefined });
+  assert.equal(result.exitCode, 130); assert.equal(result.stepId, "cloudflare-tunnel");
+  assert.deepEqual(input.writes.map((path) => path.split("/").at(-1)), ["cfd_tunnel"]);
+});
+const leftTunnel = (tunnelId: string, status: string) => ({ id: tunnelId, account_tag: recorded.zone.account.id, name: "cairn-test-host", config_src: "local", deleted_at: null, status });
+function leftDns(input: Awaited<ReturnType<typeof fixture>>, tunnelId: string): void {
+  const names = [input.answers.cloudflare!.browserHostname, input.answers.cloudflare!.uplinkHostname];
+  names.forEach((name, index) => input.dns.set(name, { ...recorded.dns, id: `${"0".repeat(31)}${index + 1}`, name, content: `${tunnelId}${SETUP_CLOUDFLARE_TUNNEL_SUFFIX}`, proxied: true, comment: index === 0 ? "cairn-setup test-host" : null }));
+}
+await test("reinstall after an uninstall that left the tunnel, DNS and Access app reuses them with no Cloudflare write", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  input.leave({ tunnel: leftTunnel(input.tunnelId, "inactive"), secret: Buffer.alloc(32, 9).toString("base64"), app: true });
+  leftDns(input, input.tunnelId);
+  const lines: string[] = [];
+  const flow = input.flow();
+  assert.equal((await runSetupSteps(flow.steps, input.setupContext, { print: (line) => lines.push(line) })).exitCode, 0, lines.join("\n"));
+  assert.ok(lines.includes(`cloudflare-tunnel: Reusing tunnel cairn-test-host (${input.tunnelId}) from an earlier setup.`), lines.join("\n"));
+  assert.deepEqual(input.writes, []);
+  assert.equal((await flow.hostInstallArguments())[1], input.tunnelId);
+});
+await test("reinstall after only the tunnel was deleted points the leftover DNS at the new tunnel and keeps the Access app", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  const deleted = "00000000-0000-4000-8000-0000000000aa";
+  input.gone.set(deleted, { ...leftTunnel(deleted, "down"), deleted_at: "2026-10-23T23:39:47Z" });
+  input.leave({ app: true });
+  leftDns(input, deleted);
+  const lines: string[] = [];
+  const flow = input.flow();
+  assert.equal((await runSetupSteps(flow.steps, input.setupContext, { print: (line) => lines.push(line) })).exitCode, 0, lines.join("\n"));
+  assert.deepEqual(input.writes.map((path) => path.split("/").at(-1)), ["cfd_tunnel", `${"0".repeat(31)}1`, `${"0".repeat(31)}2`]);
+  assert.ok(lines.includes(`cloudflare-dns-browserHostname: Pointed ${input.answers.cloudflare!.browserHostname} at the new tunnel.`), lines.join("\n"));
+  assert.ok([...input.dns.values()].every((entry) => (entry as { content: string }).content === `${input.tunnelId}${SETUP_CLOUDFLARE_TUNNEL_SUFFIX}`));
+  assert.equal((await flow.hostInstallArguments())[1], input.tunnelId);
+});
+await test("reinstall after only the Access app was deleted reuses the tunnel and DNS and creates the app", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  input.leave({ tunnel: leftTunnel(input.tunnelId, "inactive"), secret: Buffer.alloc(32, 9).toString("base64") });
+  leftDns(input, input.tunnelId);
+  assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  assert.deepEqual(input.writes.map((path) => path.split("/").at(-1)), ["apps"]);
+});
+
+function completionFixture(state: string, completed: string): string {
+  switch (state) {
+    case "malformed": return "{}";
+    case "truncated JSON": return "{";
+    case "empty": return "";
+    case "reset": return "null";
+    case "incomplete": return JSON.stringify({ ...JSON.parse(completed), arguments: [] });
+    default: return completed;
+  }
+}
+await test("only a complete record for unchanged host answers skips the token", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  const directory = join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId);
+  const path = join(directory, "completed.json");
+  const completed = await readFile(path, "utf8");
+  const credentialsPath = join(directory, "credentials.json");
+  const credentials = await readFile(credentialsPath, "utf8");
+  for (const state of ["missing", "malformed", "truncated JSON", "empty", "reset", "incomplete", "invalid team", "changed email", "missing credentials", "truncated credentials", "empty credentials"]) {
+    await writeFile(path, completionFixture(state, completed), { mode: 0o600 });
+    if (state === "invalid team") { const invalid = JSON.parse(completed) as { arguments: string[] }; invalid.arguments[5] = "invalid team"; await writeFile(path, JSON.stringify(invalid)); }
+    if (state === "missing") await rm(path);
+    if (state === "missing credentials") await rm(credentialsPath);
+    if (state === "truncated credentials") await writeFile(credentialsPath, "{");
+    if (state === "empty credentials") await writeFile(credentialsPath, "");
+    const answers = state === "changed email" ? { ...input.answers, cloudflare: { ...input.answers.cloudflare!, allowedEmail: "changed@example.test" } } : input.answers;
+    const readiness = cloudflareSetup({ fetcher: () => assert.fail("No token has been supplied."), interactive: false, prompt: () => assert.fail("Unexpected question") });
+    const flow = cloudflareSetupFlow({ ...input.setupContext, answers, readiness, plannedWebhookRoute: input.plannedWebhookRoute });
+    const result = await runSetupSteps(flow.steps, { ...input.setupContext, answers }, { mode: "answers", print: () => undefined });
+    assert.deepEqual([result.exitCode, result.stepId], [3, "cloudflare-token"], state);
+    await writeFile(credentialsPath, credentials, { mode: 0o600 });
+  }
+});
+async function repairedHost(context: TestContext, publicationFails: boolean): Promise<void> {
+  const input = await fixture(context);
+  assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  const completion = join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId, "completed.json");
+  const originalAudience = recorded.app.aud;
+  let installedAudience = originalAudience;
+  let repaired = false;
+  let missing = true;
+  const nextAudience = "b".repeat(64);
+  const fetcher: typeof fetch = async (url, request) => {
+    const response = await input.fetcher(url, request);
+    const address = (url instanceof Request ? new URL(url.url) : new URL(url)).pathname;
+    if (!address.includes("/access/apps")) return response;
+    const body = await response.json() as { result: Record<string, unknown> | Record<string, unknown>[] };
+    if (missing && request?.method !== "POST" && address.endsWith("/apps")) body.result = [];
+    else if (body.result && typeof body.result === "object") {
+      body.result = Array.isArray(body.result) ? body.result.map(value => ({ ...value, aud: nextAudience })) : { ...body.result, aud: nextAudience };
+    }
+    if (request?.method === "POST") { missing = false; if (publicationFails) { await rm(completion); await mkdir(completion); } }
+    return Response.json(body);
+  };
+  const readiness = cloudflareSetup({ tokenFile: input.tokenFile, fetcher, interactive: false, prompt: () => assert.fail("Unexpected prompt") });
+  context.after(() => readiness.dispose());
+  const flow = cloudflareSetupFlow({ ...input.setupContext, readiness, plannedWebhookRoute: input.plannedWebhookRoute });
+  const step = setupHost.setupHostSteps({ hostInstallArguments: flow.hostInstallArguments,
+    repairCloudflare: async (...args) => { await flow.repair!(...args); repaired = true; }, print: () => undefined, printJoin: () => undefined,
+    runtime: () => ({ check: () => Promise.resolve({ state: "done-and-ours" }),
+      prepare: request => { installedAudience = request.accessAudienceTag!; return Promise.resolve(); },
+      install: request => { installedAudience = request.accessAudienceTag!; return Promise.resolve(); },
+      reachable: () => Promise.resolve(repaired || publicationFails && !missing ? { state: "done-and-ours" } : { state: "absent", cloudflareMissing: true }),
+    }) }).find(candidate => candidate.id === "host-reachability")!;
+  const result = await runSetupSteps([step], input.setupContext, { print: () => undefined, mode: "answers" });
+  assert.equal(result.exitCode, publicationFails ? 1 : 0, publicationFails ? "publication failure survives read-back" : "repair completes");
+  if (publicationFails) assert.match(result.reason!, /Cannot save Cloudflare setup completion/);
+  else assert.equal(installedAudience, nextAudience, "repaired audience reaches installed host");
+}
+await test("Cloudflare stops and reports a refused or unconfirmed completion write", { ...timeout, skip: process.platform === "win32" }, async context => {
+  for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
+    const input = await fixture(context);
+    const path = join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId, "completed.json");
+    const flow = cloudflareSetupFlow({ ...input.setupContext, readiness: input.readiness, plannedWebhookRoute: input.plannedWebhookRoute, writeOperations: refusePublication(path, outcome) });
+    const print = () => undefined;
+    assert.equal((await runSetupSteps(flow.steps.slice(0, -1), input.setupContext, { print })).exitCode, 0);
+    const result = await runSetupSteps([flow.steps.at(-1)!], input.setupContext, { print });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.reason?.split(" Log: ")[0], outcome + ": move at " + path);
+    if (outcome === "confirmed-refused") await assert.rejects(readFile(path), { code: "ENOENT" });
+    else assert.equal((JSON.parse(await readFile(path, "utf8")) as { nodeId: string }).nodeId, input.answers.nodeId);
+  }
+});
+await test("completion publication failure stops the Cloudflare handoff", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  const flow = input.flow();
+  assert.equal((await runSetupSteps(flow.steps.slice(0, -1), input.setupContext, { print: () => undefined })).exitCode, 0);
+  await mkdir(join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId, "completed.json"));
+  const result = await runSetupSteps([flow.steps.at(-1)!], input.setupContext, { print: () => undefined });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.reason!, /Cannot save Cloudflare setup completion/);
+  await repairedHost(context, false);
+  await repairedHost(context, true);
+});
+await test("observed missing resources reopen the token path while network and server failures do not", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
+  const input = await fixture(context);
+  input.answers.cloudflare!.relayHostname = `relay.${recorded.zone.name}`;
+  input.answers.destination.modelGatewayMachine = input.answers.nodeId;
+  input.answers.gatewayKinds = ["codex"];
+  assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  const completion = join(dirname(resolveSetupLockPath(input.environment)), "setup-cloudflare", input.answers.nodeId, "completed.json");
+  const document = await readFile(completion, "utf8");
+  const signal = new AbortController().signal;
+  for (const outcome of ["network", "server", "temporary DNS", "missing relay DNS", "temporary relay DNS", "missing token", "missing DNS", "missing Access", "missing Access 404"]) {
+    await writeFile(completion, document, { mode: 0o600 });
+    const readiness = cloudflareSetup({ fetcher: input.fetcher, interactive: false, prompt: () => assert.fail("Unexpected question") });
+    const flow = cloudflareSetupFlow({ ...input.setupContext, readiness, plannedWebhookRoute: input.plannedWebhookRoute });
+    assert.ok(flow.repair);
+    let asks = 0;
+    const step = setupHost.setupHostSteps({ hostInstallArguments: flow.hostInstallArguments, repairCloudflare: flow.repair,
+      print: () => undefined, printJoin: () => undefined, runtime: () => ({
+        check: () => Promise.resolve({ state: "done-and-ours" }), prepare: () => Promise.resolve(), install: () => Promise.resolve(),
+        reachable: (answers, request) => checkHostReachability(answers, request, signal,
+          () => outcome === "network" ? Promise.reject(new Error("offline")) : Promise.resolve(new Response(null, { status: outcome.includes("relay DNS") ? 302 : outcome === "server" ? 503 : outcome === "missing Access 404" ? 404 : 200,
+            headers: { location: `https://${recorded.organization.auth_domain}/cdn-cgi/access/login/${input.answers.cloudflare!.browserHostname}?kid=${recorded.app.aud}` } })),
+          () => Promise.resolve(true), { lookup: hostname => outcome.includes("DNS") && (!outcome.includes("relay") || hostname === input.answers.cloudflare!.relayHostname) ? Promise.reject(Object.assign(new Error(), { code: outcome.startsWith("missing") ? "ENOTFOUND" : "EAI_AGAIN" })) : Promise.resolve(),
+            wait: () => assert.fail("The probe does not wait."), now: () => 0, pollMilliseconds: 1, ceilingMilliseconds: 0 }),
+      }) }).find(candidate => candidate.id === "host-reachability")!;
+    if (outcome === "missing token") {
+      const result = await runSetupSteps([step], input.setupContext, { mode: "answers", print: () => undefined });
+      assert.deepEqual([result.exitCode, result.stepId], [3, "host-reachability"]);
+      assert.match(result.reason!, /Create the cairn-setup token/);
+      readiness.dispose();
+      continue;
+    }
+    const reading = await step.check(input.setupContext, signal);
+    assert.equal(reading.state, outcome.startsWith("missing") ? "absent" : "unknown", outcome);
+    if (reading.state === "absent") {
+      input.dns.clear();
+      await step.action(input.setupContext, { human: () => Promise.resolve(), terminal: () => Promise.resolve(), terminalTask: async (_instruction, operation) => operation(),
+        secret: async (_instruction, accept) => { asks += 1; await accept(Buffer.from("synthetic".repeat(5))); } }, signal);
+    }
+    assert.equal(asks, outcome.startsWith("missing") ? 1 : 0, outcome);
+    if (asks > 0) assert.equal(input.dns.size, 3, "The missing DNS records were repaired after token acquisition.");
+    readiness.dispose();
+  }
+});

@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import test, { before } from "node:test";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ProjectDetail, SummaryDetail, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+
+import { answersSelection, completedPage, listQueryOptions, loadList, TRACKED_WORK_LIST_KEY, type ListControl, type Paging, type PullRequestRow } from "../src/features/tracked-work/pagedLists.ts";
+import type { SliceReader, SliceReply } from "../src/features/transport/tracked-work.ts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { sampleDetail, summaryPage } from "./support/tracked-work-summary.mts";
+
+const [member] = sampleDetail("installer").members ?? [];
+const tracker = sampleDetail("tracker");
+const [pullRequest] = tracker.pullRequests;
+const summary = summaryPage("tracker").selection.detail;
+const { completed } = summary;
+assert.ok(member && pullRequest && completed);
+const directors = { scope: "all" } as const;
+const slice = (nextCursor: string | null, count = 1): SliceReply => ({ kind: "completed", rows: Array.from({ length: count }, () => member), nextCursor });
+const withRevision = (revision: string): SummaryDetail => ({ ...summary, completed: { ...completed, list: { ...completed.list, revision } } });
+
+/** A Completed list over a scripted slice reader; `idle` waits for the reads in flight. */
+function completedList(replies: SliceReply[]) {
+  const asked: Parameters<SliceReader>[0][] = [];
+  let refreshes = 0;
+  const readSlice: SliceReader = (request) => {
+    asked.push(request);
+    return Promise.resolve(replies.shift() ?? { kind: "failed" });
+  };
+  const client = new QueryClient();
+  const options = (detail: SummaryDetail, change: { open?: boolean; selected?: boolean } = {}) =>
+    listQueryOptions("completed", completedPage, { summary: detail, directors, readSlice, refresh: () => { refreshes += 1; }, open: true, selected: true, ...change });
+  const idle = async () => { while (client.isFetching() > 0) await Promise.resolve(); };
+  const watch = (detail: SummaryDetail, change?: { open?: boolean; selected?: boolean }) => {
+    const observer = new InfiniteQueryObserver(client, options(detail, change));
+    return { observer, stop: observer.subscribe(() => undefined) };
+  };
+  return { asked, refreshes: () => refreshes, client, options, idle, watch };
+}
+
+void test("a failed switch to another project sends no read for the old project's lists, and selecting the old project again reads", async () => {
+  const shown: TrackedWorkPageRequest = { directors, project: "tracker" };
+  const { asked, options, idle, watch } = completedList([slice(null)]);
+  const { observer, stop } = watch(summary, { selected: answersSelection(shown, { directors, project: "installer" }) });
+  await idle();
+  assert.equal(asked.length, 0, "More and Retry on the old project send nothing");
+  observer.setOptions(options(summary, { selected: answersSelection(shown, shown) }));
+  await idle();
+  assert.equal(asked.length, 1, "the old project reads again once it is selected");
+  stop();
+});
+
+void test("after a stale slice asks for the summary, a summary with a new revision starts the list at its first slice", async () => {
+  const { asked, refreshes, options, idle, watch } = completedList([slice("t1"), { kind: "stale" }, slice("t1"), slice(null)]);
+  const { observer, stop } = watch(summary);
+  await idle();
+  await observer.fetchNextPage();
+  assert.equal(refreshes(), 1, "a stale slice reads the summary again");
+  observer.setOptions(options(withRevision("R2")));
+  await idle();
+  assert.deepEqual(asked.at(-1), { directors, project: summary.itemId, list: "completed", revision: "R2" }, "no cursor, the new revision");
+  stop();
+});
+
+void test("an expired cursor restarts the list at its first slice under the same revision, and More then reaches every row", async () => {
+  const { asked, refreshes, options, idle, watch } = completedList([slice("t1", 25), { kind: "stale" }, slice("t1", 25), slice(null, 25)]);
+  const { observer, stop } = watch(summary);
+  await idle();
+  await observer.fetchNextPage();
+  observer.setOptions(options(summary));
+  await idle();
+  assert.deepEqual(asked.map((request) => request.cursor), [undefined, "t1", undefined], "the expired cursor is not sent again");
+  await observer.fetchNextPage();
+  const all = observer.getCurrentResult();
+  assert.deepEqual([all.data?.pages.flatMap((page) => page.rows).length, all.hasNextPage, refreshes()], [50, false, 1]);
+  stop();
+});
+
+void test("Retry after a failed refetch of a list with no next slice reads the list again", async () => {
+  const { asked, client, idle, watch } = completedList([slice(null), { kind: "failed" }, slice(null)]);
+  const { observer, stop } = watch(summary);
+  await idle();
+  await client.invalidateQueries({ queryKey: TRACKED_WORK_LIST_KEY });
+  assert.equal(observer.getCurrentResult().isError, true);
+  await loadList(observer.getCurrentResult());
+  assert.deepEqual([asked.length, observer.getCurrentResult().isError], [3, false], "Retry sends a read");
+  stop();
+});
+
+void test("a failed More keeps the loaded rows and Retry reads the same cursor, the last slice ends the list, and reopening reads nothing", async () => {
+  const { asked, options, idle, watch } = completedList([slice("t1"), { kind: "failed" }, slice(null)]);
+  const { observer, stop } = watch(summary);
+  await idle();
+  await observer.fetchNextPage();
+  const failed = observer.getCurrentResult();
+  assert.deepEqual([failed.isError, failed.data?.pages.length, failed.hasNextPage], [true, 1, true]);
+  await loadList(observer.getCurrentResult());
+  const last = observer.getCurrentResult();
+  assert.deepEqual([last.isError, last.data?.pages.length, last.hasNextPage, asked.map((request) => request.cursor)], [false, 2, false, [undefined, "t1", "t1"]]);
+  observer.setOptions(options(summary, { open: false }));
+  observer.setOptions(options(summary));
+  await idle();
+  assert.equal(asked.length, 3, "a hidden list keeps what loaded");
+  stop();
+});
+
+void test("a list whose summary names no revision reads nothing", async () => {
+  const { asked, idle, watch } = completedList([slice(null)]);
+  const { stop } = watch({ ...summary, completed: null });
+  await idle();
+  assert.equal(asked.length, 0);
+  stop();
+});
+
+let section!: ComponentType<{ detail: ProjectDetail; paging: Paging }>;
+before(async () => {
+  [{ PullRequests: section }] = await loadWebSsrModules(["/src/features/tracked-work/IssuesBottom.tsx"]) as [{ PullRequests: typeof section }];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+const listOf = (change: Partial<ListControl<PullRequestRow>>): ListControl<PullRequestRow> => ({
+  rows: [], open: false, ready: true, loaded: false, fetching: false, failed: false, more: false, show: () => undefined, hide: () => undefined, load: () => undefined, ...change,
+});
+const words = (list: ListControl<PullRequestRow>) => {
+  const paging: Paging = { summary, completed: listOf({}) as unknown as ListControl<never>, pullRequests: list };
+  return renderToStaticMarkup(createElement(section, { detail: { ...tracker, pullRequests: [] }, paging })).replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim();
+};
+
+void test("the PR panel reads each list state as its own words, with the count from the summary", () => {
+  const row = { ...pullRequest, identifier: "CAI-1", task: null };
+  const count = summary.pullRequests.distinct;
+  assert.equal(words(listOf({})), `Pull requests ${count} PRs Show completed PRs`);
+  assert.match(words(listOf({ open: true, fetching: true })), /Loading$/u);
+  assert.match(words(listOf({ open: true, loaded: true, rows: [row], failed: true })), new RegExp(`^Pull requests ${count} PRs Pull request .*${pullRequest.name}.* Could not load Retry$`, "u"));
+  assert.match(words(listOf({ open: true, loaded: true })), /No pull requests$/u);
+  assert.match(words(listOf({ open: true, loaded: true, rows: [row], more: true })), /More$/u);
+  assert.doesNotMatch(words(listOf({ open: true, loaded: true, rows: [row] })), /More$/u);
+});

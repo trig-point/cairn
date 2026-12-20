@@ -1,0 +1,1996 @@
+[
+  ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
+  ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
+  ["packages/connector/src/windows-gh-launcher\u002ets", [{"className": "hostname", "values": ["System\u002eIO"], "reason": "The native launcher imports the .NET IO namespace for inherited streams"}]],
+  ["packages/connector/src/windows-private-pipe\u002ets", [{"className": "hostname", "values": ["System\u002eIO"], "reason": "The pipe worker imports the .NET IO namespace for stream errors"}]],
+  ["ci/aws-windows-install-prereqs\u002emts", [{"className": "hostname", "values": ["token\u002eactions\u002egithubusercontent\u002ecom"], "reason": "The check reads the GitHub Actions OIDC subject condition key from the stack template"}]],
+  ["ci/aws-windows-install-stack\u002eyml", [{"className": "hostname", "values": ["token\u002eactions\u002egithubusercontent\u002ecom", "amazonaws\u002ecom", "ec2\u002eamazonaws\u002ecom", "github\u002ecom", "awscli\u002eamazonaws\u002ecom", "version\u002ezip", "AWSCLIV2\u002emsi"], "reason": "The stack trusts the GitHub Actions OIDC issuer, scopes keys to the SSM service, lets EC2 assume the guest role, and its user data downloads the pinned runner and the AWS CLI installer"}]],
+  ["ci/aws-windows-install-runner.yml", [{"className": "hostname", "values": ["169\u002e254\u002e169\u002e254"], "reason": "The SSM document reads the EC2 instance identity from the fixed link-local IMDSv2 address"}]],
+  ["scripts/aws-windows-install-prereqs\u002etest\u002emts", [{"className": "hostname", "values": ["token\u002eactions\u002egithubusercontent\u002ecom", "sts\u002eamazonaws\u002ecom", "ec2\u002eamazonaws\u002ecom"], "reason": "The guard test compares the stack trust and PassRole statements with their reviewed text"}]],
+  ["site/page-deploy/render-guide\u002emts", [{"className": "hostname", "values": ["github\u002ecom", "api\u002egithub\u002ecom", "raw\u002egithubusercontent\u002ecom"], "reason": "The public guide removes private repository and issue tracker links on these GitHub protocol hosts"}]],
+  ["site/page-deploy/render-guide\u002etest\u002emts", [{"className": "hostname", "values": ["github\u002ecom", "cairn\u002egit", "nodejs\u002eorg"], "reason": "Direct renderer fixtures verify private GitHub links, including the repository .git path, are removed and a public vendor link is preserved"}]],
+  [
+    "packages/cli/test/setup-final-check.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example.invalid"
+        ],
+        "reason": "The setup-check filesystem fixture uses an inert Access email address"
+      }
+    ]
+  ],
+  [
+    "packages/cli/test/setup-cloudflare-flow.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["example\u002etest"],
+        "reason": "The changed-email fixture checks that saved Cloudflare answers cannot be reused for another identity"
+      }
+    ]
+  ],
+  [
+    "packages/journeys/support/install-windows-member.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["install\u002eps1", "powershell\u002eexe"],
+        "reason": "The Windows member harness invokes the installer and PowerShell program filenames"
+      }
+    ]
+  ],
+  [
+    "packages/journeys/support/install-fixture-identity.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["example\u002etest"],
+        "reason": "fixtureIdentity signs an inert stand-in Access email for the install run's browser stage"
+      }
+    ]
+  ],
+  [
+    "packages/journeys/test/install-fixture-identity.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["cai4493-test\u002ecloudflareaccess\u002ecom"],
+        "reason": "The fixture identity tests check the issuer and certs path built from an inert Access team name"
+      }
+    ]
+  ],
+  ["packages/journeys/support/journey-sign-in-evidence.mts", [{"className": "hostname", "values": ["\u003a\u003aadd"], "reason": "journeySignInEvidence.refresh emits the GitHub Actions add-mask command"}]],
+  ["packages/journeys/support/journey-sign-in.mts", [{"className": "hostname", "values": ["claude\u002eai"], "reason": "journeySignIn's probe compares the auth method reported by the Claude CLI"}]],
+  ["packages/journeys/test/stand-in-model.test.mts", [{"className": "hostname", "values": ["\u003a\u003aadd"], "reason": "The artifact and job output test checks the mask command for the initial and rotated tokens"}]],
+  ["test-support/agent-sign-in-status.fixture.mts", [{"className": "hostname", "values": ["claude\u002eai"], "reason": "cliSignInFixtures preserves the Claude CLI auth method in the signed-in response"}]],
+  [
+    "scripts/ci-runner-workflows.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["join-address\u002etxt", "runner\u002etemp"],
+        "reason": "The workflow test checks the join artifact filename under the runner temporary directory"
+      }
+    ]
+  ],
+  [
+    "docs/wiki/install/lane-github-tokens.md",
+    [
+      {
+        "className": "hostname",
+        "values": ["docs\u002egithub\u002ecom", "github\u002ecom"],
+        "reason": "The lane token guide links to GitHub's token settings guide and shows the HTTPS origin format."
+      }
+    ]
+  ],
+  ["docs/wiki/install/protect-default-branch.md", [{"className": "hostname", "values": ["docs\u002egithub\u002ecom"], "reason": "The branch protection guide links to GitHub's code owners and ruleset documentation."}]],
+  [
+    "docs/wiki/install/macos.md",
+    [
+      {
+        "className": "hostname",
+        "values": ["cairn-downloads\u002epages\u002edev"],
+        "reason": "The install page links to the public Cairn download page."
+      }
+    ]
+  ],
+  [
+    "docs/wiki/install/windows.md",
+    [
+      {
+        "className": "hostname",
+        "values": ["cairn-downloads\u002epages\u002edev"],
+        "reason": "The install page links to the public Cairn download page."
+      }
+    ]
+  ],
+  [
+    "docs/wiki/install/reference.md",
+    [
+      {
+        "className": "hostname",
+        "values": ["cairn-downloads\u002epages\u002edev", "install\u002esh"],
+        "reason": "The reference links to the public Cairn download page and names the installer script."
+      }
+    ]
+  ],
+  [
+    "scripts\u002fguardrails\u002fpr-tests-lines\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": ["test\u002edescribe", "context\u002etest", "pattern\u002etest", "RegExp\u002etest"],
+        "reason": "checkPrTests fixtures compare groups, case calls, and RegExp exclusions"
+      }
+    ]
+  ],
+  [
+    "packages/cli/src/uninstall-after-exit.ts",
+    [
+      {
+        "className": "hostname",
+        "values": ["wscript.exe"],
+        "reason": "startAfterExit selects the Windows Script Host executable, not a network hostname."
+      }
+    ]
+  ],
+  [
+    "packages/cli/test/uninstall-after-exit-start.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["wscript.exe"],
+        "reason": "startAfterExit startup coverage pins the Windows Script Host executable path."
+      }
+    ]
+  ],
+  [
+    "packages/cli/test/uninstall-after-exit.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": ["process.env", "Object.assign"],
+        "reason": "startAfterExit native coverage embeds Node member expressions in its process.kill preload."
+      }
+    ]
+  ],
+  [
+    "packages/sidecar/test/lifecycle.test.mts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "this.once",
+          "process.send"
+        ],
+        "reason": "Node source inside a preload string, not hostnames"
+      }
+    ]
+  ],
+  [
+    "packages\u002fsidecar\u002fsrc\u002fparent\u002findex\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "agent.parent.set"
+        ],
+        "reason": "AgentParentHandler.handle dispatches the agent.parent.set protocol action, not a network hostname."
+      }
+    ]
+  ],
+  [
+    "packages\u002fjourneys\u002fsupport\u002fharness\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "herdr\u002esock",
+          "herdr-client\u002esock"
+        ],
+        "reason": "Journeys pins the Herdr release host and uses isolated Unix socket filenames\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-atomic-session\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eIO",
+          "CairnAtomicGuardian\u002eNow",
+          "Interlocked\u002eExchange",
+          "PipeTransmissionMode\u002eByte",
+          "PipeOptions\u002eNone",
+          "PipeOptions\u002eAsynchronous",
+          "kernel32\u002edll",
+          "RandomNumberGenerator\u002eCreate",
+          "CairnFrame\u002eWrite",
+          "Math\u002eMin"
+        ],
+        "reason": "The embedded C# references \u002eNET types and members (Math\u002eMin), and the harness references a compiler directory (Microsoft\u002eNET); neither is a hostname\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-atomic-job\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "startup\u002eStartup\u002eFlags",
+          "startup\u002eStartup\u002eInput",
+          "startup\u002eStartup\u002eOutput",
+          "startup\u002eStartup\u002eError",
+          "IntPtr\u002eSize",
+          "IntPtr\u002eZero"
+        ],
+        "reason": "The embedded C# names Win32 startup fields and pointer constants, not hostnames\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002fsupport\u002fatomic-session-harness\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "Microsoft\u002eNET"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fdashboard-browser\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "rundll32\u002eexe",
+          "url\u002edll"
+        ],
+        "reason": "The Windows URL opener is a system program and DLL name, not a hostname\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-gateway-flow\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "relay\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "tester\u002ecloudflareaccess\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-gateway-runtime\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "relay\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-gateway\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "relay\u002eexample\u002etest",
+          "another\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-host-ready\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-host\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "other\u002eexample\u002etest",
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "tester\u002ecloudflareaccess\u002ecom",
+          "relay\u002eexample\u002etest",
+          "other\u002ecloudflareaccess\u002ecom",
+          "different\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-host-reachability\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "tester\u002ecloudflareaccess\u002ecom",
+          "browser\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-cloudflare\u002ftunnel-m1-smoke\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "cairn\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-cloudflare-tunnel\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "team\u002ecloudflareaccess\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-cloudflare\u002fresponses\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "raw\u002egithubusercontent\u002ecom",
+          "test\u002ecloudflareaccess\u002ecom",
+          "example\u002etest"
+        ],
+        "reason": "Cloudflare test fixtures use reserved domains and retain the published example Access team domain\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-cloudflare\u002fresources\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "raw\u002egithubusercontent\u002ecom",
+          "test\u002ecloudflareaccess\u002ecom",
+          "example\u002ecloudflareaccess\u002ecom",
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "11111111-2222-4333-8444-555555555555\u002ecfargotunnel\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-cloudflare\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "other\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "browser\u002eother\u002etest",
+          "nested\u002ebrowser\u002eexample\u002etest",
+          "*\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-cloudflare\u002fm1-responses\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "test\u002ecloudflareaccess\u002ecom",
+          "example\u002ecloudflareaccess\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002fsetup-cloudflare\u002fm1-account-readiness\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "cairn\u002eexample\u002etest",
+          "test\u002ecloudflareaccess\u002ecom",
+          "example\u002ecloudflareaccess\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-cloudflare-recorded\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "test\u002ecloudflareaccess\u002ecom",
+          "example\u002ecloudflareaccess\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "scripts\u002fbootstrap-tools\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "git-scm\u002ecom",
+          "cli\u002egithub\u002ecom",
+          "github\u002ecom\u002ehelper"
+        ],
+        "reason": "Bootstrap vendors and GitHub authentication use fixed public service hosts\u002e"
+      }
+    ]
+  ],
+  [
+    "scripts\u002fbootstrap-tools\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "github\u002ecom\u002ehelper"
+        ],
+        "reason": "The independent login oracle pins the GitHub authentication host\u002e"
+      }
+    ]
+  ],
+  [
+    "scripts\u002fbootstrap-checkout\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "cairn\u002egit"
+        ],
+        "reason": "Checkout validation accepts only the official Cairn GitHub remote\u002e"
+      }
+    ]
+  ],
+  [
+    "scripts\u002fbootstrap-checkout\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "cairn\u002egit",
+          "example\u002etest",
+          "other\u002egit"
+        ],
+        "reason": "Checkout fixtures distinguish the official remote from foreign repositories\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002finstall-progress\u002fhost\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fconfig",
+          "\u002fhome\u002fstate",
+          "\u002fhome\u002f\u002econfig",
+          "\u002fhome\u002fLibrary"
+        ],
+        "reason": "Install output captures retain synthetic home paths, reserved hosts and checklist identifiers\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "com\u002eaidb\u002ecorpus\u002einstall",
+          "com\u002eaidb\u002ecorpus\u002einstall\u002eplist",
+          "cairn\u002ecorpus-snapshot",
+          "cairn\u002ecorpus-snapshot\u002eplist",
+          "corpus\u002ecanonicalNodeId"
+        ],
+        "reason": "Install output captures retain synthetic home paths, reserved hosts and checklist identifiers\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002ffixtures\u002finstall-progress\u002fmember\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fstate"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002finstall-progress\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fhost-install-notifications\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "10\u002e0\u002e0\u002e208",
+          "cairn\u002econnector"
+        ],
+        "reason": "Notification fixtures use reserved domains and private test addresses\u002e"
+      },
+      {
+        "className": "home path",
+        "values": [
+          "C:\\\\\u0055\u0073\u0065\u0072\u0073\\\\tester"
+        ],
+        "reason": "Notification fixtures use reserved domains and private test addresses\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcontract\u002ftest\u002fconfig-notifications\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "10\u002e0\u002e0\u002e208",
+          "8\u002e8\u002e8\u002e8",
+          "cairn\u002econnector"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002fsmoke\u002ffault-plane\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "smoke\u002econnector"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002fsmoke\u002freal-ntfy\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002flistener\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fstore\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fsupport\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "10\u002e0\u002e0\u002e177"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fworker\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "10\u002e0\u002e0\u002e208"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fhost-admission-completion\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "10\u002e0\u002e0\u002e208"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fstartup\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fstandalone\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002ftest\u002fstandalone-install\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "ntfy\u002etest\u002einvalid"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fnotify\u002fdeploy\u002fstandalone-install\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "nodejs\u002eorg"
+        ],
+        "reason": "The standalone installer fetches the pinned Node runtime and its checksum list from the official release host\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fmodel-source\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "huggingface\u002eco"
+        ],
+        "reason": "The dense model downloads from a public, revision-pinned host that is a code constant by design\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fmodel-source\u002etest\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "huggingface\u002eco"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fsetup-tool-install\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "api\u002egithub\u002ecom",
+          "claude\u002eai",
+          "chatgpt\u002ecom"
+        ],
+        "reason": "Tool installers use the vendors' fixed public download hosts\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-tool-install\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "api\u002egithub\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-receipt-footprint\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "cloudflared-darwin-arm64\u002etgz"
+        ],
+        "reason": "The receipt guard serves the installer's own release URL and asset name, which the installer checks before it downloads\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fsetup-readiness-runtime\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "Endpoints\u002edocker\u002eHost"
+        ],
+        "reason": "These are fixed Docker field names and synthetic subprocess fixture values\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-readiness-boundaries\u002etest\u002emts",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "C:\\\\\u0055\u0073\u0065\u0072\u0073\\\\fixture"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "remote\u002eexample",
+          "docker\u002esock"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-readiness-docker\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "remote\u002eexample",
+          "docker\u002esock",
+          "127\u002e1\u002e2\u002e3"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fmcp-mux-pin\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "The pinned mux release and its independent fixtures name upstream's fixed release host\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fmcp-mux-pin\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fmcp-mux-runtime\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fsidecar\u002ftest\u002ffixtures\u002fprompt\u002fcodex-0\u002e162\u002e1-queued-question-long-collapsed-ansi\u002etxt",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Codex's update banner in captured screens names upstream's release host\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fsidecar\u002ftest\u002ffixtures\u002fprompt\u002fcodex-0\u002e162\u002e1-queued-question-long-collapsed-plain\u002etxt",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fsidecar\u002ftest\u002ffixtures\u002fprompt\u002fcodex-0\u002e162\u002e1-queued-question-long-open-ansi\u002etxt",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fsidecar\u002ftest\u002ffixtures\u002fprompt\u002fcodex-0\u002e162\u002e1-queued-question-long-open-plain\u002etxt",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-questions\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "relay\u002eexample\u002etest",
+          "cairn\u002eexample\u002etest",
+          "other\u002eexample\u002etest",
+          "github\u002ecom",
+          "corpus\u002egit",
+          "other\u002egit",
+          "cairn\u002econnector",
+          "other\u002etest",
+          "cairn\u002eother\u002etest",
+          "cairn-uplink\u002eother\u002etest",
+          "cairn-relay\u002eother\u002etest",
+          "browser\u002eother\u002etest",
+          "uplink\u002eother\u002etest",
+          "relay\u002eother\u002etest",
+          "deep\u002ebrowser\u002eexample\u002etest",
+          "1\u002e2\u002e3\u002e4",
+          "Browser\u002eExample\u002eTest",
+          "cairn-uplink\u002eexample\u002etest",
+          "third\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsmoke\u002fsetup-member\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fsetup-member\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom",
+          "relay\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fwindows-host-config\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "herdr\u002esock",
+          "herdr-client\u002esock"
+        ],
+        "reason": "These are herdr's default pipe endpoint filenames, not network hosts\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002fwindows-job-restart\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "Microsoft\u002eNETCore\u002eApp"
+        ],
+        "reason": "The injected-kernel test names the \u002eNET framework required by its generated runtime config\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-task-xml\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "schemas\u002emicrosoft\u002ecom",
+          "www\u002ew3\u002eorg"
+        ],
+        "reason": "Task Scheduler XML uses the published Microsoft and XML schema namespaces\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-job\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "task\u002eActions",
+          "currentTask\u002eActions"
+        ],
+        "reason": "The Herdr stop script reads Task Scheduler action fields to verify the launcher before shutdown\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "IO\u002ePath"
+        ],
+        "reason": "The Herdr stop script uses the \u002eNET path API to verify the packaged task executable directory and file name\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-task\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "IO\u002eFile"
+        ],
+        "reason": "The PowerShell host-health script opens the host file through IO\u002eFile\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsmoke\u002fwindows-task-activation-watch\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eText",
+          "System\u002eIO",
+          "System\u002eCollections\u002eGeneric",
+          "System\u002eRuntime\u002eInteropServices"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-task-host\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eIO"
+        ],
+        "reason": "The task host's C# source, its file names and the eval source that loads it are not network hosts\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fscripts\u002fwindows-task-host-package-smoke\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "JSON\u002estringify",
+          "sources\u002ekeys"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsmoke\u002fwindows-task-host\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "x\u002eps1",
+          "h\u002eexe"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002fwindows-task-host-asset\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "cairn-task-host\u002eexe",
+          "other\u002eexe"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002finstall-host-windows\u002etest\u002emts",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "C:\\\\\u0055\u0073\u0065\u0072\u0073\\\\Test",
+          "C:\\\\\u0055\u0073\u0065\u0072\u0073\\\\Windows"
+        ],
+        "reason": "Windows install fixtures use synthetic profiles and reserved test endpoints\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "browser\u002eexample\u002etest",
+          "uplink\u002eexample\u002etest",
+          "example\u002etest",
+          "cairn\u002econnector"
+        ],
+        "reason": "Windows install fixtures use synthetic profiles and reserved test endpoints\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcontract\u002fsrc\u002ffleet\u002fgateway-keys\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "ghcr\u002eio"
+        ],
+        "reason": "Gateway images use the fixed container registry; the install and the key minting share these pins\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fconnector\u002fsrc\u002fmodel-gateway\u002facceptance\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "api\u002eanthropic\u002ecom"
+        ],
+        "reason": "The key probe CONNECTs to the host TeamClaude intercepts; the tunnel closes before any byte crosses it\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fconnector\u002ftest\u002ffixtures\u002fgateway-balancer-exchanges\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "ghcr\u002eio"
+        ],
+        "reason": "Docker's inspect output, captured from the pinned gateway images, names their registry\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fconnector\u002ftest\u002ffixtures\u002fteamclaude-1\u002e1\u002e32-image-inspect\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "docker-entrypoint\u002esh",
+          "ghcr\u002eio",
+          "github\u002ecom",
+          "org\u002eopencontainers\u002eimage\u002ecreated",
+          "org\u002eopencontainers\u002eimage\u002edescription",
+          "org\u002eopencontainers\u002eimage\u002elicenses",
+          "org\u002eopencontainers\u002eimage\u002erevision",
+          "org\u002eopencontainers\u002eimage\u002esource",
+          "org\u002eopencontainers\u002eimage\u002etitle",
+          "org\u002eopencontainers\u002eimage\u002eurl",
+          "org\u002eopencontainers\u002eimage\u002eversion",
+          "process\u002eenv",
+          "process\u002eexit",
+          "r\u002eok"
+  ],
+        "reason": "The public TeamClaude image inspect capture contains registry and source metadata and an embedded health check\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fmodel-gateway-install\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "wsl\u002eexe",
+          "teamclaude-ca\u002epem"
+        ],
+        "reason": "The Windows fixture names its launcher and the public CA file\u002e"
+      },
+      { "className": "hostname", "values": ["claude\u002eai"], "reason": "Controlled TeamClaude OAuth fixtures use the fixed vendor authorization endpoint." }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fwindows-host-principal\u002etest\u002emts",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fTest",
+          "C:\\\\\u0055\u0073\u0065\u0072\u0073\\\\Test"
+        ],
+        "reason": "Principal fixtures use synthetic profiles and herdr's default pipe filenames\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "herdr\u002esock",
+          "herdr-client\u002esock"
+        ],
+        "reason": "Principal fixtures use synthetic profiles and herdr's default pipe filenames\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-private-publication\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eIO"
+        ],
+        "reason": "PowerShell names the \u002eNET IO namespace in native security operations\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-atomic-directory\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eIO"
+        ],
+        "reason": "The native directory library names the \u002eNET IO namespace, and its smoke calls the same class through PowerShell\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsmoke\u002fwindows-atomic-directory\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "IO\u002eDirectory",
+          "handle\u002eDispose",
+          "creator\u002eCheck"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsrc\u002fwindows-atomic-staging\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "System\u002eIO"
+        ],
+        "reason": "The native staging library names the same namespace, and its smoke moves a file through PowerShell\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002fsmoke\u002fwindows-atomic-staging\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "IO\u002eFile",
+          "stage\u002eBinding\u002ePath",
+          "original\u002eps1"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fwindows-host-install-smoke\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "valid\u002eReplace",
+          "Exception\u002eHResult",
+          "Exception\u002eMessage",
+          "reading\u002eTaskName"
+        ],
+        "reason": "Native evidence embeds PowerShell member access, not deployment hostnames\u002e"
+      }
+    ]
+  ],
+  [
+    "install\u002esh",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "nodejs\u002eorg"
+        ],
+        "reason": "The bootstrap scripts download the pinned Node release from its public host\u002e"
+      }
+    ]
+  ],
+  [
+    "install\u002eps1",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "nodejs\u002eorg"
+        ],
+        "reason": "Exact literals identify published services, metadata or syntax required by this file\u002e"
+      }
+    ]
+  ],
+  [
+    "scripts\u002fcheck-config-guard\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "uplink\u002eexample\u002einvalid"
+        ],
+        "reason": "The allowlist spells the smoke's reserved domain exactly\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002ftest\u002fmember-admission-controls\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "uplink\u002eexample\u002einvalid"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsmoke\u002fmember-admit\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest"
+        ],
+        "reason": "The owned smoke uses a reserved domain without contacting it\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsmoke\u002fmember-admit-restart\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "this\u002eoptions\u002eeffects\u002eaddMachine",
+          "this\u002efilesystem\u002esyncDirectory",
+          "this\u002edirectoryPath"
+        ],
+        "reason": "The restart smoke names copied runtime anchors for contained fault injection\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcontract\u002ftest\u002fconfig\u002etest\u002emts",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002foperator"
+        ],
+        "reason": "The config-resolution test uses representative home and example-origin values for resolution coverage\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest",
+          "ntfy\u002eexample\u002etest",
+          "10\u002e0\u002e0\u002e208"
+        ],
+        "reason": "The config-resolution test uses representative home and example-origin values for resolution coverage\u002e"
+      }
+    ]
+  ],
+  [
+    "\u002egithub\u002fworkflows\u002fci\u002eyml",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\"~\u002f\u002ecache\u002fms-playwright"
+        ],
+        "reason": "CI downloads the pinned gitleaks release from GitHub\u002e CI caches the Playwright browser directory in the runner home\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "CI downloads the pinned gitleaks release from GitHub\u002e CI caches the Playwright browser directory in the runner home\u002e"
+      }
+    ]
+  ],
+  [
+    "apps\u002fweb\u002ftsconfig\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "json\u002eschemastore\u002eorg"
+        ],
+        "reason": "TypeScript reads this schema URL as editor and validation metadata\u002e"
+      }
+    ]
+  ],
+  [
+    "apps\u002fweb\u002ftsconfig\u002etest\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "json\u002eschemastore\u002eorg"
+        ],
+        "reason": "The test project inherits the same schema metadata for editor and validation support\u002e"
+      }
+    ]
+  ],
+  [
+    "turbo\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "turbo\u002ebuild"
+        ],
+        "reason": "Turbo reads this schema URL as configuration metadata\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcontract\u002ftest\u002fcontract\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest"
+        ],
+        "reason": "The contract test uses an example origin as a validator fixture\u002e"
+      }
+    ]
+  ],
+  [
+    "apps\u002fweb\u002ftest\u002fcorpus-markdown-pipeline\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002etest"
+        ],
+        "reason": "The ported markdown pipeline test uses an example origin to prove an absolute URL is left alone rather than resolved as a doc-relative asset path\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcore\u002fsrc\u002ftopic-writer\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fx"
+        ],
+        "reason": "Imported corpus parser tests (CAI-1903) use a fake authoring root as input\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcockpit-handoff\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fme"
+        ],
+        "reason": "Imported handoff tests use a fake working directory as recorded input\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcorpus-freshness\u002etest\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "Imported freshness tests quote a real ssh fetch failure as the recorded error text\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcorpus-mutator-inventory\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          " ~\u002f\u002ecache\u002fcairn",
+          " ~\u002f\u002ecache\u002fcairn\u002fcockpit",
+          " ~\u002f\u002elocal\u002fstate\u002fcairn"
+        ],
+        "reason": "The imported inventory test records, per mutator, the cache and state trees it writes, outside any corpus root\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcorpus-write-guard\u002efixture\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "github\u002ecom"
+        ],
+        "reason": "The write-guard fixture is a publisher config document; its remote is data the guard parses, not a host Cairn dials\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcorpus-write-guard\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fexample",
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fwin",
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fx"
+        ],
+        "reason": "The write-guard tests resolve the publisher config under fake homes and compare fake hostnames\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "divergent-os-name\u002elocal",
+          "fallback-host\u002edomain\u002eexample",
+          "github\u002ecom",
+          "short-host\u002edomain\u002eexample"
+        ],
+        "reason": "The write-guard tests resolve the publisher config under fake homes and compare fake hostnames\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fregister-tools-refusal\u002etest\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002einvalid"
+        ],
+        "reason": "The refusal sanitizer must leave path-free URL details unchanged\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fcorpus-write-lock-node\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fsomeone"
+        ],
+        "reason": "The imported lock test resolves the lock database under a fake home\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002finbox\u002finbox-actions\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fx"
+        ],
+        "reason": "Imported inbox tests use a fake authoring root\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002finbox\u002finbox-parser\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002f\u0055\u0073\u0065\u0072\u0073\u002fx"
+        ],
+        "reason": "Imported inbox tests use a fake authoring root\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fupdate\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fOTHER\u002emd",
+          "\u002fhome\u002fapartment\u002emd",
+          "\u002fhome\u002flink\u002emd",
+          "\u002fhome\u002fnope\u002emd",
+          "\u002fhome\u002freal\u002emd"
+        ],
+        "reason": "Corpus-relative doc paths under a folder named home, not a home directory\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcorpus-core\u002fsrc\u002fwrite\u002etest\u002ets",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fapartment\u002emd"
+        ],
+        "reason": "Corpus-relative doc paths under a folder named home, not a home directory\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fdisable-service\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "The systemd-user captures (CAI-2058) keep the unit paths systemd printed under the smoke user's home\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fdisable-timer-and-service\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fenable-service\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fenable-timer\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-oneshot-started\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-service-failed\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-service-running\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-service-stopped\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-timer-running\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fsystemd-user\u002fshow-timer-stopped\u002ejson",
+    [
+      {
+        "className": "home path",
+        "values": [
+          "\u002fhome\u002fcairn-agent"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fwindows-task\u002fpowershell-error\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "schemas\u002emicrosoft\u002ecom",
+          "1\u002e1\u002e0\u002e1"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fwindows-task\u002freplace-read\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "schemas\u002emicrosoft\u002ecom",
+          "u003epowershell\u002eexe",
+          "cairn-lane-smoke-cai-2041\u002eps1"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fhost-service\u002ftest\u002ffixtures\u002fplane-services\u002freplace-read-hand-made-sidecar\u002ejson",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "schemas\u002emicrosoft\u002ecom",
+          "u003ecmd\u002eexe",
+          "hand-made\u002elog"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "pnpm-lock\u002eyaml",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "eslint\u002eorg",
+          "www\u002enpmjs\u002ecom"
+        ],
+        "reason": "The dependency lock records an upstream deprecation URL as package metadata\u002e boolean, which onnxruntime-node pulls in through global-agent, carries an npm deprecation URL\u002e"
+      }
+    ]
+  ],
+  [
+    "docs\u002fwiki\u002fonboarding\u002emd",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "git-scm\u002ecom",
+          "cli\u002egithub\u002ecom",
+          "code\u002eclaude\u002ecom",
+          "developers\u002eopenai\u002ecom",
+          "www\u002edocker\u002ecom"
+        ],
+        "reason": "Prerequisite download links name fixed public vendor sites\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "cairn-downloads\u002epages\u002edev",
+          "install\u002esh",
+          "install\u002eps1"
+        ],
+        "reason": "The install steps link to the public Cairn download page and name the installer scripts\u002e"
+      }
+    ]
+  ],
+  [
+    "docs\u002fwiki\u002finstall\u002fcloudflare\u002emd",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "example\u002ecom",
+          "cairn\u002eexample\u002ecom",
+          "cairn-uplink\u002eexample\u002ecom",
+          "cairn-relay\u002eexample\u002ecom"
+        ],
+        "reason": "The worked example uses the reserved documentation domain\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fcli\u002fsrc\u002fsetup-prerequisites\u002ets",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "git-scm\u002ecom",
+          "cli\u002egithub\u002ecom",
+          "code\u002eclaude\u002ecom",
+          "developers\u002eopenai\u002ecom",
+          "www\u002edocker\u002ecom",
+          "learn\u002emicrosoft\u002ecom",
+          "Git\u002eGit"
+        ],
+        "reason": "Prerequisite download links name public vendor sites; Git\u002eGit is the winget package identifier\u002e"
+      }
+    ]
+  ],
+  [
+    "packages\u002fjourneys\u002ftest\u002finstall-member\u002etest\u002emts",
+    [
+      {
+        "className": "hostname",
+        "values": [
+          "uplink\u002eexample\u002etest",
+          "web\u002eexample\u002etest"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
+      }
+    ]
+  ],
+  [
+    "packages/cli/src/model-gateway-install.ts",
+    [{ "className": "hostname", "values": ["claude\u002eai", "console\u002eanthropic\u002ecom", "platform\u002eclaude\u002ecom"], "reason": "Fixed vendor OAuth endpoints identify TeamClaude authorization links." }]
+  ],
+  ["packages/contract/test/tracked-work-page\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-page\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-read\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/contract/test/tracked-work\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/contract/test/completion-report\u002etest\u002emts", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "Completion-report fixtures use real GitHub pull request URLs because the matcher accepts only GitHub's host"}]],
+  ["packages/sidecar/test/fixtures/tracked-work/linear-links-captured\u002ejson", [{"className": "hostname", "values": ["github\u002ecom"], "reason": "Linear attachment URLs captured from its API are GitHub pull request links"}]],
+  ["packages/sidecar/test/fixtures/tracked-work/linear-captured\u002ejson", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Linear issue and project URLs captured from its API carry Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-attention\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-linear-fake\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-linear\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}, {"className": "hostname", "values": ["github\u002ecom", "www\u002egithub\u002ecom", "github\u002ecom\u002eexample\u002enet"], "reason": "PR link fixtures carry GitHub pull request URLs, including equivalent and lookalike forms the parser must sort out"}]],
+  ["packages/sidecar/test/tracked-work-refresh\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}, {"className": "hostname", "values": ["github\u002ecom", "www\u002egithub\u002ecom"], "reason": "PR link fixtures carry GitHub pull request URLs, including equivalent and lookalike forms the parser must sort out"}]],
+  ["packages/sidecar/test/tracked-work-state\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["packages/sidecar/test/tracked-work-store\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "Tracked-work snapshot fixtures carry Linear issue and project URLs on Linear's public web host"}]],
+  ["apps/web/src/features/transport/tracked-work\u002ets", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The track form accepts only project URLs on Linear's public web host, so the reader names that host to read the slug"}]],
+  ["apps/web/src/features/chat/GlossaryPopover\u002etsx", [{"className": "hostname", "values": ["www\u002egoogle\u002ecom"], "reason": "A glossary term with no usable host link falls back to a web search for the term"}]],
+  ["apps/web/test/chat-glossary\u002etest\u002emts", [{"className": "hostname", "values": ["www\u002egoogle\u002ecom"], "reason": "The popover cases check the web search link a failed lookup falls back to"}]],
+  ["apps/web/test/fleet-live-transport\u002etest\u002emts", [{"className": "hostname", "values": ["linear\u002eapp", "example\u002ecom"], "reason": "Track form cases paste Linear project URLs on its public web host and a URL on another host that must be refused"}]],
+  ["apps/web/public/third-party-notices.html", [{ "className": "hostname", "values": ["github\u002ecom", "www\u002eeclipse\u002eorg", "www\u002egnu\u002eorg", "jorgebucaran\u002ecom"], "reason": "The third-party notice names where the elkjs source and license live and keeps the shipped copyright notices verbatim\u002e" }]],
+  ["packages/contract/src/tracked-work-page-web-v1\u002efixture\u002ejson", [{"className": "hostname", "values": ["*\u002esh", "15\u002ex", "ClickFix\u002eZQC", "HerdrDaemonClient\u002erequest", "agent\u002eget", "agent\u002egone", "agent\u002eparent\u002eset", "agent\u002equestion\u002eanswer", "agent\u002espawn", "agent\u002espawned", "agent\u002estart", "agent\u002estate", "agents\u002ers", "aidb-hub\u002edb", "connector\u002ehello", "connector\u002emodelGateway\u002eclientKeyPath", "connector\u002epaths\u002espawnRoot", "corpus-write-lock\u002edb", "corpus\u002ecanonicalNodeId", "corpus\u002ediscard", "corpus\u002einbox", "corpus\u002elist", "corpus\u002epromote", "corpus\u002eread", "corpus\u002ewrite", "directory\u002elist", "github\u002ecom", "id\u002ers", "install\u002eps1", "install\u002esh", "linear\u002eapp", "pane\u002eattach", "pane\u002edetach", "pane\u002edetached", "pane\u002eoutput", "pane\u002eread", "pane\u002eresize", "pane\u002eresync-required", "pane\u002esnapshot", "paths\u002espawnRoot", "question\u002eanswer", "session\u002einput", "session\u002eprompt", "transcript\u002eitem\u002eread", "transcript\u002eread"], "reason": "The Web V1 sample copies real task lines that name wire messages, config keys and files, and links tickets on Linear and PRs on GitHub"}]],
+  ["packages/connector/src/model-gateway/lane-ingress\u002ets", [{"className": "hostname", "values": ["anthropic\u002ecom"], "reason": "The lane proxy sends this domain's hosts to the gateway with the connector's key and never directly"}]],
+  ["packages/connector/smoke/fake-agent\u002emts", [{"className": "hostname", "values": ["api\u002eanthropic\u002ecom"], "reason": "The stand-in Claude CONNECTs to the model host the gateway route serves"}]],
+  ["packages/connector/test/model-gateway-route\u002etest\u002emts", [{"className": "hostname", "values": ["api\u002eanthropic\u002ecom"], "reason": "The lane proxy cases CONNECT to the model host the gateway route serves"}]],
+  ["packages/connector/test/uplink-version-mismatch\u002etest\u002emts", [{"className": "hostname", "values": ["connector\u002ehello\u002eack"], "reason": "The protocol-57 host fixture sends a hello acknowledgment frame (CAI-5793)"}]],
+  ["packages/journeys/support/gateway-request\u002emts", [{"className": "hostname", "values": ["api\u002eanthropic\u002ecom"], "reason": "The gateway journey's stand-in Claude CONNECTs to the model host the gateway route serves"}]],
+  ["packages/contract/src/tracked-work-page\u002etesting\u002ets", [{"className": "hostname", "values": ["github\u002ecom", "linear\u002eapp"], "reason": "The tracked work sample links its tickets on Linear and its PR on GitHub"}]],
+  ["packages/critic-harness/test/seat-launcher\u002etest\u002emts", [{"className": "hostname", "values": ["console\u002elog", "JSON\u002estringify", "item\u002ecompleted"], "reason": "The fake Codex CLI script the test embeds as a string calls console.log and JSON.stringify and prints the item.completed event"}]],
+  ["packages/cli/test/tracked-work-items\u002etest\u002emts", [{"className": "hostname", "values": ["tracked-work\u002esummary\u002esnapshot"], "reason": "The fake plane replies with the tracked-work summary wire message type, a dotted protocol name and not a host"}]],
+  ["packages/host-service/test/fixtures/headless-herdr/definitions\u002ejson", [{"className": "hostname", "values": ["schemas\u002emicrosoft\u002ecom", "cairn\u002eherdr", "cairn\u002eherdr\u002eps1"], "reason": "The golden Herdr task XML carries Task Scheduler's namespace, the task's name and its launcher file name, none of them a host"}]],
+  ["scripts\u002frehearse-mac-install\u002emts", [{"className": "hostname", "values": ["cairn-downloads\u002epages\u002edev", "ghcr\u002eio"], "reason": "The rehearsal clones the public Cirrus Labs macOS base and prints the public installer page\u002e"}]]
+]

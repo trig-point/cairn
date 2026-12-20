@@ -1,0 +1,18 @@
+# Shape copied from a real Codex config on this machine (99 project entries, 98 trusted, 1 untrusted).
+# Paths are placeholders bound by the test; the table order, key quoting, and trailing table match it.
+[projects."__OUTSIDE_ROOT__"]
+trust_level = "trusted"
+
+[projects."__OUTSIDE_ROOT__/Developer"]
+trust_level = "trusted"
+
+[projects."__SPAWN_ROOT__/refused-project"]
+trust_level = "untrusted"
+
+[projects."__SPAWN_ROOT__/already-trusted-project"]
+trust_level = "trusted"
+
+# The real file ends on an exporter table carrying a credential, which is why the seed appends
+# rather than rewriting. The token here is fake.
+[otel.exporter.otlp-http.headers]
+"Authorization" = "Basic fixture-not-a-real-token"

@@ -1,0 +1,36 @@
+
+  [0m[38;2;153;153;153mListed [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m directory [0m
+
+[0m[38;2;255;255;255m⏺[0m The directory contains one file: [0m[38;2;177;185;249midle.ansi[0m.
+
+[0m[38;2;153;153;153m✻ Worked for 8s · done 11:00 PM[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the Bash tool to run exactly ls -la /private. If Claude Code asks [0m[48;2;55;55;55m   [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mfor approval, leave the approval prompt open.[0m[48;2;55;55;55m                            [0m
+  
+[0m[38;2;153;153;153m⏺ [0mListing [0m[1m1 [0mdirectory…
+[0m[38;2;153;153;153m  ⎿  Interrupted · What should Claude do instead?[0m
+[0m[38;2;153;153;153m  ⎿  $ ls -la /private[0m
+
+[0m[38;2;153;153;153m✻ Cooked for 4s · done 11:01 PM[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯[0m[48;2;55;55;55m [0m[38;2;255;255;255m[48;2;55;55;55m/model[0m[48;2;55;55;55m [0m
+[0m[38;2;153;153;153m  ⎿  [0mKept model as [0m[38;2;177;185;249mSonnet 5.5[0m
+[0m[38;2;177;185;249m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔[0m
+   [0m[1m[38;2;177;185;249mSelect model[0m
+   [0m[38;2;153;153;153mSwitch between Claude models. Your pick becomes the default for new [0m
+   [0m[38;2;153;153;153msessions. For other/previous model names, specify with --model.[0m
+
+     [0m[38;2;153;153;153m1. [0mDefault (recommended)  [0m[38;2;215;119;87mOpus 5.5[0m[38;2;153;153;153m · Best for everyday, complex [0m
+                               [0m[38;2;153;153;153mtasks[0m
+     [0m[38;2;153;153;153m2. [0mOpus                   [0m[38;2;215;119;87mOpus 5.5[0m[38;2;153;153;153m · Best for everyday, complex [0m
+                               [0m[38;2;153;153;153mtasks[0m
+     [0m[38;2;153;153;153m3. [0mFable                  [0m[38;2;153;153;153mFable 5.1 · Most capable for your hardest[0m
+                               [0m[38;2;153;153;153mand longest-running tasks · Requires [0m
+                               [0m[38;2;153;153;153musage credits[0m
+   [0m[38;2;177;185;249m❯[0m [0m[38;2;153;153;153m4. [0m[38;2;78;186;101mSonnet ✔               [0m[38;2;153;153;153mSonnet 5.5 · Efficient for routine tasks[0m
+     [0m[38;2;153;153;153m5. [0mHaiku                  [0m[38;2;153;153;153mHaiku 4.5 · Fastest for quick answers[0m
+
+   [0m[38;2;215;119;87m●[0m[38;2;153;153;153m High effort[0m[38;2;80;80;80m ←/→ to adjust[0m
+
+   [0m[38;2;153;153;153mEnter to set as default · s to use this session only · Esc to cancel[0m

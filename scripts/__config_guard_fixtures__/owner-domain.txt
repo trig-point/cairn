@@ -1,0 +1,2 @@
+label = net.owner-surname-sentinel.cairn-connector
+bundle = com.owner-handle-sentinel.aidbhub

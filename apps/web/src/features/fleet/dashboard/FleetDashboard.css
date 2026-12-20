@@ -1,0 +1,369 @@
+.fleet-dashboard {
+  --dashboard-touch: 44px;
+  --dashboard-needs-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
+  --dashboard-needs-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
+  --dashboard-caution-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
+  --dashboard-caution-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
+
+  min-height: 100%;
+  container-type: inline-size;
+  color: var(--color-ink);
+}
+
+.fleet-dashboard__board {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-5);
+  padding: var(--spacing-5);
+}
+
+.fleet-dashboard__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-4);
+}
+
+.fleet-dashboard__row--pair {
+  grid-template-columns: var(--pair-columns);
+}
+
+.fleet-dashboard__box {
+  padding-bottom: var(--spacing-4);
+}
+
+.fleet-dashboard__new-group {
+  padding: var(--spacing-3);
+}
+
+.fleet-dashboard__block + .fleet-dashboard__block,
+.fleet-dashboard__lanes + .fleet-dashboard__block {
+  margin-top: var(--spacing-3);
+}
+
+/* The head reads like a card but carries no border, so the box itself frames the group. */
+.fleet-dashboard__head {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  min-height: 64px;
+  align-content: center;
+  gap: 3px;
+  border: 0;
+  border-radius: var(--radius);
+  padding: var(--spacing-3) var(--spacing-4);
+  color: var(--color-ink);
+  background: transparent;
+  font-size: var(--step-0);
+  text-align: left;
+}
+
+button.fleet-dashboard__head:hover .fleet-dashboard__name {
+  color: var(--color-accent);
+}
+
+.fleet-dashboard__head--needs {
+  border: 1px solid var(--dashboard-needs-edge);
+  background: var(--dashboard-needs-tint);
+  box-shadow: inset 3px 0 0 var(--color-needs-human);
+}
+
+.fleet-dashboard__head--label .fleet-dashboard__name {
+  padding-left: calc(var(--spacing-2) + var(--spacing-3));
+  color: var(--color-ink-2);
+  font-weight: 600;
+}
+
+.fleet-dashboard__head .fleet-dashboard__name {
+  font-weight: 600;
+}
+
+.fleet-dashboard__head .fleet-rail__row-output {
+  padding-left: calc(var(--spacing-2) + var(--spacing-3));
+}
+
+.fleet-dashboard__lanes {
+  padding-top: var(--spacing-1);
+  padding-right: var(--spacing-4);
+}
+
+.fleet-dashboard__grid {
+  display: grid;
+  grid-template-columns: repeat(var(--columns, 1), minmax(0, 1fr));
+  gap: var(--spacing-3);
+}
+
+.fleet-dashboard__card {
+  display: grid;
+  min-width: 0;
+  min-height: 76px;
+  grid-column: span var(--span, 1);
+  align-content: center;
+  gap: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: var(--spacing-3);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  font-size: var(--step-0);
+  text-align: left;
+}
+
+.fleet-dashboard__card:hover {
+  border-color: var(--color-accent);
+}
+
+.fleet-dashboard__card:disabled {
+  cursor: default;
+}
+
+.fleet-dashboard__card:disabled:hover {
+  border-color: var(--color-border);
+}
+
+.fleet-dashboard__card--needs {
+  min-height: 60px;
+  border-color: var(--dashboard-needs-edge);
+  background: var(--dashboard-needs-tint);
+  box-shadow: inset 3px 0 0 var(--color-needs-human);
+}
+
+/* A question waits in yellow; a block or an unread state keeps the red above. */
+.fleet-dashboard__card--caution,
+.fleet-dashboard__head--caution {
+  border-color: var(--dashboard-caution-edge);
+  background: var(--dashboard-caution-tint);
+  box-shadow: inset 3px 0 0 var(--color-caution);
+}
+
+.fleet-dashboard__line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.fleet-dashboard__head .fleet-dashboard__line {
+  gap: var(--spacing-3);
+}
+
+/* The name keeps a readable width; a long status word gives way first. */
+.fleet-dashboard__name {
+  min-width: 5rem;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--step-1);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-dashboard__state {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-dashboard__time {
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-dashboard__time--stale {
+  color: var(--color-caution);
+}
+
+/* One status word per card (CAI-2685); each tone is the colour token it names. */
+.fleet-dashboard__state--ok { color: var(--color-ok); }
+.fleet-dashboard__state--ink-2 { color: var(--color-ink-2); }
+.fleet-dashboard__state--ink-3 { color: var(--color-ink-3); }
+
+.fleet-dashboard__state--caution {
+  color: var(--color-caution);
+  font-weight: 600;
+}
+
+.fleet-dashboard__state--needs-human {
+  color: var(--color-needs-human);
+  font-weight: 600;
+}
+
+.fleet-dashboard__dot {
+  display: inline-block;
+  width: var(--spacing-2);
+  height: var(--spacing-2);
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fleet-dashboard__dot--ok { color: var(--color-ok); }
+.fleet-dashboard__dot--caution { color: var(--color-caution); }
+.fleet-dashboard__dot--needs-human { color: var(--color-needs-human); }
+
+.fleet-dashboard__dot--ink-2 {
+  border: 1.5px solid var(--color-ink-2);
+  background: transparent;
+}
+
+.fleet-dashboard__dot--ink-3 {
+  border: 1.5px dashed var(--color-ink-3);
+  background: transparent;
+}
+
+.fleet-dashboard__launch {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-3);
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+.fleet-dashboard__head .fleet-dashboard__launch {
+  padding-left: calc(var(--spacing-2) + var(--spacing-3));
+}
+
+.fleet-dashboard__launch-values,
+.fleet-dashboard__machine-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The machine keeps to the right edge even when the card has no launch values. */
+.fleet-dashboard__machine {
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--spacing-1);
+  margin-left: auto;
+}
+
+.fleet-dashboard__machine--stale {
+  color: var(--color-caution);
+}
+
+.fleet-dashboard__computer {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.fleet-dashboard__waiting {
+  font-size: var(--step--1);
+}
+
+.fleet-dashboard__waiting--caution { color: var(--color-caution); }
+.fleet-dashboard__waiting--needs-human { color: var(--color-needs-human); }
+
+.fleet-dashboard__role {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding-left: calc(var(--spacing-2) + var(--spacing-3));
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.fleet-dashboard__role-lanes {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-dashboard__stuck {
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
+
+.fleet-dashboard__groups-status {
+  margin: 0;
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
+
+.fleet-dashboard__chevron {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--color-ink-3);
+}
+
+/* The last output line sits under the name; the rail's flex basis would stretch a grid row. */
+.fleet-dashboard .fleet-rail__row-output {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-dashboard .fleet-rail__row-output--unavailable {
+  color: var(--color-caution);
+  font-family: var(--font-sans);
+}
+
+/* A narrow board stacks paired boxes and lays wide boxes on two columns. */
+@container (width < 760px) {
+  .fleet-dashboard__row--pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fleet-dashboard__grid--wide {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fleet-dashboard__grid--wide > .fleet-dashboard__card {
+    grid-column: span 1;
+  }
+
+  .fleet-dashboard__grid--wide > .fleet-dashboard__card--needs {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Cards and their head rows may shrink in a narrow grid, but not under a finger's width. */
+@media (pointer: coarse) {
+  .fleet-dashboard__card,
+  .fleet-dashboard__head {
+    min-width: 44px;
+  }
+}
+
+/* The phone list lays one card per line, whatever the box's width. */
+.fleet-dashboard--list .fleet-dashboard__board {
+  gap: var(--spacing-4);
+  padding: var(--spacing-4);
+}
+
+.fleet-dashboard--list .fleet-dashboard__grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.fleet-dashboard--list .fleet-dashboard__card {
+  grid-column: 1 / -1;
+}
+
+/* With no launch values beside it, the phone's machine reads from the left edge like the lines above. */
+.fleet-dashboard--list .fleet-dashboard__machine {
+  margin-left: 0;
+}
+
+/* A phone card has the width for one line of output, so the last line wraps to a second. */
+.fleet-dashboard--list .fleet-rail__row-output {
+  display: -webkit-box;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

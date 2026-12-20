@@ -1,0 +1,212 @@
+import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
+import {
+  MAX_PANE_READ_LINES,
+  type AgentStartActionPayload,
+  type ConnectorActionRequestFrame,
+  type UplinkActionName,
+} from "@cairn/contract/fleet";
+
+import type {
+  AuthorityCaller,
+  AuthorityOutcome,
+  MachineAuthorityRegistry,
+} from "../connector-uplink/machine-authority.ts";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
+import { RemoteKillObservationPort } from "../kill/observation-port.ts";
+import type { RestartEffect, RestartProcess } from "./journal.ts";
+import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
+
+export type RemoteRestartPortOptions = Readonly<{
+  authority: MachineAuthorityRegistry;
+  capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;
+  callDeadlineMs: number;
+  /** The relaunch's budget: a resume loads its history before herdr reports it ready. */
+  startDeadlineMs: number;
+  timer?: FenceReadinessTimer | undefined;
+  clock?: MonotonicClock | undefined;
+}>;
+
+type Settled<TAction extends UplinkActionName> = Awaited<
+  Extract<AuthorityOutcome<TAction>, { kind: "dispatched" }>["settled"]
+>["settlement"];
+
+type RestartWriteAction = "agent.prompt" | "pane.keys" | "pane.input" | "agent.start";
+
+type RestartWritePayload<TAction extends RestartWriteAction> = Extract<
+  ConnectorActionRequestFrame,
+  Readonly<{ action: TAction }>
+>["payload"];
+
+// A read holds no lease, so the caller carries no owner and never raises the fence.
+function readCaller(nodeId: string): AuthorityCaller {
+  return { sessionKey: { nodeId, sessionId: "agent.restart" }, ownerId: "agent.restart", epoch: 0 };
+}
+
+function refusalCode(reason: unknown): string {
+  if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
+    return reason.code;
+  }
+  return typeof reason === "string" ? reason : "refused";
+}
+
+function stepOf<TAction extends UplinkActionName>(settlement: Settled<TAction>): RestartStep {
+  switch (settlement.outcome) {
+    case "ok":
+      return { kind: "done" };
+    case "unknown":
+      return { kind: "unknown" };
+    case "unsupported":
+      return { kind: "refused", code: "unsupported" };
+    case "refused":
+      return { kind: "refused", code: refusalCode(settlement.reason) };
+  }
+}
+
+/** The switch's writes and reads, sent over the agent's machine connector like every other action. */
+export class RemoteRestartPort implements RestartPort {
+  readonly #options: RemoteRestartPortOptions;
+  readonly #clock: MonotonicClock;
+  readonly #timer: FenceReadinessTimer;
+  readonly #processes: RemoteKillObservationPort;
+
+  public constructor(options: RemoteRestartPortOptions) {
+    for (const [field, value] of [["callDeadlineMs", options.callDeadlineMs], ["startDeadlineMs", options.startDeadlineMs]] as const) {
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new RangeError(`${field} must be a positive integer`);
+      }
+    }
+    this.#options = options;
+    this.#processes = new RemoteKillObservationPort({ authority: options.authority, capabilitiesFor: options.capabilitiesFor,
+      budgetMs: options.callDeadlineMs, ...(options.clock === undefined ? {} : { clock: options.clock }) });
+    this.#clock = options.clock ?? monotonicNowMs;
+    this.#timer = options.timer ?? ((callback, delayMs) => {
+      const handle = setTimeout(callback, delayMs);
+      return () => clearTimeout(handle);
+    });
+  }
+
+  public async readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead> {
+    const outcome = this.#options.authority.dispatch(
+      nodeId,
+      readCaller(nodeId),
+      "pane.read",
+      { paneId, source: "visible", lines: MAX_PANE_READ_LINES },
+      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false },
+    );
+    if (outcome.kind === "refused") {
+      return { kind: "failed", reason: outcome.reason };
+    }
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok"
+      ? { kind: "read", text: settlement.result.text }
+      : { kind: "failed", reason: settlement.outcome === "refused" ? refusalCode(settlement.reason) : settlement.outcome };
+  }
+
+  public async holdsConversation(
+    nodeId: string,
+    kind: RestartableKind,
+    workingDirectory: string,
+    sessionId: string,
+  ): Promise<ConversationHeld> {
+    if (!(this.#options.capabilitiesFor(nodeId) ?? []).includes("agent.sessions.list")) {
+      return "unknown";
+    }
+    const outcome = this.#options.authority.dispatch(
+      nodeId,
+      readCaller(nodeId),
+      "agent.sessions.list",
+      { kind, workingDirectory },
+      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false },
+    );
+    if (outcome.kind === "refused") {
+      return "unknown";
+    }
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok") {
+      return "unknown";
+    }
+    const listing = settlement.result;
+    if (listing.entries.some((entry) => entry.sessionId === sessionId)) {
+      return "held";
+    }
+    // A capped or partly unreadable list cannot prove the conversation is missing.
+    return listing.complete && listing.olderCount === 0 && listing.unreadable === 0 ? "not-held" : "unknown";
+  }
+
+  public async readProcess(nodeId: string, paneId: string, kind: RestartableKind): ReturnType<NonNullable<RestartPort["readProcess"]>> {
+    const reading = await this.#processes.captureProcesses({ nodeId, paneId, caller: readCaller(nodeId),
+      agentKind: kind, maxProcesses: 128 });
+    if (reading.kind !== "ok" || reading.capture.agent.kind !== "identified") return undefined;
+    const pid = reading.capture.agent.pid;
+    const process = reading.capture.processes.find(process => process.pid === pid);
+    const permissionMode = reading.capture.agent.permissionMode;
+    return process?.identity.kind === "valid" ? { pid, startedAtMs: process.identity.startedAtMs,
+      ...(permissionMode === undefined ? {} : { permissionMode }) } : undefined;
+  }
+
+  public async processExited(nodeId: string, process: RestartProcess): Promise<boolean> {
+    const reading = await this.#processes.rereadProcesses({ nodeId, caller: readCaller(nodeId), pids: [process.pid] });
+    const row = reading.kind === "ok" ? reading.rows.get(process.pid) : undefined;
+    return row?.kind === "absent" || ((row?.kind === "valid" || row?.kind === "identity")
+      && row.startedAtMs > process.startedAtMs);
+  }
+
+  public async submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
+    return await this.#write(nodeId, caller, "agent.prompt", { paneId, text }, this.#options.callDeadlineMs, effect);
+  }
+
+  public async sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep> {
+    return await this.#write(nodeId, caller, "pane.keys", { paneId, keys: [...keys] }, this.#options.callDeadlineMs, effect);
+  }
+
+  public async sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
+    return await this.#write(nodeId, caller, "pane.input", { paneId, text }, this.#options.callDeadlineMs, effect);
+  }
+
+  public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep> {
+    const budgetMs = Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS);
+    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect);
+  }
+
+  async #write<TAction extends RestartWriteAction>(
+    nodeId: string,
+    caller: RestartCaller,
+    action: TAction,
+    payload: RestartWritePayload<TAction>,
+    budgetMs: number,
+    effect: RestartEffect | undefined,
+  ): Promise<RestartStep> {
+    const startedAt = this.#clock();
+    const deadline = Deadline.after(budgetMs, this.#clock);
+    const ready = await withCurrentFenceReadiness<AuthorityOutcome<TAction> | typeof RESTART_OPERATOR_REQUIRED | undefined>({
+      authority: this.#options.authority,
+      nodeId,
+      deadline,
+      timer: this.#timer,
+      runReady: () => caller.operatorCurrent?.() === false ? RESTART_OPERATOR_REQUIRED
+        : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
+          ...(effect === undefined ? {} : { restartEffect: effect }),
+          ...(action === "agent.start" ? { restartRelaunch: true } : {}),
+          ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
+        }),
+      onTimedOut: () => undefined,
+      onWaitRejected: () => undefined,
+    });
+    if (ready === undefined) {
+      if (action === "agent.prompt") this.#options.authority.promptNotDispatched("not-connected", this.#clock() - startedAt, undefined);
+      return { kind: "refused", code: "not-connected" };
+    }
+    if (ready === RESTART_OPERATOR_REQUIRED) return { kind: "refused", code: ready };
+    if (ready.kind === "refused") {
+      return { kind: "refused", code: ready.reason };
+    }
+    const { settlement } = await ready.settled;
+    if (effect !== undefined && settlement.requestId !== effect.id) return { kind: "unknown" };
+    if (action === "agent.start" && settlement.outcome === "ok") {
+      const result = settlement.result as { agentId: string; sessionId: string | null; paneId: string };
+      return { kind: "done", replacement: result };
+    }
+    return stepOf(settlement);
+  }
+}

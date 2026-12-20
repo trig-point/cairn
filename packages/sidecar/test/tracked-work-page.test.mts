@@ -1,0 +1,559 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { GITHUB_HOST } from "@cairn/contract/config";
+import type { EvidenceRole, ExternalRef, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
+import { encodeTrackedWorkPage, encodeTrackedWorkSummary, MAX_RETAINED_CROSS_PROJECT_MEMBERS, type TrackedWorkPage, type TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, type ConnectionPolicy } from "../src/tracked-work-page.ts";
+import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
+import type { ItemEvidence } from "../src/tracked-work-state.ts";
+import type { StoredObservation } from "../src/tracked-work-store.ts";
+import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
+
+const T0 = Date.parse("2026-12-06T10:00:00.000Z");
+const iso = (minutes: number) => new Date(T0 + minutes * 60_000).toISOString();
+const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ connectionId, externalId });
+const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 1e12, membership: 1e12 }, reviewStates: new Map([["team", new Set(["review"])]]) }, staleAfterMs: null };
+const ALL: TrackedWorkPageRequest = { directors: { scope: "all" }, project: null };
+
+let sequence = 0;
+function row<Role extends EvidenceRole>(scope: ScopeFor<Role>, snapshot: StoredSnapshot<Role> | "absent"): StoredObservation<Role> {
+  const times = { sequence: ++sequence, startedAt: iso(0), readAt: iso(0), sourceChangedAt: null };
+  const latest = { ...times, outcome: snapshot === "absent" ? "absent" : "read", failure: null } as const;
+  if (snapshot === "absent") return { scope, latest, confirmed: { ...times, outcome: "absent", snapshot: null }, lastGood: null };
+  return { scope, latest, confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot } };
+}
+
+type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
+const STATES: ReadonlyMap<string, WorkflowCategory> = new Map([["todo", "unstarted"], ["doing", "started"], ["review", "started"], ["done", "completed"], ["dropped", "canceled"], ["new", "triage"]]);
+function member(id: string, state: string, blockedBy: Member["blockedBy"] = []): Member {
+  const category = STATES.get(state)!;
+  const completedAt = category === "completed" ? iso(-10) : null;
+  return {
+    issueRef: ref(id), presence: "present", identifier: id, title: `Ticket ${id}`, url: `https://linear.app/cai/issue/${id}`,
+    teamId: "team", workflowStateId: state, workflowStateName: state, category, priorityRank: null, transitions: [], blockedBy,
+    sourceChangedAt: iso(-10), completedAt, completion: completedAt === null ? null : { sourceChangedAt: completedAt, sequence: 1, startedAt: iso(-10) },
+  };
+}
+const project = (name = "Tracker") => row({ role: "project" }, { name, url: "https://linear.app/cai/project/tracker" });
+
+/** `linkList` pairs a completed member with its confirmed PR links; `mergeList` pairs a PR to its confirmed merge result. */
+function evidence(members: readonly Member[] | "absent" | null, linkList: readonly (readonly [string, readonly string[]])[] = [], mergeList: readonly (readonly [string, StoredSnapshot<"merge"> | "absent"])[] = []): ItemEvidence {
+  const links = new Map(linkList);
+  const merges = new Map(mergeList);
+  const present: readonly Member[] = members === null || members === "absent" ? [] : members;
+  const completed = present.filter((candidate) => candidate.completion !== null && links.has(candidate.identifier));
+  return {
+    project: [members === "absent" ? row({ role: "project" }, "absent") : project()],
+    membership: members === null || members === "absent" ? [] : [row({ role: "membership" }, { members: [...members] })],
+    links: completed.map((done) => ({ subject: done.issueRef, rows: [row({ role: "links", completion: done.completion! }, { links: links.get(done.identifier)!.map((pr) => ({ prRef: ref(pr, "github"), linkGeneration: 1 })) })] })),
+    merges: completed.flatMap((done) => links.get(done.identifier)!.filter((pr) => merges.has(pr)).map((pr) => ({
+      subject: ref(pr, "github"),
+      rows: [row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, merges.get(pr)!)],
+    }))),
+  };
+}
+
+const item = (itemId: string, tier = "now", registeredMinute = 0, abandoned = false): TrackedItem => ({
+  projectRef: ref(`project-${itemId}`), words: `Ship ${itemId}`, tier, doneCheck: { kind: "merged-prs" }, itemId,
+  abandonment: abandoned ? { recordedAt: iso(0) } : null, registeredAt: iso(registeredMinute), version: 1,
+});
+const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], request: TrackedWorkPageRequest = ALL): TrackedWorkPage =>
+  buildTrackedWorkPage({ request, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
+const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
+
+void test("CAI-5279: the rail lists now, next and later, then other stored tiers, each by registration time then ID, and only the selection has a body", () => {
+  const items = [item("e", "someday"), item("d", "later"), item("a", "now", 5), item("c", "now", 1), item("b", "now", 5), item("f", "next")]
+    .map((entry) => ({ item: entry, evidence: evidence([]) }));
+  const built = page(items);
+  assert.deepEqual(built.tiers.map(({ tier, label }) => `${tier}:${label}`), ["now:Now", "next:Next", "later:Later", "someday:someday"]);
+  assert.deepEqual(built.rail.map(({ itemId }) => itemId), ["c", "a", "b", "f", "d", "e"]);
+  assert.equal(detail(built).itemId, "c");
+  assert.equal(detail(page(items, { ...ALL, project: "d" })).itemId, "d");
+  assert.deepEqual(page(items, { ...ALL, project: "gone" }).selection, { kind: "missing" });
+  assert.deepEqual(page(items, { directors: { scope: "unassigned" }, project: null }).rail.length, 6);
+  const director = page(items, { directors: { scope: "director", director: { name: "tracker", node: "m5" } }, project: null });
+  assert.deepEqual([director.rail, director.selection], [[], { kind: "none" }]);
+  assert.deepEqual(page([]).selection, { kind: "none" });
+  assert.deepEqual(built.notSetUp, ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge"]);
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+});
+
+void test("CAI-5279: each reducer state reads in the page's words, review as In progress with its blocked count", () => {
+  const blocker = { issueRef: ref("X-1"), identifier: "X-1", category: "started", stateName: "Doing" } as const;
+  const cases: readonly [string, TrackedItem, ItemEvidence, TrackedWorkPage["rail"][number]["status"]][] = [
+    ["abandoned", item("a", "now", 0, true), evidence([]), { word: "abandoned" }],
+    ["unread", item("a"), evidence(null), { word: "not-read-yet" }],
+    ["project gone", item("a"), evidence("absent"), { word: "missing", reason: "Project not found" }],
+    ["no members", item("a"), evidence([]), { word: "not-started" }],
+    ["in review", item("a"), evidence([member("A-1", "review", [blocker]), member("A-2", "todo")]), { word: "in-progress", blocked: 1, needYou: 0 }],
+    ["linked PR gone", item("a"), evidence([member("A-1", "done")], [["A-1", ["pr-1"]]], [["pr-1", "absent"]]), { word: "missing", reason: "Linked PR not found" }],
+    ["no PRs", item("a"), evidence([member("A-1", "done")], [["A-1", []]]), { word: "done" }],
+  ];
+  for (const [name, entry, rows, status] of cases) assert.deepEqual(page([{ item: entry, evidence: rows }]).rail[0]?.status, status, name);
+});
+
+void test("CAI-5279: members follow the confirmed membership, and each stage and PR row its current completion's reads", () => {
+  const closedBlocker = { issueRef: ref("X-1"), identifier: "X-1", category: "completed", stateName: "Done" } as const;
+  const openBlocker = { issueRef: ref("X-2"), identifier: "X-2", category: "unstarted", stateName: "Todo" } as const;
+  const merged = { repositoryRef: ref("cairn", "github"), state: "merged", deliveredRevision: "r1" } as const;
+  const members = [
+    member("A-1", "todo", [closedBlocker, openBlocker]), member("A-2", "dropped"), member("A-3", "done"),
+    member("A-4", "done"), member("A-5", "done"), member("A-6", "done"), member("A-7", "done"),
+  ];
+  const rows = evidence(members, [["A-4", []], ["A-5", ["pr-5"]], ["A-6", ["pr-6"]], ["A-7", ["pr-7"]]], [["pr-5", merged], ["pr-6", "absent"]]);
+  const body = detail(page([{ item: item("a"), evidence: rows }]));
+  assert.deepEqual(body.members?.map(({ identifier, category, stage }) => `${identifier} ${category} ${stage}`), [
+    "A-1 unstarted not-done", "A-2 canceled not-done", "A-3 completed pending",
+    "A-4 completed done-without-pr", "A-5 completed merged", "A-6 completed unknown", "A-7 completed pending",
+  ]);
+  assert.deepEqual(body.members?.[0]?.blockedBy.map(({ identifier }) => identifier), ["X-2"]);
+  assert.deepEqual(body.pullRequests.map(({ name, issueRef, merge }) => [name, issueRef.externalId, merge?.state]), [["pr-5", "A-5", "merged"], ["pr-6", "A-6", "missing"], ["pr-7", "A-7", undefined]]);
+  assert.deepEqual(body.notes, [{ code: "linked-pr-missing", subject: ref("pr-6", "github") }]);
+  assert.deepEqual(body.nextStep, { issueRef: ref("A-1"), identifier: "A-1" });
+  assert.equal(detail(page([{ item: item("a"), evidence: evidence(null) }])).members, null);
+  assert.equal(detail(page([{ item: item("a"), evidence: evidence("absent") }])).members, null);
+  assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }])).members, []);
+});
+
+void test("CAI-5554: each PR row links to its pull request on GitHub, and a ref that is not owner/repo#number has no link", () => {
+  const members = [member("A-1", "done"), member("A-2", "done")];
+  const rows = evidence(members, [["A-1", ["trig-point/cairn#2650"]], ["A-2", ["not a ref"]]]);
+  const body = detail(page([{ item: item("a"), evidence: rows }]));
+  assert.deepEqual(body.pullRequests.map(({ name, url }) => [name, url]), [
+    ["trig-point/cairn#2650", `https://${GITHUB_HOST}/trig-point/cairn/pull/2650`], ["not a ref", null],
+  ]);
+  assert.equal(encodeTrackedWorkPage(page([{ item: item("a"), evidence: rows }])).ok, true);
+});
+
+void test("CAI-5279: a director-scoped page marks directors not set up and counts no source read outside its scope", () => {
+  const items = [{ item: item("a"), evidence: evidence([member("A-1", "todo")]) }];
+  const director = page(items, { directors: { scope: "director", director: { name: "tracker", node: "m5" } }, project: "a" });
+  assert.deepEqual([director.rail, director.selection], [[], { kind: "missing" }]);
+  assert.equal(director.notSetUp?.includes("directors"), true);
+  assert.deepEqual(director.sources.linear, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 });
+  assert.equal(encodeTrackedWorkPage(director).ok, true);
+  const all = page(items);
+  assert.equal(all.notSetUp?.includes("directors"), false);
+  assert.equal(all.sources.linear.state, "connected");
+});
+
+void test("CAI-5279: a blocker that is also a member carries that member's title and link, and any other keeps only its identifier", () => {
+  const sameProject = { issueRef: ref("A-2"), identifier: "A-2", category: "unstarted", stateName: "Todo" } as const;
+  const elsewhere = { issueRef: ref("X-2"), identifier: "X-2", category: "unstarted", stateName: "Todo" } as const;
+  const body = detail(page([{ item: item("a"), evidence: evidence([member("A-1", "todo", [sameProject, elsewhere]), member("A-2", "todo")]) }]));
+  assert.deepEqual(body.members?.[0]?.blockedBy.map(({ identifier, title, url }) => [identifier, title, url]), [
+    ["A-2", "Ticket A-2", "https://linear.app/cai/issue/A-2"],
+    ["X-2", null, null],
+  ]);
+});
+
+void test("CAI-5521: the summary's Completed header counts confirmed completions, keeps the first latest on a tie, and tells unread from none", () => {
+  const later = (id: string): Member => {
+    const done = member(id, "done");
+    return { ...done, sourceChangedAt: iso(-5), completedAt: iso(-5), completion: { ...done.completion!, sourceChangedAt: iso(-5) } };
+  };
+  const header = (members: readonly Member[] | "absent" | null, links: readonly (readonly [string, readonly string[]])[] = []) => {
+    const built = buildTrackedWorkSummary({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence(members, links) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
+    const { members: rows, completed, pullRequests } = built.selection.kind === "project" ? built.selection.detail : assert.fail(built.selection.kind);
+    return [rows?.map((row) => row.identifier) ?? null, completed && { count: completed.count, latest: completed.latest?.identifier ?? null }, pullRequests && [pullRequests.distinct, pullRequests.list.rows]];
+  };
+  const cases: readonly [string, unknown[], unknown[]][] = [
+    ["membership never read", [null], [null, null, null]],
+    ["project confirmed gone", ["absent"], [null, null, null]],
+    ["nothing completed", [[member("A", "todo")]], [["A"], { count: 0, latest: null }, [0, 0]]],
+    ["completions with a tie and a shared PR", [[member("A", "done"), later("B"), later("C"), member("D", "doing")], [["A", ["pr-1"]], ["B", ["pr-1", "pr-2"]]]], [["D"], { count: 3, latest: "B" }, [2, 3]]],
+  ];
+  for (const [name, input, expected] of cases) assert.deepEqual(header(...(input as Parameters<typeof header>)), expected, name);
+});
+
+void test("CAI-5565: a PR's title rides beside its merge fields, a refused owner is named once, and Merge state leaves Not set up only when a reader runs and a read is confirmed", () => {
+  const repositoryRef = ref("trig-point/cairn", "github");
+  const titled = { repositoryRef, state: "merged", deliveredRevision: "r1", title: "Wire the merge phase" } as const;
+  const prs = ["acme/app#3", "acme/app#4", "trig-point/cairn#1"];
+  const rows = evidence([member("A-1", "done")], [["A-1", prs]], [["trig-point/cairn#1", titled]]);
+  const { scope, latest } = rows.merges[0]!.rows[0]!;
+  const refused = prs.slice(0, 2).map((pr) => ({ subject: ref(pr, "github"), rows: [{ scope, latest: { ...latest, outcome: "failed", failure: "no-access" }, confirmed: null, lastGood: null } as const] }));
+  const withRefusals = { ...rows, merges: [...refused, ...rows.merges] };
+  const body = detail(page([{ item: item("a"), evidence: withRefusals }]));
+  assert.deepEqual(body.noAccess, ["acme"]);
+  const [, , read] = body.pullRequests;
+  assert.deepEqual([read?.title, read?.merge], ["Wire the merge phase", { repositoryRef, state: "merged", deliveredRevision: "r1" }]);
+  assert.equal(encodeTrackedWorkPage(page([{ item: item("a"), evidence: withRefusals }])).ok, true);
+  assert.equal("noAccess" in detail(page([{ item: item("a"), evidence: rows }])), false);
+  const sections = (items: readonly { item: TrackedItem; evidence: ItemEvidence }[], mergeReader: boolean) =>
+    buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], mergeReader }).notSetUp?.includes("merge");
+  assert.deepEqual([sections([{ item: item("a"), evidence: rows }], true), sections([{ item: item("a"), evidence: rows }], false),
+    sections([{ item: item("a"), evidence: { ...rows, merges: refused } }], true)], [false, true, true]);
+});
+
+const keelScope = { role: "keel", ...KEEL_SOURCE } as const;
+const keeled = { ...item("a"), keelSource: KEEL_SOURCE };
+const withKeel = (members: readonly Member[], keel: ItemEvidence["keel"] = [row(keelScope, KEEL_SNAPSHOT)]): ItemEvidence => ({ ...evidence(members), keel });
+const keelOf = (members: readonly Member[], keel?: ItemEvidence["keel"]) => detail(page([{ item: keeled, evidence: withKeel(members, keel) }]));
+const crossKeel = (tickets: readonly (string | null)[], rows: ItemEvidence = evidence([])): ItemEvidence => {
+  const tasks = tickets.map((ticket, index) => ({ ...KEEL_SNAPSHOT.tasks[0]!, task: `1.${index + 1}`, ticket,
+    checked: false, dependsOn: index === 0 ? [] : [`1.${index}`] }));
+  return { ...rows, keel: [row(keelScope, { ...KEEL_SNAPSHOT, tasks })] };
+};
+const crossInput = (items: Parameters<typeof page>[0], itemId = "a") => ({ request: { ...ALL, project: itemId }, evaluatedAt: T0,
+  items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
+const pickedSummary = (input: Parameters<typeof buildTrackedWorkSummary>[0]) => {
+  const { selection } = buildTrackedWorkSummary(input);
+  return selection.kind === "project" ? selection.detail : assert.fail(`selection ${selection.kind}`);
+};
+const projectHolding = (itemId: string, members: readonly Member[], tier = "now") => ({ item: item(itemId, tier), evidence: evidence(members) });
+
+void test("CAI-6187: a cross-project ticket supplies its live state without entering the local task mapping", () => {
+  const referred = ["CAI-1", "CAI-2", "CAI-3", "CAI-9", null];
+  const owner = projectHolding("owner", [member("CAI-1", "done"), member("CAI-2", "doing"), member("CAI-9", "dropped")]);
+  const local = member("cai-3", "todo");
+  const referring = { item: keeled, evidence: crossKeel(referred, evidence([local])) };
+  const input = crossInput([referring, owner]);
+  const { keel, taskMapping, notes } = detail(buildTrackedWorkPage({ ...input, fleetReporting: true }));
+  const [done, started, waiting, canceled, unticketed] = keel!.tasks;
+  assert.deepEqual(done?.ticket, { identifier: "CAI-1", where: "tracked", itemId: "owner", projectName: "Tracker", category: "completed", workflowStateName: "done", url: "https://linear.app/cai/issue/CAI-1" });
+  assert.deepEqual([started?.state, started?.warning, started?.ticket?.where], ["in-flight", undefined, "tracked"]);
+  assert.deepEqual([waiting?.state, waiting?.ticket], ["waiting", { where: "here", identifier: "CAI-3" }]);
+  assert.deepEqual([canceled?.state, canceled?.ticket?.where === "tracked" ? canceled.ticket.workflowStateName : undefined], ["done", "dropped"]);
+  assert.equal(unticketed?.ticket, null);
+  assert.deepEqual(taskMapping, [{ task: "1.3", issueRef: local.issueRef }]);
+  assert.ok(notes.every(({ code }) => code !== "keel-ticket-not-member"));
+  const after = detail(buildTrackedWorkPage(crossInput([referring, projectHolding("owner", [member("CAI-1", "done"), member("CAI-2", "done")])]))).keel!.tasks;
+  assert.deepEqual([after[2]?.state, after.map(({ wave }) => wave)], ["ready", keel!.tasks.map(({ wave }) => wave)]);
+  const blocked = detail(buildTrackedWorkPage(crossInput([referring, projectHolding("owner", [member("CAI-1", "todo"), member("CAI-2", "doing")])]))).keel!.tasks[1];
+  assert.deepEqual(blocked?.warning, { reason: "open-prerequisite", tasks: ["1.1"] });
+});
+
+void test("CAI-6187: a normalized local member wins and the same key on another connection stays external", () => {
+  const sameIssueElsewhere = member("CAI-1", "doing");
+  const local = { ...member("cai-1", "todo"), issueRef: sameIssueElsewhere.issueRef };
+  const remote = { ...member("CAI-2", "done"), issueRef: ref("CAI-2", "other") };
+  const remoteOwner = projectHolding("remote", [remote]);
+  const referring = { item: keeled, evidence: crossKeel(["CAI-1", "CAI-2"], evidence([local])) };
+  const { keel, notes, taskMapping } = detail(buildTrackedWorkPage(crossInput([referring, projectHolding("other", [sameIssueElsewhere]),
+    { ...remoteOwner, item: { ...remoteOwner.item, projectRef: ref("project-remote", "other") } }])));
+  assert.deepEqual(keel?.tasks.map(({ ticket, state }) => [ticket, state]), [
+    [{ identifier: "CAI-1", where: "here" }, "ready"], [{ identifier: "CAI-2", where: "external" }, "waiting"],
+  ]);
+  assert.deepEqual(taskMapping, [{ task: "1.1", issueRef: local.issueRef }]);
+  assert.deepEqual(notes.filter(({ code }) => code === "keel-ticket-not-member"), [{ code: "keel-ticket-not-member", task: "1.2", ticket: "CAI-2" }]);
+});
+
+void test("CAI-6187: a UUID registration for the selected slug is the same project", () => {
+  const canonicalProjectId = "d360a4f4-05f7-4e53-ac20-7387eaa4eaae";
+  const other = projectHolding("uuid", [member("CAI-1", "done")]);
+  for (const storedId of [canonicalProjectId, null]) {
+    const { keel } = detail(buildTrackedWorkPage(crossInput([
+      { item: { ...keeled, canonicalProjectId }, evidence: crossKeel(["CAI-1"]) },
+      { ...other, item: { ...other.item, canonicalProjectId: storedId, projectRef: ref(canonicalProjectId) } },
+    ])));
+    assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks[0]?.state], [{ identifier: "CAI-1", where: "external" }, "waiting"], String(storedId));
+  }
+});
+
+void test("CAI-6187: the first holder in rail order wins on every scope with a selected project", () => {
+  const held = member("CAI-1", "done");
+  const first = projectHolding("first", [held]);
+  const later = projectHolding("later", [held], "later");
+  const input = crossInput([later, { item: keeled, evidence: crossKeel(["CAI-1"]) }, first]);
+  for (const scope of ["all", "unassigned", "director"] as const) {
+    const directors = scope === "director" ? { scope, director: { name: "director", node: "m1" } } : { scope };
+    const result = buildTrackedWorkPage({ ...input, request: { ...input.request, directors } });
+    if (scope === "director") {
+      assert.deepEqual([result.selection, result.rail], [{ kind: "missing" }, []]);
+    } else {
+      const ticket = detail(result).keel?.tasks[0]?.ticket;
+      assert.deepEqual([result.rail.map(({ itemId }) => itemId), ticket?.where === "tracked" && ticket.itemId], [["a", "first", "later"], "first"]);
+    }
+  }
+  assert.deepEqual(pickedSummary(crossInput(input.items, "later")).members?.map(({ identifier }) => identifier), ["CAI-1"]);
+});
+
+void test("CAI-6187: one key on two distinct issues remains external and cannot unblock a dependent", () => {
+  const held = member("CAI-1", "done");
+  const input = crossInput([
+    { item: keeled, evidence: crossKeel(["CAI-1", "CAI-2"], evidence([member("CAI-2", "todo")])) },
+    projectHolding("first", [held]), projectHolding("second", [{ ...held, issueRef: ref("different-issue") }]),
+  ]);
+  const { keel, notes } = detail(buildTrackedWorkPage(input));
+  assert.deepEqual([keel?.tasks[0]?.ticket, keel?.tasks.map(({ state }) => state)], [{ identifier: "CAI-1", where: "external" }, ["waiting", "waiting"]]);
+  assert.ok(notes.some(({ code }) => code === "keel-ticket-not-member"));
+  assert.deepEqual(pickedSummary(crossInput(input.items, "first")).members, []);
+});
+
+void test("CAI-6187: unread membership omits only unresolved tickets and a confirmed holder can lack a project name", () => {
+  const owner = projectHolding("owner", [member("CAI-1", "done")]);
+  const abandonedRead = projectHolding("unconfirmed", [member("CAI-2", "done")]);
+  const input = crossInput([{ item: keeled, evidence: crossKeel(["CAI-1", "CAI-2", null], evidence(null)) },
+    { ...owner, evidence: { ...owner.evidence, project: [] } },
+    { ...abandonedRead, evidence: { ...abandonedRead.evidence, membership: abandonedRead.evidence.membership.map((read) => ({ ...read, confirmed: null })) } },
+  ]);
+  const { keel, notes, members } = detail(buildTrackedWorkPage(input));
+  const [done, omitted, unticketed] = keel!.tasks;
+  assert.deepEqual([done?.state, done?.ticket?.where === "tracked" && done.ticket.projectName, members], ["done", null, null]);
+  assert.equal(Object.hasOwn(omitted!, "ticket"), false);
+  assert.equal(unticketed?.ticket, null);
+  assert.ok(notes.some(({ code }) => code === "keel-check-unavailable"));
+});
+
+void test("CAI-6187: keeping a completed ticket for a cross-project link leaves both projects' slices and counts intact", () => {
+  const completed = { ...member("CAI-1", "done"), classChanges: [{ record: "matched", from: "standard", to: "judgment", historyId: "history",
+    commentId: "comment", changedAt: iso(0), actor: "operator", reason: "Resolve ownership" }] } satisfies Member;
+  const owner = { item: item("owner"), evidence: evidence([completed], [["CAI-1", ["trig-point/cairn#1"]]]) };
+  const referring = { item: keeled, evidence: crossKeel(["CAI-1"], evidence([member("CAI-8", "done")], [["CAI-8", ["trig-point/cairn#8"]]])) };
+  for (const [found, count, listTicket] of [[owner, 1, "CAI-1"], [referring, 2, "CAI-8"]] as const) {
+    const input = crossInput([owner, referring], found.item.itemId);
+    const summary = pickedSummary(input);
+    const full = detail(buildTrackedWorkPage(input));
+    assert.deepEqual([summary.completed?.count, summary.members?.map(({ identifier }) => identifier)], [count, found === owner ? ["CAI-1"] : []]);
+    if (found === owner) assert.equal(summary.members?.[0]?.classChanges, undefined, "a retained link row leaves history in its slice");
+    for (const list of ["completed", "pull-requests"] as const) {
+      const header = (list === "completed" ? summary.completed : summary.pullRequests)!.list;
+      const request = { ...input.request, project: found.item.itemId, list, revision: header.revision };
+      const { result } = buildTrackedWorkSlice({ request, evaluatedAt: T0, found }).slice(1);
+      assert.ok(result.kind === "completed" || result.kind === "pull-requests");
+      const expected = list === "completed" ? full.members : full.pullRequests.map((pr) => ({ ...pr, identifier: listTicket, task: null }));
+      assert.deepEqual([header.rows, result.rows], [1, expected]);
+      if (found === owner && result.kind === "completed") assert.equal(result.rows[0]?.classChanges?.records.length, 1);
+    }
+  }
+});
+
+void test("CAI-6187: cross-project retention adds at most fifty completed members in stable issue order", () => {
+  const held = Array.from({ length: MAX_RETAINED_CROSS_PROJECT_MEMBERS + 2 }, (_unused, index) => member(`CAI-${100 + index}`, "done"));
+  const referring = { item: keeled, evidence: crossKeel(held.map(({ identifier }) => identifier)) };
+  const another = { item: { ...keeled, itemId: "another", projectRef: ref("project-another") }, evidence: crossKeel([held[0]!.identifier]) };
+  for (const order of [held, [...held].reverse()]) {
+    const owner = projectHolding("owner", order);
+    const summary = pickedSummary(crossInput([owner, referring, another], "owner"));
+    assert.deepEqual(summary.members?.map(({ identifier }) => identifier).sort(), held.slice(0, MAX_RETAINED_CROSS_PROJECT_MEMBERS).map(({ identifier }) => identifier));
+    assert.deepEqual([summary.completed?.count, summary.completed?.list.rows], [held.length, held.length]);
+  }
+});
+const mapped = (body: ReturnType<typeof detail>) => ({
+  tasks: body.keel?.tasks.map(({ task, wave, state }) => `${task} w${wave} ${state}`),
+  mapping: body.taskMapping.map(({ task, issueRef }) => `${task}:${issueRef.externalId}`),
+  outside: body.keelNotes.notInKeel.map(({ externalId }) => externalId),
+});
+
+void test("CAI-5426: a keel source shows its tasks, mapping and the members outside it, and a ticket done in Linear moves its task with no new keel read", () => {
+  const members = [member("CAI-1", "done"), member("CAI-2", "doing"), member("CAI-3", "todo"), member("CAI-7", "todo")];
+  const before = keelOf(members);
+  assert.deepEqual(mapped(before), {
+    tasks: ["1.1 w1 done", "1.2 w2 in-flight", "1.3 w3 waiting", "1.4 w1 waiting"],
+    mapping: ["1.1:CAI-1", "1.2:CAI-2", "1.3:CAI-3"],
+    outside: ["CAI-7"],
+  });
+  assert.deepEqual([before.keel?.criticalPath, before.keel?.sections, before.keel?.tasks[1]], [["1.1", "1.2", "1.3"], [{ section: 1, title: "Build" }],
+    { task: "1.2", section: 1, wave: 2, line: "Task 1.2", title: "Task 1.2", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "in-flight", ticket: { identifier: "CAI-2", where: "here" } }]);
+  const after = keelOf([member("CAI-1", "done"), member("CAI-2", "done"), member("CAI-3", "todo"), member("CAI-7", "todo")]);
+  assert.deepEqual(mapped(after).tasks, ["1.1 w1 done", "1.2 w2 done", "1.3 w3 ready", "1.4 w1 waiting"]);
+  assert.equal(encodeTrackedWorkPage(page([{ item: keeled, evidence: withKeel(members) }])).ok, true);
+});
+
+const laneOn = (ticketKey: string): AssignmentClaim => ({
+  lane: { agentId: "lane-1", name: "lane-1", node: "m1" }, orchestrator: null, connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working",
+});
+const keelTasks = (members: readonly Member[], claims: readonly AssignmentClaim[], lanesKnown = true) => {
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members) }], policyFor: () => policy, neglectWindowMs: new Map(), claims, ...(lanesKnown ? { fleetReporting: true } : {}) });
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+  return detail(built).keel?.tasks ?? [];
+};
+const warningOf = (members: readonly Member[], claims: readonly AssignmentClaim[], lanesKnown = true) => {
+  const task = keelTasks(members, claims, lanesKnown).find((entry) => entry.task === "1.2");
+  return [task?.state, task?.warning];
+};
+
+void test("CAI-6173: a started task with an open prerequisite warns and names the prerequisite", () => {
+  assert.deepEqual(warningOf([member("CAI-1", "todo"), member("CAI-2", "doing")], [laneOn("CAI-2")]), ["in-flight", { reason: "open-prerequisite", tasks: ["1.1"] }]);
+});
+
+void test("CAI-6173: a started task with no live lane and no open PR warns", () => {
+  assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], []), ["in-flight", { reason: "no-lane-or-pr" }]);
+  assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [{ ...laneOn("CAI-2"), live: false }]), ["in-flight", { reason: "no-lane-or-pr" }]);
+  // 1.1 is done with no lane and 1.3 waits on 1.2; neither is in flight, so neither warns.
+  assert.deepEqual(keelTasks([member("CAI-1", "done"), member("CAI-2", "doing")], []).filter(({ task }) => task !== "1.2").map(({ task, state, warning }) => [task, state, warning]),
+    [["1.1", "done", undefined], ["1.3", "waiting", undefined], ["1.4", "waiting", undefined]]);
+});
+
+void test("CAI-6173: with lane data unknown, a started task keeps the open-prerequisite warning and drops no-lane-or-pr", () => {
+  assert.deepEqual(warningOf([member("CAI-1", "todo"), member("CAI-2", "doing")], [], false), ["in-flight", { reason: "open-prerequisite", tasks: ["1.1"] }]);
+  assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [], false), ["in-flight", undefined]);
+});
+
+void test("CAI-6173: a prerequisite whose ticket state cannot be read is not named as open", () => {
+  assert.deepEqual(warningOf([member("CAI-2", "doing")], [laneOn("CAI-2")]), ["in-flight", undefined]);
+});
+
+void test("CAI-6173: a started task with done prerequisites and a live lane shows no warning", () => {
+  assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [laneOn("CAI-2")]), ["in-flight", undefined]);
+});
+
+void test("CAI-5426: a project with no keel source, or no accepted keel read, shows no keel and keeps its flat lists", () => {
+  const members = [member("CAI-1", "done"), member("CAI-7", "todo")];
+  const noSource = detail(page([{ item: item("a"), evidence: withKeel(members) }]));
+  const unread = keelOf(members, []);
+  const otherChange = keelOf(members, [row({ ...keelScope, changeId: "another-change" }, KEEL_SNAPSHOT)]);
+  for (const body of [noSource, unread, otherChange]) assert.deepEqual([body.keel, body.taskMapping, body.keelNotes.notInKeel], [null, [], []]);
+  const sources = (rows: ItemEvidence["keel"], entry: TrackedItem) => page([{ item: entry, evidence: withKeel(members, rows) }]);
+  assert.equal(sources([], item("a")).sources.github.failedOrUnread, 0);
+  assert.deepEqual(sources([], keeled).sources.github, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 1 });
+  assert.equal(sources([], keeled).notSetUp?.includes("keel"), true);
+});
+
+void test("CAI-5426: a failed keel attempt keeps the last accepted keel and counts as a failed GitHub read, and an accepted one leaves Not set up", () => {
+  const accepted = row(keelScope, KEEL_SNAPSHOT);
+  const failedLater = { ...accepted, latest: { ...accepted.latest, sequence: accepted.latest.sequence + 1, outcome: "failed", failure: "keel-truncated" } } as StoredObservation<"keel">;
+  const members = [member("CAI-1", "done")];
+  const built = page([{ item: keeled, evidence: withKeel(members, [failedLater]) }]);
+  assert.equal(detail(built).keel?.tasks.length, KEEL_SNAPSHOT.tasks.length);
+  assert.deepEqual(built.sources.github, { state: "partial", oldestConfirmedAt: iso(0), failedOrUnread: 1 });
+  assert.equal(built.notSetUp?.includes("keel"), false);
+  assert.equal(page([{ item: keeled, evidence: withKeel(members, [accepted]) }]).sources.github.state, "connected");
+});
+
+void test("CAI-5735: a keel read that found no tasks.md names its change on the page and the summary, leaves GitHub connected, and no other failure does", () => {
+  const unaccepted = (failure: string) => ({ scope: keelScope, latest: { sequence: 1, startedAt: iso(0), readAt: iso(0), sourceChangedAt: null, outcome: "failed", failure }, confirmed: null, lastGood: null }) as StoredObservation<"keel">;
+  const members = [member("CAI-1", "done")];
+  const built = (failure: string) => buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members, [unaccepted(failure)]) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
+  const waiting = built("keel-not-found");
+  assert.deepEqual([detail(waiting).keelNotMerged, detail(waiting).keel], [{ changeId: KEEL_SOURCE.changeId }, null]);
+  assert.equal(waiting.sources.github.failedOrUnread, 0);
+  const summary = buildTrackedWorkSummary({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members, [unaccepted("keel-not-found")]) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] }).selection;
+  assert.ok(summary.kind === "project");
+  assert.deepEqual(summary.detail.keelNotMerged, { changeId: KEEL_SOURCE.changeId });
+  assert.deepEqual([detail(built("keel-truncated")).keelNotMerged, built("keel-truncated").sources.github.failedOrUnread], [undefined, 1]);
+  assert.equal(keelOf(members, []).keelNotMerged, undefined);
+});
+
+void test("CAI-5735: a keel accepted once and then archived shows no not-merged note and counts as a failed GitHub read", () => {
+  const accepted = row(keelScope, KEEL_SNAPSHOT);
+  const archived = { ...accepted, latest: { ...accepted.latest, sequence: accepted.latest.sequence + 1, outcome: "failed", failure: "keel-not-found" } } as StoredObservation<"keel">;
+  const built = page([{ item: keeled, evidence: withKeel([member("CAI-1", "done")], [archived]) }]);
+  assert.deepEqual([detail(built).keelNotMerged, detail(built).keel?.tasks.length, built.sources.github.failedOrUnread], [undefined, KEEL_SNAPSHOT.tasks.length, 1]);
+});
+
+void test("CAI-5426: an accepted keel read older than the connection's limit leaves GitHub stale, and a fresh one does not", () => {
+  const built = (minutes: number) => buildTrackedWorkPage({
+    request: ALL, evaluatedAt: T0 + minutes * 60_000, items: [{ item: keeled, evidence: withKeel([member("CAI-1", "done")]) }],
+    policyFor: () => ({ ...policy, staleAfterMs: 3_600_000 }), neglectWindowMs: new Map(), claims: [],
+  });
+  assert.deepEqual([built(120).sources.github.state, built(10).sources.github.state], ["stale", "connected"]);
+});
+
+void test("CAI-5426: the page, the summary and a slice read one task mapping, so a ticket the keel names is never also a completed member outside it", () => {
+  const members = [member("CAI-1", "done"), member("CAI-8", "done"), member("CAI-3", "todo")];
+  const rows = withKeel(members);
+  const input = { request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: rows }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
+  const summary = buildTrackedWorkSummary(input).selection;
+  const full = detail(buildTrackedWorkPage(input));
+  assert.ok(summary.kind === "project");
+  assert.deepEqual(summary.detail.taskMapping, full.taskMapping);
+  assert.deepEqual([summary.detail.completed?.count, summary.detail.completed?.list.rows, summary.detail.keelNotes.notInKeel], [2, 1, 0]);
+  const request = { directors: ALL.directors, project: "a", list: "completed", revision: summary.detail.completed!.list.revision } as const;
+  const slice = buildTrackedWorkSlice({ request, evaluatedAt: T0, found: { item: keeled, evidence: rows } }).slice(50);
+  assert.ok(slice.result.kind === "completed");
+  assert.deepEqual(slice.result.rows.map(({ identifier }) => identifier), ["CAI-8"]);
+});
+
+const outsideKeel = [member("CAI-1", "done"), member("CAI-7", "todo"), member("CAI-8", "done"), member("CAI-10", "dropped"), member("CAI-11", "new")];
+const outsideKeelInput = { request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(outsideKeel) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
+const outsideKeelSummary = () => {
+  const summary = buildTrackedWorkSummary(outsideKeelInput).selection;
+  return summary.kind === "project" ? summary.detail : assert.fail(summary.kind);
+};
+
+void test("CAI-6116: the page lists open and triage members outside the keel, leaving out completed and canceled ones", () => {
+  assert.deepEqual(mapped(detail(buildTrackedWorkPage(outsideKeelInput))).outside, ["CAI-7", "CAI-11"]);
+});
+
+void test("CAI-6116: the summary counts open and triage members outside the keel, leaving out completed and canceled ones", () => {
+  assert.equal(outsideKeelSummary().keelNotes.notInKeel, 2);
+  const referring = { item: { ...keeled, itemId: "referring", projectRef: ref("other") }, evidence: crossKeel(["CAI-7"]) };
+  const input = crossInput([...outsideKeelInput.items, referring]);
+  const summary = pickedSummary(input);
+  assert.equal(summary.keelNotes.notInKeel, 1);
+  for (const reply of [summary, detail(buildTrackedWorkPage(input))]) {
+    assert.deepEqual(reply.members?.filter(({ inAnotherKeel }) => inAnotherKeel === true).map(({ identifier }) => identifier), ["CAI-7"]);
+  }
+});
+
+void test("CAI-6116: the completed list outside the keel and its count still include completed members the keel never names", () => {
+  const summary = outsideKeelSummary();
+  assert.deepEqual([summary.completed?.count, summary.completed?.list.rows], [2, 1]);
+  const request = { directors: ALL.directors, project: "a", list: "completed", revision: summary.completed!.list.revision } as const;
+  const slice = buildTrackedWorkSlice({ request, evaluatedAt: T0, found: { item: keeled, evidence: withKeel(outsideKeel) } }).slice(50);
+  assert.ok(slice.result.kind === "completed");
+  assert.deepEqual(slice.result.rows.map(({ identifier }) => identifier), ["CAI-8"]);
+});
+
+void test("CAI-5430: keel notes reach the page and the summary by name, encode, and leave the project status unchanged", () => {
+  const members = [member("CAI-1", "done"), member("CAI-2", "todo"), member("CAI-3", "dropped"), member("CAI-7", "todo")];
+  const input = (entry: TrackedItem) => ({ request: ALL, evaluatedAt: T0, items: [{ item: entry, evidence: withKeel(members) }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
+  const expected = [
+    { code: "dependency-disagrees", task: "1.2", subject: ref("CAI-2"), blocker: "CAI-1", edgeIn: "keel" },
+    { code: "task-state-disagrees", task: "1.3", subject: ref("CAI-3"), checked: false },
+    { code: "dependency-disagrees", task: "1.3", subject: ref("CAI-3"), blocker: "CAI-2", edgeIn: "keel" },
+    { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
+    { code: "ticket-not-in-keel", subject: ref("CAI-7") },
+  ];
+  const full = buildTrackedWorkPage(input(keeled));
+  const summary = buildTrackedWorkSummary(input(keeled));
+  assert.ok(summary.selection.kind === "project");
+  assert.deepEqual([detail(full).notes, summary.selection.detail.notes], [expected, expected]);
+  assert.deepEqual([encodeTrackedWorkPage(full).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
+  const unkeeled = buildTrackedWorkPage(input(item("a")));
+  assert.deepEqual(detail(unkeeled).notes, []);
+  assert.deepEqual(full.rail[0]!.status, unkeeled.rail[0]!.status, "the keel notes change no status");
+});
+
+void test("CAI-5729: a Keel link that does not parse shows its reason on the page, and a stored source or a readable link needs none", () => {
+  const members = [member("CAI-1", "done"), member("CAI-7", "todo")];
+  const linked = (snapshot: Record<string, unknown>, entry: TrackedItem) => detail(page([{ item: entry, evidence: {
+    ...withKeel(members), project: [row({ role: "project" }, { name: "Tracker", url: "https://linear.app/cai/project/tracker", ...snapshot })],
+  } }]));
+  assert.equal(linked({ keelSource: null, keelLinkUnreadable: true }, item("a")).keelLinkUnreadable, true);
+  assert.equal(linked({ keelSource: null, keelLinkUnreadable: true }, keeled).keelLinkUnreadable, undefined, "a stored source overrides the link");
+  const readable = linked({ keelSource: KEEL_SOURCE }, item("a"));
+  assert.deepEqual([readable.keelLinkUnreadable, readable.keel?.tasks.length], [undefined, KEEL_SNAPSHOT.tasks.length]);
+});
+
+const failed = <Role extends EvidenceRole>(stored: StoredObservation<Role>, failure: string): StoredObservation<Role> =>
+  ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure }, confirmed: null, lastGood: null });
+
+void test("CAI-5415: the page and the summary name each failed read by its ticket, PR or change with its failure on one line, the same reads the footer counts", () => {
+  const [unlinked, linked] = [member("CAI-1", "done"), member("CAI-2", "done")];
+  const base = withKeel([unlinked, linked], [failed(row(keelScope, KEEL_SNAPSHOT), "keel-truncated")]);
+  const rows: ItemEvidence = {
+    ...base,
+    links: [...evidence([linked], [["CAI-2", ["trig-point/cairn#7"]]]).links,
+      { subject: unlinked.issueRef, rows: [failed(row({ role: "links", completion: unlinked.completion! }, { links: [] }), "linear: 502\n  Bad gateway")] }],
+    merges: [{ subject: ref("trig-point/cairn#7", "github"),
+      rows: [failed(row({ role: "merge", memberRef: linked.issueRef, completion: linked.completion!, linkGeneration: 1 }, "absent"), "rate-limited")] }],
+  };
+  const input = { request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: rows }], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
+  const built = buildTrackedWorkPage(input);
+  const summary = buildTrackedWorkSummary(input);
+  const expected = [
+    { read: "keel", subject: "tracked-work-items", failure: "keel-truncated" },
+    { read: "links", subject: "CAI-1", failure: "linear: 502 Bad gateway" },
+    { read: "merge", subject: "trig-point/cairn#7", failure: "rate-limited" },
+  ];
+  assert.deepEqual(detail(built).failedReads, expected);
+  assert.deepEqual(summary.selection.kind === "project" ? summary.selection.detail.failedReads : null, expected);
+  assert.deepEqual([built.sources.github.failedOrUnread, built.sources.linear.failedOrUnread], [2, 1]);
+  assert.deepEqual([encodeTrackedWorkPage(built).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
+  assert.equal("failedReads" in detail(page([{ item: item("a"), evidence: evidence([linked], [["CAI-2", []]]) }])), false);
+});
+
+void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {
+  const [linksFailed, linksUnread] = [member("CAI-1", "done"), member("CAI-2", "done")];
+  const selected = { ...evidence([linksFailed, linksUnread]),
+    links: [{ subject: linksFailed.issueRef, rows: [failed(row({ role: "links", completion: linksFailed.completion! }, { links: [] }), "linear: 502")] }] };
+  const other = { ...evidence(null), project: [failed(project(), "linear: 401")] };
+  const stale = { ...policy, staleAfterMs: 60_000 };
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0 + 3_600_000, items: [{ item: item("a"), evidence: selected }, { item: item("b", "now", 1), evidence: other }],
+    policyFor: () => stale, neglectWindowMs: new Map(), claims: [] });
+  assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
+  assert.deepEqual([built.sources.linear.state, built.sources.linear.failedOrUnread], ["stale", 4], "the footer counts both projects' failed and unread reads");
+});

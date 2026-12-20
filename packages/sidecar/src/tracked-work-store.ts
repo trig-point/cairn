@@ -1,0 +1,902 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { configureDurability, syncDirectory } from "@cairn/connector";
+import {
+  DEPLOY_RECORD_CONNECTION_ID,
+  completionObservationSchema,
+  doneCheckSchema,
+  evidenceRoleSchema,
+  externalRefSchema,
+  initiativeRegistrationSchema,
+  itemPatchSchema,
+  keelSourceSchema,
+  refreshScopeSchema,
+  registrationSchema,
+  scopeKey,
+  sourceSnapshotSchemas,
+  storedSnapshotSchemas,
+  TRACKED_STATES,
+  type CompletionObservation,
+  type EvidenceRole,
+  type ExternalRef,
+  type Observation,
+  type RefreshResult,
+  type RefreshScope,
+  type ScopeFor,
+  type SourceSnapshot,
+  type StoredSnapshot,
+  type TrackedItem,
+  type TrackedState,
+} from "@cairn/contract/tracked-work";
+import { linearUuid, requestKey } from "./tracked-work-keys.ts";
+
+export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
+  prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
+};
+
+export type TrackedWorkStoreOptions = Readonly<{
+  databaseFactory?: (path: string) => TrackedWorkDatabase;
+  busyTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  now?: () => Date;
+  newItemId?: () => string;
+}>;
+
+/** The write lock was held by another handle for the whole busy timeout; nothing was written, so the caller may retry. */
+type Busy = Readonly<{ kind: "busy" }>;
+type Invalid = Readonly<{ kind: "invalid"; message: string }>;
+
+export type OpenResult = Readonly<{ kind: "opened"; store: TrackedWorkStore; created: boolean }> | Busy;
+export type RegisterResult = Readonly<{ kind: "registered"; itemId: string; created: boolean }> | Invalid | Busy;
+export type InitiativeRegisterResult = Readonly<{ kind: "registered"; initiativeId: string; created: boolean }> | Invalid | Busy;
+export type StoredInitiative = Readonly<{ initiativeId: string; ref: ExternalRef; name: string | null; tier: string }>;
+export type SyncResult = Readonly<{ kind: "synced"; added: readonly string[]; removed: readonly string[] }> | Readonly<{ kind: "not-found" }> | Busy;
+export type UpdateResult =
+  | Readonly<{ kind: "updated" | "conflict"; item: TrackedItem }>
+  | Readonly<{ kind: "not-found" }>
+  | Invalid
+  | Busy;
+
+/** Role, subject and scope are fixed when the refresh begins; the commit writes exactly this scope. */
+export type RefreshTicket<Role extends EvidenceRole> = Readonly<{
+  role: Role;
+  subject: ExternalRef;
+  scope: ScopeFor<Role>;
+  scopeKey: string;
+  sequence: number;
+  startedAt: string;
+  /** The tracked item this read serves; a commit is dropped once that item is removed. */
+  itemId?: string;
+}>;
+/** `removed`: the item the read was for is gone, so no ticket was issued. */
+export type BeginResult<Role extends EvidenceRole> = Readonly<{ kind: "begun"; ticket: RefreshTicket<Role> }> | Readonly<{ kind: "removed" }> | Busy;
+/** `filled`: this commit stored the item's canonical project ID where it was empty. */
+export type CommitResult = Readonly<{ kind: "accepted"; filled?: true }> | Readonly<{ kind: "superseded" | "removed" }> | Busy;
+/** Derived state a project commit may carry; only that commit writes it, never registration or an input update. */
+export type CommitOptions = Readonly<{ canonicalProjectId?: string }>;
+export type StoredObservation<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
+export type ClearResult = Readonly<{ kind: "cleared"; before: number; after: number }> | Busy;
+/** A read the store dropped as busy at begin or commit, keyed by `requestKey`. Held in memory only, so a restart drops it. */
+export type LostAttempt = Readonly<{ itemId?: string }>;
+
+const MIRROR_OUTCOMES = ["pending", "synced", "failed", "not-synchronized"] as const;
+type MirrorOutcome = (typeof MIRROR_OUTCOMES)[number];
+/** What a mirror writes for an item; any change to it is a new version. */
+export type MirrorTuple = Readonly<{ targetStatusId: string | null; state: TrackedState; nextStep: string | null; stale: boolean }>;
+/** A mutation sent and not yet settled by a readback: the version that sent it and the status or update ID it carried. */
+type SentMarker = Readonly<{ version: number; id: string; at: string }>;
+export type MirrorRow = Readonly<{
+  itemId: string; version: number; step: number; desired: MirrorTuple; body: string; clientId: string; projectId: string | null;
+  statusConfirmed: boolean; updateConfirmed: boolean; statusSent: SentMarker | null; updateSent: SentMarker | null;
+  outcome: MirrorOutcome; reason: string | null; attempts: number;
+  attemptedAt: string | null; confirmedAt: string | null; driftCheckedAt: string | null;
+  confirmedTuple: MirrorTuple | null; progressAt: string | null; withdrawn: boolean;
+}>;
+/** The fields a checkpoint may change; version, desired tuple, body and client ID change only by staging a new version. */
+export type MirrorChange = Partial<Omit<MirrorRow, "itemId" | "version" | "step" | "desired" | "body" | "clientId" | "withdrawn">>;
+/** The mirror state the page reads. */
+export type MirrorStatusRead = Readonly<{ outcome: MirrorOutcome; reason: string | null; version: number; attemptedAt: string | null; confirmedAt: string | null }>;
+export type StageResult = Readonly<{ kind: "staged" | "unchanged"; row: MirrorRow }> | Readonly<{ kind: "not-found" }> | Busy;
+export type CheckpointResult = Readonly<{ kind: "written"; row: MirrorRow }> | Readonly<{ kind: "conflict"; row: MirrorRow | undefined }> | Busy;
+
+/** The store sits beside the fleet state file. */
+export function trackedWorkStorePath(statePath: string): string {
+  return `${statePath}.tracked-work`;
+}
+
+/** A running sidecar holds a run lock here while it has the store open; a clear takes it first. */
+export function trackedWorkHoldPath(storePath: string): string {
+  return `${storePath}.hold`;
+}
+
+/** How long a write to the tracked-work or webhook store waits for another handle's lock before reporting busy. */
+export const STORE_BUSY_TIMEOUT_MS = 500;
+const SQLITE_BUSY = 5;
+const BUSY: Busy = Object.freeze({ kind: "busy" });
+const timestamp = completionObservationSchema.shape.startedAt;
+
+const INITIATIVES_TABLE = `CREATE TABLE tracked_initiatives (
+    initiative_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, name TEXT,
+    tier TEXT NOT NULL, registered_at TEXT NOT NULL,
+    UNIQUE (connection_id, external_id)
+  ) STRICT;`;
+
+const SCHEMA = `
+  CREATE TABLE tracked_items (
+    item_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, external_id TEXT NOT NULL,
+    words TEXT NOT NULL, tier TEXT NOT NULL, done_check TEXT NOT NULL, abandoned_at TEXT,
+    registered_at TEXT NOT NULL, version INTEGER NOT NULL,
+    UNIQUE (connection_id, external_id)
+  ) STRICT;
+  CREATE TABLE refresh_counter (id INTEGER PRIMARY KEY CHECK (id = 1), next INTEGER NOT NULL) STRICT;
+  INSERT INTO refresh_counter VALUES (1, 0);
+  CREATE TABLE observations (
+    role TEXT NOT NULL, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, scope_key TEXT NOT NULL, scope TEXT NOT NULL,
+    sequence INTEGER NOT NULL, outcome TEXT NOT NULL, failure TEXT,
+    started_at TEXT NOT NULL, read_at TEXT NOT NULL, source_changed_at TEXT,
+    confirmed_sequence INTEGER, confirmed_outcome TEXT, confirmed_started_at TEXT, confirmed_read_at TEXT,
+    confirmed_source_changed_at TEXT, confirmed_snapshot TEXT,
+    good_sequence INTEGER, good_started_at TEXT, good_read_at TEXT, good_source_changed_at TEXT, good_snapshot TEXT,
+    PRIMARY KEY (role, connection_id, external_id, scope_key)
+  ) STRICT;
+`;
+
+const MIRRORS_TABLE = `
+  CREATE TABLE mirrors (
+    item_id TEXT PRIMARY KEY, version INTEGER NOT NULL, step INTEGER NOT NULL,
+    desired TEXT NOT NULL, body TEXT NOT NULL, client_id TEXT NOT NULL, project_id TEXT,
+    status_confirmed INTEGER NOT NULL, update_confirmed INTEGER NOT NULL, status_sent TEXT, update_sent TEXT,
+    outcome TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL,
+    attempted_at TEXT, confirmed_at TEXT, drift_checked_at TEXT, confirmed_tuple TEXT, progress_at TEXT, withdrawn_at TEXT
+  ) STRICT;
+`;
+/**
+ * The version 1 schema above, then one step per later version: the store's version is the step count plus one. A new
+ * table or column is a step appended here, so two branches that each add one chain by stacking their steps in merge order.
+ */
+/** Each step moves the store up one version from 1; the test helpers build any older store from them. */
+export const MIGRATIONS = [
+  "ALTER TABLE tracked_items ADD COLUMN keel_source TEXT",
+  MIRRORS_TABLE,
+  `ALTER TABLE tracked_items ADD COLUMN initiative_id TEXT; ${INITIATIVES_TABLE}`,
+  "ALTER TABLE tracked_items ADD COLUMN canonical_project_id TEXT",
+  "CREATE TABLE keel_notices (item_id TEXT NOT NULL, issue_id TEXT NOT NULL, noticed_at TEXT NOT NULL, PRIMARY KEY (item_id, issue_id)) STRICT",
+] as const;
+export const SCHEMA_VERSION = MIGRATIONS.length + 1;
+/** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
+export const MIRROR_COLUMNS = {
+  projectId: "project_id", statusConfirmed: "status_confirmed", updateConfirmed: "update_confirmed", statusSent: "status_sent",
+  updateSent: "update_sent", outcome: "outcome", reason: "reason", attempts: "attempts", attemptedAt: "attempted_at",
+  confirmedAt: "confirmed_at", driftCheckedAt: "drift_checked_at", confirmedTuple: "confirmed_tuple", progressAt: "progress_at",
+} as const satisfies Record<keyof MirrorChange, string>;
+
+const RETAINED_COLUMNS = [
+  "confirmed_sequence", "confirmed_outcome", "confirmed_started_at", "confirmed_read_at", "confirmed_source_changed_at", "confirmed_snapshot",
+  "good_sequence", "good_started_at", "good_read_at", "good_source_changed_at", "good_snapshot",
+] as const;
+const OBSERVATION_COLUMNS = [
+  "role", "connection_id", "external_id", "scope_key", "scope",
+  "sequence", "outcome", "failure", "started_at", "read_at", "source_changed_at",
+  ...RETAINED_COLUMNS,
+] as const;
+type ObservationRow = Record<(typeof OBSERVATION_COLUMNS)[number], SQLInputValue>;
+const UPSERT_OBSERVATION = `INSERT INTO observations (${OBSERVATION_COLUMNS.join(", ")})
+  VALUES (${OBSERVATION_COLUMNS.map(() => "?").join(", ")})
+  ON CONFLICT (role, connection_id, external_id, scope_key) DO UPDATE SET
+  ${OBSERVATION_COLUMNS.slice(4).map((column) => `${column} = excluded.${column}`).join(", ")}`;
+const SELECT_ITEMS = `SELECT tracked_items.*, tracked_initiatives.name AS initiative_name FROM tracked_items
+  LEFT JOIN tracked_initiatives ON tracked_initiatives.initiative_id = tracked_items.initiative_id`;
+const SELECT_OBSERVATION = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? AND scope_key = ?";
+
+export class TrackedWorkStore {
+  readonly #database: TrackedWorkDatabase;
+  readonly #now: () => Date;
+  readonly #newItemId: () => string;
+  readonly #issued = new WeakSet<object>();
+  readonly #lost = new Map<string, LostAttempt>();
+  #membershipGeneration = 0;
+
+  private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
+    this.#database = database;
+    this.#now = options.now ?? (() => new Date());
+    this.#newItemId = options.newItemId ?? randomUUID;
+  }
+
+  /** Creates the schema on first open and moves an older store to the current version in one transaction; any other version is refused rather than read. */
+  public static open(path: string, options: TrackedWorkStoreOptions = {}): OpenResult {
+    const platform = options.platform ?? process.platform;
+    const busyTimeoutMs = options.busyTimeoutMs ?? STORE_BUSY_TIMEOUT_MS;
+    if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) throw new RangeError("busyTimeoutMs must be a non-negative integer");
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const database = (options.databaseFactory ?? ((file) => new DatabaseSync(file)))(path);
+    try {
+      database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      configureDurability(database, platform);
+      let created = false;
+      if (schemaVersion(database) === 0) {
+        const setup = writeTransaction(database, () => {
+          const version = schemaVersion(database);
+          if (version === 0) {
+            database.exec(SCHEMA);
+            migrate(database, 1);
+          }
+          return version === 0;
+        });
+        if (typeof setup !== "boolean") {
+          database.close();
+          return BUSY;
+        }
+        created = setup;
+        syncDirectory(dirname(path), platform);
+      }
+      const behind = (version: number): boolean => version >= 1 && version < SCHEMA_VERSION;
+      if (behind(schemaVersion(database))) {
+        const upgraded = writeTransaction(database, () => {
+          const version = schemaVersion(database);
+          if (behind(version)) migrate(database, version);
+        });
+        if (upgraded !== undefined) {
+          database.close();
+          return BUSY;
+        }
+      }
+      if (schemaVersion(database) !== SCHEMA_VERSION) throw new Error("Tracked work store version unsupported");
+      return { kind: "opened", store: new TrackedWorkStore(database, options), created };
+    } catch (error) {
+      database.close();
+      if (isBusy(error)) return BUSY;
+      throw error;
+    }
+  }
+
+  public close(): void {
+    this.#database.close();
+  }
+
+  /** Deletes only merge observations; items and every other role stay. */
+  public clearMergeObservations(): ClearResult {
+    const countMerge = (): number => Number(this.#database.prepare("SELECT count(*) AS total FROM observations WHERE role = ?").get(evidenceRoleSchema.enum.merge)?.total);
+    return writeTransaction(this.#database, () => {
+      const before = countMerge();
+      this.#database.prepare("DELETE FROM observations WHERE role = ?").run(evidenceRoleSchema.enum.merge);
+      return { kind: "cleared", before, after: countMerge() };
+    });
+  }
+
+  /** One item per project ref: a repeat or concurrent registration returns the existing item ID and changes nothing but its owner (see `keepItem`). */
+  public register(input: unknown): RegisterResult {
+    const parsed = registrationSchema.safeParse(input);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    const { projectRef, words, tier, doneCheck, keelSource } = parsed.data;
+    const registeredAt = this.#now().toISOString();
+    return writeTransaction(this.#database, () => {
+      const inserted = this.#database.prepare(`INSERT INTO tracked_items
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, keel_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
+        .run(this.#newItemId(), projectRef.connectionId, projectRef.externalId, words, tier, JSON.stringify(doneCheck), registeredAt,
+          keelSource ? JSON.stringify(keelSource) : null);
+      const row = this.#database.prepare("SELECT item_id FROM tracked_items WHERE connection_id = ? AND external_id = ?")
+        .get(projectRef.connectionId, projectRef.externalId);
+      const itemId = text(row?.item_id);
+      if (inserted.changes !== 1) this.#releaseFromInitiative(itemId);
+      return { kind: "registered", itemId, created: inserted.changes === 1 };
+    });
+  }
+
+  /** A repeat registration keeps the project on its own, so leaving its initiative, or the initiative's removal, no longer deletes it. */
+  public keepItem(itemId: string): Busy | Readonly<{ kind: "registered"; itemId: string; created: false }> {
+    return writeTransaction(this.#database, () => {
+      this.#releaseFromInitiative(itemId);
+      return { kind: "registered", itemId, created: false } as const;
+    });
+  }
+
+  #releaseFromInitiative(itemId: string): void {
+    this.#database.prepare("UPDATE tracked_items SET initiative_id = NULL WHERE item_id = ?").run(itemId);
+  }
+
+  /** One tracked initiative per Linear initiative: a repeat returns the existing ID. Its projects arrive with `syncInitiative`. */
+  public registerInitiative(input: unknown): InitiativeRegisterResult {
+    const parsed = initiativeRegistrationSchema.safeParse(input);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    const { initiativeRef, tier } = parsed.data;
+    return writeTransaction(this.#database, () => {
+      const inserted = this.#database.prepare(`INSERT INTO tracked_initiatives (initiative_id, connection_id, external_id, tier, registered_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
+        .run(this.#newItemId(), initiativeRef.connectionId, initiativeRef.externalId, tier, this.#now().toISOString());
+      const row = this.#database.prepare("SELECT initiative_id FROM tracked_initiatives WHERE connection_id = ? AND external_id = ?")
+        .get(initiativeRef.connectionId, initiativeRef.externalId);
+      return { kind: "registered", initiativeId: text(row?.initiative_id), created: inserted.changes === 1 };
+    });
+  }
+
+  public listInitiatives(): readonly StoredInitiative[] {
+    return this.#database.prepare("SELECT * FROM tracked_initiatives ORDER BY initiative_id").all().map(readInitiative);
+  }
+
+  public initiative(initiativeId: string): StoredInitiative | undefined {
+    const row = this.#database.prepare("SELECT * FROM tracked_initiatives WHERE initiative_id = ?").get(initiativeId);
+    return row === undefined ? undefined : readInitiative(row);
+  }
+
+  /** Makes the initiative's items match Linear's project list; a project tracked on its own is left as it is. Returns the item IDs changed. */
+  public syncInitiative(initiativeId: string, read: Readonly<{ name: string; projectIds: readonly string[] }>): SyncResult {
+    const synced = writeTransaction(this.#database, (): SyncResult => {
+      const initiative = this.initiative(initiativeId);
+      if (initiative === undefined) return { kind: "not-found" };
+      this.#database.prepare("UPDATE tracked_initiatives SET name = ? WHERE initiative_id = ?").run(read.name, initiativeId);
+      const listed = new Set(read.projectIds);
+      const removed = this.#database.prepare("SELECT item_id, external_id FROM tracked_items WHERE initiative_id = ?").all(initiativeId)
+        .filter((row) => !listed.has(text(row.external_id))).map((row) => text(row.item_id)).filter((itemId) => this.#dropItem(itemId));
+      const insert = this.#database.prepare(`INSERT INTO tracked_items
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
+      const registeredAt = this.#now().toISOString();
+      const added = [...listed].sort().flatMap((projectId) => {
+        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, projectId, projectId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId);
+        return row === undefined ? [] : [text(row.item_id)];
+      });
+      return { kind: "synced", added, removed };
+    });
+    if (synced.kind === "synced") this.#forgetLost(synced.removed);
+    return synced;
+  }
+
+  /**
+   * Deletes the item, or the initiative and all its items, with their project, membership and keel reads across every scope in one
+   * transaction. Links and merge reads carry no owner and are unreachable without a membership row, so they stay. Returns whether it existed.
+   */
+  public remove(id: string): Busy | Readonly<{ kind: "removed"; found: boolean; itemIds: readonly string[] }> {
+    const removed = writeTransaction(this.#database, (): Readonly<{ kind: "removed"; found: boolean; itemIds: readonly string[] }> => {
+      const initiative = this.initiative(id);
+      const itemIds = initiative === undefined ? [id] : this.#database.prepare("SELECT item_id FROM tracked_items WHERE initiative_id = ?").all(id).map((row) => text(row.item_id));
+      // The items go first: an item reads its initiative's name through the initiative row.
+      const dropped = itemIds.filter((itemId) => this.#dropItem(itemId));
+      if (initiative !== undefined) this.#database.prepare("DELETE FROM tracked_initiatives WHERE initiative_id = ?").run(id);
+      return { kind: "removed", found: initiative !== undefined || dropped.length > 0, itemIds: dropped };
+    });
+    if (removed.kind === "removed") this.#forgetLost(removed.itemIds);
+    return removed;
+  }
+
+  #forgetLost(itemIds: readonly string[]): void {
+    const gone = new Set(itemIds);
+    for (const [key, lost] of this.#lost) if (lost.itemId !== undefined && gone.has(lost.itemId)) this.#lost.delete(key);
+  }
+
+  /** Inside a write transaction: true when the item existed. */
+  #dropItem(itemId: string): boolean {
+    const item = this.item(itemId);
+    if (item === undefined) return false;
+    const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
+    for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel]) {
+      if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes > 0 && role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
+    }
+    this.#database.prepare("DELETE FROM mirrors WHERE item_id = ?").run(itemId);
+    this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ?").run(itemId);
+    this.#database.prepare("DELETE FROM tracked_items WHERE item_id = ?").run(itemId);
+    return true;
+  }
+
+  /**
+   * Bumped inside the transaction for every confirmed project or membership commit and every drop of those rows, never
+   * on a failed read or a keel commit, so a cache built from those rows knows to rebuild. A rolled-back bump costs only
+   * one rebuild.
+   */
+  public membershipStamp(): number {
+    return this.#membershipGeneration;
+  }
+
+  /** The issue IDs an outside-keel notice already named for the item. */
+  public keelNotices(itemId: string): ReadonlySet<string> {
+    return new Set(this.#database.prepare("SELECT issue_id FROM keel_notices WHERE item_id = ?").all(itemId).map((row) => text(row.issue_id)));
+  }
+
+  /** Records the issues named in a written notice; `not-found` when the item was removed first, leaving no orphan row. */
+  public recordKeelNotices(itemId: string, issueIds: readonly string[]): Busy | Readonly<{ kind: "recorded" | "not-found" }> {
+    const noticedAt = this.#now().toISOString();
+    return writeTransaction(this.#database, () => {
+      if (this.item(itemId) === undefined) return { kind: "not-found" } as const;
+      const insert = this.#database.prepare("INSERT INTO keel_notices VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+      for (const issueId of issueIds) insert.run(itemId, issueId, noticedAt);
+      return { kind: "recorded" } as const;
+    });
+  }
+
+  public clearKeelNotices(itemId: string, issueIds: readonly string[]): Busy | Readonly<{ kind: "cleared" }> {
+    return writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ? AND issue_id = ?");
+      for (const issueId of issueIds) drop.run(itemId, issueId);
+      return { kind: "cleared" } as const;
+    });
+  }
+
+  /** Applies the patch only if the stored version still equals `expectedVersion`. */
+  public updateInputs(itemId: string, expectedVersion: number, patch: unknown): UpdateResult {
+    const parsed = itemPatchSchema.safeParse(patch);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    const { words, tier, doneCheck, abandoned, keelSource } = parsed.data;
+    return writeTransaction(this.#database, (): UpdateResult => {
+      const row = this.#database.prepare(`UPDATE tracked_items SET words = COALESCE(?, words), tier = COALESCE(?, tier),
+        done_check = COALESCE(?, done_check), keel_source = CASE WHEN ? THEN ? ELSE keel_source END,
+        abandoned_at = CASE ? WHEN 1 THEN COALESCE(abandoned_at, ?) WHEN 0 THEN NULL ELSE abandoned_at END,
+        version = version + 1
+        WHERE item_id = ? AND version = ? RETURNING *`).get(
+        words ?? null, tier ?? null, doneCheck === undefined ? null : JSON.stringify(doneCheck),
+        Number(keelSource !== undefined), keelSource ? JSON.stringify(keelSource) : null,
+        abandoned === undefined ? null : Number(abandoned), this.#now().toISOString(), itemId, expectedVersion);
+      if (row !== undefined) return { kind: "updated", item: this.item(itemId) ?? readItem(row) };
+      const current = this.item(itemId);
+      return current === undefined ? { kind: "not-found" } : { kind: "conflict", item: current };
+    });
+  }
+
+  public item(itemId: string): TrackedItem | undefined {
+    const row = this.#database.prepare(`${SELECT_ITEMS} WHERE item_id = ?`).get(itemId);
+    return row === undefined ? undefined : readItem(row);
+  }
+
+  public listItems(): readonly TrackedItem[] {
+    return this.#database.prepare(`${SELECT_ITEMS} ORDER BY item_id`).all().map(readItem);
+  }
+
+  /** Takes the next sequence from the counter every handle on the file shares, so order holds across processes. */
+  public beginRefresh<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId?: string): BeginResult<Scope["role"]> {
+    const boundScope = structuredClone(refreshScopeSchema.parse(scope));
+    const boundSubject = structuredClone(externalRefSchema.parse(subject));
+    timestamp.parse(startedAt);
+    if (boundScope.role === "deploy"
+      && (boundSubject.connectionId !== DEPLOY_RECORD_CONNECTION_ID || boundSubject.externalId !== boundScope.targetKey)) {
+      throw new Error("Deploy subject does not match its target");
+    }
+    const sequence = writeTransaction(this.#database, () => itemId !== undefined && this.item(itemId) === undefined ? "removed" as const
+      : positiveInteger(this.#database.prepare("UPDATE refresh_counter SET next = next + 1 WHERE id = 1 RETURNING next").get()?.next));
+    if (sequence === "removed") return { kind: "removed" };
+    if (typeof sequence !== "number") {
+      this.#lost.set(requestKey({ role: boundScope.role, subject: boundSubject, scope: boundScope }), itemId === undefined ? {} : { itemId });
+      return sequence;
+    }
+    const ticket: RefreshTicket<Scope["role"]> = deepFreeze({
+      role: boundScope.role,
+      subject: boundSubject,
+      scope: boundScope as ScopeFor<Scope["role"]>,
+      scopeKey: scopeKey(boundScope),
+      sequence,
+      startedAt,
+      ...(itemId === undefined ? {} : { itemId }),
+    });
+    this.#issued.add(ticket);
+    return { kind: "begun", ticket };
+  }
+
+  /**
+   * Writes the latest attempt and, for a confirmed result, the confirmed and last good results in one statement,
+   * unless the row already holds this sequence or a newer one. A project commit for an item may also carry the
+   * canonical project ID, stored only where it is still empty; anything but a UUID is dropped and reports no fill.
+   */
+  public commitRefresh<Role extends EvidenceRole>(ticket: RefreshTicket<Role>, result: RefreshResult<Role>, options: CommitOptions = {}): CommitResult {
+    if (!this.#issued.has(ticket)) throw new Error("Refresh ticket not issued by this store");
+    if (options.canonicalProjectId !== undefined && (ticket.role !== "project" || ticket.itemId === undefined)) {
+      throw new Error("Only a project commit for a tracked item fills its canonical project ID");
+    }
+    const canonicalProjectId = linearUuid(options.canonicalProjectId);
+    const attempt = readResult(ticket.role, result);
+    if (ticket.role === "deploy" && attempt.snapshot !== null
+      && (attempt.snapshot as SourceSnapshot<"deploy">).targetKey !== ticket.subject.externalId) {
+      throw new Error("Deploy evidence does not match its target");
+    }
+    const committed = writeTransaction(this.#database, (): CommitResult => {
+      if (ticket.itemId !== undefined && this.item(ticket.itemId) === undefined) return { kind: "removed" };
+      const prior = this.#database.prepare(SELECT_OBSERVATION)
+        .get(ticket.role, ticket.subject.connectionId, ticket.subject.externalId, ticket.scopeKey);
+      if (prior !== undefined && positiveInteger(prior.sequence) >= ticket.sequence) return { kind: "superseded" };
+      const previous = prior === undefined ? undefined : readObservation(prior, ticket.role);
+      const times = { sequence: ticket.sequence, startedAt: ticket.startedAt, readAt: result.readAt, sourceChangedAt: attempt.sourceChangedAt };
+      const row: ObservationRow = {
+        role: ticket.role,
+        connection_id: ticket.subject.connectionId,
+        external_id: ticket.subject.externalId,
+        scope_key: ticket.scopeKey,
+        scope: ticket.scopeKey,
+        ...timeColumns("", times),
+        outcome: result.outcome,
+        failure: attempt.failure,
+        ...retained(prior),
+      };
+      if (result.outcome !== "failed") {
+        const snapshot = attempt.snapshot === null ? null
+          : JSON.stringify(stamp(ticket, attempt.snapshot, previous?.confirmed?.snapshot ?? null, previous?.lastGood?.snapshot ?? null));
+        Object.assign(row, timeColumns("confirmed_", times), { confirmed_outcome: result.outcome, confirmed_snapshot: snapshot });
+        if (snapshot !== null) Object.assign(row, timeColumns("good_", times), { good_snapshot: snapshot });
+        if (ticket.role === "project" || ticket.role === "membership") this.#membershipGeneration += 1;
+      }
+      this.#database.prepare(UPSERT_OBSERVATION).run(...OBSERVATION_COLUMNS.map((column) => row[column]));
+      if (canonicalProjectId === undefined || ticket.itemId === undefined) return { kind: "accepted" };
+      const filled = this.#database.prepare("UPDATE tracked_items SET canonical_project_id = ? WHERE item_id = ? AND canonical_project_id IS NULL")
+        .run(canonicalProjectId, ticket.itemId).changes === 1;
+      return filled ? { kind: "accepted", filled } : { kind: "accepted" };
+    });
+    const key = requestKey(ticket);
+    if (committed.kind === "busy") this.#lost.set(key, ticket.itemId === undefined ? {} : { itemId: ticket.itemId });
+    else if (committed.kind === "accepted") this.#lost.delete(key);
+    return committed;
+  }
+
+  /** The reads this handle lost to a busy store since their last accepted commit; a copy, so a reader cannot change the record. */
+  public lostAttempts(): ReadonlyMap<string, LostAttempt> {
+    return new Map(this.#lost);
+  }
+
+  public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
+    const row = this.#database.prepare(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, scopeKey(scope));
+    return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+  }
+
+  /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
+  public listObservations<Role extends EvidenceRole>(role: Role, subject: ExternalRef): readonly StoredObservation<Role>[] {
+    return this.#database.prepare(`SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?
+      ORDER BY sequence DESC`).all(role, subject.connectionId, subject.externalId).map((row) => readObservation(row, role));
+  }
+
+  /**
+   * Records the desired tuple before any request. An equal tuple changes nothing, whatever the outcome; any other starts a
+   * new version with a new client ID and frozen body. Sent markers, the pinned project and the last confirmed tuple carry over.
+   */
+  public stageMirror(itemId: string, tuple: MirrorTuple, body: string): StageResult {
+    const desired = mirrorTuple(tuple);
+    if (body === "") throw new Error("Mirror body is empty");
+    return writeTransaction(this.#database, (): StageResult => {
+      if (this.item(itemId) === undefined) return { kind: "not-found" };
+      const prior = this.mirrorRow(itemId);
+      if (prior !== undefined && !prior.withdrawn && isDeepStrictEqual(prior.desired, desired)) return { kind: "unchanged", row: prior };
+      const unmapped = desired.targetStatusId === null;
+      const row = this.#database.prepare(`INSERT INTO mirrors
+        (item_id, version, step, desired, body, client_id, status_confirmed, update_confirmed, outcome, reason, attempts)
+        VALUES (?, 1, 0, ?, ?, ?, 0, 0, ?, ?, 0)
+        ON CONFLICT (item_id) DO UPDATE SET version = version + 1, step = 0, desired = excluded.desired, body = excluded.body,
+        client_id = excluded.client_id, status_confirmed = 0, update_confirmed = 0, outcome = excluded.outcome, reason = excluded.reason,
+        attempts = 0, attempted_at = NULL, withdrawn_at = NULL RETURNING *`)
+        .get(itemId, JSON.stringify(desired), body, randomUUID(), unmapped ? "not-synchronized" : "pending", unmapped ? "state-not-mapped" : null);
+      return { kind: "staged", row: readMirrorRow(row ?? {}) };
+    });
+  }
+
+  /** Applies the change only while the row is still at `version` and `step`, and moves the step on; a stale caller gets the current row. */
+  public checkpointMirror(itemId: string, version: number, step: number, change: MirrorChange): CheckpointResult {
+    const entries = Object.entries(change).filter(([, value]) => value !== undefined) as [keyof MirrorChange, unknown][];
+    return writeTransaction(this.#database, (): CheckpointResult => {
+      const row = this.#database.prepare(`UPDATE mirrors SET step = step + 1${entries.map(([key]) => `, ${MIRROR_COLUMNS[key]} = ?`).join("")}
+        WHERE item_id = ? AND version = ? AND step = ? RETURNING *`).get(...entries.map(([, value]) => columnValue(value)), itemId, version, step);
+      // Reading the written row validates it; a bad change throws here and rolls back.
+      return row === undefined ? { kind: "conflict", row: this.mirrorRow(itemId) } : { kind: "written", row: readMirrorRow(row) };
+    });
+  }
+
+  /** Opt-out or untrack: deletes the row, or hides it until its sent markers settle when a mutation is still unresolved. */
+  public withdrawMirror(itemId: string): Busy | Readonly<{ kind: "deleted" | "withdrawn" | "absent" }> {
+    return writeTransaction(this.#database, () => {
+      const row = this.mirrorRow(itemId);
+      if (row === undefined) return { kind: "absent" } as const;
+      if (row.statusSent === null && row.updateSent === null) {
+        this.#database.prepare("DELETE FROM mirrors WHERE item_id = ?").run(itemId);
+        return { kind: "deleted" } as const;
+      }
+      this.#database.prepare("UPDATE mirrors SET withdrawn_at = COALESCE(withdrawn_at, ?), step = step + 1 WHERE item_id = ?").run(this.#now().toISOString(), itemId);
+      return { kind: "withdrawn" } as const;
+    });
+  }
+
+  /** Every mirror row, withdrawn ones included. */
+  public listMirrors(): readonly MirrorRow[] {
+    return this.#database.prepare("SELECT * FROM mirrors ORDER BY item_id").all().map(readMirrorRow);
+  }
+
+  public mirrorRow(itemId: string): MirrorRow | undefined {
+    const row = this.#database.prepare("SELECT * FROM mirrors WHERE item_id = ?").get(itemId);
+    return row === undefined ? undefined : readMirrorRow(row);
+  }
+
+  /** Null when the item is not mirrored or its row is withdrawn. */
+  public readMirror(itemId: string): MirrorStatusRead | null {
+    const row = this.mirrorRow(itemId);
+    if (row === undefined || row.withdrawn) return null;
+    return { outcome: row.outcome, reason: row.reason, version: row.version, attemptedAt: row.attemptedAt, confirmedAt: row.confirmedAt };
+  }
+}
+
+type Row = Record<string, unknown>;
+
+/** Returns the result only once COMMIT succeeds; a busy BEGIN or COMMIT rolls back and returns busy. */
+export function writeTransaction<Result>(database: TrackedWorkDatabase, operation: () => Result): Result | Busy {
+  try {
+    database.exec("BEGIN IMMEDIATE");
+    const result = operation();
+    database.exec("COMMIT");
+    return result;
+  } catch (error) {
+    if (database.isTransaction) database.exec("ROLLBACK");
+    if (isBusy(error)) return BUSY;
+    throw error;
+  }
+}
+
+export function isBusy(error: unknown): boolean {
+  return error instanceof Error && "errcode" in error && typeof error.errcode === "number" && (error.errcode & 0xff) === SQLITE_BUSY;
+}
+
+/** Runs every step after `from` and records the current version, inside the caller's transaction. */
+function migrate(database: TrackedWorkDatabase, from: number): void {
+  for (const step of MIGRATIONS.slice(from - 1)) database.exec(step);
+  database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+}
+
+function schemaVersion(database: TrackedWorkDatabase): number {
+  return Number(database.prepare("PRAGMA user_version").get()?.user_version);
+}
+
+function invalid(issues: readonly { path: readonly PropertyKey[]; message: string }[]): Invalid {
+  const [issue] = issues;
+  return { kind: "invalid", message: issue === undefined ? "Invalid input" : `${issue.path.map(String).join(".")}: ${issue.message}` };
+}
+
+type ReadTimes = Readonly<{ sequence: number; startedAt: string; readAt: string; sourceChangedAt: string | null }>;
+
+type Prefix = "" | "confirmed_" | "good_";
+type TimeColumns<Of extends Prefix> = Record<`${Of}sequence` | `${Of}started_at` | `${Of}read_at` | `${Of}source_changed_at`, SQLInputValue>;
+
+function timeColumns<Of extends Prefix>(prefix: Of, times: ReadTimes): TimeColumns<Of> {
+  return {
+    [`${prefix}sequence`]: times.sequence,
+    [`${prefix}started_at`]: times.startedAt,
+    [`${prefix}read_at`]: times.readAt,
+    [`${prefix}source_changed_at`]: times.sourceChangedAt,
+  } as TimeColumns<Of>;
+}
+
+/** A failed attempt keeps the confirmed and last good results it found. */
+function retained(prior: Row | undefined): Record<(typeof RETAINED_COLUMNS)[number], SQLInputValue> {
+  return Object.fromEntries(RETAINED_COLUMNS.map((column) => [column, (prior?.[column] ?? null) as SQLInputValue])) as Record<(typeof RETAINED_COLUMNS)[number], SQLInputValue>;
+}
+
+type ValidatedResult = Readonly<{ failure: string | null; sourceChangedAt: string | null; snapshot: SourceSnapshot<EvidenceRole> | null }>;
+
+function readResult(role: EvidenceRole, result: RefreshResult<EvidenceRole>): ValidatedResult {
+  timestamp.parse(result.readAt);
+  if (result.outcome === "failed") {
+    if (typeof result.failure !== "string" || result.failure.trim() === "") throw new Error("Refresh failure needs a reason");
+    return { failure: result.failure, sourceChangedAt: null, snapshot: null };
+  }
+  const sourceChangedAt = result.sourceChangedAt === null ? null : timestamp.parse(result.sourceChangedAt);
+  if (result.outcome === "absent") return { failure: null, sourceChangedAt, snapshot: null };
+  if (result.outcome !== "read") throw new Error("Unknown refresh outcome");
+  return { failure: null, sourceChangedAt, snapshot: sourceSnapshotSchemas[role].parse(result.snapshot) };
+}
+
+/**
+ * Adds what only the host can know: when it first saw each completion, since when each PR link has held, and history a read
+ * dropped. Completion carries from the confirmed read, so an absence restarts it; history carries from the last good read.
+ */
+function stamp(
+  ticket: RefreshTicket<EvidenceRole>,
+  snapshot: SourceSnapshot<EvidenceRole>,
+  previous: StoredSnapshot<EvidenceRole> | null,
+  lastGood: StoredSnapshot<EvidenceRole> | null,
+): StoredSnapshot<EvidenceRole> {
+  if (ticket.role === "membership") {
+    const earlier = new Map<string, CompletionObservation | null>();
+    for (const member of (previous as StoredSnapshot<"membership"> | null)?.members ?? []) {
+      if (member.presence === "present") earlier.set(refKey(member.issueRef), member.completion);
+    }
+    const good = new Map<string, StoredPresentMember>();
+    for (const member of (lastGood as StoredSnapshot<"membership"> | null)?.members ?? []) {
+      if (member.presence === "present") good.set(refKey(member.issueRef), member);
+    }
+    return {
+      members: (snapshot as SourceSnapshot<"membership">).members.map((member) => {
+        if (member.presence === "absent") return member;
+        const prior = good.get(refKey(member.issueRef));
+        const kept = prior === undefined ? undefined : retainedHistory(prior, member);
+        const withHistory = kept === undefined ? member : { ...member, retainedHistory: kept };
+        if (member.completedAt === null) return { ...withHistory, completion: null };
+        const seen = earlier.get(refKey(member.issueRef));
+        const unchanged = seen != null && Date.parse(seen.sourceChangedAt) === Date.parse(member.completedAt);
+        return { ...withHistory, completion: unchanged ? seen : { sourceChangedAt: member.completedAt, sequence: ticket.sequence, startedAt: ticket.startedAt } };
+      }),
+    };
+  }
+  if (ticket.role === "links") {
+    const generations = new Map((previous as StoredSnapshot<"links"> | null)?.links.map((link) => [refKey(link.prRef), link.linkGeneration]));
+    return {
+      links: (snapshot as SourceSnapshot<"links">).links.map((link) => ({
+        prRef: link.prRef,
+        linkGeneration: generations.get(refKey(link.prRef)) ?? ticket.sequence,
+      })),
+    };
+  }
+  return snapshot as StoredSnapshot<EvidenceRole>;
+}
+
+function refKey(ref: ExternalRef): string {
+  return JSON.stringify([ref.connectionId, ref.externalId]);
+}
+
+type StoredPresentMember = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
+type SourcePresentMember = Extract<SourceSnapshot<"membership">["members"][number], { presence: "present" }>;
+type Transition = SourcePresentMember["transitions"][number];
+type RetainedHistory = NonNullable<StoredPresentMember["retainedHistory"]>;
+
+/**
+ * Entries from earlier reads that this read does not carry, keyed by instant and states; the read's own entries are
+ * stored as read. An entry this read repeats is dropped, unless the read lost its origin category and the earlier entry
+ * knew it. Sorted by instant, then key, so identical reads store identical JSON.
+ */
+function retainedHistory(prior: StoredPresentMember, current: SourcePresentMember): RetainedHistory | undefined {
+  const earlier = new Map<string, Transition>();
+  for (const entry of [...prior.transitions, ...prior.retainedHistory?.transitions ?? []]) {
+    const known = earlier.get(transitionKey(entry));
+    if (known === undefined) earlier.set(transitionKey(entry), entry);
+    else earlier.set(transitionKey(entry), known.fromCategory === null && entry.fromCategory !== null ? withNames(entry, known) : withNames(known, entry));
+  }
+  const read = new Map(current.transitions.map((entry) => [transitionKey(entry), entry]));
+  const transitions = [...earlier].flatMap(([key, entry]): [string, Transition][] => {
+    const repeated = read.get(key);
+    if (repeated === undefined) return [[key, entry]];
+    return repeated.fromCategory === null && entry.fromCategory !== null ? [[key, withNames(entry, repeated)]] : [];
+  }).sort(([leftKey, left], [rightKey, right]) => Date.parse(left.changedAt) - Date.parse(right.changedAt) || compareText(leftKey, rightKey))
+    .map(([, entry]) => entry);
+  const completedAt = [prior.completedAt, prior.retainedHistory?.completedAt ?? null]
+    .reduce<string | null>((latest, at) => (at !== null && (latest === null || Date.parse(at) > Date.parse(latest)) ? at : latest), null);
+  const keptCompletion = completedAt !== null && (current.completedAt === null || Date.parse(current.completedAt) < Date.parse(completedAt)) ? completedAt : null;
+  return transitions.length === 0 && keptCompletion === null ? undefined : { transitions, completedAt: keptCompletion };
+}
+
+/** The kept copy of one move takes the other copy's state names where it has none, so a copy stored before names were read never drops them. */
+function withNames(kept: Transition, other: Transition): Transition {
+  const fromStateName = kept.fromStateName ?? other.fromStateName;
+  const toStateName = kept.toStateName ?? other.toStateName;
+  return { ...kept, ...fromStateName == null ? {} : { fromStateName }, ...toStateName == null ? {} : { toStateName } };
+}
+const transitionKey = (entry: Transition): string => JSON.stringify([Date.parse(entry.changedAt), entry.fromStateId, entry.toStateId]);
+const compareText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
+function readItem(row: Row): TrackedItem {
+  const registration = registrationSchema.parse({
+    projectRef: { connectionId: row.connection_id, externalId: row.external_id },
+    words: row.words,
+    tier: row.tier,
+    doneCheck: doneCheckSchema.parse(JSON.parse(text(row.done_check))),
+  });
+  const abandonedAt = nullableText(row.abandoned_at);
+  return {
+    ...registration,
+    keelSource: row.keel_source === null ? null : keelSourceSchema.parse(JSON.parse(text(row.keel_source))),
+    canonicalProjectId: row.canonical_project_id === null ? null : storedUuid(row.canonical_project_id),
+    ...(row.initiative_id === null ? {} : { initiative: { initiativeId: text(row.initiative_id), name: text(row.initiative_name) } }),
+    itemId: text(row.item_id),
+    abandonment: abandonedAt === null ? null : { recordedAt: abandonedAt },
+    registeredAt: text(row.registered_at),
+    version: positiveInteger(row.version),
+  };
+}
+
+function readInitiative(row: Row): StoredInitiative {
+  return {
+    initiativeId: text(row.initiative_id),
+    ref: externalRefSchema.parse({ connectionId: row.connection_id, externalId: row.external_id }),
+    name: nullableText(row.name),
+    tier: text(row.tier),
+  };
+}
+
+function readObservation<Role extends EvidenceRole>(row: Row, role: Role): StoredObservation<Role> {
+  const scope = refreshScopeSchema.parse(JSON.parse(text(row.scope)));
+  if (scope.role !== role || scopeKey(scope) !== row.scope_key) throw new Error("Tracked work observation unreadable");
+  const outcome = row.outcome;
+  const failure = nullableText(row.failure);
+  if ((outcome !== "read" && outcome !== "absent" && outcome !== "failed") || (outcome === "failed") !== (failure !== null)) {
+    throw new Error("Tracked work observation unreadable");
+  }
+  const snapshotSchema = storedSnapshotSchemas[role];
+  const confirmedOutcome = row.confirmed_outcome;
+  let confirmed = null;
+  if (hasRetained(row, "confirmed_")) {
+    if (confirmedOutcome === "read") {
+      confirmed = { ...readTimes(row, "confirmed_"), outcome: "read", snapshot: snapshotSchema.parse(JSON.parse(text(row.confirmed_snapshot))) };
+    } else if (confirmedOutcome === "absent" && row.confirmed_snapshot === null) {
+      confirmed = { ...readTimes(row, "confirmed_"), outcome: "absent", snapshot: null };
+    } else throw new Error("Tracked work observation unreadable");
+  }
+  const lastGood = hasRetained(row, "good_")
+    ? { ...readTimes(row, "good_"), snapshot: snapshotSchema.parse(JSON.parse(text(row.good_snapshot))) }
+    : null;
+  return { scope, latest: { ...readTimes(row, ""), outcome, failure }, confirmed, lastGood } as StoredObservation<Role>;
+}
+
+/** A retained result whose sequence is NULL while its other columns hold values is unreadable, never absent. */
+function hasRetained(row: Row, prefix: "confirmed_" | "good_"): boolean {
+  if (row[`${prefix}sequence`] !== null) return true;
+  if (RETAINED_COLUMNS.some((column) => column.startsWith(prefix) && row[column] !== null)) throw new Error("Tracked work observation unreadable");
+  return false;
+}
+
+function readTimes(row: Row, prefix: Prefix): ReadTimes {
+  return {
+    sequence: positiveInteger(row[`${prefix}sequence`]),
+    startedAt: timestamp.parse(row[`${prefix}started_at`]),
+    readAt: timestamp.parse(row[`${prefix}read_at`]),
+    sourceChangedAt: row[`${prefix}source_changed_at`] === null ? null : timestamp.parse(row[`${prefix}source_changed_at`]),
+  };
+}
+
+function text(value: unknown): string {
+  if (typeof value !== "string") throw new Error("Tracked work row unreadable");
+  return value;
+}
+
+function storedUuid(value: unknown): string {
+  if (linearUuid(value) !== value) throw new Error("Tracked work row unreadable");
+  return text(value);
+}
+
+function nullableText(value: unknown): string | null {
+  return value === null ? null : text(value);
+}
+
+function positiveInteger(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) throw new Error("Tracked work row unreadable");
+  return value;
+}
+
+function deepFreeze<Value>(value: Value): Value {
+  if (typeof value === "object" && value !== null) {
+    for (const nested of Object.values(value)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function columnValue(value: unknown): SQLInputValue {
+  if (typeof value === "boolean") return Number(value);
+  return typeof value === "object" && value !== null ? JSON.stringify(value) : value as SQLInputValue;
+}
+
+function mirrorTuple(value: unknown): MirrorTuple {
+  const tuple = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const optionalText = (field: unknown): string | null => field === null ? null : typeof field === "string" && field !== "" ? field : unreadable();
+  if (Object.keys(tuple).length !== 4 || typeof tuple.stale !== "boolean" || !(TRACKED_STATES as readonly unknown[]).includes(tuple.state)) return unreadable();
+  return { targetStatusId: optionalText(tuple.targetStatusId), state: tuple.state as TrackedState, nextStep: optionalText(tuple.nextStep), stale: tuple.stale };
+}
+
+function sentMarker(value: unknown): SentMarker | null {
+  if (value === null) return null;
+  const marker = JSON.parse(text(value)) as Record<string, unknown>;
+  return { version: positiveInteger(marker.version), id: text(marker.id), at: timestamp.parse(marker.at) };
+}
+
+function readMirrorRow(row: Row): MirrorRow {
+  const outcome = (MIRROR_OUTCOMES as readonly unknown[]).includes(row.outcome) ? row.outcome as MirrorOutcome : unreadable();
+  const reason = nullableText(row.reason);
+  if ((reason !== null) !== (outcome === "failed" || outcome === "not-synchronized")) return unreadable();
+  const flag = (value: unknown): boolean => value === 0 || value === 1 ? value === 1 : unreadable();
+  const time = (value: unknown): string | null => value === null ? null : timestamp.parse(value);
+  const step = row.step;
+  const attempts = row.attempts;
+  if (!Number.isSafeInteger(step) || (step as number) < 0 || !Number.isSafeInteger(attempts) || (attempts as number) < 0) return unreadable();
+  return {
+    itemId: text(row.item_id), version: positiveInteger(row.version), step: step as number,
+    desired: mirrorTuple(JSON.parse(text(row.desired))), body: text(row.body), clientId: text(row.client_id), projectId: nullableText(row.project_id),
+    statusConfirmed: flag(row.status_confirmed), updateConfirmed: flag(row.update_confirmed),
+    statusSent: sentMarker(row.status_sent), updateSent: sentMarker(row.update_sent),
+    outcome, reason, attempts: attempts as number,
+    attemptedAt: time(row.attempted_at), confirmedAt: time(row.confirmed_at), driftCheckedAt: time(row.drift_checked_at),
+    confirmedTuple: row.confirmed_tuple === null ? null : mirrorTuple(JSON.parse(text(row.confirmed_tuple))),
+    progressAt: time(row.progress_at), withdrawn: time(row.withdrawn_at) !== null,
+  };
+}
+
+function unreadable(): never {
+  throw new Error("Tracked work mirror row unreadable");
+}

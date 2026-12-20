@@ -1,0 +1,39 @@
+[0m[2m│ [0m[4m[38;2;99;168;248mhttps://github.com/openai/codex/releases/latest[0m[2m │[0m
+[0m[2m╰─────────────────────────────────────────────────╯[0m
+ 
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.162.1)[0m
+     [0m[2m/private/tmp/claude-501/cai2689-codex-scratch.RarD[0m
+ 
+
+[0m[1m[2m› [0mRun `sleep 100` in the shell (a normal blocking call) so the turn stays busy. Before it, call your
+  request_user_input_async tool once to ask me: "Which rollout order should the migration lane use, given that the
+  staging database is shared with two other lanes and the production window opens on Friday?" with exactly three
+  options, each with a one-sentence description: "Staging first" (Run it on staging, verify, then production),
+  "Production first" (Skip staging and go straight to production), "Split by table" (Move the small tables first and
+  the large ones after the window opens). Do not write the question in prose, and do not stop the turn.
+
+
+[0m[2m• [0mI’ll submit the rollout choices, then run the shell wait.
+
+[0m[2m• [0mWhich rollout order should the migration lane use, given that the staging database is shared with two other lanes and
+  the production window opens on Friday?
+ 
+  • Staging first: Run it on staging, verify, then production.
+  • Production first: Skip staging and go straight to production.
+  • Split by table: Move the small tables first and the large ones after the window opens.
+
+[0m[1m[38;2;242;242;242m• [0m[2mWorking[0m [0m[2m(24s • [0m[1mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view · /stop to close[0m
+
+[0m[2m• [0mQueued follow-up inputs
+
+ 
+  [0m[1m[38;2;99;168;248mWhich rollout order should the migration lane use, given that the staging database is shared with two other lanes   [0m
+  [0m[1m[38;2;99;168;248mand the production window opens on Friday?                                                                          [0m
+ 
+  [0m[1m[7m› 1. Staging first: Run it on staging, verify, then production.                                                     [0m
+    2. Production first: Skip staging and go straight to production.
+    3. Split by table: Move the small tables first and the large ones after the window opens.
+    4. Other
+
+  [0m[1menter[0m submit   [0m[1m⌃][0m skip   [0m[1m⇧→[0m main prompt

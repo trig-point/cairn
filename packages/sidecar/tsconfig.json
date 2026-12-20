@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "noEmit": true,
+    "paths": {
+      "@cairn/host-service": ["../host-service/src/index.ts"],
+      "@cairn/host-service/access-assertion": ["../host-service/src/access-assertion.ts"],
+      "@cairn/connector": ["../connector/src/index.ts"],
+      "@cairn/herdr-client": ["../herdr-client/src/index.ts"],
+      "@cairn/contract": ["../contract/src/index.ts"],
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
+      "@cairn/contract/fleet-revocation": ["../contract/src/fleet-revocation.ts"],
+      "@cairn/contract/protocol": ["../contract/src/protocol.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"],
+  "exclude": ["dist"]
+}

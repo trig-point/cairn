@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "Windows PowerShell 5.1 over SSH, resolve-cli with an isolated Windows system PATH",
+  "capturedAt": "2026-11-30T16:26:27.875Z",
+  "operation": "resolve-cli",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"resolved\",\"path\":\"C:\\\\Windows\\\\System32;C:\\\\Windows;C:\\\\Windows\\\\System32\\\\Wbem\",\"source\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}\r\n",
+  "stderr": ""
+}

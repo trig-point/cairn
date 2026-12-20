@@ -1,0 +1,63 @@
+import { readFile } from "node:fs/promises";
+import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import type { openInstalledCliproxyClientKeys } from "@cairn/host-service/cliproxy-install";
+import type { CliproxyDocker } from "@cairn/host-service/cliproxy-management";
+import type { DockerRunner } from "./docker-exec.ts";
+
+type Install = NonNullable<Parameters<typeof openInstalledCliproxyClientKeys>[1]>;
+export type GeminiInstall = Readonly<{
+  selected: boolean;
+  port: number;
+  open(signal: AbortSignal, remaining: () => number): ReturnType<typeof openInstalledCliproxyClientKeys>;
+}>;
+export type FindGemini = (signal: AbortSignal) => Promise<GeminiInstall | undefined>;
+
+export function installedGeminiKeys(docker: DockerRunner, recordPath: string | (() => string), name: string = MODEL_GATEWAY_CONTAINER_NAMES.gemini): FindGemini {
+  return async (signal) => {
+    const text = await readFile(typeof recordPath === "string" ? recordPath : recordPath(), { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT" || typeof recordPath === "string") throw error;
+      return undefined;
+    });
+    if (text === undefined) return undefined;
+    const record = JSON.parse(text) as { version?: unknown; modelGateway?: Install & { balancers?: readonly string[] } };
+    if (record?.version !== 1) throw new Error("Invalid gateway install record.");
+    const gateway = record.modelGateway;
+    if (gateway === undefined) return undefined;
+    if (!Array.isArray(gateway.resources) || (gateway.balancers !== undefined && !Array.isArray(gateway.balancers))) {
+      throw new Error("Invalid gateway install record.");
+    }
+    const selected = gateway.balancers?.includes("gemini") === true;
+    const resources: Install["resources"] = gateway.resources;
+    const target = resources.find(resource => resource.kind === "container" && resource.name === name);
+    if (!selected && target === undefined) return undefined;
+    const port = target && "ports" in target && Array.isArray(target.ports) ? target.ports[0] as unknown : undefined;
+    if (target?.kind !== "container" || target.created !== true || target.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest ||
+      typeof target.containerId !== "string" || !/^[a-f0-9]{64}$/u.test(target.containerId) ||
+      typeof target.volume !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(target.volume) ||
+      typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
+      (name === MODEL_GATEWAY_CONTAINER_NAMES.gemini && port !== CLIPROXYAPI_HOST_PORT)) throw new Error("Invalid Gemini install record.");
+    return { selected, port, open: async (deadline, remaining) => {
+      const { openInstalledCliproxyClientKeys } = await import("@cairn/host-service/cliproxy-install");
+      return await openInstalledCliproxyClientKeys(adapterFor(docker, remaining), gateway, deadline, name);
+    } };
+  };
+}
+
+function adapterFor(docker: DockerRunner, remaining: () => number): CliproxyDocker {
+  const run = (args: readonly string[], input: string | undefined, signal: AbortSignal | undefined) => {
+    signal?.throwIfAborted();
+    const timeout = Math.floor(remaining());
+    if (timeout <= 0) throw new Error("Gateway key action timed out.");
+    return docker(args, input, timeout, signal);
+  };
+  return {
+    run: (args, _mode, signal) => run(args, undefined, signal),
+    runWithInput: async (args, input, signal, output) => {
+      const reply = await run(args, await input(signal!), signal);
+      signal?.throwIfAborted();
+      output?.(reply.stdout, "stdout");
+      return { exitCode: reply.exitCode };
+    },
+  };
+}

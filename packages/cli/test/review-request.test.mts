@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Readable } from "node:stream";
+import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
+import { isUnenrolledMember, runReviewRequest } from "../src/review-request.ts";
+
+void test("preserves the caller mutation ID and raw tool result", async () => {
+  const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
+  const bytes = Buffer.from(JSON.stringify(operation));
+  const split = bytes.indexOf(Buffer.from("é")) + 1;
+  const result = { isError: true, content: [{ type: "text", text: "  exact\n雪 " }], _meta: { receipt: 1 } };
+  const output: string[] = [];
+  assert.equal(await runReviewRequest([], {
+    input: Readable.from([bytes.subarray(0, split), bytes.subarray(split)]),
+    write: body => output.push(body), warn: assert.fail,
+    judge: () => assert.fail("Record reached judge dispatch"), judgeUnenrolled: () => assert.fail("Record read judge enrollment"),
+    dispatch: received => {
+      assert.deepEqual(received, operation);
+      return Promise.resolve({ kind: "fleet", result: { outcome: "tool-result", result } });
+    },
+  }), 0);
+  assert.deepEqual(output, [JSON.stringify(result)]);
+});
+
+void test("rejects invalid review request envelopes before dispatch", async () => {
+  for (const payload of ["", "{}{}", Buffer.of(0xff), '{"name":"review_record","arguments":{}}',
+    '{"name":"review_query","arguments":{},"operationId":"write"}', Buffer.alloc(MAX_REVIEW_HISTORY_FRAME_BYTES + 1)]) {
+    const warnings: string[] = [];
+    let readToEnd = false;
+    const input = { async *[Symbol.asyncIterator]() { yield* Readable.from([payload]); readToEnd = true; } };
+    assert.equal(await runReviewRequest([], {
+      input, write: assert.fail, warn: line => warnings.push(line),
+      dispatch: () => assert.fail("Invalid request reached dispatch"),
+      judge: () => assert.fail("Invalid request reached judge dispatch"),
+      judgeUnenrolled: () => assert.fail("Invalid request read judge enrollment"),
+    }), 2);
+    assert.deepEqual(warnings, ['{"kind":"invalid-request"}']);
+    if (payload instanceof Buffer && payload.byteLength > MAX_REVIEW_HISTORY_FRAME_BYTES) assert.equal(readToEnd, false);
+  }
+});
+
+void test("judge failures preserve the invocation ID until receipt replay", async context => {
+  const input = { name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: " caller-judge " };
+  const invocationId = input.operationId;
+  const result = { ok: true, status: "completed", judgeRunId: "run", judgments: 1, routings: 1,
+    published: 1, queued: 0, suppressRecommended: 0, costUsd: null, costStatus: "unknown" } as const;
+  const receipt = { ok: true, status: "completed", subscription: 1, operationId: "complete", roundKey: "round",
+    judgeRunId: "run", judgments: 1, routings: 1, published: 1, queued: 0, suppressRecommended: 0 } as const;
+  const verified = { kind: "judge", invocationId, result, receipt } as const;
+  for (const [failure, firstReply] of [
+    ["unavailable for another invocation", { kind: "judge-unavailable", invocationId: "other", reason: "busy" }],
+    ["handshake close", { kind: "local-unavailable", reason: "auth" }],
+    ["replaced claim abandoned", { kind: "judge", invocationId, result: { ok: false, status: "failed", code: "JUDGE_TERMINAL_IN_DOUBT",
+      message: "fixture", judgeRunId: "run", costUsd: 0, costStatus: "known" } }],
+    ["late cancellation", { kind: "delivery-unconfirmed", invocationId }],
+    ["receipt read failure", { kind: "judge", invocationId, result: { ok: false, status: "failed", code: "HISTORY_INVALID_REPLY",
+      message: "fixture", judgeRunId: "run", costUsd: 0, costStatus: "known" } }],
+    ["invalid completion", { ...verified, receipt: { ...receipt, judgeRunId: "other" } }],
+    ["unexpected exception", undefined],
+    ["wrong invocation", { ...verified, invocationId: "other" }],
+    ["legacy result", { kind: "judge", invocationId, result }],
+  ] as const) await context.test(failure, async () => {
+    const output: string[] = [], warnings: string[] = [];
+    let dispatches = 0;
+    const run = () => runReviewRequest([], {
+      input: Readable.from([JSON.stringify(input)]),
+      write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+      judge: request => {
+        assert.deepEqual(request, { name: input.name, arguments: input.arguments, invocationId, subscription: 1 });
+        if (++dispatches > 1) return Promise.resolve(verified);
+        if (firstReply === undefined) throw new Error("unexpected");
+        return Promise.resolve(firstReply);
+      },
+    });
+    assert.equal(await run(), 3, failure);
+    assert.deepEqual(output, []);
+    assert.deepEqual(warnings, [JSON.stringify({ kind: "delivery-unconfirmed", operationId: invocationId })]);
+    assert.equal(await run(), 0);
+    assert.deepEqual(output, [JSON.stringify(result)]);
+    assert.equal(dispatches, 2);
+  });
+});
+
+void test("a non-skip judge refusal names the existing run and round", async context => {
+  const operationId = "caller-judge";
+  const roundKey = "round";
+  const input = { name: "review_judge_round", arguments: { roundKey, repoRoot: "." }, operationId };
+  const noop = { ok: true, status: "noop", judgeRunId: "existing-run", message: "fixture",
+    costUsd: 0, costStatus: "known" } as const;
+  const check = async (run: { runStatus: "claimed" } | {
+    runStatus: "completed"; published: number; queued: number; suppressRecommended: number;
+  }, code: string, message: string) => {
+    const output: unknown[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify(input)]),
+      write: line => output.push(JSON.parse(line)), warn: line => warnings.push(line),
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+      judge: () => Promise.resolve({ kind: "judge", invocationId: operationId, result: { ...noop, ...run } }),
+    });
+    assert.deepEqual({ exitCode, output, warnings }, {
+      exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code, message,
+        judgeRunId: "existing-run", roundKey, costUsd: 0, costStatus: "known" }],
+    });
+  };
+  await context.test("live claim exits four with the held run", () =>
+    check({ runStatus: "claimed" }, "JUDGE_ALREADY_CLAIMED", "Round already has an active judge. fixture"));
+  await context.test("completed claim exits four with the completed run", () =>
+    check({ runStatus: "completed", published: 1, queued: 0, suppressRecommended: 0 },
+      "JUDGE_ALREADY_COMPLETED", "Round is already complete. fixture"));
+});
+
+void test("an unconfigured judge request exits four with not-configured", async () => {
+  const output: string[] = [], warnings: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({
+      name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "caller-judge",
+    })]),
+    write: value => output.push(value), warn: value => warnings.push(value),
+    dispatch: () => assert.fail("Judge reached generic dispatch"),
+    judge: () => Promise.resolve({ kind: "not-configured" }), judgeUnenrolled: () => Promise.resolve(false),
+  });
+  assert.equal(exitCode, 4);
+  assert.deepEqual(output, [JSON.stringify({
+    ok: false, status: "failed", code: "not-configured", message: "Review history is not configured",
+    judgeRunId: null, costUsd: 0, costStatus: "known",
+  })]);
+  assert.deepEqual(warnings, []);
+});
+
+void test("a definite judge refusal exits four", async () => {
+  const operationId = "skip-judge";
+  const input = { name: "review_judge_round", arguments: { roundKey: "round", repoRoot: ".", skip: true }, operationId };
+  const cost = { costUsd: 0, costStatus: "known" } as const;
+  const completed = { ok: true, status: "noop", runStatus: "completed", judgeRunId: "run",
+    message: "completed", published: 1, queued: 0, suppressRecommended: 0, ...cost } as const;
+  const serverRefusal = (code: string, message: string) => ({ kind: "judge", invocationId: operationId,
+    result: { ok: false, status: "failed", code, message, judgeRunId: null, ...cost } } as const);
+  const missing = serverRefusal("JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found");
+  const lost = serverRefusal("JUDGE_LEASE_NOT_HELD", "Judge claim is no longer held. Retry with a new request ID.");
+  const cases = [
+    [{ kind: "local-unavailable", reason: "request-too-large" }, "REQUEST_TOO_LARGE", "Judge request is too large"],
+    [{ kind: "local-unavailable", reason: "invalid-request" }, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release."],
+    [missing, missing.result.code, missing.result.message],
+    [lost, lost.result.code, lost.result.message],
+    [{ kind: "judge", invocationId: operationId, result: completed }, "JUDGE_ALREADY_COMPLETED", "Round is already complete. completed"],
+    [{ kind: "judge", invocationId: operationId, result: { ...completed, runStatus: "claimed", message: "held" } },
+      "JUDGE_ALREADY_CLAIMED", "Round already has an active judge. held"],
+  ] as const;
+  const observed = [];
+  for (const [reply, code] of cases) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify(input)]), write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+      judge: () => Promise.resolve(reply),
+    });
+    const line = output[0];
+    const result = line === undefined ? undefined : JSON.parse(line) as { code: string; message: string };
+    observed.push({ case: code, exitCode, lines: output.length, code: result?.code, message: result?.message, warnings });
+  }
+  assert.deepEqual(observed, cases.map(([, code, message]) => ({
+    case: code, exitCode: 4, lines: 1, code, message, warnings: [],
+  })));
+});
+
+void test("a judge-unavailable reply names its reason and exits four", async () => {
+  const operationId = "caller-judge";
+  const input = { name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId };
+  const cases = [
+    ["busy", "JUDGE_BUSY", "Judge is busy with another round. Retry with the same operation ID."],
+    ["deadline", "JUDGE_DEADLINE", "Judge ran out of time before writing. Retry with the same operation ID."],
+    ["in-doubt", "JUDGE_IN_DOUBT", "Judge outcome is unknown. Retry with the same operation ID to read it. "
+      + "A member without reviewHistory.subscriptionJudge also reports this."],
+    ["control-unavailable", "JUDGE_CONTROL_UNAVAILABLE", "Connector has no link to the history writer. Check the connector."],
+    ["stopped", "JUDGE_STOPPED", "Connector is stopping. Start it again, then retry."],
+    ["runner-failed", "JUDGE_RUNNER_FAILED", "Judge runner failed. Check the connector log."],
+    ["reply-too-large", "JUDGE_REPLY_TOO_LARGE", "Judge reply is too large for the local connection."],
+    ["replay-capacity", "JUDGE_REPLAY_CAPACITY", "Connector cannot hold another judge replay. Retry later."],
+    ["round-too-large", "JUDGE_ROUND_TOO_LARGE", "Round has too many findings for one judge run. Split the round."],
+    ["conflict", "OPERATION_CONFLICT", "Judge invocation ID is in use"],
+  ] as const;
+  const observed = [];
+  for (const [reason] of cases) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify(input)]), write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+      judge: () => Promise.resolve({ kind: "judge-unavailable", invocationId: operationId, reason }),
+    });
+    observed.push({ reason, exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) });
+  }
+  assert.deepEqual(observed, cases.map(([reason, code, message]) => ({
+    reason, exitCode: 4, warnings: [],
+    output: [{ ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known",
+      ...(reason === "conflict" ? {} : { reason }), operationId,
+      ...(reason === "in-doubt" ? { costUsd: null, costStatus: "unknown" } : {}) }],
+  })));
+});
+
+void test("a member without subscriptionJudge fails JUDGE_NOT_ENROLLED without sending", async () => {
+  const output: string[] = [], warnings: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({
+      name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "caller-judge",
+    })]),
+    write: value => output.push(value), warn: value => warnings.push(value),
+    dispatch: () => assert.fail("Judge reached generic dispatch"),
+    judge: () => assert.fail("Unenrolled judge request was sent"),
+    judgeUnenrolled: () => Promise.resolve(true),
+  });
+  assert.deepEqual({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) }, {
+    exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code: "JUDGE_NOT_ENROLLED",
+      message: "This machine has no reviewHistory.subscriptionJudge; enroll one to judge rounds here",
+      judgeRunId: null, costUsd: 0, costStatus: "known" }],
+  });
+});
+
+void test("a skip request on an unenrolled member still sends", async () => {
+  const operationId = "skip-judge";
+  const skipped = { ok: false, status: "skipped", reason: "operator_requested", judgeRunId: "run", message: "skipped",
+    costUsd: 0, costStatus: "known" } as const;
+  const receipt = { ok: true, status: "skipped", operationId: "skip", roundKey: "round", judgeRunId: "run" } as const;
+  const sent: unknown[] = [], output: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({
+      name: "review_judge_round", arguments: { roundKey: "round", repoRoot: ".", skip: true }, operationId,
+    })]),
+    write: value => output.push(value), warn: assert.fail,
+    dispatch: () => assert.fail("Judge reached generic dispatch"),
+    judge: request => { sent.push(request); return Promise.resolve({ kind: "judge", invocationId: operationId, result: skipped, receipt }); },
+    judgeUnenrolled: () => Promise.resolve(true),
+  });
+  assert.equal(sent.length, 1);
+  assert.deepEqual({ exitCode, output }, { exitCode: 0, output: [JSON.stringify(skipped)] });
+});
+
+void test("only a member without subscriptionJudge is unenrolled", () => {
+  const subscriptionJudge = { command: "C:/judge.exe", fingerprint: "0".repeat(64), profile: "C:/profile", registryPath: "C:/registry" };
+  assert.deepEqual({
+    memberWithout: isUnenrolledMember({ dataHostNodeId: "host" }, "member"),
+    memberWith: isUnenrolledMember({ dataHostNodeId: "host", subscriptionJudge }, "member"),
+    dataHost: isUnenrolledMember({ dataHostNodeId: "host" }, "host"),
+  }, { memberWithout: true, memberWith: false, dataHost: false });
+});

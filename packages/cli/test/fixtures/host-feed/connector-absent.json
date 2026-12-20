@@ -1,0 +1,8 @@
+[
+  {
+    "type": "agent.feed.status",
+    "nodeId": "smoke-host",
+    "status": "feed-available",
+    "actionCapabilities": []
+  }
+]

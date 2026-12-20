@@ -1,0 +1,218 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
+import { requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+
+import {
+  useSpawnRecord,
+  useSpawnTransport,
+  clearStoredSpawnDraft,
+  handoverDeparted,
+  recentLanesRefreshKey,
+  spawnDestination,
+  spawnDraftFromDeepLink,
+  type SpawnDraft,
+} from "../../features/spawn/index.ts";
+import {
+  applyFeeds,
+  dropUnreachable,
+  FleetCount,
+  FleetRail,
+  newGroupMenuItem,
+  useNewGroupClosesWithPage,
+  preSessionNavigator,
+  RailResizeHandle,
+  useFleetSnapshot,
+  useFleetUiStore,
+  useRailGroups,
+  useRailWidthControls,
+} from "../../features/fleet/index.ts";
+import { pinnedMachineNames } from "../../features/settings/index.ts";
+import { MachineFeedsStrip } from "../../shared/index.ts";
+import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
+import { Shell } from "../layout/Shell.tsx";
+import { useOptionalAuth } from "../auth.js";
+import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
+import { stuckRailActions } from "./StuckRailActions.tsx";
+import { railRowShell } from "./RailRowShell.tsx";
+import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
+
+function QueryState({ message, error }: { message: string; error?: boolean }): React.JSX.Element {
+  return (
+    <section className="flex min-h-full items-center justify-center p-5" aria-label={error ? "Fleet error" : "Fleet loading"}>
+      <p className={error ? "text-caution" : "text-ink-2"} role={error ? "alert" : "status"}>{message}</p>
+    </section>
+  );
+}
+
+export function SpawnPage(): React.JSX.Element {
+  const navigate = useNavigate();
+  const search = useSearch({ from: "/_authenticated/agents/new" });
+  const auth = useOptionalAuth();
+  const accessToken = auth?.accessSession ? undefined : auth?.token;
+  const fleetQuery = useFleetSnapshot();
+  const recentLanesKey = useMemo(
+    () => recentLanesRefreshKey(fleetQuery.data?.agents ?? [], fleetQuery.data?.feeds ?? []),
+    [fleetQuery.data?.agents, fleetQuery.data?.feeds],
+  );
+  const recentLanesQuery = useQuery({
+    queryKey: ["spawn", "recent-lanes", recentLanesKey],
+    queryFn: ({ signal }) => requestRecentClosedLanes({ accessToken, signal }),
+    enabled: auth !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  const templatesQuery = useQuery({
+    queryKey: ["spawn", "lane-templates"],
+    queryFn: ({ signal }) => requestLaneTemplates({ accessToken, signal }),
+    enabled: auth !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  const queryClient = useQueryClient();
+  const saveTemplate = useMutation({
+    mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
+    onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
+  });
+  const spawnTransport = useSpawnTransport();
+  const expandedGroupIds = useFleetUiStore((state) => state.expandedGroupIds);
+  const toggleGroup = useFleetUiStore((state) => state.toggleGroup);
+  const railGroups = useRailGroups();
+  useNewGroupClosesWithPage();
+  const railWidthControls = useRailWidthControls();
+  const [requestId, setRequestId] = useState<string | null>(() => spawnTransport.store.activeRequestId);
+  const pendingRecord = useSpawnRecord(requestId);
+
+  const spawnedAgent = pendingRecord?.status === "acknowledged"
+    ? pendingRecord.spawnedAgent
+    : undefined;
+  const destination = useMemo(
+    () => spawnedAgent === undefined
+      ? undefined
+      : spawnDestination(fleetQuery.data, spawnedAgent),
+    [fleetQuery.data, spawnedAgent],
+  );
+  const handoverIsDeparted = spawnedAgent !== undefined
+    && handoverDeparted(fleetQuery.data, spawnedAgent);
+
+  useEffect(() => {
+    if (!handoverIsDeparted || requestId === null) {
+      return;
+    }
+    spawnTransport.store.markSpawnedAgentDeparted(
+      requestId,
+      "departed before a session arrived",
+    );
+  }, [handoverIsDeparted, requestId, spawnTransport.store]);
+
+  useEffect(() => {
+    if (spawnedAgent === undefined) {
+      return;
+    }
+    clearStoredSpawnDraft();
+    if (destination?.kind === "pre-session") {
+      void navigate({
+        to: "/agents/on/$nodeId/$agentId",
+        params: { nodeId: destination.nodeId, agentId: destination.agentId },
+        search: {
+          occurrence: destination.occurrenceId,
+          ...(destination.cairnAgentId === undefined ? {} : { cairnAgent: destination.cairnAgentId }),
+        },
+        replace: true,
+      });
+      return;
+    }
+    if (destination === undefined) {
+      return;
+    }
+    void navigate({
+      to: "/agents/$sessionId",
+      params: { sessionId: destination.sessionId },
+      replace: true,
+    });
+  }, [destination, navigate, spawnedAgent]);
+
+  const initialDraft = useMemo<Partial<SpawnDraft>>(
+    () => spawnDraftFromDeepLink({
+      machine: search.machine,
+      parent: search.parent,
+      parentMachine: search.parentMachine,
+    }),
+    [search.machine, search.parent, search.parentMachine],
+  );
+
+  if (fleetQuery.isPending) {
+    return <Shell center={<QueryState message="Loading fleet state." />} />;
+  }
+  if (fleetQuery.isError) {
+    return <Shell center={<QueryState error message="Fleet state is unavailable." />} />;
+  }
+
+  const snapshot = fleetQuery.data;
+  const visibleSnapshot = dropUnreachable(applyFeeds(snapshot));
+  const navigateToAgent = (selection: AgentSelection): void => {
+    void navigate({
+      to: "/agents/$sessionId",
+      params: { sessionId: selection.sessionId },
+      search: agentRouteSearch(selection),
+    });
+  };
+
+  return (
+    <Shell
+      railHandle={<RailResizeHandle {...railWidthControls} />}
+      railWidth={railWidthControls.width}
+      headerContent={(
+        <>
+          <FleetCount rows={visibleSnapshot.agents} machineFeeds={visibleSnapshot.feeds} />
+          <span className="text-step--1 text-ink-3">spawn agent</span>
+        </>
+      )}
+      menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
+      rail={(
+        <FleetRail
+          expandedGroupIds={expandedGroupIds}
+          machineFeeds={visibleSnapshot.feeds}
+          railWidth={railWidthControls.width}
+          onAgentSelect={navigateToAgent}
+          onPreSessionSelect={preSessionNavigator((target) => void navigate(target))}
+          onGroupToggle={(groupId) => toggleGroup(groupId)}
+          rows={visibleSnapshot.agents}
+          renderStuckActions={stuckRailActions(visibleSnapshot.feeds)}
+          renderRowShell={railRowShell(visibleSnapshot.feeds)}
+          railNotices={<RestartNotices rows={visibleSnapshot.agents} />}
+          railGroups={railGroups}
+          pinnedMachines={pinnedMachineNames(visibleSnapshot.feeds)}
+        />
+      )}
+      center={(
+        <SpawnForm
+          snapshot={visibleSnapshot}
+          initialDraft={initialDraft}
+          pendingRecord={pendingRecord}
+          recentLanes={auth === null ? undefined : {
+            lanes: recentLanesQuery.data,
+            isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
+            isError: recentLanesQuery.isError,
+          }}
+          templates={auth === null ? undefined : {
+            templates: templatesQuery.data,
+            isLoading: templatesQuery.isPending,
+            isError: templatesQuery.isError,
+            isSaving: saveTemplate.isPending,
+            saveError: saveTemplate.isError ? "Could not save" : null,
+          }}
+          onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
+          onSubmit={(draft, previousRequestId) => {
+            const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);
+            if (nextRequestId !== null) setRequestId(nextRequestId);
+          }}
+          onDiscard={(discardedRequestId) => {
+            if (spawnTransport.store.discardPreview(discardedRequestId)) setRequestId(null);
+          }}
+        />
+      )}
+      bottomStrip={<MachineFeedsStrip feeds={visibleSnapshot.feeds} />}
+    />
+  );
+}

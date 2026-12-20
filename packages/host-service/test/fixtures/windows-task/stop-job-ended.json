@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "local Windows host (Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts CAI-5869 run, call 57-stop-job, replacing a running task",
+  "capturedAt": "2026-12-12T00:21:48.592Z",
+  "operation": "stop-job",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"stopped\",\"active\":0,\"graceful\":{\"outcome\":\"no-listener\"},\"job\":\"ended\"}\r\n",
+  "stderr": ""
+}

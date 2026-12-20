@@ -1,0 +1,7 @@
+{
+  "census": "\t\t     <PID>      - \t<LABEL>",
+  "extensionCensus": "\t\t     <PID>   (pe) \t<LABEL>",
+  "ps": "<PID>   <UID> <PROGRAM>",
+  "cwd": "p<PID>\u0000\nfcwd\u0000n<CWD>\u0000\n",
+  "listener": "p<PID>\u0000\nf12\u0000tIPv4\u0000n127.0.0.1:<PORT>\u0000\n"
+}

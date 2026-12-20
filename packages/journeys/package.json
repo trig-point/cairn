@@ -1,0 +1,33 @@
+{
+  "name": "@cairn/journeys",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --project tsconfig.json --noEmit",
+    "test": "pnpm test:unit && pnpm test:smoke && pnpm test:regression && pnpm test:gateway",
+    "test:unit": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout --test-concurrency=1 test/harness.test.mts test/processes.test.mts test/install-inventory.test.mts test/install-macos.test.mts test/install-macos-host-guest.test.mts test/stand-in-model.test.mts test/install-member.test.mts test/install-macos-member.test.mts test/install-sidecar-swap.test.mts test/install-fixture-identity.test.mts test/install-windows-member.test.mts test/install-preflight.test.mts test/install-download.test.mts test/gateway-supervisor.test.mts test/gateway-platform.test.mts && pnpm test:adoption",
+    "test:pr": "pnpm test:adoption && pnpm test:supervisor && env CAIRN_TEST_SELECTION=pr CAIRN_JOURNEY_TAG=pr node --import ../../scripts/test-process-guard.mts node_modules/@playwright/test/cli.js test --project pr",
+    "test:adoption": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test test/install-macos-adopt.test.mts",
+    "test:supervisor": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/gateway-supervisor.test.mts test/gateway-platform.test.mts",
+    "test:smoke": "env CAIRN_JOURNEY_TAG=smoke node --import ../../scripts/test-process-guard.mts node_modules/@playwright/test/cli.js test --grep @smoke",
+    "test:regression": "env CAIRN_JOURNEY_TAG=regression node --import ../../scripts/test-process-guard.mts node_modules/@playwright/test/cli.js test --grep @regression",
+    "test:gateway": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout --test-concurrency=1 test/gateway.test.mts",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@actions/artifact": "2.3.2",
+    "@cairn/cli": "workspace:*",
+    "@cairn/connector": "workspace:*",
+    "@cairn/contract": "workspace:*",
+    "@cairn/corpus-core": "workspace:*",
+    "@cairn/host-service": "workspace:*",
+    "@cairn/mcp": "workspace:*",
+    "@cairn/sidecar": "workspace:*",
+    "@cairn/web": "workspace:*",
+    "jose": "6.2.12",
+    "smol-toml": "1.9.1",
+    "ws": "8.21.3"
+  },
+  "devDependencies": { "@copilotkit/aimock": "1.47.0", "@playwright/test": "1.61.0", "@types/ws": "8.18.1", "playwright": "1.61.0", "vite": "8.2.2" }
+}

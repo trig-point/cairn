@@ -1,0 +1,13 @@
+{
+  "type": "pane.resized",
+  "outcome": "reverted",
+  "requested": {
+    "width": 102,
+    "height": 80
+  },
+  "geometry": {
+    "width": 102,
+    "height": 69
+  },
+  "confirmed": "rows"
+}

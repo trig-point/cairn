@@ -1,0 +1,79 @@
+import { once } from "node:events";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { connect, type Socket } from "node:net";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { MAX_LANE_ATTEMPTS_REPLY_BYTES, githubTokenResultSchema, laneAttemptsResultSchema } from "@cairn/contract/fleet";
+import { parseMachineCredential } from "@cairn/contract/machine-credential";
+import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withNativeFileHelper } from "@cairn/host-service/native-file";
+import { authenticateLocalServer, deriveLaneStartKey, readLocalLine } from "./local-socket.ts";
+
+export async function withSpawnRelayConnection<Result>(
+  socketPath: string, key: Buffer, signal: AbortSignal, use: (socket: Socket) => Promise<Result>,
+): Promise<Result> {
+  signal.throwIfAborted();
+  const socket = connect(socketPath);
+  socket.on("error", () => undefined);
+  try {
+    await once(socket, "connect", { signal });
+    await authenticateLocalServer(socket, key, signal);
+    signal.throwIfAborted();
+    return await use(socket);
+  } finally { socket.destroy(); }
+}
+
+async function requirePrivateRelayPath(path: string, kind: "directory" | "file"): Promise<void> {
+  const entry = await lstat(path);
+  const privatePath = process.platform === "win32"
+    ? isPrivateNativeReading(await inspectNativeFile(path, kind), path)
+    : await realpath(path) === path && entry.uid === process.getuid?.() && (entry.mode & 0o777) === (kind === "file" ? 0o600 : 0o700);
+  if (!isAbsolute(path) || resolve(path) !== path || entry.isSymbolicLink() || !privatePath || (kind === "file" ? !entry.isFile() : !entry.isDirectory())) throw new Error("spawn-relay-private-path-required");
+}
+
+type SpawnRelayIdentity = {
+  credential: ReturnType<typeof parseMachineCredential>; key: Buffer;
+};
+
+export function loadSpawnRelayKey(credentialPath: string, stateRoot: string): Promise<Buffer>;
+export function loadSpawnRelayKey(credentialPath: string, stateRoot: string, options: { includeCredential: true }): Promise<SpawnRelayIdentity>;
+export async function loadSpawnRelayKey(
+  credentialPath: string, stateRoot: string, options?: { includeCredential: true },
+): Promise<Buffer | SpawnRelayIdentity> {
+  return withNativeFileHelper(() => readSpawnRelayIdentity(credentialPath, stateRoot, options));
+}
+
+async function readSpawnRelayIdentity(credentialPath: string, stateRoot: string, options?: { includeCredential: true }) {
+  for (const [path, kind] of [[stateRoot, "directory"], [dirname(credentialPath), "directory"], [credentialPath, "file"]] as const) await requirePrivateRelayPath(path, kind);
+  const handle = await open(credentialPath, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.nlink !== 1n) throw new Error("spawn-relay-private-path-required");
+    if (process.platform === "win32" && !isPrivateNativeReading(await inspectNativeFile(credentialPath, "file"), credentialPath, nativeHandleIdentity(before))) throw new Error("spawn-relay-private-path-required");
+    if (process.platform !== "win32" && (before.uid !== BigInt(process.getuid!()) || (before.mode & 0o777n) !== 0o600n)) throw new Error("spawn-relay-private-path-required");
+    const text = await handle.readFile("utf8");
+    for (const after of [await handle.stat({ bigint: true }), await lstat(credentialPath, { bigint: true })]) {
+      if (before.ino !== after.ino || before.dev !== after.dev || before.size !== after.size || before.mtimeNs !== after.mtimeNs) throw new Error("spawn-relay-credential-changed");
+    }
+    if (process.platform === "win32" && !isPrivateNativeReading(await inspectNativeFile(credentialPath, "file"), credentialPath, nativeHandleIdentity(before))) throw new Error("spawn-relay-private-path-required");
+    try {
+      const credential = parseMachineCredential(JSON.parse(text) as unknown);
+      const key = deriveLaneStartKey(credential.secret);
+      return options?.includeCredential === true ? { credential, key } : key;
+    }
+    catch { throw new Error("spawn-relay-credential-invalid"); }
+  } finally { await handle.close(); }
+}
+
+export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, owner: string, signal: AbortSignal) {
+  return withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    socket.write(`${JSON.stringify({ githubOwner: owner })}\n`);
+    return githubTokenResultSchema.parse(JSON.parse(await readLocalLine(socket, 1024, signal)));
+  });
+}
+
+export async function requestLaneAttemptPage(socketPath: string, key: Buffer, after: number, signal: AbortSignal) {
+  return withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    socket.write(`${JSON.stringify({ type: "lane-attempts.read", after })}\n`);
+    return laneAttemptsResultSchema.parse(JSON.parse(await readLocalLine(socket, MAX_LANE_ATTEMPTS_REPLY_BYTES, signal)));
+  });
+}

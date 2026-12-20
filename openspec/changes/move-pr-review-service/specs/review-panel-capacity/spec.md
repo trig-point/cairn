@@ -1,0 +1,54 @@
+## ADDED Requirements
+
+### Requirement: Calibration is measured per machine
+Cairn SHALL establish the highest safely demonstrated panel count and required minimum start spacing for the approved current workload on the M5, the production fleet host named in CAI-4171, the M1 and the member-b. An approach panel SHALL approve the measurement plan before it runs. The M1 and member-b SHALL be measured after admission under CAI-4171.
+
+#### Scenario: M5 historical four-panel result is checked
+- **WHEN** the approved M5 run reaches four overlapping panels with at least 30 seconds between starts using the current full roster
+- **THEN** the report says whether four passed, with measured overlap, timings, resource samples and seat outcomes
+
+#### Scenario: A step cannot establish safe capacity
+- **WHEN** the safety stop trips, overlap is unproven, or missing samples or upstream failures invalidate a step
+- **THEN** escalation stops, the report records the reason and evidence, and the invalid step cannot raise the node's limit
+
+#### Scenario: An active measurement crosses a safety threshold
+- **WHEN** the safety stop trips during a calibration step
+- **THEN** the harness stops dispatch, cancels and drains its active calibration load, and verifies cleanup and host recovery before releasing the maintenance reservation
+
+#### Scenario: A calibration panel reviews a production PR head
+- **WHEN** a calibration run uses the same PR head as a stored production review
+- **THEN** calibration artifacts use separate run identities and no calibration write changes production review history
+
+#### Scenario: The M5 cannot safely reach four panels
+- **WHEN** a lower level ends the M5 sequence before four panels launch
+- **THEN** the report says four is untested, gives the stop or invalidation reason, and leaves the cap at the highest verified level or unknown
+
+### Requirement: The review service enforces panel admission
+The service SHALL enforce the node's measured concurrency and spacing across all panel callers. It SHALL reserve a slot before launching seats and reconcile reservations after restart. It SHALL release a recovered slot only after verifying that the prior launch never started or has terminated. When calibration is unknown and ownership is known, it SHALL allow at most one panel. Unknown local ownership SHALL prevent starts. An approved calibration run SHALL use an exclusive, bounded maintenance reservation. A safety stop or reservation expiry SHALL stop calibration dispatch and cancel active calibration work. Regular starts SHALL remain blocked until calibration processes have exited and recovery is verified.
+
+#### Scenario: Concurrent callers contend for the last slot
+- **WHEN** drydock and the approach panel request the last slot together and the spacing interval has elapsed
+- **THEN** only one request starts and the other observes a wait until capacity and spacing permit it
+
+#### Scenario: The launcher stops after reserving a slot
+- **WHEN** the service restarts with a reservation whose launch outcome is unresolved
+- **THEN** it recovers the live run if found, releases the slot if evidence proves no live panel can still own it, or keeps it reserved and reports unknown ownership
+
+### Requirement: Fleet consumers receive panel capacity and activity
+The review service SHALL publish calibration and active panel count through the authenticated connector and sidecar, keyed by stable fleet node ID. Calibration SHALL include maximum concurrent panels, minimum start spacing, measurement time, expiry, workload and roster versions, and evidence reference. Calibration SHALL be unknown when absent, invalid, expired or incompatible with the node, workload or roster. Activity SHALL carry its own sender timestamp and be unknown when absent, unreadable, stale or disconnected. The receiver SHALL evaluate calibration expiry using its own clock. Each value SHALL be evaluated independently. The single-panel fallback SHALL publish unknown calibration. A consumer SHALL derive no headroom from an unknown value. The receiver SHALL stamp activity arrival using its own clock. If the sender timestamp is later than arrival or the sample is at least 30 seconds old, activity SHALL be unknown. Otherwise, its remaining lifetime SHALL be 30 seconds minus its age at arrival. The receiver SHALL verify node identity, workload and roster versions on reconnect and on every accepted update.
+
+#### Scenario: A calibration no longer matches the roster
+- **WHEN** a node reports a fresh count of zero and the calibration's roster version has changed
+- **THEN** CAI-2492 receives an unknown limit and a known count of zero
+
+#### Scenario: A calibration expires while activity remains fresh
+- **WHEN** a calibration expires and a new activity observation reports zero
+- **THEN** the receiver reports an unknown limit and a known count of zero
+
+#### Scenario: An activity sample arrives late
+- **WHEN** a sample arrives 29 seconds after its sender timestamp
+- **THEN** activity becomes unknown one second after arrival, even if calibration is still valid
+
+#### Scenario: The activity link goes away
+- **WHEN** a connector disconnects after reporting a nonempty active panel count
+- **THEN** activity is unknown and a still-valid cached calibration can be displayed with its evidence

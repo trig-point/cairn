@@ -1,0 +1,103 @@
+{
+  "name": "@cairn/corpus-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./aidb-root": {
+      "types": "./dist/aidb-root.d.ts",
+      "import": "./dist/aidb-root.js"
+    },
+    "./agent-profile": {
+      "types": "./dist/agent-profile.d.ts",
+      "import": "./dist/agent-profile.js"
+    },
+    "./corpus": {
+      "types": "./dist/corpus.d.ts",
+      "import": "./dist/corpus.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
+    "./read": {
+      "types": "./dist/read.d.ts",
+      "import": "./dist/read.js"
+    },
+    "./read-path": {
+      "types": "./dist/read-path.d.ts",
+      "import": "./dist/read-path.js"
+    },
+    "./snapshot/current-pointer": {
+      "types": "./dist/snapshot/current-pointer.d.mts",
+      "import": "./dist/snapshot/current-pointer.js"
+    },
+    "./inbox": {
+      "types": "./dist/inbox/index.d.ts",
+      "import": "./dist/inbox/index.js"
+    },
+    "./inbox-publisher": {
+      "types": "./dist/inbox-publisher.d.ts",
+      "import": "./dist/inbox-publisher.js"
+    },
+    "./backup-inputs": {
+      "types": "./dist/backup-inputs.d.ts",
+      "import": "./dist/backup-inputs.js"
+    },
+    "./corpus-write-guard": {
+      "types": "./dist/corpus-write-guard.d.ts",
+      "import": "./dist/corpus-write-guard.js"
+    },
+    "./publication": {
+      "types": "./dist/publication.d.ts",
+      "import": "./dist/publication.js"
+    },
+    "./write-forwarding": {
+      "types": "./dist/write-forwarding.d.ts",
+      "import": "./dist/write-forwarding.js"
+    },
+    "./inbox/testing": {
+      "types": "./dist/inbox/corpus-replace.testing.d.ts",
+      "import": "./dist/inbox/corpus-replace.testing.js"
+    },
+    "./corpus-lease": {
+      "types": "./dist/corpus-lease.d.ts",
+      "import": "./dist/corpus-lease.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs && tsc --project tsconfig.build.json",
+    "test": "vitest run && vitest run --config eval/vitest.config.ts && node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout \"src/**/*.test.mts\"",
+    "typecheck": "tsc --noEmit && tsc --noEmit --project eval/tsconfig.json",
+    "eval": "tsx eval/cli.ts",
+    "check-queries": "tsx eval/check-queries.ts",
+    "labeling": "tsx eval/labeling.ts"
+  },
+  "dependencies": {
+    "@cairn/contract": "workspace:*",
+    "@cairn/core": "workspace:*",
+    "@huggingface/tokenizers": "0.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "diff": "^9.0.0",
+    "fastembed": "^3.0.0",
+    "onnxruntime-node": "1.30.0",
+    "parse5": "8.1.1",
+    "yaml": "^2.9.0",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "4.1.11",
+    "esbuild": "0.28.2",
+    "fast-check": "4.8.0",
+    "tsx": "^4.23.15",
+    "typescript": "5.8.3",
+    "vitest": "^4.1.9"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

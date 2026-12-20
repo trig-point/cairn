@@ -1,0 +1,99 @@
+{
+ "method": "thread/items/list",
+ "params": {
+  "threadId": "00000000-0000-4000-8000-000000000008",
+  "limit": 50,
+  "sortDirection": "desc"
+ },
+ "reply": {
+  "result": {
+   "data": [
+    {
+     "turnId": "00000000-0000-4000-8000-000000000009",
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_08e9cc3334365907016abc7e2ecea487d2a9d0bd6b91c7e919",
+      "text": "Arrival time: **6:15**  \nYear: **2026**",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "startedAtMs": 1790737966816,
+     "completedAtMs": 1790737967758
+    },
+    {
+     "turnId": "00000000-0000-4000-8000-000000000009",
+     "item": {
+      "type": "commandExecution",
+      "id": "call_z491ZqYS2Ox8aUtBJemSyuXt",
+      "pluginId": null,
+      "scriptPath": null,
+      "command": "/bin/zsh -lc 'date +%Y'",
+      "cwd": "/redacted/work",
+      "processId": "1000",
+      "source": "unifiedExecStartup",
+      "status": "completed",
+      "commandActions": [
+       {
+        "type": "unknown",
+        "command": "date +%Y"
+       }
+      ],
+      "aggregatedOutput": "2026\n",
+      "exitCode": 0,
+      "durationMs": 0
+     },
+     "startedAtMs": 1790737963506,
+     "completedAtMs": 1790737963506
+    },
+    {
+     "turnId": "00000000-0000-4000-8000-000000000009",
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_08e9cc3334365907016abc7e2a160c87d2841088a315d11c5c",
+      "text": "3:40 + 2 hours = 5:40; + 35 minutes = 6:15. I\u2019ll check the year in the shell.\n",
+      "phase": "commentary",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "startedAtMs": 1790737962085,
+     "completedAtMs": 1790737962442
+    },
+    {
+     "turnId": "00000000-0000-4000-8000-000000000009",
+     "item": {
+      "type": "reasoning",
+      "id": "rs_08e9cc3334365907016abc7e23b49087d2a4bc0fe54e4efb5f",
+      "summary": [
+       "**Reasoning about time calculations**\n\nI need to guide the user step-by-step for a simple time calculation, avoiding tools or websites. I'll provide a concise introduction that shows the calculations clearly. For instance, I\u2019ll explain that adding 2 hours gives 5:40 and then adding another 35 minutes results in 6:15. I should also check the current year using the shell. However, there seems to be some ambiguity about the user's arrival time; I don't need to state 6:15 explicitly."
+      ],
+      "content": []
+     },
+     "startedAtMs": 1790737955709,
+     "completedAtMs": 1790737962084
+    },
+    {
+     "turnId": "00000000-0000-4000-8000-000000000009",
+     "item": {
+      "type": "userMessage",
+      "id": "00000000-0000-4000-8000-000000000010",
+      "clientId": null,
+      "content": [
+       {
+        "type": "text",
+        "text": "Work out step by step, reasoning before you answer: a train leaves at 3:40 and the trip takes 2 hours 35 minutes; when does it arrive? Then run 'date +%Y' in the shell and reply with the arrival time and the year.",
+        "text_elements": []
+       }
+      ]
+     },
+     "startedAtMs": 1790737953162,
+     "completedAtMs": 1790737953163
+    }
+   ],
+   "nextCursor": null,
+   "backwardsCursor": "{\"requestedThreadId\":\"00000000-0000-4000-8000-000000000008\",\"rolloutOrdinal\":17,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
+  }
+ }
+}

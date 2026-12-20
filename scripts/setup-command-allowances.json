@@ -1,0 +1,18 @@
+{
+  "files": {
+    "packages/cli/src/host-install-readiness.ts": { "count": 1, "reason": "observeGatewayFeed retains its readiness probe ceiling." },
+    "packages/cli/src/install-member.ts": { "count": 3, "reason": "waitForMemberAdmission forwards the current admission deadline and remaining ceiling." },
+    "packages/cli/src/setup-final-types.ts": { "count": 1, "reason": "createSetupFinalRuntime and runSetupPlaneCli share SETUP_FINAL_CHECK_TIMEOUT_MS." },
+    "packages/cli/src/setup-gateway-runtime.ts": { "count": 1, "reason": "checkSetupGateway forwards the admission clock's delay." },
+    "packages/cli/src/setup-handoffs.ts": { "count": 2, "reason": "waitForPoll retains the human-step poll; runTerminalProgram retains its cancellation grace." },
+    "packages/cli/src/setup-host-runtime.ts": { "count": 3, "reason": "checkHostReachability and waitForHostNames retain DNS propagation polling and its optional ceiling." },
+    "packages/cli/src/setup-plane-agent.ts": { "count": 5, "reason": "readBriefReply, captureFailedPromptScreen and checkPlaneAgent retain reply polling, screen-read and cleanup ceilings." },
+    "packages/cli/src/setup-runner.ts": { "count": 5, "reason": "runSetupSteps owns the step deadline, pause and resume budgets consumed by the command runner." },
+    "packages/cli/src/setup-tool-cooperative-process.ts": { "count": 4, "reason": "captureCooperativeToolProcess retains taskkill, pipe-drain, cancellation grace and non-policy caller limits." },
+    "packages/cli/src/setup-tool-process.ts": { "count": 5, "reason": "captureToolProcess retains taskkill, clock forwarding, cancellation grace and non-policy limits; captureLoggedToolProcess forwards a caller limit." },
+    "packages/cli/src/setup-tool-windows-process.ts": { "count": 1, "reason": "captureWindowsCooperativeToolProcess retains its non-policy caller limit through cancellation." },
+    "packages/cli/src/setup/cloudflare-client.ts": { "count": 1, "reason": "waitForListRetry forwards the retry backoff under the step's deadline." },
+    "packages/cli/src/uninstall-command.ts": { "count": 1, "reason": "runUninstallTool supplies the credential phase's fallback step deadline." },
+    "packages/cli/src/uninstall-mux.ts": { "count": 6, "reason": "snapshot and stopNamespace retain mux inspection and stop ceilings while the logged runner owns actual command limits." }
+  }
+}

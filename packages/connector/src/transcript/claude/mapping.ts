@@ -1,0 +1,1013 @@
+/**
+ * The Claude Code transcript reader: records from the session file (read only through the file
+ * reader) mapped to chat items by the `agent-chat-view` allowlist, with everything else dropped and
+ * counted by kind.
+ *
+ * An item's final state depends on records on both sides of it: a tool call's result and a later
+ * rewind that abandons its branch come after it, and the earlier sibling that makes a prompt a rewind
+ * comes before it. So each session is indexed once, in file order, and extended by following the
+ * file; every page is cut from that index, which is why a paged read and a one-pass read agree.
+ */
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
+import type { RawAgentSnapshot, TranscriptItem } from "@cairn/contract/fleet";
+import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
+import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import {
+  boundedLine,
+  changedBetween,
+  clipOf,
+  clipText,
+  countDrop,
+  describeDrops,
+  evictIdleSessions,
+  firstIndexAtOrAfter,
+  isRecord,
+  itemIdFor,
+  itemRoom,
+  kindName,
+  makeCursorCodec,
+  pageAfter,
+  pageBefore,
+  RecordChain,
+  recordedAtOf,
+  SessionLocks,
+  stringField,
+  touchLruSession,
+  utf8PrefixOf,
+  type ClippedText,
+  type Position,
+} from "../indexed-paging.ts";
+import {
+  TranscriptReadRefusal,
+  type TranscriptItemOutput,
+  type TranscriptItemReadRequest,
+  type TranscriptReader,
+  type TranscriptReaderPage,
+  type TranscriptReadRequest,
+} from "../registry.ts";
+import {
+  CLAUDE_VENDOR_LABEL,
+  ClaudeFileReaderError,
+  readClaudeSessionAfter,
+  readClaudeSessionBackwards,
+  type ClaudeFileSystem,
+  type ClaudeRawRecord,
+  type ReadClaudeSessionAfterResult,
+} from "./file-reader.ts";
+import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
+
+/** Sessions indexed at once; the least recently read one is dropped past this. */
+const DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS = 8;
+/** An index not read for this long is dropped at the next read of any session. */
+const DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS = 10 * 60_000;
+
+const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
+const BUILD_ATTEMPTS = 3;
+const CURSOR_CODEC = makeCursorCodec("c1", CLAUDE_VENDOR_LABEL);
+const INTERRUPT_PATTERN = /^\[Request interrupted by user/u;
+const PASTED_CONTENT_PATTERN = /<pasted_content id="([^"\r\n]+)">([\s\S]*?)<\/pasted_content(?: id="\1")?>/gu;
+const HARNESS_TAG_PATTERN = /^\s*<([a-z-]+)>/u;
+// Claude Code's own wrappers around a user turn; a prompt that merely starts with markup is not one.
+const HARNESS_TAGS: ReadonlySet<string> = new Set([
+  "command-name",
+  "command-message",
+  "command-args",
+  "local-command-stdout",
+  "local-command-stderr",
+  "local-command-caveat",
+  "bash-input",
+  "bash-stdout",
+  "bash-stderr",
+  "task-notification",
+  "system-reminder",
+]);
+const PERSISTED_OUTPUT_PATTERN = /^<persisted-output>\nOutput too large \([^)\n]*\)\. Full output saved to: ([^\n]+)\n/u;
+const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
+const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
+// Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
+const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
+  "summary",
+  "custom-title",
+  "ai-title",
+  "tag",
+  "last-prompt",
+  "mode",
+  "permission-mode",
+  "atis-latch",
+  "pr-link",
+  "queue-operation",
+  "file-history-snapshot",
+  "file-history-delta",
+  "relocated",
+  "worktree-state",
+  "cost-state",
+  "progress",
+  "bridge-session",
+  "history-suppression",
+  "frame-link",
+  "continued-in",
+]);
+const OUTSIDE_TEXT = "Output unavailable: the stored output lies outside this session's tool-results directory.";
+const UNREADABLE_TEXT = "Output unavailable: the stored output could not be read.";
+
+type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
+
+type AssistantBlock =
+  | Readonly<{ kind: "text"; text: ClippedText }>
+  | Readonly<{ kind: "tool"; toolKey: string; toolName: string; inputSummary: string }>;
+
+type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: string | undefined }>;
+
+type ParsedBody =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "prompt"; text: ClippedText; forkable: boolean }>
+  | Readonly<{ kind: "assistant"; messageKey: string; blocks: readonly AssistantBlock[] }>
+  | Readonly<{ kind: "results"; results: readonly ToolResult[] }>
+  | Readonly<{ kind: "compaction" }>;
+
+/** What the index keeps of one record; a record's text is clipped here, so a build holds little. */
+type ParsedRecord = Readonly<{
+  permissionMode?: LivePermissionMode | null;
+  startOffset: number;
+  /** SHA-256 of the record's whole line, chained into the index's check in file order. */
+  digest: string;
+  uuid: string | undefined;
+  parentKey: string | undefined;
+  recordedAt: string | null;
+  body: ParsedBody;
+  drops: readonly string[];
+}>;
+
+class Turn {
+  public abandoned: boolean;
+  public readonly items: IndexedItem[] = [];
+  public readonly children: Turn[] = [];
+
+  public constructor(parent: Turn | undefined) {
+    this.abandoned = parent?.abandoned ?? false;
+    parent?.children.push(this);
+  }
+}
+
+/** Where a tool call's full output lives: its result record, and the stored file that record names. */
+type OutputSource = Readonly<{ recordOffset: number; toolKey: string; storedPath: string | undefined }>;
+
+type IndexedItem = {
+  readonly itemId: string;
+  readonly position: Position;
+  readonly kind: "you" | "agent" | "tool" | "divider";
+  readonly recordedAt: string | null;
+  readonly reason: "compaction" | "rewind" | undefined;
+  readonly toolName: string;
+  readonly inputSummary: string;
+  text: ClippedText | null;
+  blocks: number;
+  hasResult: boolean;
+  abandoned: boolean;
+  /** The start offset of the record that last changed the item, or created it. */
+  changedAt: number;
+  output: OutputSource | undefined;
+};
+
+type FollowCursor = ReadClaudeSessionAfterResult["cursor"];
+
+/**
+ * One session's items in file order, built by applying records oldest first. Items only ever append;
+ * a result, a merged block or an abandoned mark changes an item in place and raises its revision.
+ */
+class ClaudeSessionIndex {
+  public readonly items: IndexedItem[] = [];
+  public readonly drops = new Map<string, number>();
+  public permissionMode: LivePermissionMode | undefined;
+  private readonly records = new RecordChain();
+  private readonly itemsById = new Map<string, IndexedItem>();
+  private readonly agentByMessage = new Map<string, IndexedItem>();
+  private lastPromptOffset = -1;
+  private readonly toolByKey = new Map<string, IndexedItem>();
+  private readonly turnByUuid = new Map<string, Turn | undefined>();
+  private readonly promptsByParent = new Map<string, Turn[]>();
+  public readonly pendingStored: Array<Readonly<{ item: IndexedItem; storedPath: string }>> = [];
+  private readonly clipBytes: number;
+  private readonly permissionOnly: boolean;
+
+  public constructor(clipBytes: number, permissionOnly = false) {
+    this.clipBytes = clipBytes;
+    this.permissionOnly = permissionOnly;
+  }
+
+  public get endOffset(): number {
+    return this.records.endOffset;
+  }
+
+  public set endOffset(value: number) {
+    this.records.endOffset = value;
+  }
+
+  public apply(record: ParsedRecord, nextOffset: number): void {
+    if (record.permissionMode !== undefined) this.permissionMode = record.permissionMode ?? undefined;
+    if (this.permissionOnly) {
+      this.records.endOffset = nextOffset;
+      return;
+    }
+    this.records.append(record.startOffset, record.digest, nextOffset);
+    for (const kind of record.drops) {
+      this.countDrop(kind);
+    }
+    const parentTurn = record.parentKey === undefined ? undefined : this.turnByUuid.get(record.parentKey);
+    let turn = parentTurn;
+    const body = record.body;
+    switch (body.kind) {
+      case "prompt":
+        turn = this.applyPrompt(record, body, parentTurn);
+        break;
+      case "assistant":
+        this.applyAssistant(record, body, turn);
+        break;
+      case "results":
+        this.applyResults(record, body);
+        break;
+      case "compaction":
+        this.addItem(record, 0, "compaction", `compaction:${record.uuid ?? `@${record.startOffset}`}`, undefined);
+        break;
+      case "none":
+        break;
+    }
+    if (record.uuid !== undefined && !this.turnByUuid.has(record.uuid)) {
+      this.turnByUuid.set(record.uuid, turn);
+    }
+  }
+
+  // A prompt the operator typed opens a turn; a later prompt under the same parent is a rewind that
+  // abandons every earlier sibling's turn. A queued prompt stays in its parent's turn.
+  private applyPrompt(record: ParsedRecord, body: Extract<ParsedBody, { kind: "prompt" }>, parentTurn: Turn | undefined): Turn | undefined {
+    let turn = parentTurn;
+    let sub = 0;
+    if (body.forkable) {
+      turn = new Turn(parentTurn);
+      if (record.parentKey !== undefined) {
+        const siblings = this.promptsByParent.get(record.parentKey) ?? [];
+        if (siblings.length > 0) {
+          this.addItem(record, sub, "rewind", `rewind:${record.uuid ?? `@${record.startOffset}`}`, undefined);
+          sub += 1;
+          for (const sibling of siblings) {
+            abandonTurn(sibling, record.startOffset);
+          }
+        }
+        siblings.push(turn);
+        this.promptsByParent.set(record.parentKey, siblings);
+      }
+    }
+    const item = this.addItem(record, sub, "you", `you:${record.uuid ?? `@${record.startOffset}`}`, turn);
+    if (item !== undefined) {
+      item.text = body.text;
+      this.lastPromptOffset = record.startOffset;
+    }
+    return turn;
+  }
+
+  private applyAssistant(record: ParsedRecord, body: Extract<ParsedBody, { kind: "assistant" }>, turn: Turn | undefined): void {
+    let sub = 0;
+    for (const block of body.blocks) {
+      if (block.kind === "tool") {
+        const item = this.addItem(record, sub, "tool", `tool:${block.toolKey}`, turn, block);
+        sub += 1;
+        if (item !== undefined) {
+          this.toolByKey.set(block.toolKey, item);
+        }
+        continue;
+      }
+      const merged = this.agentByMessage.get(body.messageKey);
+      // A prompt ends the earlier reply so later text appears after that prompt.
+      if (merged !== undefined && merged.position.offset > this.lastPromptOffset) {
+        merged.text = appendClipped(merged.text, block.text, this.clipBytes);
+        merged.blocks += 1;
+        merged.changedAt = record.startOffset;
+        continue;
+      }
+      const key = merged === undefined
+        ? `agent:${body.messageKey}`
+        : `agent:${body.messageKey}:${record.uuid ?? `@${record.startOffset}`}`;
+      const item = this.addItem(record, sub, "agent", key, turn);
+      sub += 1;
+      if (item !== undefined) {
+        item.text = block.text;
+        item.blocks = 1;
+        this.agentByMessage.set(body.messageKey, item);
+      }
+    }
+  }
+
+  private applyResults(record: ParsedRecord, body: Extract<ParsedBody, { kind: "results" }>): void {
+    for (const result of body.results) {
+      const item = this.toolByKey.get(result.toolKey);
+      if (item === undefined || item.hasResult) {
+        this.countDrop(item === undefined ? "orphan-tool-result" : "duplicate-tool-result");
+        continue;
+      }
+      item.hasResult = true;
+      item.text = result.text;
+      item.changedAt = record.startOffset;
+      item.output = { recordOffset: record.startOffset, toolKey: result.toolKey, storedPath: result.storedPath };
+      if (result.storedPath !== undefined) {
+        this.pendingStored.push({ item, storedPath: result.storedPath });
+      }
+    }
+  }
+
+  /** The position just past the newest item, where records not yet written will land. */
+  public get end(): Position {
+    return this.records.end;
+  }
+
+  public isBoundary(offset: number): boolean {
+    return this.records.isBoundary(offset);
+  }
+
+  /**
+   * The chained digest of every record before offset, which a cursor carries so that rewriting any
+   * earlier byte invalidates it.
+   */
+  public checkAt(offset: number): string | undefined {
+    return this.records.checkAt(offset);
+  }
+
+  public itemById(itemId: string): IndexedItem | undefined {
+    return this.itemsById.get(itemId);
+  }
+
+  /** Where the record starting at offset ends: the next record's start, or the indexed end. */
+  public recordEndAt(offset: number): number | undefined {
+    return this.records.recordEndAt(offset);
+  }
+
+  /** Whether a line read again at offset is the record indexed there, by the chained check around it. */
+  public isIndexedRecord(offset: number, raw: string): boolean {
+    return this.records.isIndexedRecord(offset, raw);
+  }
+
+  public firstIndexAtOrAfter(position: Position): number {
+    return firstIndexAtOrAfter(this.items, position);
+  }
+
+  /** Items from `from` up to, not including, `before` that changed at or after the watermark. */
+  public changedBetween(from: Position, before: number, watermark: number): number[] {
+    return changedBetween(this.items, from, before, watermark);
+  }
+
+  public countDrop(kind: string): void {
+    countDrop(this.drops, kind);
+  }
+
+  private addItem(
+    record: ParsedRecord,
+    sub: number,
+    kind: "you" | "agent" | "tool" | "compaction" | "rewind",
+    key: string,
+    turn: Turn | undefined,
+    tool?: Extract<AssistantBlock, { kind: "tool" }>,
+  ): IndexedItem | undefined {
+    const itemId = itemIdFor(key);
+    if (this.itemsById.has(itemId)) {
+      this.countDrop(`duplicate-${kind}`);
+      return undefined;
+    }
+    const isDivider = kind === "compaction" || kind === "rewind";
+    const item: IndexedItem = {
+      itemId,
+      position: { offset: record.startOffset, sub },
+      kind: isDivider ? "divider" : kind,
+      recordedAt: record.recordedAt,
+      reason: isDivider ? kind : undefined,
+      toolName: tool?.toolName ?? "",
+      inputSummary: tool?.inputSummary ?? "",
+      text: null,
+      blocks: 0,
+      hasResult: false,
+      abandoned: turn?.abandoned ?? false,
+      changedAt: record.startOffset,
+      output: undefined,
+    };
+    this.itemsById.set(itemId, item);
+    this.items.push(item);
+    turn?.items.push(item);
+    return item;
+  }
+}
+
+function abandonTurn(root: Turn, changedAt: number): void {
+  const pending = [root];
+  for (let turn = pending.pop(); turn !== undefined; turn = pending.pop()) {
+    if (turn.abandoned) {
+      continue;
+    }
+    turn.abandoned = true;
+    for (const item of turn.items) {
+      item.abandoned = true;
+      item.changedAt = changedAt;
+    }
+    pending.push(...turn.children);
+  }
+}
+
+type SessionState = {
+  permissionOnly: boolean;
+  index: ClaudeSessionIndex;
+  device: string;
+  inode: string;
+  followCursor: FollowCursor;
+  toolResults: ClaudeToolResults;
+  lastReadAt: number;
+};
+
+function permissionState(state: SessionState): SessionState {
+  if (state.permissionOnly) return state;
+  const index = new ClaudeSessionIndex(0, true);
+  index.permissionMode = state.index.permissionMode;
+  index.endOffset = state.index.endOffset;
+  return { ...state, permissionOnly: true, index };
+}
+
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, permissionOnly: boolean): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes));
+  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined) : parsed;
+}
+
+type ClaudeTranscriptReaderOptions = Readonly<{
+  claudeHome: string;
+  /** Item text is kept up to this many bytes, with its full size; the executor clips no further. */
+  inlineClipBytes: number;
+  onDiagnostic: (message: string) => void;
+  maxSessions?: number;
+  idleMilliseconds?: number;
+  /** The reply frame a page must fit; follow pages size their repeats and anchor to it. */
+  replyFrameBytes?: number;
+  /** Records per backward read while a session is first indexed. */
+  recordPageLimit?: number;
+  now?: () => number;
+  fileSystem?: ClaudeFileSystem;
+  toolResultsFileSystem?: ClaudeToolResultsFileSystem;
+}>;
+
+export class ClaudeTranscriptReader implements TranscriptReader {
+  private readonly options: ClaudeTranscriptReaderOptions;
+  private readonly sessions = new Map<string, SessionState>();
+  private readonly permissionSessions = new Map<string, SessionState>();
+  private readonly locks = new SessionLocks();
+
+  public constructor(options: ClaudeTranscriptReaderOptions) {
+    this.options = options;
+  }
+
+  public async readPermissionMode(sessionId: string): Promise<LivePermissionMode | undefined> {
+    return await this.withSessionLock(sessionId, async () => {
+      const chat = this.sessions.get(sessionId);
+      const held = chat ?? this.permissionSessions.get(sessionId);
+      const state = held === undefined ? await this.build(sessionId, true) : await this.follow(sessionId, held);
+      if (state === undefined) {
+        this.permissionSessions.delete(sessionId);
+        this.sessions.delete(sessionId);
+        return undefined;
+      }
+      this.permissionSessions.set(sessionId, permissionState(state));
+      if (chat !== undefined) this.sessions.set(sessionId, state);
+      return state.index.permissionMode;
+    });
+  }
+
+  public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
+    const cursor = CURSOR_CODEC.decode(request.cursor);
+    return await this.withSessionLock(request.sessionId, async () => {
+      this.evictIdle();
+      const state = await this.refresh(request.sessionId);
+      request.signal.throwIfAborted();
+      if (state === undefined) {
+        if (cursor !== undefined && cursor.kind === "position") {
+          throw new TranscriptReadRefusal("cursor-stale", "the Claude session file is gone");
+        }
+        return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
+      }
+      if (request.direction === "before") {
+        return pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+      }
+      const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
+      const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
+      if (skipped > 0) {
+        this.options.onDiagnostic(`claude transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
+      }
+      return page;
+    });
+  }
+
+  /**
+   * A tool call's full output from a byte offset: its stored file, read only through the tool-results
+   * confinement, or else its result record read again and matched against the index.
+   */
+  public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
+    return await this.withSessionLock(request.sessionId, async () => {
+      this.evictIdle();
+      const state = await this.refresh(request.sessionId);
+      request.signal.throwIfAborted();
+      const item = state?.index.itemById(request.itemId);
+      if (state === undefined || item === undefined) {
+        throw new TranscriptReadRefusal("not-found", "the Claude session holds no item with that id");
+      }
+      if (item.kind !== "tool" || item.output === undefined) {
+        throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+      }
+      const output = item.output.storedPath === undefined
+        ? await this.inlineOutput(request.sessionId, state, item.output, request)
+        : await this.storedOutput(request.sessionId, state, item.output.storedPath, request);
+      request.signal.throwIfAborted();
+      return output;
+    });
+  }
+
+  private async storedOutput(
+    sessionId: string,
+    state: SessionState,
+    storedPath: string,
+    request: TranscriptItemReadRequest,
+  ): Promise<TranscriptItemOutput> {
+    const stored = await state.toolResults.readBytes(storedPath, request.offset, request.maxBytes);
+    if (stored.kind === "read") {
+      return { bytes: stored.bytes, totalBytes: stored.totalBytes };
+    }
+    this.options.onDiagnostic(
+      `claude transcript ${sessionId}: refused a stored tool output's full read (${stored.kind === "outside" ? "outside the session's tool-results directory" : "unreadable"})`,
+    );
+    throw new TranscriptReadRefusal("output-unavailable", "the stored output cannot be read");
+  }
+
+  private async inlineOutput(
+    sessionId: string,
+    state: SessionState,
+    source: OutputSource,
+    request: TranscriptItemReadRequest,
+  ): Promise<TranscriptItemOutput> {
+    const end = state.index.recordEndAt(source.recordOffset);
+    let page;
+    try {
+      page = end === undefined ? undefined : await readClaudeSessionBackwards({
+        claudeHome: this.options.claudeHome,
+        sessionId,
+        cursor: { sessionId, device: state.device, inode: state.inode, offset: end, direction: "before" },
+        limit: 1,
+        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof ClaudeFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
+        throw new TranscriptReadRefusal("output-unavailable", "the Claude session file changed under the item");
+      }
+      throw refusalFor(error);
+    }
+    const record = page?.records[0];
+    // Refuses a record rewritten in place while the index survives. A session file replaced between
+    // two chunk reads is outside the threat model, as in the file reader's swap model.
+    if (record === undefined || record.startOffset !== source.recordOffset || !state.index.isIndexedRecord(record.startOffset, record.raw)) {
+      throw new TranscriptReadRefusal("output-unavailable", "the Claude session file changed under the item");
+    }
+    const text = toolResultTextFor(record.raw, source.toolKey);
+    if (text === undefined) {
+      throw new Error("an indexed tool result record no longer holds its result");
+    }
+    const full = Buffer.from(text, "utf8");
+    return { bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length };
+  }
+
+  /** The kinds this reader dropped from a session it holds, for its diagnostic line and its tests. */
+  public droppedKinds(sessionId: string): ReadonlyMap<string, number> | undefined {
+    return this.sessions.get(sessionId)?.index.drops;
+  }
+
+  public get heldSessions(): number {
+    return this.sessions.size;
+  }
+
+  private withSessionLock<Result>(sessionId: string, run: () => Promise<Result>): Promise<Result> {
+    return this.locks.run(sessionId, run);
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private evictIdle(): void {
+    evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS);
+  }
+
+  private async refresh(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+    const held = this.sessions.get(sessionId);
+    const state = held === undefined || (held.permissionOnly && !permissionOnly)
+      ? await this.build(sessionId, permissionOnly)
+      : await this.follow(sessionId, held);
+    touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS);
+    if (state !== undefined && this.permissionSessions.has(sessionId)) {
+      this.permissionSessions.set(sessionId, permissionState(state));
+    }
+    return state;
+  }
+
+  private async build(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.buildOnce(sessionId, permissionOnly);
+      } catch (error: unknown) {
+        // The file was replaced while it was being indexed; index the new one from its start.
+        if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) {
+          continue;
+        }
+        throw refusalFor(error);
+      }
+    }
+  }
+
+  private async buildOnce(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+    const parsed: ParsedRecord[] = [];
+    let followCursor: FollowCursor | undefined;
+    let beforeCursor: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"] | undefined;
+    for (;;) {
+      let page;
+      try {
+        page = await readClaudeSessionBackwards({
+          claudeHome: this.options.claudeHome,
+          sessionId,
+          ...(beforeCursor === undefined ? {} : { cursor: beforeCursor }),
+          limit: permissionOnly ? 200 : this.options.recordPageLimit ?? DEFAULT_RECORD_PAGE_LIMIT,
+          ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+        });
+      } catch (error: unknown) {
+        if (followCursor === undefined && error instanceof ClaudeFileReaderError && error.code === "not-found") {
+          return undefined;
+        }
+        throw error;
+      }
+      followCursor ??= page.followCursor;
+      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, permissionOnly));
+      if (page.reachedStart || (permissionOnly && parsed.length > 0)) {
+        break;
+      }
+      beforeCursor = page.beforeCursor;
+    }
+    const index = new ClaudeSessionIndex(this.options.inlineClipBytes, permissionOnly);
+    applyAll(index, parsed.reverse(), followCursor.offset);
+    const state: SessionState = {
+      permissionOnly,
+      index,
+      device: followCursor.device,
+      inode: followCursor.inode,
+      followCursor,
+      toolResults: new ClaudeToolResults({
+        claudeHome: this.options.claudeHome,
+        sessionId,
+        ...(this.options.toolResultsFileSystem === undefined ? {} : { fileSystem: this.options.toolResultsFileSystem }),
+      }),
+      lastReadAt: this.now(),
+    };
+    await this.resolveStoredOutputs(sessionId, state);
+    this.options.onDiagnostic(`claude transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
+    return state;
+  }
+
+  private async follow(sessionId: string, state: SessionState): Promise<SessionState | undefined> {
+    let result: ReadClaudeSessionAfterResult;
+    try {
+      result = await readClaudeSessionAfter({
+        claudeHome: this.options.claudeHome,
+        sessionId,
+        cursor: state.followCursor,
+        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof ClaudeFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
+        return await this.build(sessionId, state.permissionOnly);
+      }
+      throw refusalFor(error);
+    }
+    const kindsBefore = new Set(state.index.drops.keys());
+    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes));
+    applyAll(state.index, parsed, result.cursor.offset);
+    state.followCursor = result.cursor;
+    await this.resolveStoredOutputs(sessionId, state);
+    const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
+    if (newKinds.size > 0) {
+      this.options.onDiagnostic(`claude transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
+    }
+    return state;
+  }
+
+  private async resolveStoredOutputs(sessionId: string, state: SessionState): Promise<void> {
+    const pending = state.index.pendingStored.splice(0);
+    for (const { item, storedPath } of pending) {
+      const stored = await state.toolResults.read(storedPath, this.options.inlineClipBytes);
+      if (stored.kind === "read") {
+        item.text = { text: stored.text, totalBytes: stored.totalBytes };
+        continue;
+      }
+      item.text = { text: stored.kind === "outside" ? OUTSIDE_TEXT : UNREADABLE_TEXT, totalBytes: 0 };
+      this.options.onDiagnostic(
+        `claude transcript ${sessionId}: refused a stored tool output (${stored.kind === "outside" ? "outside the session's tool-results directory" : "unreadable"})`,
+      );
+    }
+  }
+}
+
+type ClaudeHomeSource = "config" | "environment" | "default";
+
+/**
+ * The Claude home: the config key, then the CLAUDE_CONFIG_DIR the connector inherited (Claude Code
+ * keeps its sessions there when it is set), then `<home>/.claude`, as resolveCodexHome does for Codex.
+ */
+export function resolveClaudeHome(
+  configured: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  homeDirectory: string,
+): Readonly<{ path: string; source: ClaudeHomeSource }> {
+  if (configured !== undefined) {
+    return { path: configured, source: "config" };
+  }
+  const inherited = environment.CLAUDE_CONFIG_DIR;
+  if (inherited !== undefined && inherited.length > 0) {
+    return { path: inherited, source: "environment" };
+  }
+  return { path: join(homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH), source: "default" };
+}
+
+/** The Claude reader from the connector.transcript config keys, with its home from resolveClaudeHome. */
+export function claudeTranscriptReaderFromConfig(
+  transcript: Readonly<{ claudeHome?: string | undefined; inlineClipBytes: number; replyFrameBytes?: number }>,
+  homeDirectory: string,
+  onDiagnostic: (message: string) => void,
+  environment: NodeJS.ProcessEnv = process.env,
+): ClaudeTranscriptReader {
+  return new ClaudeTranscriptReader({
+    claudeHome: resolveClaudeHome(transcript.claudeHome, environment, homeDirectory).path,
+    inlineClipBytes: transcript.inlineClipBytes,
+    ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
+    onDiagnostic,
+  });
+}
+
+function applyAll(index: ClaudeSessionIndex, records: readonly ParsedRecord[], endOffset: number): void {
+  records.forEach((record, recordIndex) => {
+    index.apply(record, records[recordIndex + 1]?.startOffset ?? endOffset);
+  });
+}
+
+function refusalFor(error: unknown): unknown {
+  if (error instanceof ClaudeFileReaderError) {
+    if (error.code === "cursor-stale" || error.code === "reader-unavailable") {
+      return new TranscriptReadRefusal(error.code, error.message);
+    }
+    // An id of the wrong shape reached the reader; nothing typed describes it, so it answers internal.
+    return new Error(error.message);
+  }
+  return error;
+}
+
+function toTranscriptItem(item: IndexedItem): TranscriptItem {
+  const base = { itemId: item.itemId, recordedAt: item.recordedAt };
+  const abandonedStep = item.abandoned ? 1 : 0;
+  switch (item.kind) {
+    case "divider":
+      return { ...base, revision: 0, kind: "divider", reason: item.reason ?? "compaction" };
+    case "tool":
+      return {
+        ...base,
+        revision: (item.hasResult ? 1 : 0) + abandonedStep,
+        kind: "tool",
+        toolName: item.toolName,
+        inputSummary: item.inputSummary,
+        text: item.text?.text ?? null,
+        clip: clipOf(item.text),
+        abandoned: item.abandoned,
+      };
+    case "agent":
+    case "you":
+      return {
+        ...base,
+        revision: Math.max(0, item.blocks - 1) + abandonedStep,
+        kind: item.kind,
+        text: item.text?.text ?? "",
+        clip: clipOf(item.text),
+        abandoned: item.abandoned,
+      };
+  }
+}
+
+const MERGED_BLOCK_SEPARATOR = "\n\n";
+
+// Each part is a prefix of its full text, so the shown text stays a prefix of the full merged reply.
+function appendClipped(base: ClippedText | null, addition: ClippedText, clipBytes: number): ClippedText {
+  if (base === null) {
+    return addition;
+  }
+  const totalBytes = base.totalBytes + Buffer.byteLength(MERGED_BLOCK_SEPARATOR, "utf8") + addition.totalBytes;
+  if (Buffer.byteLength(base.text, "utf8") < base.totalBytes) {
+    return { text: base.text, totalBytes };
+  }
+  return { text: utf8PrefixOf(Buffer.from(base.text + MERGED_BLOCK_SEPARATOR + addition.text, "utf8"), clipBytes), totalBytes };
+}
+
+/** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number): ParsedRecord {
+  const base = { startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex") };
+  let record: unknown;
+  try {
+    record = JSON.parse(raw.raw);
+  } catch {
+    record = undefined;
+  }
+  if (!isRecord(record)) {
+    return { ...base, permissionMode: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"] };
+  }
+  const shared = {
+    ...base,
+    uuid: stringField(record, "uuid"),
+    parentKey: stringField(record, "parentUuid") ?? stringField(record, "logicalParentUuid"),
+    recordedAt: recordedAtOf(record.timestamp),
+  };
+  const drops: string[] = [];
+  const body = record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops);
+  return {
+    ...shared, body, drops,
+    ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
+  };
+}
+
+function dropAs(drops: string[], kind: string): ParsedBody {
+  drops.push(kind);
+  return { kind: "none" };
+}
+
+function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const type = record.type;
+  switch (type) {
+    case "user":
+      return userBody(record, clipBytes, drops);
+    case "assistant":
+      return assistantBody(record, clipBytes, drops);
+    case "system":
+      return record.subtype === "compact_boundary" ? { kind: "compaction" } : dropAs(drops, kindName("system:", record.subtype));
+    case "attachment":
+      return attachmentBody(record, clipBytes, drops);
+    default:
+      return dropAs(drops, typeof type === "string" && KNOWN_RECORD_TYPES.has(type) ? type : kindName("unknown:", type));
+  }
+}
+
+function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const content = isRecord(record.message) ? record.message.content : undefined;
+  if (Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "tool_result")) {
+    return toolResultsBody(record, content, clipBytes, drops);
+  }
+  if (record.isMeta === true) {
+    return dropAs(drops, "meta");
+  }
+  if (record.isCompactSummary === true) {
+    return dropAs(drops, "compact-summary");
+  }
+  if (record.isVisibleInTranscriptOnly === true) {
+    return dropAs(drops, "transcript-only");
+  }
+  return promptBody(content, true, clipBytes, drops);
+}
+
+function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const attachment = isRecord(record.attachment) ? record.attachment : {};
+  const origin = isRecord(attachment.origin) ? attachment.origin : undefined;
+  // A prompt typed while the agent works is recorded only as this attachment, never as a user record.
+  if (attachment.type === "queued_command" && origin?.kind === "human" && attachment.isMeta !== true) {
+    return promptBody(attachment.prompt, false, clipBytes, drops);
+  }
+  return dropAs(drops, kindName("attachment:", attachment.type));
+}
+
+function promptBody(content: unknown, forkable: boolean, clipBytes: number, drops: string[]): ParsedBody {
+  // The sent echo compares plain text, so paste wrappers must be removed before clipping.
+  const text = promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2");
+  if (text === undefined || text.trim().length === 0) {
+    return dropAs(drops, "empty-prompt");
+  }
+  if (INTERRUPT_PATTERN.test(text)) {
+    return dropAs(drops, "interrupt");
+  }
+  const tag = HARNESS_TAG_PATTERN.exec(text)?.[1];
+  if (tag !== undefined && HARNESS_TAGS.has(tag)) {
+    return dropAs(drops, `tag:${tag}`);
+  }
+  if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
+    return dropAs(drops, "cairn-session-line");
+  }
+  return { kind: "prompt", text: clipText(text, clipBytes), forkable };
+}
+
+function promptText(content: unknown): string | undefined {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  return content.flatMap((block) => {
+    if (!isRecord(block)) {
+      return [];
+    }
+    if (block.type === "text" && typeof block.text === "string") {
+      return [block.text];
+    }
+    return block.type === "image" ? ["[image]"] : [];
+  }).join("\n");
+}
+
+function assistantBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const message = isRecord(record.message) ? record.message : {};
+  const content = Array.isArray(message.content) ? message.content : [];
+  const messageKey = stringField(message, "id") ?? stringField(record, "uuid") ?? `@${String(record.timestamp)}`;
+  const blocks: AssistantBlock[] = [];
+  for (const block of content) {
+    if (!isRecord(block)) {
+      drops.push("assistant-block:malformed");
+    } else if (block.type === "text" && typeof block.text === "string") {
+      blocks.push({ kind: "text", text: clipText(block.text, clipBytes) });
+    } else if (isProgressNote(record, block)) {
+      blocks.push({ kind: "text", text: clipText(block.thinking.trimEnd(), clipBytes) });
+    } else if (block.type === "tool_use" && typeof block.id === "string" && block.id.length > 0) {
+      blocks.push({
+        kind: "tool",
+        toolKey: block.id,
+        toolName: typeof block.name === "string" && block.name.length > 0 ? boundedLine(block.name) : "unknown",
+        inputSummary: inputSummaryOf(block.input),
+      });
+    } else {
+      drops.push(kindName("assistant-block:", block.type));
+    }
+  }
+  return blocks.length === 0 ? { kind: "none" } : { kind: "assistant", messageKey, blocks };
+}
+
+// Under the `updates` thinking display, Claude Code stores the notes it prints between tool calls as
+// thinking blocks with text, and the model's own thinking as empty ones (CAI-3173).
+function isProgressNote(record: Record<string, unknown>, block: Record<string, unknown>): block is Record<string, unknown> & { thinking: string } {
+  return record.thinkingDisplay === "updates" && block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim().length > 0;
+}
+
+function toolResultsBody(
+  record: Record<string, unknown>,
+  content: readonly unknown[],
+  clipBytes: number,
+  drops: string[],
+): ParsedBody {
+  const results: ToolResult[] = [];
+  const structured = isRecord(record.toolUseResult) ? stringField(record.toolUseResult, "persistedOutputPath") : undefined;
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") {
+      drops.push("tool-result-extra");
+      continue;
+    }
+    const text = toolResultText(block.content);
+    const storedPath = structured
+      ?? PERSISTED_OUTPUT_PATTERN.exec(text)?.[1]
+      ?? MCP_SAVED_OUTPUT_PATTERN.exec(text)?.[1];
+    results.push({ toolKey: block.tool_use_id, text: clipText(text, clipBytes), storedPath });
+  }
+  return { kind: "results", results };
+}
+
+/** The text of the first tool_result for toolKey in a raw user record, as toolResultsBody reads it. */
+function toolResultTextFor(raw: string, toolKey: string): string | undefined {
+  let record: unknown;
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const content = isRecord(record) && isRecord(record.message) ? record.message.content : undefined;
+  const blocks: readonly unknown[] = Array.isArray(content) ? content : [];
+  const block = blocks.find((candidate) => isRecord(candidate) && candidate.type === "tool_result" && candidate.tool_use_id === toolKey);
+  return isRecord(block) ? toolResultText(block.content) : undefined;
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  return content.flatMap((part) => {
+    if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+      return [part.text];
+    }
+    return isRecord(part) && part.type === "image" ? ["[image]"] : [];
+  }).join("\n");
+}
+
+function inputSummaryOf(input: unknown): string {
+  if (!isRecord(input)) {
+    return "";
+  }
+  const field = INPUT_SUMMARY_FIELDS.find((name) => typeof input[name] === "string");
+  return boundedLine(field === undefined ? JSON.stringify(input) : (input[field] as string));
+}

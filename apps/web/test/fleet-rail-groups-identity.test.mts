@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { AgentStateMessage } from "@cairn/contract";
+
+import { groupAgents } from "../src/features/fleet/rollup.ts";
+import {
+  rowMemberId,
+  applyRailGroupsAction,
+  type RailGroupsDocument,
+} from "../src/features/fleet/railGroups.ts";
+import { placeRailGroups, unitRows } from "../src/features/fleet/railGroupsPlacement.ts";
+import { mapAgentStateMessage } from "../src/shared/fleet/liveMapper.ts";
+import type { AgentRow } from "../src/shared/fleet/model.ts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+
+const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
+const cairnId = "0b5d3c2e-1f4a-4c6b-9d8e-7a6b5c4d3e2f";
+
+/** The row the feed reports for one terminal; a rename, a new session or a bind changes only what is passed. */
+function reported(overrides: Partial<AgentStateMessage> = {}): AgentRow {
+  return mapAgentStateMessage({
+    type: "agent.state",
+    nodeId: "mac",
+    agentId: "term-1",
+    name: "foo",
+    sessionId: "s1",
+    paneId: "w2XS:p1",
+    parentAgentId: null,
+    questionId: null,
+    occurrenceId: "occurrence-1",
+    state: "waiting",
+    ...overrides,
+  }, "live");
+}
+
+const bound = { cairnAgentId: cairnId, cairnAgentIdStatus: "bound" } as const;
+
+/** The stored group a row lands in, or "top". */
+function placeOf(rows: readonly AgentRow[], document: RailGroupsDocument | null, row: AgentRow): string {
+  const placement = placeRailGroups(groupAgents([...rows]), document);
+  return placement.named.find((placed) => placed.units.flatMap(unitRows).includes(row))?.group.name ?? "top";
+}
+
+const twoGroups: RailGroupsDocument = {
+  version: 2,
+  revision: 1,
+  groups: [
+    { id: "g1", name: "G1", memberIds: [cairnId], expanded: true },
+    { id: "g2", name: "G2", memberIds: [], expanded: true },
+  ],
+};
+
+void test("a rename, a new session or a new terminal leaves the member where it is", ceiling, () => {
+  const original = reported(bound);
+  assert.equal(placeOf([original], twoGroups, original), "G1");
+  for (const changed of [
+    reported({ ...bound, name: "bar" }),
+    reported({ ...bound, sessionId: "s2" }),
+    reported({ ...bound, agentId: "term-2", paneId: "w3:p1" }),
+  ]) {
+    assert.equal(rowMemberId(changed), cairnId);
+    assert.equal(placeOf([changed], twoGroups, changed), "G1");
+  }
+});
+
+void test("moving a member changes only its group placement", ceiling, () => {
+  const groups = applyRailGroupsAction(twoGroups.groups, { kind: "move", groupId: "g2", memberId: cairnId });
+  assert.notEqual(groups, null);
+  const fresh = reported({ ...bound, name: "renamed" });
+  assert.equal(placeOf([fresh], { ...twoGroups, groups: groups ?? [] }, fresh), "G2");
+  assert.deepEqual(groups?.map(group => group.memberIds), [[], [cairnId]]);
+});

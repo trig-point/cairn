@@ -1,0 +1,46 @@
+INSERT INTO review_legacy_batch (batch_id, created_at, basis_volume, superseded_by, superseded_at) VALUES
+  (2, '2026-01-06T00:00:00.000Z', 2, NULL, NULL),
+  (1, '2026-01-05T00:00:00.000Z', 1, 2, '2026-01-06T00:00:00.000Z');
+
+INSERT INTO review_legacy_reconciliation (batch_id, seat_id, source_path, declared_json, observed_json, delta_json, status) VALUES
+  (2, 'codex', 'pr-review.md',
+    '{"reviews":2,"hits":2,"misses":1,"falsePositives":1,"hallucinations":0,"unreachable":0}',
+    '{"reviews":2,"hits":2,"misses":1,"falsePositives":1,"hallucinations":0,"unreachable":0}',
+    '{"reviews":0,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":0}', 'matched'),
+  (2, 'greptile', 'pr-review.md',
+    '{"reviews":3,"hits":2,"misses":null,"falsePositives":0,"hallucinations":0,"unreachable":1}',
+    '{"reviews":1,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":1}',
+    '{"reviews":2,"hits":1,"misses":null,"falsePositives":0,"hallucinations":0,"unreachable":0}', 'recorded-gap'),
+  (2, 'timeout', 'pr-review.md',
+    '{"reviews":1,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":1}',
+    '{"reviews":0,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":0}',
+    '{"reviews":1,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":1}', 'recorded-gap'),
+  (1, 'sonnet:example', 'pr-review.md',
+    '{"reviews":9,"hits":9,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":0}',
+    '{"reviews":1,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":0}',
+    '{"reviews":8,"hits":8,"misses":0,"falsePositives":0,"hallucinations":0,"unreachable":0}', 'recorded-gap');
+
+INSERT INTO review_legacy_row (batch_id, row_key, logical_key, ordinal, fingerprint, source_path, source_line,
+  review_date, pr_label, correlation_id, repo, source_label, seat_id, outcome_status, hits, misses, false_positives,
+  hallucinations, unreachable, notes, corroboration_state, extraction_confidence, extraction_reason, provenance_only,
+  counts_as_review, counts_toward_totals, cost_status, cost_usd, usage_json) VALUES
+  (2, 'codex-unique', 'codex-unique', 0, 'f0', 'pr-review.md', 1, '2025-12-01', 'PR #1', NULL, 'owner/repo', 'Codex',
+    'codex', 'reviewed', 2, 1, 1, 0, 0, '', 'unique', 'high', 'parsed', 0, 1, 1, 'known', 4, NULL),
+  (2, 'codex-live', 'codex-live', 1, 'f1', 'pr-review.md', 2, '2026-01-02', 'PR #2', 'main', 'owner/repo', 'Codex',
+    'codex', 'reviewed', 9, 9, 9, 9, 0, 'already recorded live', 'unique', 'high', 'parsed', 0, 1, 1, 'known', 90, NULL),
+  (2, 'codex-silent', 'codex-silent', 2, 'f2', 'pr-review.md', 3, '2025-12-02', 'PR #3', NULL, 'owner/repo', 'Codex',
+    'codex', 'no_output', NULL, NULL, NULL, NULL, 0, '', 'none', 'high', 'parsed', 0, 0, 0, 'unknown', NULL, NULL),
+  (2, 'codex-note', 'codex-note', 3, 'f3', 'pr-review.md', 4, '2025-12-03', 'PR #4', NULL, 'owner/repo', 'Codex',
+    'codex', 'unreachable', NULL, NULL, NULL, NULL, 1, 'note only', 'none', 'low', 'missing counts', 1, 0, 0, 'unknown', NULL, NULL),
+  (2, 'greptile-review', 'greptile-review', 4, 'f4', 'pr-review.md', 5, '2025-11-01', 'PR #5', NULL, 'other/project', 'Greptile',
+    'greptile', 'reviewed', 1, NULL, 0, 0, 0, '', 'unknown', 'medium', 'parsed', 0, 1, 1, 'unknown', NULL, NULL),
+  (2, 'greptile-down', 'greptile-down', 5, 'f5', 'pr-review.md', 6, '2025-11-02', 'PR #6', NULL, 'other/project', 'Greptile',
+    'greptile', 'unavailable', NULL, NULL, NULL, NULL, 1, '', 'none', 'high', 'parsed', 0, 0, 0, 'unknown', NULL, NULL),
+  (2, 'renamed', 'renamed', 6, 'f6', 'pr-review.md', 7, '2025-12-04', 'PR #7', 'pr:7', 'owner/repo', 'CodeRabbit (bot)',
+    'CodeRabbit (bot)', 'reviewed', 1, 0, 0, 1, 0, '', 'corroborated', 'high', 'parsed', 0, 1, 1, 'known', 0.5, NULL),
+  (2, 'sonnet-dated', 'sonnet-dated', 7, 'f7', 'pr-review.md', 8, '2026-01-02', 'PR #8', NULL, 'repo', 'Sonnet',
+    'sonnet:example', 'reviewed', 1, 0, 0, 0, 0, '', 'corroborated', 'high', 'parsed', 0, 1, 1, 'known', 1, NULL),
+  (2, 'cubic-review', 'cubic-review', 8, 'f9', 'pr-review.md', 9, '2025-11-03', 'PR #9', NULL, 'other/project', 'Cubic',
+    'cubic', 'reviewed', 1, NULL, 0, 0, 0, '', 'unique', 'high', 'parsed', 0, 1, 1, 'known', 2, NULL),
+  (1, 'codex-superseded', 'codex-superseded', 0, 'f8', 'pr-review.md', 1, '2025-12-01', 'PR #1', NULL, 'owner/repo', 'Codex',
+    'codex', 'reviewed', 100, 0, 0, 0, 0, '', 'unique', 'high', 'parsed', 0, 1, 1, 'known', 1000, NULL);

@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+allowBuilds:
+  esbuild: true
+  # Native ONNX runtime for the dense embedder (fastembed): it must build on
+  # install or the dense layer silently degrades to BM25. (CAI-118b)
+  onnxruntime-node: true

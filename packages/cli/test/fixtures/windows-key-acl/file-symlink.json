@@ -1,0 +1,11 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: a file symlink to a key",
+  "capturedAt": "2026-09-29T09:02:22.987Z",
+  "operation": "key-acl",
+  "keyPath": "C:\\scratch\\acl-capture\\keys\\linked",
+  "refusal": "ssh-key-not-regular \"C:\\scratch\\acl-capture\\keys\\linked\" is a reparse point; repair: put the key file itself at that path (not a link or directory), then run init again",
+  "load": null,
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"read\",\"reparse\":true,\"directory\":false}\r\n",
+  "stderr": ""
+}

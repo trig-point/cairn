@@ -1,0 +1,117 @@
+/**
+ * Loaded with `--import` by every package's `node --test` script and by the root and web test runners (CAI-3172); the
+ * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
+ * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
+ * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. Windows
+ * isolates LOCALAPPDATA from install receipts and uses the lane's native Git for local fixtures.
+ */
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
+
+const GUARDED_PROGRAMS = ["docker", "launchctl", "systemctl", "gh"] as const;
+const GUARD_EXIT_CODE = 97;
+const UNRECORDED_EXIT_CODE = 98;
+const DIRECTORY_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_DIR";
+const LOG_VARIABLE = "CAIRN_TEST_PROCESS_GUARD_LOG";
+const UNOWNED_LOG = "unowned.log";
+const CALL_LOG = /^calls-\d+\.log$/u;
+
+function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+/** A call the caller's log cannot take goes to the folder's own log, which the folder's creator always reads. */
+function guardShim(program: string, directory: string): string {
+  return [
+    "#!/bin/sh",
+    `unowned=${shellQuote(join(directory, UNOWNED_LOG))}`,
+    `if ! printf '%s\\n' "${program} $*" 2>/dev/null >> "\${${LOG_VARIABLE}:-$unowned}"; then`,
+    `  printf '%s\\n' "${program} $*" 2>/dev/null >> "$unowned" || {`,
+    `    echo "Cairn test guard: a test started the real ${program} and no log could record it." >&2`,
+    `    exit ${UNRECORDED_EXIT_CODE}`,
+    "  }",
+    "fi",
+    `echo "Cairn test guard: a test started the real ${program}; give the code under test a fake." >&2`,
+    `exit ${GUARD_EXIT_CODE}`,
+    "",
+  ].join("\n");
+}
+
+/** A log this process must have read and cannot is a failure: "could not check" never reads as clean. */
+function report(path: string, owner: string, required: boolean): void {
+  let calls: string;
+  try {
+    calls = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !required) return;
+    process.stderr.write(`Cairn test guard: ${owner}'s call log ${path} is missing or unreadable, so its calls were not checked: ${String(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const lines = calls.split("\n").filter((line) => line.length > 0);
+  for (const line of lines) process.stderr.write(`Cairn test guard: ${owner} started the real ${line}\n`);
+  if (lines.length > 0) process.exitCode = 1;
+}
+function prependPath(directory: string): void {
+  const path = process.env["PATH"] ?? "";
+  if (path.split(delimiter)[0] !== directory) process.env["PATH"] = path.length === 0 ? directory : `${directory}${delimiter}${path}`;
+}
+/** Returns the shim folder, and whether this process made it and so must read every log in it and remove it. */
+function installGuard(): { directory: string; created: boolean } {
+  const inherited = process.env[DIRECTORY_VARIABLE];
+  if (inherited !== undefined && existsSync(inherited)) {
+    // A child started with its own PATH still finds the shims first.
+    if (process.platform !== "win32") prependPath(inherited);
+    return { directory: inherited, created: false };
+  }
+  const directory = mkdtempSync(join(tmpdir(), "cairn-test-guard-"));
+  if (process.platform !== "win32") {
+    for (const program of GUARDED_PROGRAMS) {
+      const shim = join(directory, program);
+      writeFileSync(shim, guardShim(program, directory));
+      chmodSync(shim, 0o755);
+    }
+    prependPath(directory);
+  }
+  process.env[DIRECTORY_VARIABLE] = directory;
+  const localAppData = isolatedLocalAppData(process.platform, directory);
+  if (localAppData !== undefined) {
+    mkdirSync(localAppData, { recursive: true });
+    // Playwright finds its installed browsers under the real LOCALAPPDATA unless told where they are.
+    if (process.env["LOCALAPPDATA"] !== undefined) process.env["PLAYWRIGHT_BROWSERS_PATH"] ??= join(process.env["LOCALAPPDATA"], "ms-playwright");
+    // A shared PowerShell helper that outlives this folder otherwise writes its module cache into the test's working directory.
+    Object.assign(process.env, { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(localAppData, "ModuleAnalysisCache") });
+  }
+  return { directory, created: true };
+}
+/** Windows keeps the install receipt under LOCALAPPDATA, so a test run gets its own and never the machine's (CAI-3789). */
+export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: string): string | undefined {
+  return platform === "win32" ? join(guardDirectory, "AppData", "Local") : undefined;
+}
+
+const fixtureGitDirectory = process.env.CAIRN_TEST_GIT_DIRECTORY;
+if (process.platform === "win32" && fixtureGitDirectory !== undefined) {
+  if (!isAbsolute(fixtureGitDirectory) || fixtureGitDirectory.includes(delimiter) || !statSync(join(fixtureGitDirectory, "git.exe"), { throwIfNoEntry: false })?.isFile()) throw new Error("Lane Git for Windows unavailable");
+  prependPath(fixtureGitDirectory);
+}
+for (const name of [...process.env.NODE_TEST_CONTEXT === "child-v8" ? ["CAIRN_NIGHTLY_FAILURES_FILE"] : [], "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH", "HERDR_CONFIG_PATH"]) delete process.env[name];
+const { directory, created } = installGuard();
+const logName = `calls-${process.pid}.log`;
+const log = join(directory, logName);
+writeFileSync(log, "");
+process.env[LOG_VARIABLE] = log;
+const owner = process.argv[1] ?? "the node --test runner";
+// One listener, so every log is read before the folder holding them is removed.
+process.on("exit", () => {
+  report(log, owner, true);
+  if (!created) return;
+  // A guarded child that was killed, or whose failure its parent ignored, left its log here unread.
+  let names: string[] = [];
+  try { names = readdirSync(directory); } catch (error) {
+    process.stderr.write(`Cairn test guard: cannot list ${directory}, so other processes' calls were not checked: ${String(error)}\n`);
+    process.exitCode = 1;
+  }
+  for (const name of names) if (CALL_LOG.test(name) && name !== logName) report(join(directory, name), `a guarded process (${name})`, true);
+  report(join(directory, UNOWNED_LOG), "a process outside any test file", false);
+  rmSync(directory, { recursive: true, force: true });
+});

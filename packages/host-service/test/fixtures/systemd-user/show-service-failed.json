@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 41, the interval unit's service after disable --now",
+  "call": [
+    "systemctl",
+    "--user",
+    "show",
+    "--property=LoadState,ActiveState,SubState,FragmentPath,UnitFileState,MainPID",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "LoadState=loaded\nActiveState=failed\nSubState=failed\nFragmentPath=/home/cairn-agent/.config/systemd/user/cairn-lane-smoke-cai-2058.service\nUnitFileState=static\nMainPID=0\n",
+  "stderr": ""
+}

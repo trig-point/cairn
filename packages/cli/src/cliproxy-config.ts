@@ -1,0 +1,27 @@
+import { randomBytes } from "node:crypto";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
+import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+import { validCliproxyManagementSecret } from "@cairn/host-service/cliproxy-management";
+
+/** Publish the credential-bearing config atomically before starting the listener. */
+export async function writeInitialCliproxyConfig(
+  managementSecret: string, publish: (contents: string) => Promise<void>,
+): Promise<void> {
+  if (!validCliproxyManagementSecret(managementSecret)) throw new Error("Invalid CLIProxyAPI management credential.");
+  const placeholder = GATEWAY_KEY_PLACEHOLDER_PREFIX + randomBytes(32).toString("base64url");
+  const config = {
+    "config-version": 8,
+    server: { host: "", port: CLIPROXYAPI_HOST_PORT },
+    management: { "allow-remote": false, "secret-key": managementSecret, "disable-control-panel": true },
+    access: { "api-keys": [placeholder] },
+    "api-keys": { gemini: [] },
+    oauth: { "auth-dir": "/data/auth" },
+    observability: { logs: { "request-log": false }, usage: { "usage-statistics-enabled": true } },
+    "quota-exceeded": { "switch-project": false, "switch-preview-model": false },
+  };
+  try {
+    await publish(JSON.stringify(config, null, 2) + "\n");
+  } catch {
+    throw new Error("CLIProxyAPI initial config could not be written.");
+  }
+}

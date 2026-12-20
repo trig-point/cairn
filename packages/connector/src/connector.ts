@@ -1,0 +1,2531 @@
+import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
+import { UnroutedGemini } from "./actions/unrouted-gemini.ts";
+import { SignInPairReader } from "./uplink/sign-in-pair.ts";
+import type { CurrentSignInPair } from "@cairn/contract/fleet";
+import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { isSingleUseObservationId } from "@cairn/contract/fleet";
+import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
+import type { LaneCredentialReadings } from "./lane-credentials.ts";
+import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
+import {
+  isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
+  type ReviewHistoryResult,
+} from "@cairn/contract/fleet";
+import { LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
+import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
+  reviewSeatReply, type ReviewSeatRequest, type ReviewSeatReply, type ReviewSeatResult, type ReviewSeatStart } from "@cairn/contract/fleet";
+import { ReviewSeatClient, reviewSeatHubName, type ReviewSeatWorker } from "./uplink/review-seat.ts";
+import { sweepReviewSeatWorker } from "./review-seat-worker.ts";
+import { ReviewHistoryClient, type ReviewHistoryRoute } from "./uplink/review-history.ts";
+import { GATEWAY_HEALTH_TTL_MS, type GatewayHealth, type ManagedRoutes } from "@cairn/contract/fleet";
+import { StartAttempts, type LaunchProofTarget } from "./actions/start-attempts.ts";
+import { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
+import { pushCheckSampler, type ReadPushChecks } from "./push-checks.ts";
+import { machineLoadSampler } from "./machine-load.ts";
+import { AgentProfileReconciler, type ReconcileCodexHook } from "./agent-profile-reconciler.ts";
+import { AgentProfileStore } from "./agent-profile-store.ts";
+import { LaneCalibrationHeartbeat, LaneCalibrationPublication } from "./lane-benchmark/calibration-publication.ts";
+import { ReviewCapacityHeartbeat, type ReviewCapacityPublisher } from "./uplink/review-capacity.ts";
+import { ProviderUsageHeartbeat, type ProviderUsageOptions } from "./uplink/provider-usage.ts";
+import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-benchmark/calibration.ts";
+import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
+import { UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import { SpawnRelayRequester } from "./spawn-relay.ts";
+import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
+import type { SlashCommandReader } from "./slash-commands.ts";
+import type { LivePermissionModeReader } from "./live-permission-mode.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes } from "@cairn/contract";
+import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
+import {
+  DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
+  DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS,
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+  DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
+  MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
+} from "@cairn/contract/config";
+import { HerdrDaemonResponseError, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
+import type { ObserverGeometry } from "./daemon/client-protocol.ts";
+import type { ObservationSocketFactory } from "./daemon/observation.ts";
+import {
+  PaneReadRefusedError,
+  paneOccupantFromAgentList,
+  paneRowsFromPaneGet,
+  resizePaneThroughControl,
+  type ResizeSocketFactory,
+} from "./daemon/resize.ts";
+import type { CorpusPublisherPort } from "./corpus/publisher.ts";
+import type { CorpusReaderPort } from "./corpus/reader.ts";
+import type { RoutedWriteResults } from "./corpus/operation-records.ts";
+import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
+import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
+import { PaneResizeDebouncer, type PaneResizeTimer } from "./actions/pane-resize.ts";
+import {
+  ActionExecutor,
+  type ActionDaemonRequestClient,
+  type ActionRosterMutation,
+  type ActionExecutorOptions,
+} from "./actions/executor.ts";
+import { BoundedFrameQueue, type SessionFrame, type SessionFrameSink } from "./session/queue.ts";
+import { ReobserveBudget } from "./session/reobserve-budget.ts";
+import {
+  SessionObserver,
+  SessionObserverSupersededError,
+  type ObservationFactory,
+  type SessionObserverStats,
+} from "./session/observer.ts";
+import { ConnectorFence, type FenceOutstandingSet } from "./actions/fence.ts";
+import type { NodeLock } from "./actions/node-lock.ts";
+import type { DispatchRosterReader } from "./dispatch-roster.ts";
+import type { AgentParentLinks } from "./agent-parent-links.ts";
+import type { ActiveRunReader } from "./active-runs.ts";
+import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
+import type { LaunchReadback } from "./launch-readback.ts";
+import { stampFeedEvent } from "./agent-identity-binder.ts";
+import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
+import {
+  TranscriptReaderRegistry,
+  type TranscriptReader,
+  type TranscriptVendor,
+} from "./transcript/registry.ts";
+import { BoundedBackoff } from "./uplink/backoff.ts";
+import { CorpusRelayRequester } from "./corpus-relay/requester.ts";
+import { SelfRevokeRequester } from "./self-revoke.ts";
+import type { SelfRevokeLocalRequest, SelfRevokeLocalAnswer } from "@cairn/contract/fleet";
+import type { GatewayKeyActions } from "./model-gateway/key-actions.ts";
+import {
+  LegBook,
+  type LeakedResource,
+  type LegState,
+  type SessionLeg,
+} from "./uplink/leg-book.ts";
+import {
+  OwnedSocket,
+  keepaliveSocketFactory,
+  neverThrows,
+  type UplinkTimer,
+  type UplinkSocket,
+  type UplinkSocketFactory,
+} from "./uplink/socket.ts";
+import {
+  CONNECTOR_CLOSE_REVOKED_CODE,
+  CONNECTOR_PROTOCOL_VERSION,
+  rawFeedEventForPeer,
+  planeVersionFromCloseReason,
+
+  type AgentProfileReplyFrame,
+  type AgentProfileRequest,
+  FLEET_REFUSAL_REVOKED,
+  RELEASE_BUILD_UNKNOWN,
+  machineSubprotocols,
+
+  parseSidecarFrame,
+  serializeFrame,
+  type ConnectorFenceAckFrame,
+  type ConnectorFenceFrame,
+  type ConnectorHelloAckFrame,
+  type ConnectorHelloFrame,
+  type ConnectorToSidecarFrame,
+  type MachineCredential,
+  type SidecarToConnectorFrame,
+  type FleetDefaults,
+  type FleetSettings,
+  type HarnessReport,
+  type HarnessReading,
+  type HarnessVersion,
+  type MemberLaunchVersions,
+} from "@cairn/contract/fleet";
+
+/**
+ * Long enough for an ordinary close handshake on a loaded machine, short enough that a peer which
+ * never answers costs a bounded wait rather than a socket nobody will ever release.
+ */
+const DEFAULT_CLOSE_GRACE_MS = 2_000;
+
+// Deliberately not unref'd: while the sidecar is down, the reconnect delay is the only thing
+// holding the connector process open, and a process that exits during an outage never reconnects.
+const systemReconnectDelayTimer: UplinkTimer = {
+  setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
+// Unref'd like the close backstop: it only acts on a link that is itself holding the process.
+const systemFeedDeadlineTimer: UplinkTimer = {
+  setTimeout: (callback, delayMilliseconds) => {
+    const timer = setTimeout(callback, delayMilliseconds);
+    timer.unref();
+    return timer;
+  },
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
+/** How one token request settled: the host's reply kind, or why no reply arrived. */
+type GitHubTokenRequestKind = GitHubTokenResult["kind"] | "timeout" | "not-sent" | "stopped" | "link-closed";
+type MemberLaunchRead = { link: OwnedSocket; fence: number; versions?: MemberLaunchVersions };
+
+export type ConnectorDaemonOptions = Readonly<{
+  clientSocketPath: string;
+  protocolVersion: number;
+  forkCommit: string;
+  helloTimeoutMs: number;
+  maxFrameBytes: number;
+}>;
+
+export type ConnectorSessionOptions = Readonly<{
+  defaultGeometry: ObserverGeometry;
+  maxPendingFrames: number;
+  maxPendingBytes: number;
+  reobserveBudget: number;
+  reobserveWindowMs: number;
+  baselineTimeoutMs: number;
+  /** How long a session dial may take to open; absent means no deadline. See `dialTimeoutWithin`. */
+  dialTimeoutMs?: number;
+}>;
+
+/** The rest of the baseline wait carries the failure frame back before the wait ends. */
+const DIAL_SHARE_OF_BASELINE_WAIT = 0.8;
+
+/** A dial that ends within the sidecar's baseline wait still reaches it with a named reason. */
+export function dialTimeoutWithin(sidecarBaselineWaitMs: number): number {
+  return Math.floor(sidecarBaselineWaitMs * DIAL_SHARE_OF_BASELINE_WAIT);
+}
+
+type ConnectorDirectoryListingPort = DirectoryListingPort & DirectoryResolverPort & Readonly<{
+  hasConfiguredRoot(): boolean;
+}>;
+
+/**
+ * The one outcome that ends a connector rather than pausing it: the sidecar no longer holds this
+ * machine's credential, so every later dial would be refused for the same reason.
+ */
+export class ConnectorRevokedError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ConnectorRevokedError";
+  }
+}
+
+/**
+ * The second outcome no reconnect can recover from: this process lost the node's single-writer lock,
+ * so another connector now speaks for the machine and this one may never write again.
+ */
+export class ConnectorLockCompromisedError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ConnectorLockCompromisedError";
+  }
+}
+
+export type ConnectorTerminalError = ConnectorRevokedError | ConnectorLockCompromisedError;
+
+type CorpusPublicationRunner = Readonly<{
+  current(): CorpusPublicationSample;
+  start(): Promise<void>;
+  stop(): void;
+}>;
+
+export type FleetConnectorOptions = Readonly<{
+  githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
+  githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
+  signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
+  shutdown?: ShutdownBudget;
+  uplinkUrl: string;
+  credential: MachineCredential;
+  machineName?: () => Pick<ConnectorHelloFrame, "machineName" | "machineNameIsDefault"> | undefined;
+  daemon: ConnectorDaemonOptions;
+  session: ConnectorSessionOptions;
+  feedSource: DaemonFeedSource;
+  /** Shared with the feed source, which reports a recorded width as the pane's columns. */
+  appliedPaneGeometry?: AppliedPaneGeometry;
+  reconnectInitialDelayMs: number;
+  reconnectMaxDelayMs: number;
+  keepaliveIntervalMs?: number;
+  keepaliveTimeoutMs?: number;
+  keepaliveTimer?: UplinkTimer;
+  readPushChecks?: ReadPushChecks;
+  /**
+   * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
+   * heartbeat carries its latest sample.
+   */
+  corpusPublication?: CorpusPublicationRunner;
+  closeGraceMs?: number;
+  /**
+   * How long an admitted control link may go without carrying a frame from the local feed before
+   * it is redialled. The sidecar treats a leg as the machine's control connection only from its
+   * first feed frame, so until then the machine reads as disconnected. Omit it to disable the check.
+   */
+  feedFirstFrameDeadlineMs?: number;
+  feedDeadlineTimer?: UplinkTimer;
+  dialDeadlineTimer?: UplinkTimer;
+  reconnectDelayTimer?: UplinkTimer;
+  /** Relays corpus writes from this machine's local socket up the control link (CAI-2604). */
+  corpusRelay?: Readonly<{ replyTimeoutMs: number; readinessWaitMs: number; timer?: UplinkTimer }>;
+  onDiagnostic?: (message: string, error?: unknown) => void;
+  fleetSettings?: Readonly<{
+    receive(defaults: FleetDefaults, owns: () => boolean): void;
+    sample(): FleetSettings;
+    stop(): void;
+    startReset?(): Promise<void>;
+    stopReset?(): Promise<void>;
+  }>;
+  socketFactory?: UplinkSocketFactory;
+  /** Told once, when this connector has reached an outcome no reconnect can recover from. */
+  onRevoked?: (error: ConnectorTerminalError) => void;
+  /**
+   * The node's single-writer lock, acquired before this connector was built and released on stop.
+   * Absent only where no daemon write can happen, which is the observation-only test path.
+   */
+  nodeLock?: NodeLock & Readonly<{ ownerId?: string }>;
+  stopReviewGateway?: (() => void | Promise<void>) | undefined;
+  agentProfileStateRoot?: string;
+  reconcileCodexHook?: ReconcileCodexHook;
+  startAttemptStateRoot?: string;
+  verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
+  claudeResume?: ActionExecutorOptions["claudeResume"];
+  codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
+  /** The executor's outstanding entries, which is what a fence raise has to drain before its ack. */
+  outstanding?: FenceOutstandingSet;
+  observationFactory?: ObservationFactory;
+  daemonSocketFactory?: ObservationSocketFactory;
+  directoryListing?: ConnectorDirectoryListingPort;
+  corpusPublisher?: CorpusPublisherPort;
+  reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
+  reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
+  corpusReader?: CorpusReaderPort;
+  reviewHistory?: ReviewHistoryRoute | undefined;
+  reviewSeatWorker?: ReviewSeatWorker;
+  subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
+  corpusWriteResults?: RoutedWriteResults;
+  corpusInbox?: CorpusInboxPort;
+  corpusApproval?: CorpusApprovalPort;
+  corpusApprovalVerifier?: AccessTokenVerifier;
+  daemonClient?: ActionDaemonRequestClient;
+  maxActionBudgetMilliseconds?: number;
+  maxOutstandingActions?: number;
+  /** Test seams for the resize path; production uses a real socket and a real timer. */
+  resizeSocketFactory?: ResizeSocketFactory;
+  resizeDebounceMs?: number;
+  resizeTimer?: PaneResizeTimer;
+  actionClock?: MonotonicClock;
+  dispatchRoster?: DispatchRosterReader;
+  parentLinks?: AgentParentLinks;
+  /** When absent, every agent is forwarded without a model or effort read from its pane. */
+  launchReadback?: LaunchReadback;
+  livePermissionMode?: LivePermissionModeReader;
+  slashCommands?: SlashCommandReader;
+  /** Absent where this machine cannot read Claude Code's session files; the hello then says nothing. */
+  claudeSessionStatus?: ClaudeSessionStatusReader;
+  /** When absent, no pane is stamped with a run-and-notify run (CAI-6101). */
+  activeRuns?: ActiveRunReader;
+  /**
+   * The Cairn agent ID records (CAI-2034): the executor records before each launch, and every
+   * complete list is stamped from the store. Absent, lists carry no identity fields.
+   */
+  agentIdentities?: ConnectorAgentIdentities;
+  rosterMutation?: ActionRosterMutation;
+  /** Absent leaves every spawned Claude pane to meet the workspace trust dialog itself. */
+  seedTrust?: ActionExecutorOptions["seedTrust"];
+  /** Where agent.prompt writes attached images; absent, the hello does not offer them. */
+  promptAttachments?: ActionExecutorOptions["promptAttachments"];
+  /** Lists a directory's past conversations; absent, the hello does not offer agent.sessions.list. */
+  sessionLister?: ActionExecutorOptions["sessionLister"];
+  /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
+  allowBypass?: boolean;
+  processTable?: ActionExecutorOptions["processTable"];
+  maxObservationActions?: number;
+  corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
+  /** Starts catalog refresh at hello without delaying the handshake. */
+  launchModels?: () => LaunchModels;
+  /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
+  readLaunchModels?: () => LaunchModels;
+  stopLaunchModels?: () => void;
+  agentCliPresence?: () => AgentCliPresence | undefined;
+  probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
+  probeAgentSignedOut?: ActionExecutorOptions["probeAgentSignedOut"];
+  /** Each CLI's launch route, read at every hello and heartbeat; if absent, it sends none. */
+  launchRoutes?: () => LaunchRoutes;
+  managedRoutes?: () => ManagedRoutes;
+  /** This machine's harness versions, cached; a hello also asks for a fresh read. */
+  harness?: Readonly<{
+    current(): HarnessReport | undefined;
+    refresh(): void;
+    stop(): void | Promise<void>;
+  }>;
+  readMemberVersion?: (kind: "claude" | "codex") => Promise<HarnessReading<HarnessVersion>>;
+  laneCalibrationStateRoot?: string;
+  laneCalibrationLaunch?: () => LaneCalibrationLaunch | undefined;
+  reviewCredentials?: () => import("@cairn/contract/fleet").ReviewCredentials | undefined;
+  reviewCapacity?: ReviewCapacityPublisher | undefined;
+  providerUsage?: ProviderUsageOptions;
+  launchRoute?: ActionExecutorOptions["launchRoute"];
+  workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
+  /** The gateway key actions this machine serves; absent where no model gateway is configured. */
+  gatewayKeys?: GatewayKeyActions;
+  laneCredentials?: LaneCredentialReadings;
+  sampleGatewayHealth?: ((routes: Readonly<NonNullable<GatewayHealth["routes"]>>, publish: (reading: GatewayHealth) => void) => Promise<GatewayHealth>) | undefined;
+  gatewayHealthRoutes?: () => Readonly<NonNullable<GatewayHealth["routes"]>>;
+  /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
+  gatewayCa?: () => string | undefined;
+  /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
+  /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
+  environmentProbe?: Readonly<{
+    current(): LaunchEnvironment;
+    start(): void;
+    stop(): void;
+    generationChanged(generation: number | undefined): void;
+  }>;
+  /** This release's build, sent in every hello; absent sends the explicit unknown value. */
+  releaseBuild?: string;
+  /**
+   * The vendor readers transcript.read serves from, with the configured clip and reply frame
+   * bytes. The hello advertises transcript.read only while at least one reader is registered.
+   */
+  transcript?: Readonly<{
+    readers?: Readonly<Partial<Record<TranscriptVendor, TranscriptReader>>>;
+    inlineClipBytes?: number;
+    replyFrameBytes?: number;
+  }>;
+}>;
+
+/** Observation-only connectors have no executor entries that delay fence acknowledgements. */
+const emptyOutstandingSet: FenceOutstandingSet = {
+  hasEntryBelow: () => false,
+  hasEntryFromPreviousIncarnation: () => false,
+  isEmpty: () => true,
+  refuseUnissued: () => 0,
+};
+
+/** A promise and the one call that settles it, so every outcome path has a settler to reach. */
+type Gate = Readonly<{ promise: Promise<void>; settle: () => void }>;
+
+function openGate(): Gate {
+  let settle: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
+}
+
+function corpusActionOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "corpusPublisher" | "corpusWriteResults" | "corpusInbox" | "corpusApproval" | "corpusApprovalVerifier"> {
+  const { corpusPublisher, corpusWriteResults, corpusInbox, corpusApproval, corpusApprovalVerifier } = options;
+  return {
+    ...(corpusPublisher === undefined ? {} : { corpusPublisher }),
+    ...(corpusWriteResults === undefined ? {} : { corpusWriteResults }),
+    ...(corpusInbox === undefined ? {} : { corpusInbox }),
+    ...(corpusApproval === undefined || corpusApprovalVerifier === undefined ? {} : { corpusApproval, corpusApprovalVerifier }),
+  };
+}
+
+function reviewReceiptLookupHello(checkpoint: boolean, supported: true | undefined) {
+  return checkpoint && supported ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } as const : {};
+}
+
+function corpusApprovalHello(control: boolean, options: FleetConnectorOptions): Pick<ConnectorHelloFrame, "corpusPublishApprovalAccess"> {
+  return control && process.platform !== "win32" && options.corpusApproval !== undefined
+    && options.corpusApprovalVerifier !== undefined ? { corpusPublishApprovalAccess: true } : {};
+}
+
+function promptAttachmentOptions(
+  options: FleetConnectorOptions,
+): Pick<ActionExecutorOptions, "promptAttachments"> {
+  return options.promptAttachments === undefined ? {} : { promptAttachments: options.promptAttachments };
+}
+
+function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
+  const root = options.startAttemptStateRoot;
+  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId) };
+}
+
+function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "agentCliPresence" | "probeAgentCliPresence" | "probeAgentSignedOut"> {
+  return {
+    ...(options.agentCliPresence === undefined ? {} : { agentCliPresence: options.agentCliPresence }),
+    ...(options.probeAgentCliPresence === undefined ? {} : { probeAgentCliPresence: options.probeAgentCliPresence }),
+    ...(options.probeAgentSignedOut === undefined ? {} : { probeAgentSignedOut: options.probeAgentSignedOut }),
+  };
+}
+
+function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass"> {
+  return options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass };
+}
+
+function processTableOptions(
+  options: FleetConnectorOptions,
+): Pick<ActionExecutorOptions, "processTable" | "maxObservationActions"> {
+  return {
+    ...(options.processTable === undefined ? {} : { processTable: options.processTable }),
+    ...(options.maxObservationActions === undefined ? {} : { maxObservationActions: options.maxObservationActions }),
+  };
+}
+
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys"> {
+  return options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys };
+}
+
+function transcriptOptions(
+  options: FleetConnectorOptions,
+): Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes"> {
+  return {
+    transcripts: {
+      registry: new TranscriptReaderRegistry(options.transcript?.readers),
+      inlineClipBytes: options.transcript?.inlineClipBytes ?? DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
+      replyFrameBytes: options.transcript?.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
+    },
+    controlBufferedBytes: (link) => {
+      if (!(link instanceof OwnedSocket)) {
+        throw new Error("a transcript reply can only be paced on the control socket");
+      }
+      return link.socket.bufferedBytes();
+    },
+  };
+}
+
+function launchOptions(
+  options: FleetConnectorOptions,
+): Pick<ActionExecutorOptions,
+  "corpusMcpFlags" | "launchRoute" | "verifySpawnProfile" | "codexResumeIsLegacy" | "workspaceEnvironment" | "claudeResume"
+> {
+  return {
+    ...(options.corpusMcpFlags === undefined ? {} : { corpusMcpFlags: options.corpusMcpFlags }),
+    ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    ...(options.workspaceEnvironment === undefined ? {} : { workspaceEnvironment: options.workspaceEnvironment }),
+    ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
+    ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
+    ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
+  };
+}
+
+export class FleetConnector {
+  private readonly options: FleetConnectorOptions;
+  private readonly socketFactory: UplinkSocketFactory | undefined;
+  private readonly onDiagnostic: (message: string, error?: unknown) => void;
+  private readonly onRevoked: (error: ConnectorTerminalError) => void;
+  private readonly configuredDirectoryListing: ConnectorDirectoryListingPort | undefined;
+  private readonly actionExecutor: ActionExecutor | undefined;
+  private readonly backoff: BoundedBackoff;
+  private readonly book: LegBook<SessionObserver>;
+  private readonly loggedDroppedFields = new Set<string>();
+  private readonly epochByObservation = new Map<string, number>();
+  /** The newest geometry asked for while a leg dials; its observer starts once, at that size. */
+  private readonly dialingGeometry = new WeakMap<SessionLeg<SessionObserver>, ObserverGeometry>();
+  private readonly fence: ConnectorFence;
+  private readonly nodeLock: NodeLock | undefined;
+  private readonly dispatchRoster: DispatchRosterReader | undefined;
+  private readonly laneTickets: LaneTicketReader | undefined;
+  private controlLink: OwnedSocket | undefined;
+  private memberLaunchRead: MemberLaunchRead | undefined;
+  private readonly reviewHistory: ReviewHistoryClient;
+  private readonly reviewSeats: ReviewSeatClient;
+  private readonly localReviewJudge: LocalReviewJudge;
+  private controlLinkId = "";
+  private activeControlToken: object | undefined;
+  private gatewayHealthInFlight = false;
+  private gatewayAck: { link: OwnedSocket; binding: string; gemini: boolean } | undefined;
+  private lastGatewayProbeAt = Number.NEGATIVE_INFINITY;
+  private pushChecks: ReturnType<typeof pushCheckSampler> | undefined;
+  private usageHeartbeat: ProviderUsageHeartbeat | undefined;
+  private receiptAdmittedLink: OwnedSocket | undefined;
+  private readonly spawnRelay: SpawnRelayRequester;
+  private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
+  private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
+  private readonly corpusRelay: CorpusRelayRequester | undefined;
+  private readonly agentProfile: AgentProfileRequester;
+  private readonly spawnProfileAuthorization: AgentProfileRequester;
+  private readonly profileReconciler: AgentProfileReconciler | undefined;
+  private readonly profileLinkAbort = new WeakMap<OwnedSocket, AbortController>();
+  private profileRevoked = false;
+  private readonly selfRevoke: SelfRevokeRequester;
+  private revocationAwaitingReceipt: string | undefined;
+  /** The host's version when its last answer to this connector's hello was a version refusal. */
+  private refusedPlaneVersion: number | undefined;
+  private readonly feedDeadlineTimer: UplinkTimer;
+  private readonly dialDeadlineTimer: UplinkTimer;
+  private feedDeadline: unknown;
+  private feedServingLink: OwnedSocket | undefined;
+  private judgeHistoryAckLink: OwnedSocket | undefined;
+  private feedUnsubscribe: FeedUnsubscribe | undefined;
+  private daemonGeneration: number | undefined;
+  private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
+  private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
+  private readonly unroutedGemini: UnroutedGemini | undefined;
+  private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
+  private reconnectTimer: unknown;
+  /** The plane version last logged as refusing this connector, so a redial on backoff logs once. */
+  private loggedPlaneVersion: number | undefined;
+  private readonly reconnectDelayTimer: UplinkTimer;
+  private revoked: ConnectorTerminalError | undefined;
+  private stopped = false;
+  private readonly localReviewStop = new AbortController();
+  private localReviewListener: Promise<{ close(): Promise<void> } | undefined> | undefined;
+  private resetStarting: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
+  private nodeLockReleased = false;
+  private readonly laneCalibration: LaneCalibrationPublication | undefined;
+  private signInPair: SignInPairReader | undefined;
+
+  public constructor(options: FleetConnectorOptions) {
+    this.options = options;
+    this.onDiagnostic = neverThrows(options.onDiagnostic ?? (() => undefined));
+    this.laneCalibration = options.laneCalibrationStateRoot === undefined ? undefined : new LaneCalibrationPublication(
+      options.laneCalibrationStateRoot, options.credential.nodeId,
+      () => observeLaneCalibration(options.harness?.current(), options.laneCalibrationLaunch?.()), this.onDiagnostic,
+    );
+    this.socketFactory = options.socketFactory;
+    this.onRevoked = neverThrows(options.onRevoked ?? (() => undefined));
+    this.agentProfile = new AgentProfileRequester(systemReconnectDelayTimer);
+    this.spawnProfileAuthorization = new AgentProfileRequester(systemReconnectDelayTimer);
+    this.profileReconciler = this.createProfileReconciler(options);
+    this.feedDeadlineTimer = options.feedDeadlineTimer ?? systemFeedDeadlineTimer;
+    this.dialDeadlineTimer = options.dialDeadlineTimer ?? systemFeedDeadlineTimer;
+    this.reconnectDelayTimer = options.reconnectDelayTimer ?? systemReconnectDelayTimer;
+    this.selfRevoke = new SelfRevokeRequester(() => {
+      const link = this.controlLink;
+      return !this.stopped && link !== undefined && this.receiptAdmittedLink === link ? link : undefined;
+    });
+    this.spawnRelay = new SpawnRelayRequester(() => {
+      const link = this.controlLink;
+      return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
+    });
+    this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      readyLink: () => {
+        const link = this.controlLink;
+        return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
+      },
+      refusedPlaneVersion: () => this.refusedPlaneVersion,
+      supportsDirectWriteReceipts: (link) => this.directWriteReceiptLink === link,
+      timer: options.corpusRelay.timer ?? systemReconnectDelayTimer,
+      replyTimeoutMs: options.corpusRelay.replyTimeoutMs,
+      readinessWaitMs: options.corpusRelay.readinessWaitMs,
+      onDiagnostic: (message) => this.onDiagnostic(message),
+    });
+    this.configuredDirectoryListing = options.directoryListing;
+    this.dispatchRoster = options.dispatchRoster;
+    this.laneTickets = options.startAttemptStateRoot === undefined
+      ? undefined : new LaneTicketReader(options.startAttemptStateRoot, options.credential.nodeId);
+    // One transient control connection per settled resize, debounced here rather than only in the
+    // browser: a stale tab or a second viewer would otherwise reach the pty undebounced.
+    const resizeDebouncer = new PaneResizeDebouncer({
+      apply: async (request) => {
+        const resize = resizePaneThroughControl({
+          socketPath: options.daemon.clientSocketPath,
+          paneId: request.paneId,
+          geometry: { width: request.columns, height: request.rows },
+          protocolVersion: options.daemon.protocolVersion,
+          timeoutMs: options.daemon.helloTimeoutMs,
+          maxFrameBytes: options.daemon.maxFrameBytes,
+          readPaneRows: async (paneId) => {
+            const daemonClient = options.daemonClient;
+            if (daemonClient === undefined) {
+              throw new Error("This connector has no daemon client to confirm a resize with");
+            }
+            let result;
+            try {
+              result = await daemonClient.request(
+                options.credential.nodeId,
+                "pane.get",
+                { pane_id: paneId },
+                "pane_info",
+              );
+            } catch (error: unknown) {
+              if (error instanceof HerdrDaemonResponseError) {
+                throw new PaneReadRefusedError(
+                  `${error.daemonError.code}: ${error.daemonError.message}`,
+                );
+              }
+              throw error;
+            }
+            return paneRowsFromPaneGet(result);
+          },
+          ...(options.resizeSocketFactory === undefined
+            ? {}
+            : { socketFactory: options.resizeSocketFactory }),
+        });
+        const outcome = await (options.appliedPaneGeometry?.track(request.paneId, request, resize) ?? resize);
+        return {
+          kind: outcome.kind,
+          ...(outcome.geometry === undefined
+            ? {}
+            : { geometry: { columns: outcome.geometry.width, rows: outcome.geometry.height } }),
+          ...(outcome.requested === undefined
+            ? {}
+            : { requested: { columns: outcome.requested.width, rows: outcome.requested.height } }),
+          ...(outcome.confirmed === undefined ? {} : { confirmed: outcome.confirmed }),
+          ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+        };
+      },
+      readOccupant: async (paneId) => {
+        const daemonClient = options.daemonClient;
+        if (daemonClient === undefined) {
+          throw new Error("This connector has no daemon client to read a pane's occupant with");
+        }
+        const listing = await daemonClient.request(options.credential.nodeId, "agent.list", {}, "agent_list");
+        return paneOccupantFromAgentList(listing, paneId);
+      },
+      ...(options.resizeDebounceMs === undefined ? {} : { debounceMs: options.resizeDebounceMs }),
+      ...(options.resizeTimer === undefined ? {} : { timer: options.resizeTimer }),
+    });
+    const { daemonClient } = options;
+    const starts = startAttemptOptions(options);
+    this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
+    const actionExecutor = daemonClient === undefined
+      ? undefined
+      : new ActionExecutor({
+          reviewRoundCheckpoint: options.reviewRoundCheckpoint,
+          reviewRoundWrite: options.reviewRoundWrite,
+          githubLaneCommands: options.githubLaneCommands,
+          githubLaneReady: options.githubLaneReady,
+          resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
+          nodeId: options.credential.nodeId,
+          agentProfileStateRoot: options.agentProfileStateRoot,
+          ...starts,
+          startProcessReader: options.agentIdentities?.processes?.reader,
+          ...(process.platform === "linux" ? { readLaunchProcessClockMs: readLinuxProcessClockMs } : {}),
+          ...agentPresenceOptions(options),
+          client: daemonClient,
+          unroutedGemini: this.unroutedGemini,
+          maxBudgetMilliseconds:
+            options.maxActionBudgetMilliseconds
+            ?? DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
+          maxOutstandingActions:
+            options.maxOutstandingActions ?? DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS,
+          isCurrentLink: (link) => this.controlLink === link,
+          currentLaunchConnection: () => {
+            const link = this.receiptAdmittedLink;
+            const generation = this.daemonGeneration;
+            return link !== undefined && this.controlLink === link && generation !== undefined ? { link, generation } : undefined;
+          },
+          isAdmittedLink: (link) => this.receiptAdmittedLink === link,
+          supportsStartLaunchProof: link => this.launchProofLink === link,
+          supportsStartRefusalCause: link => this.startRefusalCauseLink === link,
+          observesProfileEpoch: (link, identity) => this.controlLink === link && this.profileLinkReady(this.controlLink)
+            && this.agentProfile.observesEpoch(this.controlLink, identity),
+          refreshProfileEpoch: async (link, signal) => this.controlLink === link && this.profileLinkReady(this.controlLink)
+            && (await this.agentProfile.request(this.controlLink, { operation: "desired" }, undefined, signal)).outcome === "desired",
+          authorizeSpawnProfile: async (link, requestId, identity, signal) => {
+            const control = this.controlLink;
+            if (control === undefined || control !== link || !this.profileLinkReady(control)) return false;
+            const grant = await this.spawnProfileAuthorization.request(control, { operation: "authorize-workspace", identity }, requestId, signal);
+            return grant.outcome === "authorize-workspace" && this.profileLinkReady(control) && !signal.aborted;
+          },
+          ...(options.directoryListing === undefined
+            ? {}
+            : { directoryListing: options.directoryListing, directoryResolver: options.directoryListing }),
+          ...corpusActionOptions(options),
+          ...(options.actionClock === undefined ? {} : { clock: options.actionClock }),
+          ...this.parentActionOptions(),
+          ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
+          ...promptAttachmentOptions(options),
+          ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
+          ...bypassOptions(options),
+          ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
+          ...processTableOptions(options),
+          ...launchOptions(options),
+          ...transcriptOptions(options),
+          ...gatewayKeyOptions(options),
+          onDiagnostic: (message, error) => this.onDiagnostic(message, error),
+        });
+    this.actionExecutor = actionExecutor;
+    this.reviewSeats = new ReviewSeatClient(options.reviewSeatWorker);
+    this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
+      link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
+    this.localReviewJudge = new LocalReviewJudge(() => this.reviewJudgeLink(), () => this.reviewHistory.busy,
+      (request, link, signal, window) => this.runLocalReviewJudge(request, link, signal, window));
+    this.fence = new ConnectorFence({
+      outstanding: actionExecutor?.fenceOutstandingSet
+        ?? options.outstanding
+        ?? emptyOutstandingSet,
+      currentLink: () => this.controlLink,
+      sendAck: (frame) => this.sendOnControlLink(frame),
+      legId: () => this.controlLinkId,
+      onDiagnostic: (message, error) => {
+        this.onDiagnostic(message, error);
+      },
+    });
+    actionExecutor?.setFence(this.fence);
+    this.backoff = new BoundedBackoff({
+      initialDelayMs: options.reconnectInitialDelayMs,
+      maxDelayMs: options.reconnectMaxDelayMs,
+    });
+    this.nodeLock = options.nodeLock;
+    this.book = new LegBook<SessionObserver>({
+      closeGraceMs: options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS,
+      onDiagnostic: (message, error) => {
+        this.onDiagnostic(message, error);
+      },
+      onTerminal: (leg) => {
+        // The sidecar ring refuses an epoch it has already seen, so the count outlives the leg.
+        // A single-use id is never reopened, so keeping its epoch would only grow the map.
+        if (isSingleUseObservationId(leg.observationId)) return;
+        this.epochByObservation.set(leg.observationId, leg.observer.stats.observationEpoch);
+      },
+    });
+  }
+
+  /** Set once, and only for an outcome no reconnect can recover from. */
+  public get terminalOutcome(): ConnectorTerminalError | undefined {
+    return this.revoked;
+  }
+
+  /** The fence this connector enforces, which the executor consults before every daemon write. */
+  public get executionFence(): ConnectorFence {
+    return this.fence;
+  }
+
+  /**
+   * The link a request is captured on at receipt. Identity is object identity, so a reconnect makes
+   * every request captured on the old one stale without any value having to be compared.
+   */
+  public currentControlLink(): object | undefined {
+    return this.controlLink;
+  }
+
+  public get openSessionCount(): number {
+    return this.book.size;
+  }
+
+  public get openSessionStates(): readonly LegState[] {
+    return this.book.states;
+  }
+
+  /** The observations this connector still holds a leg for, which is the map read from outside. */
+  public get openSessionIds(): readonly string[] {
+    return this.book.observationIds;
+  }
+
+  /** Resources this connector asked to go and could not release. */
+  public get leakedResources(): readonly LeakedResource[] {
+    return this.book.leakedResources;
+  }
+
+  public get directoryListing(): DirectoryListingPort | undefined {
+    return this.configuredDirectoryListing;
+  }
+
+  public sessionStats(observationId: string): SessionObserverStats | undefined {
+    return this.book.get(observationId)?.observer.stats;
+  }
+
+  public start(): void {
+    if (this.stopPromise !== undefined) throw new Error("Stopped connector cannot restart");
+    this.stopped = false;
+    if (process.platform === "darwin" && this.options.credential.nodeId === "m1" && this.options.startAttemptStateRoot) {
+      void sweepReviewSeatWorker(this.options.startAttemptStateRoot).then(verified => {
+        if (!verified) this.onDiagnostic("Review worker drain unverified");
+      }, error => this.onDiagnostic("Review worker sweep failed", error));
+    }
+    this.options.corpusReader?.start();
+    this.dispatchRoster?.start();
+    this.options.environmentProbe?.start();
+    void this.options.corpusPublication?.start();
+    if (this.options.fleetSettings?.startReset !== undefined) {
+      if (this.nodeLock === undefined || this.nodeLockReleased) {
+        this.onDiagnostic("connector settings reset unavailable", new Error("reset requires the node lock"));
+      } else {
+        this.resetStarting = Promise.resolve().then(() => this.options.fleetSettings?.startReset?.())
+          .catch((error: unknown) => this.onDiagnostic("connector settings reset unavailable", error));
+      }
+    }
+    this.dialControl();
+  }
+
+  public stop(): Promise<void> {
+    if (this.stopPromise !== undefined) return this.stopPromise;
+    const budget = (this.options.shutdown ?? new ShutdownBudget(undefined, (error) => this.onDiagnostic("connector shutdown failed", error))).scope();
+    let finish!: () => void;
+    let fail!: (error: unknown) => void;
+    this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    this.stopped = true;
+    const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
+    const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
+    const judgeCancellation = this.reviewHistory.judgeCancellation;
+    this.localReviewStop.abort();
+    this.usageHeartbeat?.close();
+    this.pushChecks?.close();
+    budget.attempt(() => this.options.reviewCapacity?.close?.());
+    // Admission closes before callbacks can re-enter stop or submit another key action.
+    let keyDrain: Promise<void> = Promise.resolve();
+    let admissionClosed = false;
+    budget.attempt(() => { keyDrain = this.options.gatewayKeys?.stop() ?? Promise.resolve(); admissionClosed = true; });
+    budget.start();
+    void keyDrain.catch(() => undefined);
+    // No close on the way out: resetting the feed generation makes daemon calls fail; startup recovery closes unfinished workspaces.
+    let harnessStop: Promise<void> = Promise.resolve();
+    budget.attempt(() => { harnessStop = Promise.resolve(this.options.harness?.stop()); });
+    void harnessStop.catch(() => undefined);
+    for (const stop of [() => this.dispatchRoster?.stop(), () => this.laneTickets?.close(),
+      () => this.options.slashCommands?.stop(), () => this.options.environmentProbe?.stop(), () => this.options.stopLaunchModels?.(),
+      () => this.options.fleetSettings?.stop(), () => this.options.corpusPublication?.stop()]) budget.attempt(stop);
+    const corpusReaderStop = Promise.resolve().then(() => this.options.corpusReader?.stop());
+    void corpusReaderStop.catch(() => undefined);
+    if (this.reconnectTimer !== undefined) {
+      budget.attempt(() => this.reconnectDelayTimer.clearTimeout(this.reconnectTimer));
+      this.reconnectTimer = undefined;
+    }
+    budget.attempt(() => this.clearFeedDeadline());
+    budget.attempt(() => this.unsubscribeFromFeed());
+    budget.attempt(() => this.options.daemonClient?.setFeedGeneration?.(undefined));
+    const control = this.controlLink;
+    if (control !== undefined) this.reviewSeats.linkGone(control);
+    this.controlLink = undefined;
+    this.reviewHistory.close();
+    this.activeControlToken = undefined;
+    this.receiptAdmittedLink = undefined;
+    this.options.laneCredentials?.bind(undefined, undefined);
+    budget.attempt(() => this.fence.controlLinkChanged());
+    budget.attempt(() => this.actionExecutor?.stop());
+    budget.attempt(() => { if (control !== undefined) this.corpusRelay?.linkGone(control); });
+    budget.attempt(() => { if (control !== undefined) this.profileLinkGone(control); });
+    budget.attempt(() => this.selfRevoke.stop());
+    budget.attempt(() => { if (control !== undefined) this.spawnRelay.linkGone(control); });
+    for (const request of this.githubTokenRequests.values()) request.resolve({ kind: "unavailable" }, "stopped");
+    for (const request of this.laneAttemptsRequests.values()) request.resolve({ kind: "sidecar-unreachable" });
+    const release = (judgeDrained: boolean) => {
+      budget.attempt(() => control?.release("connector stopping"));
+      budget.attempt(() => this.closeEveryLeg("connector stopping"));
+      return this.stopResetAndRelease(budget, keyDrain, admissionClosed, harnessStop, corpusReaderStop, judgeDrained);
+    };
+    const drainJudge = async () => {
+      const [, cancelled] = await Promise.all([judgeDrain, judgeCancellation]);
+      if (cancelled === false) throw new Error("Judge history cancellation could not be sent");
+    };
+    const stopped = judgeDrain === undefined && judgeCancellation === undefined ? release(true)
+      : budget.run("review judge drain", drainJudge, judgeDrainMs, 1_000).then(release);
+    void stopped.then(() => {
+      if (budget.failures.length > 0) fail(budget.failures[0]);
+      else finish();
+    }, fail);
+    return this.stopPromise;
+  }
+
+  private async stopResetAndRelease(
+    budget: ShutdownBudget,
+    keyDrain: Promise<void>,
+    admissionClosed: boolean,
+    harnessStop: Promise<void>,
+    corpusReaderStop: Promise<void>,
+    judgeDrained: boolean,
+  ): Promise<void> {
+    const gatewayClosed = this.options.stopReviewGateway === undefined || await budget.run(
+      "review gateway stop", this.options.stopReviewGateway, 500, 1_000,
+    );
+    const reviewClosed = this.localReviewListener === undefined || await budget.run("review listener close", async () => {
+      await (await this.localReviewListener)?.close();
+    }, 500, 1_000);
+    const readerDrained = await budget.run("corpus reader", () => corpusReaderStop, 3_000, 2_000);
+    // An unfinished config read still has the Claude home as its working directory, so stop waits for it to be killed.
+    await budget.run("harness stop", () => harnessStop, 3_000, 2_000);
+    await budget.run("reset", () => this.resetStarting, 500, 2_000);
+    await budget.run("reset", () => this.options.fleetSettings?.stopReset?.(), 500, 2_000);
+    const drained = await budget.run("key drain", () => keyDrain, SHUTDOWN_KEY_DRAIN_MS, 1_500);
+    const profileDrained = this.profileReconciler === undefined
+      || await budget.run("agent profile", () => this.profileReconciler?.drained(), 3_000, 1_500);
+    if (drained && admissionClosed && readerDrained && profileDrained && reviewClosed && judgeDrained && gatewayClosed) {
+      await budget.run("lock release", () => this.releaseNodeLock(), 500, 1_000);
+    }
+    else budget.pending.add("lock release");
+  }
+
+  private async releaseNodeLock(): Promise<void> {
+    const lock = this.nodeLock;
+    if (lock === undefined) {
+      return;
+    }
+    try {
+      await lock.release();
+      this.nodeLockReleased = true;
+    } catch (error: unknown) {
+      this.onDiagnostic(`the node lock at ${lock.path} refused to release`, error);
+      throw error;
+    }
+  }
+
+  private directWriteReceiptLink: OwnedSocket | undefined;
+  private startRefusalCauseLink: OwnedSocket | undefined;
+  private museRelayLink: OwnedSocket | undefined;
+  private geminiRelayLink: OwnedSocket | undefined;
+  private claudeResumeRelayLink: OwnedSocket | undefined;
+  private resumeParentMachineLink: OwnedSocket | undefined;
+  private laneAttemptsReadLink: OwnedSocket | undefined;
+  private geminiKindLink: OwnedSocket | undefined;
+  private directorRoleLink: OwnedSocket | undefined;
+  private launchProofLink: OwnedSocket | undefined;
+  private offeredLaunchProofLink: OwnedSocket | undefined;
+  private offeredGeminiKindLink: OwnedSocket | undefined;
+
+
+  private placementAck: { link: OwnedSocket | undefined; version: number | undefined } | undefined;
+
+  public resumeReady(): boolean {
+    return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
+      && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
+  }
+
+  public async resumeInPane(target: LocalResume): Promise<void | LocalResumeNotice> {
+    const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
+    if (fence === undefined) {
+      if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
+      throw new Error("Connector resume is unavailable.");
+    }
+    const launch = this.actionExecutor?.resumeInPane(target, fence);
+    if (launch === undefined) throw new Error("Connector resume is unavailable.");
+    return await launch;
+  }
+
+  public relaySpawn(request: SpawnRelayRequest): Promise<SpawnRelayReply> {
+    const link = this.controlLink;
+    if (request.parentNode !== undefined && link !== undefined && this.receiptAdmittedLink === link && this.resumeParentMachineLink !== link) {
+      return Promise.resolve({ relay: 1, outcome: "refused", code: "resume-parent-machine-unsupported",
+        message: "Upgrade the sidecar to restore the parent machine" });
+    }
+    const claudeResume = request.kind === "claude" && request.resumeSessionId !== undefined;
+    if (request.kind === "muse" || request.kind === "gemini" || claudeResume) {
+      if (link === undefined || this.receiptAdmittedLink !== link) return this.spawnRelay.relay(request);
+      if (claudeResume && this.claudeResumeRelayLink !== link) {
+        return Promise.resolve({ relay: 1, outcome: "refused", code: "claude-resume-relay-unsupported",
+          message: "Host does not support Claude resume yet; upgrade the host first" });
+      }
+      if (request.kind === "muse" && this.museRelayLink !== link) return Promise.resolve({ relay: 1, outcome: "refused", code: "muse-relay-unsupported" });
+      if (request.kind === "gemini" && this.geminiRelayLink !== link) {
+        return Promise.resolve({ relay: 1, outcome: "refused", code: "gemini-relay-unsupported",
+          message: "Host does not support Gemini lanes yet; upgrade the host first" });
+      }
+    }
+    if ("placement" in request && this.controlLink !== undefined && (this.placementAck?.version !== 1 || this.placementAck.link !== this.controlLink)) {
+      return Promise.resolve({ relay: 1, outcome: "placement", status: "reusable", message: "Update the sidecar" });
+    }
+    return this.spawnRelay.relay(request);
+  }
+
+  public requestGitHubToken(owner: string, signal: AbortSignal): Promise<GitHubTokenResult> {
+    const started = performance.now();
+    const requestId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers<GitHubTokenResult>();
+    const finish = (result: GitHubTokenResult, kind: GitHubTokenRequestKind): void => {
+      signal.removeEventListener("abort", abort);
+      this.githubTokenRequests.delete(requestId);
+      const logged = githubOwnerSchema.safeParse(owner);
+      this.onDiagnostic(JSON.stringify({ action: "github-token-request", requestId, owner: logged.success ? logged.data : "invalid-owner",
+        kind, elapsedMs: Math.round(performance.now() - started) }));
+      resolve(result);
+    };
+    const unavailable = { kind: "unavailable" } as const;
+    const abort = () => finish(unavailable, "timeout");
+    const link = this.controlLink;
+    const uplink = URL.parse(this.options.uplinkUrl);
+    const local = uplink !== null && ["127.0.0.1", "[::1]"].includes(uplink.hostname);
+    if (signal.aborted) abort();
+    else if (link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link
+      || (uplink?.protocol !== "wss:" && !(local && uplink?.protocol === "ws:"))) finish(unavailable, "not-sent");
+    else {
+      signal.addEventListener("abort", abort, { once: true });
+      this.githubTokenRequests.set(requestId, { link, resolve: finish });
+      try {
+        if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) finish(unavailable, "not-sent");
+      } catch { finish(unavailable, "not-sent"); }
+    }
+    return promise;
+  }
+
+  public async readLaneAttempts(after: number, signal: AbortSignal): Promise<LaneAttemptsResult> {
+    const link = this.controlLink;
+    const unavailable = { kind: "sidecar-unreachable" } as const;
+    if (this.stopped || signal.aborted || link === undefined || this.receiptAdmittedLink !== link
+      || this.feedServingLink !== link || this.laneAttemptsRequests.size >= 4) return unavailable;
+    if (this.laneAttemptsReadLink !== link) return { kind: "unsupported" };
+
+    const requestId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers<LaneAttemptsResult>();
+    const finish = (result: LaneAttemptsResult): void => {
+      signal.removeEventListener("abort", abort);
+      this.laneAttemptsRequests.delete(requestId);
+      resolve(result);
+    };
+    const abort = () => finish(unavailable);
+    signal.addEventListener("abort", abort, { once: true });
+    this.laneAttemptsRequests.set(requestId, { link, resolve: finish });
+    try {
+      if (!link.sendChecked(serializeFrame({ type: "connector.lane-attempts.read", requestId, after }))) abort();
+    } catch { abort(); }
+    return promise;
+  }
+
+  /** One corpus write from this machine's relay socket; undefined relay means this connector was built without one. */
+  public async relayCorpusWrite(request: CorpusRelayLocalRequest): Promise<CorpusRelayLocalReply> {
+    if (this.corpusRelay === undefined) {
+      throw new Error("This connector was built without a corpus relay");
+    }
+    return await this.corpusRelay.relay(request);
+  }
+
+  public requestAgentProfile(request: AgentProfileRequest): Promise<AgentProfileExchange> {
+    const link = this.controlLink;
+    return this.agentProfile.request(link !== undefined && this.profileLinkReady(link) ? link : undefined, request);
+  }
+
+  private profileLinkGone(link: OwnedSocket): void {
+    this.profileLinkAbort.get(link)?.abort();
+    this.agentProfile.linkGone(link);
+    this.spawnProfileAuthorization.linkGone(link);
+  }
+
+  private createProfileReconciler(options: FleetConnectorOptions): AgentProfileReconciler | undefined {
+    if (options.agentProfileStateRoot === undefined) return undefined;
+    if (options.nodeLock === undefined) throw new Error("Agent profile reconciliation requires the node lock");
+    return new AgentProfileReconciler(
+      new AgentProfileStore(options.agentProfileStateRoot, options.credential.nodeId), this.onDiagnostic, options.reconcileCodexHook,
+    );
+  }
+
+  private revokeAgentProfile(): void {
+    if (this.stopped || this.profileReconciler === undefined) return;
+    this.profileRevoked = true;
+    if (this.controlLink !== undefined) this.profileLinkGone(this.controlLink);
+    this.profileReconciler.revoke();
+  }
+
+  private profileLinkReady(link: OwnedSocket): boolean {
+    return !this.stopped && !this.profileRevoked && this.revoked === undefined && this.revocationAwaitingReceipt === undefined
+      && this.controlLink === link && this.receiptAdmittedLink === link && this.feedServingLink === link;
+  }
+
+  private reconcileAgentProfile(link: OwnedSocket): void {
+    if (this.profileReconciler === undefined || !this.profileLinkReady(link)) return;
+    const owns = () => this.profileLinkReady(link);
+    const lifetime = this.profileLinkAbort.get(link) ?? new AbortController();
+    this.profileLinkAbort.set(link, lifetime);
+    this.profileReconciler.schedule({
+      owns,
+      request: (request) => this.agentProfile.request(owns() ? link : undefined, request),
+      signal: lifetime.signal,
+    });
+  }
+
+  private reviewHistoryLink(): OwnedSocket | undefined {
+    const link = this.controlLink;
+    return !this.stopped && link === this.receiptAdmittedLink && link === this.feedServingLink ? link : undefined;
+  }
+
+  public callReviewHistory(operation: ReviewHistoryOperation): Promise<ReviewHistoryResult> {
+    if (this.stopped || this.localReviewJudge.busy) return Promise.resolve(reviewHistoryDeliveryFailure(false));
+    return this.reviewHistory.call(this.reviewHistoryLink(), operation);
+  }
+
+  public async callReviewSeat(frame: ReviewSeatStart, signal: AbortSignal): Promise<ReviewSeatResult> {
+    const link = this.reviewHistoryLink();
+    if (link !== undefined) return this.reviewSeats.request(link, frame, signal);
+    if (this.refusedPlaneVersion !== undefined && !supportsReviewSeatProtocol(this.refusedPlaneVersion)) {
+      const nodeId = await reviewSeatHubName(this.options.uplinkUrl, this.options.credential, signal);
+      return signal.aborted ? reviewSeatRefusal("canceled") : { outcome: "upgrade", ...(nodeId === undefined ? {} : { nodeId }) };
+    }
+    return reviewSeatRefusal("unconfirmed");
+  }
+
+  public get reviewHistoryBusy(): boolean {
+    return this.reviewHistory.busy || this.localReviewJudge.busy;
+  }
+
+  private reviewJudgeLink(): OwnedSocket | null | undefined {
+    const route = this.options.reviewHistory;
+    if (this.stopped || route === undefined) return undefined;
+    if (route.dataHostNodeId === this.options.credential.nodeId) return null;
+    const link = this.reviewHistoryLink();
+    return link?.outcome.kind === "held" && link.socket.isOpen() ? link : undefined;
+  }
+
+  public callLocalReviewJudge(request: LocalReviewJudgeRequest, waiter: AbortSignal) {
+    if (!request.arguments.skip && request.subscription !== 1) return Promise.resolve({ kind: "delivery-unconfirmed" as const, invocationId: request.invocationId });
+    return this.localReviewJudge.request(request, waiter);
+  }
+
+  private async runLocalReviewJudge(request: LocalReviewJudgeRequest, link: OwnedSocket | null,
+    signal: AbortSignal, window: JudgeHistoryWindow) {
+    const [{ recoverSubscriptionJudgeRound, runReviewJudgeRound }, { refuseJudgeClaim }] = await Promise.all([
+      import("@cairn/review-store/judge-round"), import("@cairn/review-store/mutation-refusal"),
+    ]);
+    signal.throwIfAborted();
+    const skip = request.arguments.skip === true;
+    try {
+      const scorer = !skip && link !== null ? this.options.subscriptionJudge : undefined;
+      let cancellationFailed = false;
+      const callHistory = async (operation: ReviewHistoryOperation, phaseSignal?: AbortSignal) => {
+        if (cancellationFailed) return reviewHistoryDeliveryFailure(false);
+        if (signal.aborted || this.reviewJudgeLink() !== link) {
+          this.localReviewJudge.linkGone(link);
+          return Promise.resolve(reviewHistoryDeliveryFailure(false));
+        }
+        if (operation.name === "judge.claim" && (link === null || (operation.arguments.details.skip !== true && scorer === undefined))) {
+          return Promise.resolve(refuseJudgeClaim());
+        }
+        if (!this.allowsLocalJudgeOperation(operation, skip, scorer !== undefined)) {
+          return Promise.resolve({ outcome: "denied" as const, reason: "operation-denied" as const });
+        }
+        const active = phaseSignal === undefined ? signal : AbortSignal.any([signal, phaseSignal]);
+        const result = await this.reviewHistory.call(link ?? undefined, operation, active, window);
+        if (scorer !== undefined && await this.reviewHistory.judgeCancellation === false) cancellationFailed = true;
+        return result;
+      };
+      const options = {
+        callerNodeId: this.options.credential.nodeId, signal, invocationId: request.invocationId,
+        // Give the writer time to re-admit without starting another retry loop.
+        waitForHistoryRetry: (milliseconds: number, retrySignal: AbortSignal | undefined, operation: ReviewHistoryOperation) =>
+          window.budget.historyRetry(operation, milliseconds * 4, retrySignal),
+      };
+      if (!skip) return await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
+        ...options,
+        ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
+      });
+      let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
+      const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,
+        skipInvocation: { id: request.invocationId, credentialRef: request.credentialRef },
+        onSkipReceipt: verified => { receipt = verified; },
+      });
+      return receipt === undefined ? result : { result, receipt };
+    } finally {
+      await this.reviewHistory.judgeCancellation;
+    }
+  }
+
+  private allowsLocalJudgeOperation(operation: ReviewHistoryOperation, skip: boolean, scoring: boolean): boolean {
+    switch (operation.name) {
+      case "judge.runs":
+      case "judge.routing-counts": return true;
+      case "judge.preflight": return skip ? !("subscription" in operation.arguments)
+        : "check" in operation.arguments && (operation.arguments.check === "receipts" || scoring);
+      case "judge.fail": return !skip && "subscription" in operation.arguments.details &&
+        (scoring || ("settledOrphan" in operation.arguments.details && operation.arguments.details.settledOrphan === true));
+      case "judge.complete": return scoring && "subscription" in operation.arguments.details;
+      case "judge.claim": return skip ? operation.arguments.details.skip === true : scoring && "subscription" in operation.arguments.details;
+      case "judge.skip": return skip;
+      default: return false;
+    }
+  }
+
+  public async startLocalReviewHistory(
+    start: (credential: MachineCredential, signal: AbortSignal) => Promise<{ close(): Promise<void> }>, signal: AbortSignal,
+  ): Promise<void> {
+    if (this.stopped || this.nodeLock === undefined || this.nodeLockReleased || signal.aborted) {
+      return;
+    }
+    const lifetime = AbortSignal.any([signal, this.localReviewStop.signal]);
+    this.localReviewListener ??= Promise.resolve().then(() => start(this.options.credential, lifetime)).catch((error: unknown) => {
+      if (lifetime.aborted && error === lifetime.reason) return undefined;
+      this.onDiagnostic("Local review history unavailable", error);
+      if (error instanceof AggregateError) throw error;
+      return undefined;
+    });
+    await this.localReviewListener;
+  }
+
+  public async relayCorpusRead(request: CorpusReadLocalRequest, signal?: AbortSignal): Promise<CorpusReadLocalReply> {
+    if (this.corpusRelay === undefined) throw new Error("This connector was built without a corpus relay");
+    return await this.corpusRelay.relayRead(request, signal);
+  }
+
+  public revokeSelf(request: SelfRevokeLocalRequest): Promise<SelfRevokeLocalAnswer> {
+    return this.selfRevoke.request(request).then((answer) => {
+      if (answer.source === "host" && answer.result.kind === "committed") this.revokeAgentProfile();
+      if (this.revocationAwaitingReceipt !== undefined && this.selfRevoke.pendingRequestId === undefined) {
+        this.stopOnRevocation(this.revocationAwaitingReceipt);
+      }
+      return answer;
+    });
+  }
+
+  /**
+   * The second terminal stop. Repeated calls after the first are ignored.
+   */
+  public lockCompromised(reason: string): void {
+    if (this.revoked !== undefined) {
+      return;
+    }
+    const error = new ConnectorLockCompromisedError(reason);
+    this.revoked = error;
+    this.onDiagnostic(reason);
+    void this.stop().catch((failure: unknown) => this.onDiagnostic("connector shutdown failed", failure));
+    this.onRevoked(error);
+  }
+
+  public publishLaneCalibration(raw: unknown): ReturnType<LaneCalibrationPublication["publish"]> {
+    if (this.stopped || this.laneCalibration === undefined) return { kind: "refused", reason: "publication-unavailable" };
+    return this.laneCalibration.publish(raw);
+  }
+
+  private gatewayHealthOnLeg(): () => GatewayHealth | undefined {
+    const probe = this.options.sampleGatewayHealth;
+    let key: string | undefined;
+    const samples = new Map<NonNullable<GatewayHealth["routes"]>[number], { reachable: boolean; sampledAt: number }>();
+    return () => {
+      const ack = this.gatewayAck;
+      const routes = ack !== undefined && ack.link === this.receiptAdmittedLink
+        ? (this.options.gatewayHealthRoutes?.() ?? []).filter(route => route !== "gemini" || ack.gemini) : [];
+      const currentKey = ack === undefined || routes.length === 0 ? undefined : JSON.stringify([ack.binding, routes]);
+      if (key !== currentKey) samples.clear();
+      key = currentKey;
+      if (ack === undefined || currentKey === undefined || probe === undefined) return undefined;
+      const now = performance.now();
+      if (!this.gatewayHealthInFlight && now - this.lastGatewayProbeAt >= 15_000) {
+        this.lastGatewayProbeAt = now;
+        this.gatewayHealthInFlight = true;
+        const publish = (readings: GatewayHealth): void => {
+          if (key === currentKey && this.gatewayAck?.binding === ack.binding && this.receiptAdmittedLink === ack.link) {
+            for (const route of routes) {
+              const reading = readings[route];
+              if (reading !== undefined) samples.set(route, { reachable: reading.reachable, sampledAt: now });
+            }
+          }
+        };
+        void Promise.resolve().then(() => probe(routes, publish)).then(publish, () => undefined)
+          .finally(() => { this.gatewayHealthInFlight = false; });
+      }
+      const health: GatewayHealth = { binding: ack.binding, routes };
+      for (const route of routes) {
+        const reading = samples.get(route);
+        if (reading === undefined) continue;
+        const ageMs = Math.floor(now - reading.sampledAt);
+        if (ageMs < GATEWAY_HEALTH_TTL_MS) health[route] = { reachable: reading.reachable, ageMs };
+      }
+      return health;
+    };
+  }
+
+  public requestSignInPair(): void {
+    if (this.ownsSignInPairLink(this.controlLink)) this.signInPair?.request();
+  }
+
+  public currentSignInPair(expected?: CurrentSignInPair): CurrentSignInPair | undefined {
+    return this.ownsSignInPairLink(this.controlLink) ? this.signInPair?.current(expected) : undefined;
+  }
+
+  private ownsSignInPairLink(link: OwnedSocket | undefined): boolean {
+    return !this.stopped && this.revocationAwaitingReceipt === undefined && link !== undefined
+      && link === this.controlLink && link === this.receiptAdmittedLink && link.outcome.kind === "held" && link.socket.isOpen();
+  }
+
+  /** The one gate every outbound dial passes, so a stopped connector cannot be made to open one. */
+  private dial(token?: object, revokeRequestId?: string, calibration?: LaneCalibrationHeartbeat,
+    reviewCapacity?: ReviewCapacityHeartbeat, usage?: ProviderUsageHeartbeat): UplinkSocket | undefined {
+    if (this.stopped) {
+      return undefined;
+    }
+    const sampleLoad = machineLoadSampler();
+    const readGatewayHealth = this.gatewayHealthOnLeg();
+    const factory = this.socketFactory ?? keepaliveSocketFactory({
+      keepaliveIntervalMilliseconds:
+        this.options.keepaliveIntervalMs ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
+      keepaliveTimeoutMilliseconds:
+        this.options.keepaliveTimeoutMs ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+      onDiagnostic: this.onDiagnostic,
+      heartbeatFields: (nonce, sentAt) => {
+        const currentControl = token !== undefined && token === this.activeControlToken;
+        const gatewayHealth = currentControl ? readGatewayHealth() ?? {} : undefined;
+        const pushChecks = currentControl ? this.pushChecks?.current()?.sample : undefined;
+        if (currentControl) void this.pushChecks?.refresh();
+        const laneCalibration = token === this.activeControlToken ? calibration?.sample() : undefined;
+        const reviewCanPublish = token !== undefined && token === this.activeControlToken
+          && this.controlLink !== undefined && this.receiptAdmittedLink === this.controlLink
+          && this.feedServingLink === this.controlLink;
+        return {
+          ...this.launchStatusFields(currentControl && this.peerKnowsGemini(),
+            currentControl && this.museRelayLink !== undefined && this.museRelayLink === this.controlLink,
+            currentControl && this.geminiRelayLink !== undefined && this.geminiRelayLink === this.controlLink),
+          ...this.geminiLaunchModels(currentControl),
+          ...(gatewayHealth === undefined ? {} : { gatewayHealth }),
+          ...this.laneCredentialField(currentControl),
+          ...this.reviewCredentialField(currentControl),
+          ...(token !== undefined && token === this.activeControlToken && this.options.corpusReader !== undefined
+            ? { corpusHelper: this.options.corpusReader.current() } : {}),
+          ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
+          ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
+          ...this.harnessField(),
+          ...this.memberLaunchHeartbeat(currentControl),
+          ...(laneCalibration === undefined ? {} : { laneCalibration }),
+          ...(currentControl ? { machineLoad: sampleLoad() } : {}),
+          ...(pushChecks === undefined ? {} : { pushChecks }),
+          ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
+          ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
+          ...usage?.fields(nonce, sentAt),
+          ...this.signInPairFields(nonce, currentControl),
+        };
+      },
+      ...(this.options.keepaliveTimer === undefined ? {} : { timer: this.options.keepaliveTimer }),
+      ...(usage === undefined || this.options.providerUsage?.now === undefined
+        ? {} : { monotonicNowMilliseconds: this.options.providerUsage.now }),
+      ...(this.options.corpusPublication === undefined
+        ? {}
+        : { corpusPublication: () => this.options.corpusPublication?.current() }),
+    });
+    return factory(
+      this.options.uplinkUrl,
+      machineSubprotocols(this.options.credential.secret),
+      revokeRequestId,
+    );
+  }
+
+  /**
+   * Every session leg of this machine ends here, because the sidecar has already failed each bridge
+   * and cleared its binding: a surviving daemon observation has no route back to a browser until a
+   * fresh observe.open binds a new leg, and the epoch each one reached is retained for it.
+   */
+  private closeEveryLeg(reason: string): void {
+    for (const leg of this.book.values()) {
+      // Per leg, so one that cannot be retired takes neither the legs after it nor the control
+      // link released below. Every release inside `move` is already isolated, so nothing at this
+      // head reaches this catch; it is what keeps the loop's own contract independent of that.
+      try {
+        this.book.move(leg, "closed", reason);
+      } catch (error: unknown) {
+        this.onDiagnostic(`session leg ${leg.observationId} threw while being retired`, error);
+      }
+    }
+  }
+
+  private signInPairFields(nonce: string, currentControl: boolean) {
+    return currentControl && this.ownsSignInPairLink(this.controlLink) ? this.signInPair?.fields(nonce) : undefined;
+  }
+
+  private dialControl(): void {
+    this.sentSlashRevision = undefined;
+    const token = {};
+    const revokeRequestId = this.selfRevoke.pendingRequestId;
+    const revocationBeforeDial = this.revocationAwaitingReceipt;
+    const calibration = this.laneCalibration === undefined ? undefined : new LaneCalibrationHeartbeat(this.laneCalibration);
+    const reviewCapacity = this.options.reviewCapacity === undefined ? undefined
+      : new ReviewCapacityHeartbeat(this.options.reviewCapacity, this.onDiagnostic);
+    const usage = this.options.providerUsage === undefined ? undefined
+      : new ProviderUsageHeartbeat(this.options.providerUsage, () => token === this.activeControlToken
+        && this.revocationAwaitingReceipt === undefined ? this.reviewHistoryLink() : undefined);
+    const socket = this.dial(token, revokeRequestId, calibration, reviewCapacity, usage);
+    if (socket === undefined) {
+      return;
+    }
+    this.activeControlToken = token;
+    this.usageHeartbeat = usage;
+    const pushChecks = this.options.readPushChecks === undefined ? undefined : pushCheckSampler(this.options.readPushChecks);
+    this.pushChecks = pushChecks;
+    const link = this.book.ownSocket(socket, "machine control connection");
+    if (this.controlLink !== undefined) this.localReviewJudge.linkGone(this.controlLink);
+    this.controlLink = link;
+    this.memberLaunchRead = undefined;
+    const pair = this.options.signInPair;
+    const pairReader = pair === undefined ? undefined
+      : new SignInPairReader(this.options.credential.nodeId, pair.peerNodeId, pair.now ?? (() => performance.now()));
+    this.signInPair = pairReader;
+    socket.onHeartbeatAck?.((text, matched) => {
+      if (this.controlLink !== link || this.stopped) return;
+      try {
+        const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
+        if (frame.type !== "connector.heartbeat.ack") return;
+        this.reconcileAgentProfile(link);
+        if (matched === true) reviewCapacity?.acknowledge(frame);
+        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
+        if (matched === true && this.ownsSignInPairLink(link)) pairReader?.acknowledge(frame);
+        if (matched && calibration !== undefined) {
+          calibration.supported = frame.laneCalibrationSupported === true;
+          calibration.acknowledge(frame.laneCalibrationReceipt);
+        }
+        if (frame.fleetDefaults !== undefined) {
+          const owns = () => this.controlLink === link && !this.stopped;
+          this.options.fleetSettings?.receive(frame.fleetDefaults, owns);
+        }
+      } catch {
+        this.onDiagnostic("connector received invalid fleet defaults");
+      }
+    });
+    // Minted here rather than taken from the wire: no sidecar frame carries a leg id downward, so
+    // this names the connector's own link incarnation and the sidecar treats it as diagnosis only.
+    this.controlLinkId = randomUUID();
+    this.fence.controlLinkChanged();
+
+    socket.onOpen(() => {
+      if (this.revocationAwaitingReceipt !== undefined) {
+        if (revocationBeforeDial !== undefined) this.stopOnRevocation(revocationBeforeDial);
+        else link.release(this.revocationAwaitingReceipt);
+        return;
+      }
+      void pushChecks?.refresh();
+
+      const hello = this.helloFrame(true);
+      this.offeredGeminiKindLink = hello.type === "connector.hello" && hello.geminiKind === true ? link : undefined;
+      this.offeredLaunchProofLink = hello.type === "connector.hello" && hello.startLaunchProof === true ? link : undefined;
+      link.send(serializeFrame(hello));
+      this.backoff.reset();
+
+    });
+    socket.onMessage((text) => {
+      if (isReviewHistoryPart(text)) {
+        if (this.reviewHistoryLink() === link) this.reviewHistory.receive(link, text);
+      } else {
+        this.handleControlMessage(text, link);
+      }
+    });
+    socket.onError((error) => {
+      // Loud on every attempt: a connector that cannot reach the sidecar is invisible from the
+      // other side, so silence here is indistinguishable from a machine with nothing to say.
+      this.onDiagnostic(`connector uplink to ${this.options.uplinkUrl} failed`, error);
+    });
+    socket.onClose((close) => {
+      usage?.close();
+      pushChecks?.close();
+      link.noteClosed();
+      this.localReviewJudge.linkGone(link);
+      this.reviewSeats.linkGone(link);
+      this.corpusRelay?.linkGone(link);
+      this.profileLinkGone(link);
+      this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
+      for (const request of this.githubTokenRequests.values()) {
+        if (request.link === link) request.resolve({ kind: "unavailable" }, "link-closed");
+      }
+      for (const request of this.laneAttemptsRequests.values()) {
+        if (request.link === link) request.resolve({ kind: "sidecar-unreachable" });
+      }
+      if (this.controlLink !== link) {
+        return;
+      }
+
+
+      this.controlLink = undefined;
+      this.signInPair = undefined;
+      this.options.reviewCapacity?.close?.();
+      this.reviewHistory.close();
+      this.activeControlToken = undefined;
+      this.receiptAdmittedLink = undefined;
+      this.launchProofLink = undefined;
+      this.options.laneCredentials?.bind(undefined, undefined);
+      this.fence.controlLinkChanged();
+      if (close.code === CONNECTOR_CLOSE_REVOKED_CODE) {
+        const revoked = `the sidecar closed this machine's leg as ${close.reason}`;
+        if (!this.awaitRevocationReceipt(revoked)) {
+          this.stopOnRevocation(revoked);
+          return;
+        }
+      }
+      this.clearFeedDeadline();
+      this.unsubscribeFromFeed();
+      this.options.daemonClient?.setFeedGeneration?.(undefined);
+      this.closeEveryLeg(`machine control connection lost: ${close.reason}`);
+
+      this.noteVersionMismatch(close.reason);
+      this.scheduleReconnect(close.reason);
+    });
+    socket.onUnexpectedResponse((refusal) => {
+      pushChecks?.close();
+      if (this.controlLink !== link) {
+        return;
+      }
+      const refused = `the sidecar refused the dial with HTTP ${refusal.statusCode}`;
+      this.onDiagnostic(refused);
+      if (refusal.refusal === FLEET_REFUSAL_REVOKED) {
+        if (refusal.statusCode === 403 && refusal.revokeReceipt !== undefined && refusal.revokeReceipt.requestId === revokeRequestId) {
+          this.selfRevoke.receipt(refusal.revokeReceipt);
+        }
+        // The link is left in place here: this handshake never opened, and stop() releasing it is
+        // what aborts the request ws is still holding.
+        this.stopOnRevocation(`${refused}: ${FLEET_REFUSAL_REVOKED}`);
+        return;
+      }
+      this.localReviewJudge.linkGone(link);
+      this.controlLink = undefined;
+      usage?.close();
+      this.activeControlToken = undefined;
+      this.receiptAdmittedLink = undefined;
+      this.options.laneCredentials?.bind(undefined, undefined);
+      this.profileLinkGone(link);
+      this.fence.controlLinkChanged();
+      this.clearFeedDeadline();
+      this.unsubscribeFromFeed();
+      this.options.daemonClient?.setFeedGeneration?.(undefined);
+      this.closeEveryLeg(refused);
+      link.release(refused);
+      this.scheduleReconnect(`HTTP ${refusal.statusCode}`);
+    });
+  }
+
+  /**
+   * The one terminal outcome, set once. A later close, error or refusal changes nothing and
+   * schedules nothing, because every one of them is the same revocation arriving again.
+   */
+  private stopOnRevocation(reason: string): void {
+    if (this.revoked !== undefined) {
+      return;
+    }
+    const error = new ConnectorRevokedError(reason);
+    this.revoked = error;
+    this.revokeAgentProfile();
+    this.onDiagnostic(reason);
+    void this.stop().catch((failure: unknown) => this.onDiagnostic("connector shutdown failed", failure));
+    this.onRevoked(error);
+  }
+
+  private awaitRevocationReceipt(reason: string): boolean {
+    if (this.selfRevoke.pendingRequestId === undefined) return false;
+    this.revocationAwaitingReceipt = reason;
+    this.usageHeartbeat?.close();
+    this.revokeAgentProfile();
+    return true;
+  }
+
+  /**
+   * Reports whether the frame went. A link that has gone or that throws is not an error here: the
+   * fence has already advanced, and the sidecar refuses to resolve anything it was never told.
+   */
+  private sendOnControlLink(frame: ConnectorFenceAckFrame): boolean {
+    const link = this.controlLink;
+    if (link === undefined) {
+      return false;
+    }
+    // sendChecked, not send: the fence records delivery off this answer, and `send` swallows the
+    // throw a closed transport raises, which would read as acceptance.
+    return link.sendChecked(serializeFrame(frame));
+  }
+
+  private createGeminiDetector(attempts: StartAttempts | undefined, daemon: FleetConnectorOptions["daemonClient"]): UnroutedGemini | undefined {
+    const coverage = this.options.geminiGatewayCoverage;
+    if (attempts === undefined || daemon === undefined || coverage === undefined
+      || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
+    const { options } = this;
+    return new UnroutedGemini({
+      attempts, coverage, diagnose: this.onDiagnostic, daemonIdentity: () => daemon.readSocketIdentity?.(),
+      listedAgent: paneId => this.latestAgentList?.agents.find(agent => agent.pane_id === paneId),
+      generation: () => this.stopped || this.controlLink === undefined ? undefined : this.daemonGeneration,
+      clock: options.actionClock ?? monotonicNowMs, processStartResolutionMs: START_TIME_RESOLUTION_MS.posix,
+      timer: (callback, milliseconds) => { setTimeout(callback, milliseconds).unref(); },
+      read: (method, params, expected, bounds) => daemon.request(options.credential.nodeId, method, params, expected, bounds),
+      readBirth: async (pid, bounds) => {
+        const startedAtMs = await readPosixProcessStartedAtMs({ pid, signal: bounds.signal,
+          timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
+        return startedAtMs === undefined ? undefined : { pid, startedAtMs };
+      },
+    });
+  }
+
+  public async readLaunchProof(target: LaunchProofTarget) {
+    return this.actionExecutor?.readLaunchProof(target);
+  }
+
+  /** Told by the feed source, and passed on to both the fence and the executor's daemon client. */
+  public daemonGenerationChanged(generation: number | undefined): void {
+    const changed = this.daemonGeneration !== generation;
+    this.daemonGeneration = generation;
+    if (changed) {
+      this.latestAgentList = undefined;
+      this.unroutedGemini?.generationChanged();
+    }
+    this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
+    this.fence.daemonGenerationChanged(generation);
+    this.options.environmentProbe?.generationChanged(generation);
+  }
+
+  private launchStatusFields(geminiKind = false, museRelay = false, geminiRelay = false): Readonly<{ launchRoutes?: LaunchRoutes; managedRoutes?: ManagedRoutes; launchEnvironment?: LaunchEnvironment; agentCliPresence?: AgentCliPresence }> {
+    const agentCliPresence = agentKindReportForPeer(this.options.agentCliPresence?.(), geminiKind);
+    const launchRoutes = agentKindReportForPeer(this.options.launchRoutes?.(), geminiKind);
+    const managedRoutes = this.options.managedRoutes?.();
+    // Older peers drop the whole route report if it names an unknown kind.
+    const { muse, gemini, ...profiledRoutes } = managedRoutes ?? {};
+    const filteredManagedRoutes: ManagedRoutes | undefined = managedRoutes === undefined ? undefined : {
+      ...profiledRoutes,
+      ...(museRelay && muse !== undefined ? { muse } : {}),
+      ...(geminiRelay && gemini !== undefined ? { gemini } : {}),
+    };
+    return {
+      ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
+      ...(launchRoutes === undefined ? {} : { launchRoutes }),
+      ...(filteredManagedRoutes === undefined ? {} : { managedRoutes: filteredManagedRoutes }),
+      ...(this.options.environmentProbe === undefined
+        ? {}
+        : { launchEnvironment: this.options.environmentProbe.current() }),
+    };
+  }
+
+  private reviewCredentialField(currentControl: boolean) {
+    const reviewCredentials = currentControl && this.controlLink !== undefined && this.receiptAdmittedLink === this.controlLink
+      ? this.options.reviewCredentials?.() : undefined;
+    return reviewCredentials === undefined ? {} : { reviewCredentials };
+  }
+
+  private laneCredentialField(currentControl: boolean) {
+    const laneCredentials = currentControl ? this.options.laneCredentials?.sample() : undefined;
+    if (laneCredentials === undefined) return {};
+    const binding = this.gatewayAck?.binding;
+    return { laneCredentials: { ...laneCredentials, ...(binding === undefined ? {} : { gatewayBinding: binding }) } };
+  }
+
+  private harnessField(): Readonly<{ harness?: HarnessReport }> {
+    const harness = this.options.harness?.current();
+    return harness === undefined ? {} : { harness };
+  }
+
+  private promptAttachmentsField(): Readonly<{ promptAttachments?: true }> {
+    return this.actionExecutor?.acceptsPromptAttachments() === true ? { promptAttachments: true } : {};
+  }
+
+  private peerKnowsGemini(): boolean {
+    return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
+  }
+
+  private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+    if (!currentControl || !this.peerKnowsGemini()) return {};
+    const gemini = this.options.readLaunchModels?.().gemini;
+    return gemini === undefined ? {} : { launchModels: { gemini } };
+  }
+
+  private sentSlashRevision: string | undefined;
+
+  private slashCommandField(): Readonly<{ slashCommands?: NonNullable<ReturnType<SlashCommandReader["current"]>> }> {
+    const slashCommands = this.options.slashCommands?.current();
+    if (slashCommands === undefined || slashCommands.revision === this.sentSlashRevision) return {};
+    this.sentSlashRevision = slashCommands.revision;
+    const report = agentKindReportForPeer(slashCommands, this.peerKnowsGemini())!;
+    if (report === slashCommands) return { slashCommands };
+    // The sidecar only republishes slash commands when their wire revision changes.
+    const { claude, codex, muse } = report;
+    const revision = createHash("sha256").update(JSON.stringify({ claude, codex, muse })).digest("hex");
+    return { slashCommands: { ...report, revision } };
+  }
+
+  private closeCaptureFields(
+    capabilities: NonNullable<ConnectorHelloFrame["capabilities"]>,
+  ): Pick<ConnectorHelloFrame, "capturesProcessesOnClose" | "closeCaptureMaxBudgetMs"> {
+    if (!capabilities.includes("pane.close") || this.options.processTable?.platform !== "windows") return {};
+    return {
+      capturesProcessesOnClose: true,
+      closeCaptureMaxBudgetMs: this.options.maxActionBudgetMilliseconds ?? DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
+    };
+  }
+
+  private memberLaunchField(): Pick<ConnectorHelloFrame, "memberLaunchId"> {
+    const memberLaunchId = this.options.nodeLock?.ownerId;
+    return memberLaunchId === undefined ? {} : { memberLaunchId };
+  }
+
+  private memberLaunchPromoted(link: OwnedSocket, frame: ConnectorFenceFrame): void {
+    if (frame.memberLaunchId === undefined || frame.memberLaunchId !== this.options.nodeLock?.ownerId || this.receiptAdmittedLink !== link) return;
+    const read = { link, fence: frame.fence };
+    this.memberLaunchRead = read;
+    void this.readMemberLaunchVersions(read);
+  }
+
+  private memberLaunchHeartbeat(currentControl: boolean): { memberLaunchVersions?: MemberLaunchVersions } {
+    const read = this.memberLaunchRead;
+    if (!currentControl || read?.versions === undefined || read.link !== this.controlLink
+      || (this.fence.highestAcknowledgedFence ?? 0) > read.fence) return {};
+    return { memberLaunchVersions: read.versions };
+  }
+
+  private async readMemberLaunchVersions(read: MemberLaunchRead): Promise<void> {
+    const probe = this.options.readMemberVersion;
+    if (probe === undefined) return;
+    try {
+      const [claude, codex] = await Promise.all([probe("claude"), probe("codex")]);
+      if (this.memberLaunchRead === read && this.controlLink === read.link && claude.status === "read" && codex.status === "read") {
+        read.versions = { fence: read.fence, claudeVersion: claude.value.version, codexVersion: codex.value.version };
+      }
+    } catch (error: unknown) {
+      this.onDiagnostic("Member launch versions unavailable", error);
+    }
+  }
+
+  private helloLaunchModels(): { launchModels?: LaunchModels } {
+    const legacy = agentKindReportForPeer(this.options.launchModels?.(), false);
+    return legacy === undefined ? {} : { launchModels: legacy };
+  }
+
+  private advertisedGeminiHello(control: boolean): { geminiKind?: true; geminiGateway?: true } {
+    if (!control) return {};
+    return { geminiKind: true, geminiGateway: true };
+  }
+
+  private managedStartHello(control: boolean, supported: boolean) {
+    if (!supported) return {};
+    return {
+      managedStartAttempts: true as const,
+      ...(control ? { startLaunchProof: true as const } : {}),
+      ...(control && this.options.managedRoutes !== undefined && this.options.launchRoute !== undefined
+        ? { managedRouteCheck: 1 as const } : {}),
+    };
+  }
+
+  private helloFrame(control = false): ConnectorToSidecarFrame {
+    const frame = {
+      type: "connector.hello",
+      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
+        managedPlacement: 1 as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
+      ...this.advertisedGeminiHello(control),
+      protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      forkCommit: this.options.daemon.forkCommit,
+      daemonProtocolVersion: this.options.daemon.protocolVersion,
+      build: this.releaseBuild(),
+    } as const;
+    const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint } = this.actionExecutor === undefined
+      ? {
+        reviewRoundWrite: false,
+        reviewRoundCheckpoint: false,
+        capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
+        supportsManagedStarts: false,
+        sourceHold: {},
+        observeManagedStarts: undefined,
+      }
+      : this.actionExecutor.advertisedHelloActions(control);
+    this.observeStarts = observeManagedStarts;
+    // Advertised only where both halves of a qualified entry exist: the writer that persists the
+    // parent's node and the reader that puts it back on the snapshot. A connector missing either
+    // would take a remote parent's name and bind it to whatever here answers to that name.
+    const grouping = this.dispatchRoster !== undefined && this.options.rosterMutation !== undefined
+      ? { grouping: "qualified" as const }
+      : {};
+    const reviewRound = { ...(reviewRoundWrite ? { reviewRoundWrite: true as const } : {}),
+      ...(reviewRoundCheckpoint ? ({ reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } as const) : {}) };
+    const receiptLookup = reviewReceiptLookupHello(reviewRoundCheckpoint, this.options.reviewRoundCheckpoint?.supportsReceiptLookup);
+    const managedStartAttempts = { ...reviewRound, ...receiptLookup, ...this.managedStartHello(control, supportsManagedStarts) };
+    const corpusPublishApproval = corpusApprovalHello(control, this.options);
+    const agentRename = this.actionExecutor?.servesAgentRename() === true ? { agentRename: true as const } : {};
+    // Offering this flag promises both a durable write and a fresh feed.
+    const agentParentSet = this.options.daemonClient !== undefined && this.options.parentLinks !== undefined
+      && this.options.feedSource.refresh !== undefined
+      ? { agentParentSet: true as const } : {};
+    const bypass = this.actionExecutor === undefined ? {} : { bypass: this.actionExecutor.bypassSetting() };
+    const resume = this.actionExecutor?.servesResume() === true ? { resume: true as const } : {};
+    const launchModels = this.helloLaunchModels();
+    const launchStatus = this.launchStatusFields();
+    const attachments = this.promptAttachmentsField();
+    const gatewayKey = this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() };
+    const gatewayCaBundle = this.options.gatewayCa?.();
+    const gatewayCa = gatewayCaBundle === undefined ? {} : { gatewayCa: gatewayCaBundle };
+    const sessionStatus = this.options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: "read" as const };
+    const harness = this.harnessField();
+    this.options.harness?.refresh();
+    if (capabilities.length === 0) {
+      return {
+        ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...agentParentSet, ...bypass, ...resume, ...launchModels, ...launchStatus,
+        ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
+      };
+    }
+    return {
+      ...frame,
+      capabilities: [...capabilities],
+      ...(control && capabilities.some(action => action === "pane.close") ? { conditionalPaneClose: true as const } : {}),
+      ...sourceHold,
+      ...managedStartAttempts,
+      ...grouping,
+      ...corpusPublishApproval,
+      ...agentRename,
+      ...agentParentSet,
+      ...bypass,
+      ...resume,
+      ...launchModels,
+      ...launchStatus,
+      ...attachments,
+      ...gatewayKey,
+      ...gatewayCa,
+      ...sessionStatus,
+      ...this.closeCaptureFields(capabilities),
+      ...harness,
+    };
+  }
+
+  private noteVersionMismatch(closeReason: string): void {
+    const planeVersion = planeVersionFromCloseReason(closeReason);
+    if (planeVersion !== undefined) {
+      this.refusedPlaneVersion = planeVersion;
+      this.corpusRelay?.readinessChanged();
+    }
+    if (planeVersion === undefined || planeVersion === this.loggedPlaneVersion) {
+      return;
+    }
+    this.loggedPlaneVersion = planeVersion;
+    this.onDiagnostic(
+      `the sidecar speaks connector protocol version ${String(planeVersion)}; this connector speaks`
+        + ` ${String(CONNECTOR_PROTOCOL_VERSION)} (build ${this.releaseBuild()}), so it refused this hello`,
+    );
+  }
+
+  private releaseBuild(): string {
+    return this.options.releaseBuild ?? RELEASE_BUILD_UNKNOWN;
+  }
+
+  private scheduleReconnect(reason: string): void {
+    const backoffMs = this.backoff.nextDelayMs();
+    const remaining = this.selfRevoke.remainingBudgetMs;
+    // Leave time for the HTTP response before the local revoke request expires.
+    const delayMs = remaining === undefined ? backoffMs : Math.min(backoffMs, Math.floor(remaining / 2));
+    this.onDiagnostic(
+      `connector uplink closed (${reason}); reconnecting in ${delayMs} ms, attempt ${this.backoff.attempts}`,
+    );
+    // stop() clears this to keep shutdown finite.
+    this.reconnectTimer = this.reconnectDelayTimer.setTimeout(() => {
+      this.reconnectTimer = undefined;
+      this.dialControl();
+    }, delayMs);
+  }
+
+  /** Isolated like a release, because a feed that will not let go must not strand a leg. */
+  private unsubscribeFromFeed(): void {
+    const unsubscribe = this.feedUnsubscribe;
+    const unsubscribeSlashCommands = this.slashCommandsUnsubscribe;
+    this.feedUnsubscribe = undefined;
+    this.latestAgentList = undefined;
+    this.slashCommandsUnsubscribe = undefined;
+    try {
+      unsubscribeSlashCommands?.();
+    } catch (error: unknown) {
+      this.onDiagnostic("the slash command reader refused to unsubscribe", error);
+    }
+    try {
+      unsubscribe?.();
+    } catch (error: unknown) {
+      this.onDiagnostic("the local daemon feed refused to unsubscribe", error);
+    }
+  }
+
+  private subscribeToFeed(link: OwnedSocket): void {
+    this.unsubscribeFromFeed();
+    try {
+      this.subscribeToFeedOrThrow(link);
+    } catch (error: unknown) {
+      // Isolated like the unsubscribe: this runs from the control link's open, and a feed that
+      // refuses to be subscribed must not stop the connector coming up.
+      this.unsubscribeFromFeed();
+      this.onDiagnostic("the local daemon feed refused to subscribe", error);
+    }
+  }
+
+  private parentActionOptions(): Pick<ActionExecutorOptions, "rosterMutation" | "parentAssignment"> {
+    return {
+      ...(this.options.rosterMutation === undefined ? {} : { rosterMutation: this.options.rosterMutation }),
+      ...(this.options.parentLinks === undefined || this.options.feedSource.refresh === undefined ? {} : { parentAssignment: (event, terminalId, parent, check) => this.assignParent(event, terminalId, parent, check) }),
+    };
+  }
+
+  private async assignParent(event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>): Promise<void> {
+    const parentLinks = this.options.parentLinks;
+    if (parentLinks === undefined || this.options.feedSource.refresh === undefined) throw new Error("Parent assignment unavailable");
+    const stamped = this.stampIdentities(event);
+    if (stamped.event !== "agent.list") throw new Error("Agent listing unavailable");
+    const target = stamped.agents.find((agent) => agent.terminal_id === terminalId);
+    if (target === undefined) throw new Error("Agent has left");
+    if (target.cairn_agent_id_status !== "bound" && stamped.agents.filter((agent) => agent.agent === target.agent
+      && agent.agent_session?.value === target.agent_session?.value).length !== 1) throw new Error("Agent identity is ambiguous");
+    await parentLinks.set(target, parent, check);
+    // Publish the committed parent before returning success, preserving any roster observed during the write.
+    if (this.controlLink !== undefined) {
+      const decorated = this.decorateFeedEvent(this.latestAgentList ?? event);
+      this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
+    }
+    this.options.feedSource.refresh();
+  }
+
+  /** Stamps before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
+  private decorateFeedEvent(event: RawFeedEvent): RawFeedEvent {
+    const checked = event.event === "agent.list" && this.daemonGeneration !== undefined && this.unroutedGemini !== undefined
+      ? { ...event, agents: this.unroutedGemini.observe(event.agents, this.daemonGeneration) } : event;
+    const stamped = this.stampIdentities(checked);
+    const tickets = this.laneTickets;
+    const ticketed = tickets === undefined ? stamped : stampLaneTickets(stamped, ids => tickets.read(ids), this.onDiagnostic);
+    const withRoster = this.dispatchRoster?.apply(ticketed) ?? ticketed;
+    const withParents = this.options.parentLinks?.apply(withRoster) ?? withRoster;
+    const withLaunch = this.options.launchReadback?.apply(withParents) ?? withParents;
+    const withStatus = this.options.claudeSessionStatus?.apply(withLaunch) ?? withLaunch;
+    const withMode = this.options.livePermissionMode?.apply(withStatus) ?? withStatus;
+    const withCommands = this.options.slashCommands?.apply(withMode) ?? withMode;
+    return this.options.activeRuns?.apply(withCommands) ?? withCommands;
+  }
+
+  private stampIdentities(event: RawFeedEvent): RawFeedEvent {
+    const identities = this.options.agentIdentities;
+    if (identities === undefined) {
+      return event;
+    }
+    const store = identities.cache.current();
+    const processes = identities.processes;
+    processes?.reader.observe(event, store, identities.port.herdrSession);
+    const stamped = stampFeedEvent(
+      event,
+      store,
+      identities.port.herdrSession,
+      (terminalId) => processes?.reader.readingFor(terminalId),
+    );
+    if (stamped.hints.length > 0) {
+      identities.hintWriter.write(stamped.hints);
+    }
+    if (stamped.launchProcesses.length > 0) {
+      processes?.writer.write(stamped.launchProcesses);
+    }
+    if (stamped.sessionRotations.length > 0) {
+      processes?.rotations.write(stamped.sessionRotations);
+    }
+    return stamped.event;
+  }
+
+  private subscribeToFeedOrThrow(link: OwnedSocket): void {
+    this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
+      if (this.controlLink === link) {
+        // The reader saved its listing before the active-run stamp, the last one in decorateFeedEvent.
+        const event = this.options.activeRuns?.apply(republished) ?? republished;
+        this.sendFeedFrame(link, { type: "connector.feed", event: event.event === "agent.list" ? { ...event, fresh: false } : event });
+      }
+    });
+    this.feedUnsubscribe = this.options.feedSource.subscribe(
+      (event: RawFeedEvent) => {
+        if (this.controlLink === link) {
+          if (event.event === "agent.list") {
+            this.latestAgentList = event;
+            this.observeStarts?.(this.daemonGeneration, event.agents);
+          }
+          else if (this.latestAgentList !== undefined && (event.event === "pane.closed" || event.event === "pane.exited")) {
+            this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.filter((agent) => agent.pane_id !== event.data.pane_id) };
+          } else if (this.latestAgentList !== undefined && event.event === "pane.agent_status_changed") {
+            this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
+          }
+          const decorated = this.decorateFeedEvent(event);
+          this.sendFeedFrame(link, {
+            type: "connector.feed",
+            event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,
+          });
+        }
+      },
+      {
+        open: (generation) => {
+          if (this.controlLink === link) {
+            this.options.daemonClient?.setFeedGeneration?.(generation);
+          }
+          this.sendFeedFrame(link, { type: "connector.feed.status", status: "feed-available" });
+        },
+        closed: (reason: string) => {
+          if (this.controlLink === link) {
+            this.options.daemonClient?.setFeedGeneration?.(undefined);
+          }
+          this.sendFeedFrame(link, { type: "connector.feed.status", status: "feed-unavailable", reason });
+        },
+        error: (error: Error) => {
+          if (this.controlLink === link) {
+            this.options.daemonClient?.setFeedGeneration?.(undefined);
+          }
+          this.onDiagnostic("local daemon feed error", error);
+          this.sendFeedFrame(link, {
+            type: "connector.feed.status",
+            status: "feed-unavailable",
+            reason: error.message,
+          });
+        },
+      },
+    );
+  }
+
+  private sendFeedFrame(link: OwnedSocket, frame: Extract<ConnectorToSidecarFrame, { type: "connector.feed.status" }> | { type: "connector.feed"; event: RawFeedEvent }): void {
+    if (frame.type === "connector.feed") {
+      frame = { ...frame, event: rawFeedEventForPeer(frame.event, this.geminiKindLink === link, this.directorRoleLink === link) };
+    }
+    if (!link.sendChecked(serializeFrame(frame)) || this.feedServingLink === link) {
+      return;
+    }
+    this.feedServingLink = link;
+    if (this.controlLink === link) {
+      this.clearFeedDeadline();
+    }
+    this.corpusRelay?.readinessChanged();
+    this.reconcileAgentProfile(link);
+  }
+
+  /**
+   * A heartbeat keeps an admitted leg alive at the sidecar without making it the control
+   * connection, so only a feed frame proves this link is serving the machine.
+   */
+  private armFeedDeadline(link: OwnedSocket): void {
+    const deadlineMs = this.options.feedFirstFrameDeadlineMs;
+    if (deadlineMs === undefined || this.feedServingLink === link) {
+      return;
+    }
+    this.clearFeedDeadline();
+    this.feedDeadline = this.feedDeadlineTimer.setTimeout(() => {
+      this.feedDeadline = undefined;
+      if (this.controlLink !== link || this.feedServingLink === link) {
+        return;
+      }
+      this.onDiagnostic(
+        `connector control connection was admitted but the local feed sent nothing within ${String(deadlineMs)} ms; redialling`,
+      );
+      link.release("the local feed never started on this leg");
+    }, deadlineMs);
+  }
+
+  private clearFeedDeadline(): void {
+    if (this.feedDeadline !== undefined) {
+      this.feedDeadlineTimer.clearTimeout(this.feedDeadline);
+      this.feedDeadline = undefined;
+    }
+  }
+
+  // Once per process, so an ack repeated on every reconnect logs its dropped field once.
+  private reportDroppedFields(dropped: readonly string[]): void {
+    for (const reason of dropped) {
+      if (this.loggedDroppedFields.has(reason)) continue;
+      this.loggedDroppedFields.add(reason);
+      this.onDiagnostic(`sidecar frame field ignored (${reason})`);
+    }
+  }
+
+  private applyFleetModelGateway(fleet: ConnectorHelloAckFrame["modelGateway"], link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet); }
+    catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
+    this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
+      ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;
+  }
+
+  private refuseUnparsedFrame(text: string, link: OwnedSocket, error: unknown): void {
+    if (error instanceof ReviewSeatRequestError && this.reviewHistoryLink() === link) {
+      link.sendChecked(serializeFrame(reviewSeatReply(error.pins, reviewSeatRefusal(error.code))));
+      return;
+    }
+    if (this.refuseRetiredRequest(text, link)) return;
+    this.onDiagnostic("sidecar sent a frame the connector refused", error);
+  }
+
+  // Called only after the frame failed to parse, so live frames are parsed once.
+  private refuseRetiredRequest(text: string, link: OwnedSocket): boolean {
+    let value: unknown;
+    try { value = JSON.parse(text); } catch { return false; }
+    if (typeof value !== "object" || value === null) return false;
+    const frame = value as Record<string, unknown>;
+    if (frame.type !== "connector.action.request" || (frame.action !== "research.evidence" && frame.action !== "corpus.inbox.identity" && frame.action !== "file.read")) return false;
+    if (typeof frame.requestId !== "string" || frame.requestId.length === 0) return false;
+    link.send(JSON.stringify({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "refused", reason: { code: "unsupported-action" } }));
+    return true;
+  }
+
+  private admitReceiptLink(link: OwnedSocket, nodeId: string, judgeHistory: true | undefined): void {
+    const previous = this.receiptAdmittedLink;
+    this.receiptAdmittedLink = nodeId === this.options.credential.nodeId ? link : undefined;
+    if (previous !== undefined && previous !== this.receiptAdmittedLink) this.localReviewJudge.linkGone(previous);
+    if (this.receiptAdmittedLink === undefined) {
+      this.usageHeartbeat?.close();
+      this.signInPair?.reset();
+    }
+    if (this.receiptAdmittedLink === link && previous !== link) this.options.reviewCapacity?.admit?.(nodeId);
+    this.judgeHistoryAckLink = judgeHistory === true ? this.receiptAdmittedLink : undefined;
+  }
+
+  private startAdmittedFeed(link: OwnedSocket): void {
+    if (this.controlLink !== link) return;
+    this.armFeedDeadline(link);
+    if (this.feedUnsubscribe !== undefined) return;
+    this.subscribeToFeed(link);
+  }
+
+  private bindGeminiKind(link: OwnedSocket, capability: true | undefined): void {
+    const negotiated = this.offeredGeminiKindLink === link && capability === true;
+    this.geminiKindLink = negotiated ? link : undefined;
+    if (negotiated) this.sentSlashRevision = undefined;
+  }
+
+  private bindHelloCapabilities(link: OwnedSocket, frame: Extract<SidecarToConnectorFrame, { type: "connector.hello.ack" }>): void {
+    this.startRefusalCauseLink = frame.startRefusalCause === true ? link : undefined;
+    this.museRelayLink = frame.museRelay === true ? link : undefined;
+    this.geminiRelayLink = frame.geminiRelay === true ? link : undefined;
+    this.claudeResumeRelayLink = frame.claudeResumeRelay === true ? link : undefined;
+    this.resumeParentMachineLink = frame.resumeParentMachine === true ? link : undefined;
+    this.laneAttemptsReadLink = frame.laneAttemptsRead === true ? link : undefined;
+    this.launchProofLink = frame.startLaunchProof === true && this.offeredLaunchProofLink === link ? link : undefined;
+    this.directWriteReceiptLink = frame.directWriteReceipts === true ? link : undefined;
+    this.bindGeminiKind(link, frame.geminiKind);
+    this.directorRoleLink = frame.directorRole === true ? link : undefined;
+  }
+
+  private handleControlMessage(text: string, originatingLink: OwnedSocket): void {
+    let frame: SidecarToConnectorFrame;
+    try {
+      frame = parseSidecarFrame(text, { onFieldDropped: (dropped) => this.reportDroppedFields(dropped) });
+    } catch (error: unknown) {
+      this.refuseUnparsedFrame(text, originatingLink, error);
+      return;
+    }
+    if (frame.type === "connector.hello.ack") {
+      if (this.controlLink !== originatingLink) {
+        this.onDiagnostic("ignoring a hello acknowledgement from a retired control link");
+        return;
+      }
+      if (frame.protocolVersion !== CONNECTOR_PROTOCOL_VERSION) {
+        this.localReviewJudge.linkGone(originatingLink);
+        this.receiptAdmittedLink = undefined;
+        this.signInPair?.reset();
+        this.options.laneCredentials?.bind(undefined, undefined);
+        this.usageHeartbeat?.close();
+        this.refusedPlaneVersion = frame.protocolVersion;
+        this.corpusRelay?.readinessChanged();
+        // Both directions gate the version, so an incompatible pair cannot half-work.
+        this.onDiagnostic(
+          `sidecar answered on connector protocol version ${frame.protocolVersion}, not ${CONNECTOR_PROTOCOL_VERSION}`,
+        );
+        this.controlLink?.release("connector protocol version mismatch");
+        return;
+      }
+      this.admitReceiptLink(originatingLink, frame.nodeId, frame.judgeHistory);
+      this.bindHelloCapabilities(originatingLink, frame);
+      this.loggedPlaneVersion = undefined;
+
+      this.placementAck = { link: this.receiptAdmittedLink, version: frame.managedPlacement };
+
+      this.fence.helloAckReceived(frame.fence, frame.incarnation);
+      this.applyFleetModelGateway(frame.modelGateway, originatingLink);
+      this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
+      this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
+      this.startAdmittedFeed(originatingLink);
+      this.refusedPlaneVersion = undefined;
+      this.corpusRelay?.readinessChanged();
+      this.reconcileAgentProfile(originatingLink);
+      return;
+    }
+    if (frame.type === "connector.fence") {
+      if (this.controlLink !== originatingLink) {
+        this.onDiagnostic("ignoring a fence from a retired control link");
+        return;
+      }
+      this.fence.fenceReceived(originatingLink, frame);
+      this.memberLaunchPromoted(originatingLink, frame);
+      return;
+    }
+    if (frame.type === "connector.observe.open") {
+      void this.openObservation(frame.observationId, frame.paneId, frame.geometry);
+      return;
+    }
+    if (frame.type === "connector.observe.refresh") {
+      void this.refreshObservation(frame.observationId, frame.reason);
+      return;
+    }
+    if (frame.type === "connector.observe.resize") {
+      void this.resizeObservation(frame.observationId, frame.geometry);
+      return;
+    }
+    if (frame.type === "connector.action.request") {
+      const actionExecutor = this.actionExecutor;
+      if (actionExecutor === undefined) {
+        this.onDiagnostic("connector received an action request without an action executor");
+        return;
+      }
+      actionExecutor.receive(frame, originatingLink);
+      return;
+    }
+    switch (frame.type) {
+      case REVIEW_SEAT_REQUEST:
+      case REVIEW_SEAT_REPLY:
+        return this.receiveReviewSeat(originatingLink, frame);
+      case "connector.heartbeat.ack":
+        this.reconcileAgentProfile(originatingLink);
+        return;
+      case "connector.agent.spawn.reply":
+        this.spawnRelay.reply(frame, originatingLink);
+        return;
+      case "connector.lane-attempts.reply":
+        this.receiveLaneAttemptsReply(frame, originatingLink);
+        return;
+      case "connector.github-token.reply": {
+        const request = this.githubTokenRequests.get(frame.requestId);
+        if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result, frame.result.kind);
+        return;
+      }
+      case "connector.agent-profile.reply":
+        this.receiveAgentProfileReply(frame, originatingLink);
+        return;
+      case "connector.corpus.write.reply":
+        this.receiveCorpusRelayReply(frame, originatingLink);
+        return;
+      case "connector.corpus.read.reply":
+        this.corpusRelay?.readReplyReceived(frame, originatingLink);
+        return;
+      case "connector.corpus.serve":
+        this.serveCorpusRead(frame, originatingLink);
+        return;
+    }
+    if (frame.type === "connector.revoke.self.reply") {
+      this.selfRevoke.reply(frame, originatingLink);
+      return;
+    }
+    this.closeObservation(frame.observationId);
+  }
+
+  private receiveReviewSeat(link: OwnedSocket, frame: ReviewSeatRequest | ReviewSeatReply): void {
+    if (this.reviewHistoryLink() === link) this.reviewSeats.receive(link, frame);
+  }
+
+  private receiveLaneAttemptsReply(frame: LaneAttemptsReplyFrame, link: OwnedSocket): void {
+    const request = this.laneAttemptsRequests.get(frame.requestId);
+    if (request?.link === link && this.controlLink === link) request.resolve(frame.result);
+  }
+
+  /** The reply goes back on the link that asked; the sidecar settles only a reply from that leg. */
+  private serveCorpusRead(frame: ConnectorCorpusServeFrame, link: OwnedSocket): void {
+    if (this.controlLink !== link) {
+      this.onDiagnostic(`ignoring corpus read ${frame.requestId} from a retired control link`);
+      return;
+    }
+    const reply = (result: CorpusReadResult): void => {
+      if (!link.sendChecked(serializeFrame({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result }))) {
+        this.onDiagnostic(`corpus read ${frame.requestId}: its link closed before the reply`);
+      }
+    };
+    const reader = this.options.corpusReader;
+    if (reader === undefined) {
+      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+      return;
+    }
+    void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
+      this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
+      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
+    }).then(reply);
+  }
+
+  private receiveAgentProfileReply(frame: AgentProfileReplyFrame, link: OwnedSocket): void {
+    if (this.controlLink !== link || this.receiptAdmittedLink !== link) return;
+    const requester = frame.operation === "authorize-workspace" ? this.spawnProfileAuthorization : this.agentProfile;
+    requester.receive(link, frame);
+  }
+
+  private receiveCorpusRelayReply(frame: ConnectorCorpusWriteReplyFrame, link: OwnedSocket): void {
+    if (this.corpusRelay === undefined) {
+      this.onDiagnostic(`ignoring corpus write reply ${frame.requestId}: this connector relays no corpus writes`);
+      return;
+    }
+    this.corpusRelay.replyReceived(frame, link);
+  }
+
+  private async openObservation(
+    observationId: string,
+    paneId: string,
+    geometry: ObserverGeometry | undefined,
+  ): Promise<void> {
+    const superseded = this.book.get(observationId);
+    if (superseded !== undefined) {
+      // The sidecar opens an id only when it holds no live observation for it, so a leg still here
+      // is stale. Answering nothing left the sidecar waiting out its whole baseline (CAI-1893).
+      this.onDiagnostic(`observation ${observationId} is reopened, so its earlier leg is superseded`);
+      this.book.move(superseded, "closed", "a newer open for this observation superseded this leg");
+    }
+    // One outbound connection per session: the transport's own backpressure is this session's
+    // credit, so a flooding pane can only congest its own socket.
+    const socket = this.dial();
+    if (socket === undefined) {
+      return;
+    }
+    const link = this.book.ownSocket(socket, `session leg ${observationId}`);
+    const sink: SessionFrameSink = {
+      serialize: (frame) => connectorFramePayload(frame),
+      send: (payload) => {
+        link.send(payload);
+      },
+      bufferedBytes: () => socket.bufferedBytes(),
+    };
+    // Filled in below, because the failure callback names the leg this admit is about to produce
+    // and no failure can reach that callback before start() is awaited further down.
+    const admission: { leg: SessionLeg<SessionObserver> | undefined } = { leg: undefined };
+    const observer = new SessionObserver({
+      target: paneId,
+      daemonSocketPath: this.options.daemon.clientSocketPath,
+      pinnedProtocolVersion: this.options.daemon.protocolVersion,
+      helloTimeoutMs: this.options.daemon.helloTimeoutMs,
+      maxFrameBytes: this.options.daemon.maxFrameBytes,
+      baselineTimeoutMs: this.options.session.baselineTimeoutMs,
+      geometry: geometry ?? this.options.session.defaultGeometry,
+      queue: new BoundedFrameQueue({
+        maxPendingFrames: this.options.session.maxPendingFrames,
+        maxPendingBytes: this.options.session.maxPendingBytes,
+        sink,
+      }),
+      budget: new ReobserveBudget({
+        maxReobserves: this.options.session.reobserveBudget,
+        windowMs: this.options.session.reobserveWindowMs,
+      }),
+      // The leg, not the observation id: an id is reused by the next leg for the same target, and
+      // this callback can arrive from a timer after this leg is gone.
+      onFailure: (reason) => {
+        this.failLeg(admission.leg, reason);
+      },
+      onDiagnostic: (message) => this.onDiagnostic(message),
+      onLeaked: (label, reason) => {
+        this.book.noteLeak(label, reason);
+      },
+      initialEpoch: this.epochByObservation.get(observationId) ?? 0,
+      ...(this.options.observationFactory === undefined
+        ? {}
+        : { observationFactory: this.options.observationFactory }),
+      ...(this.options.daemonSocketFactory === undefined
+        ? {}
+        : { socketFactory: this.options.daemonSocketFactory }),
+    });
+    const leg = this.book.admit(observationId, link, observer);
+    admission.leg = leg;
+    const gate = openGate();
+    leg.whenGone = gate.settle;
+    socket.onError((error) => {
+      this.onDiagnostic(`session leg ${observationId} socket error`, error);
+      if (leg.state === "dialing") {
+        this.failLeg(leg, `session dial error: ${error.message}`);
+      }
+      gate.settle();
+    });
+    socket.onClose((close) => {
+      link.noteClosed();
+      if (leg.state === "dialing" && close.code !== CONNECTOR_CLOSE_REVOKED_CODE) {
+        this.failLeg(leg, `session dial closed before open: ${close.reason}`);
+      } else if (leg.state === "open" && close.code !== CONNECTOR_CLOSE_REVOKED_CODE) {
+        // Opened but not yet bound: the sidecar may never have seen the bind, so it is told here.
+        this.failLeg(leg, `session socket closed before its baseline: ${close.reason}`);
+      } else if (leg.state !== "failed") {
+        this.book.move(leg, "closed", `session socket closed: ${close.reason}`);
+      }
+      gate.settle();
+      if (close.code === CONNECTOR_CLOSE_REVOKED_CODE) {
+        const revoked = `the sidecar closed a session leg as ${close.reason}`;
+        if (!this.awaitRevocationReceipt(revoked)) this.stopOnRevocation(revoked);
+      }
+    });
+    socket.onUnexpectedResponse((refusal) => {
+      // ws answers a refused upgrade here instead of with an error, so without this the gate below
+      // would never settle and this observation would wait on a socket that can never open.
+      const refused = `the sidecar refused this session dial with HTTP ${refusal.statusCode}`;
+      if (refusal.refusal === FLEET_REFUSAL_REVOKED) {
+        const revoked = `${refused}: ${FLEET_REFUSAL_REVOKED}`;
+        if (this.awaitRevocationReceipt(revoked)) this.book.move(leg, "closed", revoked);
+        else this.stopOnRevocation(revoked);
+      } else {
+        // Report before releasing the leg: the sidecar can then reattach without its baseline timer.
+        this.failLeg(leg, refused);
+      }
+      gate.settle();
+    });
+    socket.onOpen(() => {
+      link.send(serializeFrame(this.helloFrame()));
+      link.send(serializeFrame({ type: "connector.session.bind", observationId }));
+      this.book.move(leg, "open", "session socket opened");
+      gate.settle();
+    });
+    const dialTimeoutMs = this.options.session.dialTimeoutMs;
+    const dialDeadline = dialTimeoutMs === undefined ? undefined : this.dialDeadlineTimer.setTimeout(() => {
+      if (leg.state !== "dialing") return;
+      this.failLeg(leg, "Pane stream took too long to open");
+      gate.settle();
+    }, dialTimeoutMs);
+    await gate.promise;
+    if (dialDeadline !== undefined) this.dialDeadlineTimer.clearTimeout(dialDeadline);
+    if (leg.state !== "open") {
+      // The socket never opened, or something ended the leg while it was dialling. Either way the
+      // leg is not this function's to start, and a terminal one is already released.
+      this.onDiagnostic(`session leg ${observationId} ended while dialling (${leg.state})`);
+      if (leg.state !== "failed") this.book.move(leg, "closed", "the leg never opened");
+      return;
+    }
+    try {
+      const geometryAtOpen = this.dialingGeometry.get(leg);
+      this.dialingGeometry.delete(leg);
+      const current = observer.currentGeometry;
+      await (geometryAtOpen === undefined
+        || (geometryAtOpen.width === current.width && geometryAtOpen.height === current.height)
+        ? observer.start()
+        : observer.resize(geometryAtOpen));
+      this.book.move(leg, "bound", "the daemon delivered this leg's baseline");
+    } catch (error: unknown) {
+      // A resize can supersede the first baseline exactly as it supersedes a later one, and the
+      // newer attempt holds the baseline: closing the leg here would kill a healthy session.
+      this.reportReobserveOutcome(leg, error);
+    }
+  }
+
+  private async refreshObservation(
+    observationId: string,
+    reason: "resubscribe" | "overflow",
+  ): Promise<void> {
+    const leg = this.book.get(observationId);
+    if (leg === undefined || leg.state === "dialing") {
+      // A dialing leg's start already delivers a fresh baseline in a greater epoch.
+      return;
+    }
+    try {
+      await leg.observer.refresh(reason);
+      this.book.move(leg, "bound", `the daemon answered a ${reason} re-observe`);
+    } catch (error: unknown) {
+      this.reportReobserveOutcome(leg, error);
+    }
+  }
+
+  private async resizeObservation(
+    observationId: string,
+    geometry: ObserverGeometry,
+  ): Promise<void> {
+    const leg = this.book.get(observationId);
+    if (leg === undefined) {
+      return;
+    }
+    if (leg.state === "dialing") {
+      this.dialingGeometry.set(leg, geometry);
+      return;
+    }
+    try {
+      await leg.observer.resize(geometry);
+      this.book.move(leg, "bound", "the daemon answered a resize re-observe");
+    } catch (error: unknown) {
+      this.reportReobserveOutcome(leg, error);
+    }
+  }
+
+  private closeObservation(observationId: string): void {
+    const leg = this.book.get(observationId);
+    if (leg === undefined) {
+      return;
+    }
+    if (leg.state === "dialing") {
+      this.onDiagnostic(`session leg ${observationId} ended while dialling: viewer gone`);
+    }
+    this.book.move(leg, "closed", "observation closed");
+  }
+
+  /**
+   * A superseded re-observe is not a dead session: the newer re-observe holds the baseline and its
+   * own timeout, so failing the observation here would kill a leg that is still recovering.
+   */
+  private reportReobserveOutcome(leg: SessionLeg<SessionObserver>, error: unknown): void {
+    if (error instanceof SessionObserverSupersededError) {
+      this.onDiagnostic(`observation ${leg.observationId}: ${error.message}`);
+      return;
+    }
+    this.failLeg(leg, error instanceof Error ? error.message : String(error));
+  }
+
+  /**
+   * An observation id is reused by whichever leg carries that target now, so an outcome that
+   * belongs to a leg the map has already replaced is dropped before it is reported. Reporting is
+   * what makes this a currency check rather than a map check: the failure frame unbinds the bridge
+   * on the sidecar, so a stale one kills the replacement remotely even if this map is left alone.
+   */
+  private failLeg(leg: SessionLeg<SessionObserver> | undefined, reason: string): void {
+    if (leg === undefined) {
+      return;
+    }
+    const observationId = leg.observationId;
+    if (this.book.get(observationId) !== leg) {
+      this.onDiagnostic(
+        `observation ${observationId} failed on a leg that is no longer current, so it is dropped: ${reason}`,
+      );
+      return;
+    }
+    this.onDiagnostic(`observation ${observationId} failed: ${reason}`);
+    this.controlLink?.send(
+      serializeFrame({ type: "connector.observation.failed", observationId, reason }),
+    );
+    this.book.move(leg, "failed", reason);
+  }
+}
+
+/** The one place a session frame becomes wire bytes, so the queue charges exactly what is sent. */
+export function connectorFramePayload(frame: SessionFrame): string {
+  return serializeFrame({
+    type: "connector.frame",
+    observationEpoch: frame.observationEpoch,
+    sequence: frame.sequence,
+    full: frame.full,
+    geometry: frame.geometry,
+    data: frame.bytes.toString("base64"),
+    ...(frame.epochReason === undefined ? {} : { epochReason: frame.epochReason }),
+  });
+}

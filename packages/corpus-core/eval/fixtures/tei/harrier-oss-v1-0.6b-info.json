@@ -1,0 +1,30 @@
+{
+	"adapter": "harrier-oss-v1-0.6b",
+	"adapterDigest": "sha256:a085286fef05d66582970a896ef6918ef1786e69f3dda83675b7c7b8503d65b2",
+	"request": {
+		"path": "/info",
+		"body": null
+	},
+	"status": 200,
+	"body": {
+		"model_id": "microsoft/harrier-oss-v1-0.6b",
+		"model_sha": "f9b9dc8d367d443f2479d27aa5d8d2850c0774ee",
+		"model_dtype": "float16",
+		"served_model_name": "microsoft/harrier-oss-v1-0.6b",
+		"model_type": {
+			"embedding": {
+				"pooling": "last_token"
+			}
+		},
+		"max_concurrent_requests": 16,
+		"max_input_length": 32768,
+		"max_batch_tokens": 32768,
+		"max_batch_requests": null,
+		"max_client_batch_size": 8,
+		"auto_truncate": true,
+		"tokenization_workers": 31,
+		"version": "1.9.4",
+		"sha": "e80ef225ed0e6cb1717ce632a6a84b6cf211bb67",
+		"docker_label": "sha-e80ef22"
+	}
+}

@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import type { CairnConfig } from "@cairn/contract/config";
+import { encodeReviewHistoryFrame, MAX_REVIEW_HISTORY_IN_FLIGHT, parseLocalReviewHistoryOperation, parseReviewHistoryConnectorFrame,
+  ReviewHistoryTransfer, sendReviewHistoryText,
+  type CorpusReadResult, type ReviewHistoryResult } from "@cairn/contract/fleet";
+import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
+import type { OwnedSocket } from "../src/uplink/socket.ts";
+import { createReviewHistoryHost } from "../src/review-history-host.ts";
+import { provisionReviewReceipts } from "@cairn/review-store";
+
+const provenance = { review: { state: "unknown", basis: "test" }, agentWritten: { value: "unknown", basis: "test" },
+  author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" } } as const;
+
+void test("judge writes remain retryable while the current leg awaits capability acknowledgment", async () => {
+  const client = new ReviewHistoryClient({ dataHostNodeId: "writer" }, "caller", () => false);
+  assert.deepEqual(await client.call({} as OwnedSocket, { name: "judge.claim", operationId: "claim",
+    arguments: { roundKey: "round", judgeRunId: "run", details: {} } }), { outcome: "unavailable", reason: "data-host-unavailable" });
+});
+
+void test("tagged preflight stays on the authenticated writer leg", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "review-preflight-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "history.sqlite");
+  const fixtures = new URL("../../review-store/test/", import.meta.url);
+  const database = new DatabaseSync(databasePath);
+  try {
+    const schemas = ["./revision-2.sql", "./judge-revision-2.sql"];
+    for (const file of schemas) database.exec(readFileSync(new URL(file, fixtures), "utf8"));
+    database.exec(`INSERT INTO store_meta VALUES ('schema_revision', '2');
+      INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator,
+        comparable, comparability_reason, changed_files_json, payload_json)
+      VALUES ('round', 'round', 'example/repo', 'head', '2026-01-01', 'fixture', 1, 'fixture', '[]', '{}');`);
+  } finally { database.close(); }
+  provisionReviewReceipts({ databasePath, environment: {} });
+  const config = { daemon: { nodeId: "writer" }, reviewHistory: { dataHostNodeId: "writer", databasePath,
+    serveOnDataHost: true, judgeWrites: true } } as CairnConfig;
+  const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"));
+  const frame = { type: "connector.review-history.serve", requestId: "preflight",
+    dataHostNodeId: "writer", callerNodeId: "caller",
+    judgeWriter: true, operation: { name: "judge.preflight", arguments: { subscription: 1, check: "readiness", roundKey: "round" } } } as const;
+  assert.ok(encodeReviewHistoryFrame(frame));
+  assert.equal(parseLocalReviewHistoryOperation(JSON.stringify(frame.operation)), undefined);
+  assert.deepEqual(await route.serve!(frame, () => true), { outcome: "judge-result",
+    result: { ok: true, subscription: 1, status: "ready", roundKey: "round", findingCount: 0 } });
+  for (const [request, current] of [[frame, false], [{ ...frame, judgeWriter: undefined }, true], [{ ...frame, callerNodeId: "writer" }, true]] as const) {
+    assert.deepEqual(await route.serve!(request, () => current), { outcome: "denied", reason: "operation-denied" });
+  }
+});
+
+void test("backfill preview reports an encoded reply that exceeds the review frame budget", async () => {
+  const nodeId = "preview-host";
+  const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId } } as CairnConfig;
+  const cost = "| 2026-07-20 | " + '"'.repeat(330_000) + " | Gemini | agentic | 1 | 1 | 1 | 1 | 1 | dollars |";
+  const content = "## Running totals\n\n| Gemini | 1 | 1 | 1 | 0 | 0 | 0 | 50% |\n\n## Scorecard\n\n" +
+    "| 2026-07-20 | #3 | example/project | Gemini | 1 | 1 | 0 | 0 | no | Synthetic. |\n\n## Cost\n\n" + cost;
+  const route = createReviewHistoryHost(config, "unused", "unused", undefined, (path) => Promise.resolve({
+    outcome: "answered", isError: false, text: "unused", structuredContent: { path, content, redactions: 0, provenance },
+  }));
+  const sourcePaths = Array.from({ length: 10 }, (_, index) => `scorecard-v${index + 1}-preview.md`);
+  const outcome = await route.serve!({ type: "connector.review-history.serve", requestId: "preview",
+    dataHostNodeId: nodeId,
+    callerNodeId: "caller", operation: { name: "review_backfill", arguments: { sourcePaths } } });
+  assert.deepEqual(outcome, { outcome: "tool-result", result: { isError: true, content: [{ type: "text",
+    text: JSON.stringify({ code: "STORE_ERROR", message: "Review backfill preview exceeds the reply limit" }, null, 2) }] } });
+});
+
+void test("Markdown scorecard waits for the canonical read and refuses failure before SQLite preflight", async (context) => {
+  const nodeId = "markdown-host";
+  let databasePreflights = 0;
+  const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId,
+    get databasePath() { databasePreflights += 1; return undefined; } } } as unknown as CairnConfig;
+  const started = Promise.withResolvers<string>();
+  const canonicalRead = Promise.withResolvers<CorpusReadResult>();
+  const route = createReviewHistoryHost(config, "unused", "unused", undefined, (path) => {
+    started.resolve(path);
+    return canonicalRead.promise;
+  });
+  const frame = { type: "connector.review-history.serve", requestId: "markdown",
+    dataHostNodeId: nodeId, callerNodeId: "caller",
+    operation: { name: "review_scorecard_markdown", arguments: { targetPath: "synthetic.md" } } } as const;
+  const result = route.serve!(frame);
+  assert.equal(await Promise.race([started.promise, result]), "synthetic.md");
+  assert.equal(databasePreflights, 0);
+  canonicalRead.resolve({ outcome: "answered", isError: false, text: "Document read" });
+  assert.deepEqual(await result, { outcome: "tool-result", result: { isError: true, content: [{ type: "text",
+    text: JSON.stringify({ code: "STORE_ERROR",
+      message: "[typed-read-unavailable] The canonical read returned no structured document for this path" }, null, 2),
+  }] } });
+  assert.equal(databasePreflights, 0);
+
+  let redactions = 1;
+  const structuredRoute = createReviewHistoryHost(config, "unused", "unused", undefined, (path) => Promise.resolve({
+    outcome: "answered", isError: false, text: "Document read",
+    structuredContent: { path, content: "## Running totals", redactions, provenance },
+  }));
+  assert.match(JSON.stringify(await structuredRoute.serve!(frame)), /BAD_INPUT.*required 1 secret redaction/u);
+  assert.equal(databasePreflights, 0);
+  redactions = 0;
+  assert.deepEqual(await structuredRoute.serve!(frame), { outcome: "unavailable", reason: "data-host-unavailable" });
+  assert.equal(databasePreflights, 1);
+
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const lateRoute = createReviewHistoryHost(config, "unused", "unused", undefined, (path, signal) => {
+    assert.ok(signal);
+    now += 31_000;
+    return Promise.resolve({ outcome: "answered", isError: false, text: "Document read",
+      structuredContent: { path, content: "## Running totals", redactions: 0, provenance } });
+  });
+  const lateResult = await lateRoute.serve!(frame);
+  assert.deepEqual(lateResult, { outcome: "tool-result", result: { isError: true, content: [{ type: "text",
+    text: JSON.stringify({ code: "STORE_ERROR", message: "Markdown scorecard timed out" }, null, 2),
+  }] } });
+  assert.equal(databasePreflights, 1);
+});
+
+void test("every scripted review host arrival is admitted or explicitly refused", async (context) => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  type Step = "arrival" | "completion" | "reply-receipt" | "refusal-receipt" | "requester-disconnect";
+  type State = { arrivals: number; handling: number; replies: number; refusals: number; disconnected: number };
+  const limit = MAX_REVIEW_HISTORY_IN_FLIGHT;
+  const empty: State = { arrivals: 0, handling: 0, replies: 0, refusals: 0, disconnected: 0 };
+  const isFull = (state: State) => state.handling + state.replies === limit;
+  const unsent = { outcome: "unavailable", reason: "data-host-unavailable" } as const;
+  const answered: ReviewHistoryResult = { outcome: "tool-result", result: { content: [{ type: "text", text: "done" }] } };
+  const prefix = "connector.review-history.failure:0:";
+  const requestId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const advance = (state: State, step: Step): State => {
+    switch (step) {
+      case "arrival": return { ...state, arrivals: state.arrivals + 1,
+        handling: state.handling + Number(!isFull(state)), refusals: state.refusals + Number(isFull(state)) };
+      case "completion": return { ...state, handling: state.handling - 1, replies: state.replies + 1 };
+      case "reply-receipt": return { ...state, replies: state.replies - 1 };
+      case "refusal-receipt": return { ...state, refusals: state.refusals - 1 };
+      case "requester-disconnect": return { ...state, disconnected: state.disconnected + 1 };
+    }
+  };
+  const key = (state: State) => [state.arrivals, state.handling, state.replies, state.refusals, state.disconnected].join(",");
+  const frameById = Array.from({ length: limit + 2 }, (_, index) => {
+    const frame = encodeReviewHistoryFrame({ type: "connector.review-history.serve", requestId: requestId(index),
+      dataHostNodeId: "review-host", callerNodeId: "requester", largeReply: true, operation: { name: "review_query", arguments: {} } });
+    assert.ok(frame);
+    let part = "";
+    assert.ok(sendReviewHistoryText(frame, (value) => { part = value; return true; }));
+    return part;
+  });
+  const run = async (trace: Step[]) => {
+    const admitted: string[] = [], refused: string[] = [], expected: string[] = [];
+    const handlers: Array<() => void> = [], replies: Array<() => void> = [], refusals: Array<() => void> = [];
+    const receiver = new ReviewHistoryTransfer();
+    const client = new ReviewHistoryClient({ dataHostNodeId: "review-host", serve(frame) {
+      admitted.push(frame.requestId);
+      return new Promise<ReviewHistoryResult>((resolve) => handlers.push(() => resolve(answered)));
+    } }, "review-host");
+    const link = { outcome: { kind: "held" }, socket: { isOpen: () => true, bufferedBytes: () => 0,
+      sendWithReceipt(text: string) {
+        const raw = text.startsWith(prefix);
+        const frame = raw ? { requestId: text.slice(prefix.length), result: unsent }
+          : parseReviewHistoryConnectorFrame(receiver.receive(text) ?? "");
+        assert.ok(frame && "result" in frame);
+        const busy = frame.result.outcome === unsent.outcome;
+        if (busy) refused.push(frame.requestId);
+        return new Promise<boolean>((resolve) => (busy ? refusals : replies).push(() => resolve(true)));
+      } } } as unknown as OwnedSocket;
+    let state = empty;
+    for (const step of trace) {
+      now++;
+      switch (step) {
+        case "arrival":
+          expected.push(isFull(state) ? "refused" : "admitted");
+          client.receive(link, frameById[state.arrivals]!);
+          break;
+        case "completion": handlers.shift()!(); break;
+        case "reply-receipt": replies.shift()!(); break;
+        case "refusal-receipt": refusals.shift()!(); break;
+        case "requester-disconnect":
+          // The requester leaves the sidecar, but the host still owns its admitted work.
+          break;
+      }
+      state = advance(state, step);
+      if (step !== "requester-disconnect") await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    for (const [index, outcome] of expected.entries()) {
+      const id = requestId(index);
+      assert.equal(admitted.filter((value) => value === id).length, Number(outcome === "admitted"), trace.join(" "));
+      assert.equal(refused.filter((value) => value === id).length, Number(outcome === "refused"), `missing or duplicate refusal for ${index}: ${trace.join(" ")}`);
+    }
+    client.close();
+    for (const finish of [...handlers, ...replies, ...refusals]) finish();
+  };
+
+  await run([...Array<Step>(limit).fill("arrival"), "requester-disconnect", "arrival",
+    "requester-disconnect", "arrival", "refusal-receipt", "completion", "reply-receipt"]);
+  const states = new Map([[key(empty), { state: empty, trace: [] as Step[] }]]);
+  let transitions = 0;
+  for (const { state, trace } of states.values()) {
+    const next: Step[] = [];
+    if (state.arrivals < limit + 2) next.push("arrival");
+    if (state.handling > 0) next.push("completion");
+    if (state.replies > 0) next.push("reply-receipt");
+    if (state.refusals > 0) next.push("refusal-receipt");
+    if (state.disconnected < state.arrivals && state.handling + state.replies > 0) next.push("requester-disconnect");
+    for (const step of next) {
+      const after = advance(state, step);
+      const schedule = [...trace, step];
+      await run(schedule);
+      transitions++;
+      if (!states.has(key(after))) states.set(key(after), { state: after, trace: schedule });
+    }
+  }
+  context.diagnostic(`Explored ${states.size} states and ${transitions} transitions for ${limit + 2} requests.`);
+});

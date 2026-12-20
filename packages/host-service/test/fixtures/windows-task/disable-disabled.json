@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts fix-2 run, call 162-disable",
+  "capturedAt": "2026-09-28T14:56:41.018Z",
+  "operation": "disable",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"disabled\",\"enabled\":false}\r\n",
+  "stderr": ""
+}

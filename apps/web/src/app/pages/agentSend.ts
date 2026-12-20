@@ -1,0 +1,181 @@
+import type { EncodedPromptAttachment } from "@cairn/contract";
+import type { SessionAgentRow } from "../../shared/fleet/model.js";
+import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
+import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
+import type { SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
+import type { KillRecord, KillTarget } from "../../features/kill/state.js";
+import { inputEpoch } from "../../features/agent/sendKeysForAgent.ts";
+import { isSlashPrompt } from "@cairn/contract";
+import {
+  canSendToAgent,
+  formatTerminalAge,
+  type KillEvidence,
+  type SendSubmissionResult,
+} from "../../features/agent/surfaceState.ts";
+import type { AnswerTransportContextValue } from "../../features/answer/hooks/useAnswerState.ts";
+import type { ForgetTransportContextValue } from "../../features/forget/hooks/useForgetState.js";
+import type { TerminalDataSource } from "../../features/send/index.ts";
+import { realAgentName, type AgentRow, type FeedState } from "../../shared/fleet/model.ts";
+
+function sendKeyForAgent(agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">): SendKey {
+  return {
+    nodeId: agent.machine,
+    sessionId: agent.sessionId,
+    ...(agent.occurrenceId === undefined ? {} : { targetOccurrenceId: agent.occurrenceId }),
+  };
+}
+
+export function sendInputForAgent(
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">,
+  feedState: FeedState,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  input: string,
+): boolean {
+  if (!canSendToAgent(feedState, leaseState, sendTransport.takeoverAvailable?.() === true)) {
+    return false;
+  }
+  return sendTransport.sendInput(sendKeyForAgent(agent), inputEpoch(leaseState), input);
+}
+
+export { sendKeysForAgent } from "../../features/agent/sendKeysForAgent.ts";
+
+/** Answers the agent's question; like every input, it carries the epoch rule that takeover needs. */
+export function sendAnswerForAgent(
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "id">,
+  leaseState: LeaseState,
+  answerTransport: Pick<AnswerTransportContextValue, "sendAnswer">,
+  questionId: string,
+  answer: string,
+  freeText?: boolean,
+  open?: boolean,
+): string | null {
+  return answerTransport.sendAnswer(
+    { nodeId: agent.machine, sessionId: agent.sessionId },
+    agent.id,
+    questionId,
+    inputEpoch(leaseState),
+    answer,
+    freeText,
+    open,
+  );
+}
+
+/** A starting agent takes everything as occurrence keys; the sidecar and the bridge decide the rest. */
+export function sendKeysForStartingAgent(
+  leaseKey: SendKey,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  data: string,
+  source: TerminalDataSource,
+): boolean {
+  if (source === "reply") {
+    return sendTransport.sendTerminalReply?.(leaseKey, leaseState.epoch, data) === true;
+  }
+  return sendTransport.sendKeys(leaseKey, inputEpoch(leaseState), data);
+}
+
+export function sendPromptForAgent(
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">,
+  feedState: FeedState,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  prompt: string,
+  attachments?: readonly EncodedPromptAttachment[],
+): SendSubmissionResult {
+  if (!canSendToAgent(feedState, leaseState, sendTransport.takeoverAvailable?.() === true)) {
+    return false;
+  }
+  if (isSlashPrompt(prompt)) {
+    if (prompt.includes("\n") || prompt.includes("\r")) {
+      return "slash commands must contain one line";
+    }
+    if (attachments !== undefined) {
+      return "Slash commands can't carry images.";
+    }
+    return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt);
+  }
+  return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments);
+}
+
+export function sendPromptForStartingAgent(
+  agent: Pick<AgentRow, "machine" | "id" | "occurrenceId" | "inputReady">,
+  feedState: FeedState,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  prompt: string,
+  attachments?: readonly EncodedPromptAttachment[],
+): SendSubmissionResult {
+  // A starting agent is typed to over occurrence keys, which carry text only.
+  if (attachments !== undefined) {
+    return STARTING_ATTACHMENT_TEXT;
+  }
+  if (
+    !canSendToAgent(feedState, leaseState, sendTransport.takeoverAvailable?.() === true)
+    || agent.occurrenceId === undefined
+    || agent.inputReady !== true
+  ) {
+    return false;
+  }
+  const occurrenceKey = occurrenceLeaseKey(agent.machine, agent.occurrenceId, agent.id);
+  return sendTransport.sendKeys(occurrenceKey, inputEpoch(leaseState), `${prompt}\r`);
+}
+
+export function killTargetForAgent(
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "id" | "paneId" | "occurrenceId">,
+): KillTarget | null {
+  // Only the live feed names a launch, so a row without one has nothing a kill can close.
+  if (agent.occurrenceId === undefined) {
+    return null;
+  }
+  return {
+    nodeId: agent.machine,
+    sessionId: agent.sessionId,
+    agentId: agent.id,
+    occurrenceId: agent.occurrenceId,
+    paneId: agent.paneId,
+  };
+}
+
+export function killEvidenceForAgent(
+  agent: Pick<AgentRow, "quietSeconds" | "feed" | "asOf" | "quietSecondsUnavailableReason" | "parentId">,
+  killRecord: KillRecord | undefined,
+): KillEvidence {
+  const waitedMs = killRecord?.waitedMs;
+  const previousAttempt = waitedMs === undefined || killRecord?.stalledEvidence === undefined
+    ? undefined
+    : `the last attempt did not take after ${String(Math.round(waitedMs / 1_000))}s: ${killRecord.stalledEvidence}`;
+  return {
+    ...(previousAttempt === undefined ? {} : { previousAttempt }),
+    lastOutputAge: formatTerminalAge(
+      agent.quietSeconds,
+      agent.feed,
+      agent.asOf,
+      agent.quietSecondsUnavailableReason,
+    ),
+    parent: agent.parentId ?? "unparented",
+    // The sidecar owns the deadline, so the wait shown is the one it reported.
+    boundedWaitSeconds: killRecord?.waitedMs === undefined
+      ? 0
+      : Math.round(killRecord.waitedMs / 1_000),
+  };
+}
+
+export function forgetStuckAgent(
+  agent: Pick<AgentRow, "id" | "name" | "agentName" | "occurrenceId" | "paneId"> | undefined,
+  nodeId: string,
+  canForget: boolean,
+  forgetTransport: Pick<ForgetTransportContextValue, "sendForget">,
+): void {
+  if (agent === undefined || agent.occurrenceId === undefined || !canForget) {
+    return;
+  }
+  const agentName = realAgentName(agent);
+  forgetTransport.sendForget({
+    nodeId,
+    agentId: agent.id,
+    occurrenceId: agent.occurrenceId,
+    paneId: agent.paneId,
+    ...(agentName === undefined ? {} : { agentName }),
+  });
+}

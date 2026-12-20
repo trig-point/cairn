@@ -1,0 +1,276 @@
+import { accessSync, constants } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
+import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
+import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
+import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
+import { AmbiguousRepoError, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundInput } from "./round/projection.ts";
+import type { ReviewRoundInput } from "./round/index.ts";
+import { roundKey } from "./round/payload.ts";
+import { isISO8601DateTime } from "@cairn/contract/review-panel";
+import { judgeWriteRequest } from "@cairn/contract/judge-history";
+import type { ReviewRecordResult } from "./types.ts";
+import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin } from "./write-disposition.ts";
+import type { ClusterDispositionInput, ClusterDispositionResult } from "./write-disposition.ts";
+import { invalidLegacyReactivation, reactivateLegacyWithin, validLegacyBatchId } from "./write-legacy.ts";
+import type { LegacyReactivationResult } from "./write-legacy.ts";
+import { insertReviewRound } from "./write-round.ts";
+import { judgeRefusal, prepareHostJudgeClock } from "./judge-owner.ts";
+import { writeJudgeWithin, type JudgeWriteResult } from "./write-judge.ts";
+import { verifyWriterSchema } from "./writer-schema.ts";
+
+export interface ReviewRoundWriter {
+  recordClusterDisposition(input: ClusterDispositionInput, timestamp: string): ClusterDispositionResult;
+  reactivateLegacyBatch(targetBatchId: number, timestamp: string): LegacyReactivationResult;
+  readonly databasePath: string;
+  recordRound(round: ReviewRoundInput, timestamp: string): ReviewRecordResult;
+  /** Reuse the authenticated caller node and operation ID to retry the same parsed JSON input. */
+  writeWithReceipt(identity: ReviewOperationIdentity, request: ReceiptedReviewOperation): ReceiptedReviewResult;
+  writeJudge(callerNodeId: string, request: unknown): JudgeWriteResult;
+  close(): void;
+}
+
+type WriterOptions = JudgeHistoryOptions & { readonly databasePath: string };
+type InspectedHistory = ReturnType<typeof inspectReviewHistory>;
+
+function inspectWritableHistory(options: ReviewHistoryOptions): InspectedHistory {
+  const inspected = inspectReviewHistory(options);
+  if ((inspected.identity.mode & 0o222) === 0) throw new ReviewHistoryError("unreadable", "Review history file is not writable");
+  accessSync(inspected.path, constants.W_OK);
+  return inspected;
+}
+
+function closeAfterFailure(database: DatabaseSync): void {
+  try {
+    if (database.isOpen) database.close();
+  } catch {
+    // Preserve the failure that made the handle unusable.
+  }
+}
+
+function withWriteLock<Result>(database: DatabaseSync, checkIdentity: () => void, work: () => Result): Result {
+  if (!database.isOpen) throw new ReviewHistoryError("invalid-use", "Review writer is closed");
+  checkIdentity();
+  try {
+    database.exec("BEGIN IMMEDIATE");
+    checkIdentity();
+    const result = work();
+    database.exec("COMMIT");
+    return result;
+  } catch (cause) {
+    if (database.isTransaction) {
+      try {
+        database.exec("ROLLBACK");
+      } catch {
+        closeAfterFailure(database);
+      }
+    }
+    throw translateHistoryBusy(cause);
+  }
+}
+
+function clusterLabels(database: DatabaseSync, repo: string, stored: readonly string[]) {
+  const resolution = resolveRepoSpellings(repo, stored);
+  const spellings = resolution.ok ? resolution.spellings :
+    stored.filter((spelling) => spelling.trim().toLowerCase() === repo.trim().toLowerCase());
+  const rows = database.prepare(`SELECT cluster_key, identity_key_version, family_label
+    FROM review_cluster_disposition WHERE repo IN (${spellings.map(() => "?").join(", ")})
+    ORDER BY recorded_at DESC, repo DESC`).all(...spellings) as Array<{
+      cluster_key: string; identity_key_version: string; family_label: string | null;
+    }>;
+  const labels = new Map<string, { identityKeyVersion: string; familyLabel: string | null }>();
+  for (const row of rows) {
+    if (!labels.has(row.cluster_key)) {
+      labels.set(row.cluster_key, { identityKeyVersion: row.identity_key_version, familyLabel: row.family_label });
+    }
+  }
+  return labels;
+}
+
+function supersessionProblems(database: DatabaseSync, target: string, key: string): string[] {
+  const findRound = database.prepare("SELECT supersedes_round_key FROM review_round WHERE round_key = ?");
+  const parent = findRound.get(target);
+  if (parent === undefined) return [`supersedesRoundKey names unknown round ${target}`];
+
+  const successor = database.prepare("SELECT round_key FROM review_round WHERE supersedes_round_key = ?").get(target);
+  if (successor !== undefined && typeof successor.round_key !== "string") {
+    throw new ReviewHistoryError("invalid-row", "Invalid stored review successor key");
+  }
+  const problems = successor === undefined ? [] : [
+    `supersedesRoundKey names ${target}, which is already superseded by ${String(successor.round_key)}; target the newest round`,
+  ];
+  const visited = new Set([key, target]);
+  let ancestor = parent.supersedes_round_key;
+  while (typeof ancestor === "string") {
+    if (visited.has(ancestor)) {
+      problems.push("supersedesRoundKey would create a supersession cycle");
+      break;
+    }
+    visited.add(ancestor);
+    ancestor = findRound.get(ancestor)?.supersedes_round_key;
+  }
+  return problems;
+}
+
+function recordWithin(database: DatabaseSync, round: ReviewRoundInput, timestamp: string): ReviewRecordResult {
+  const counts = storedRepoCounts(database);
+  const existingPayload = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?");
+  let repo: string;
+  try {
+    repo = existingPayload.get(roundKey(round)) === undefined ? repoSpellingForWrite(round.repo, counts) : round.repo;
+  } catch (cause) {
+    if (!(cause instanceof AmbiguousRepoError)) throw cause;
+    return { ok: false, code: "AMBIGUOUS_REPO", problems: [cause.message] };
+  }
+  const projection = projectValidatedReviewRound(round, {
+    timestamp, repo, clusterLabels: clusterLabels(database, repo, [...new Set([...counts.keys(), repo])]),
+  });
+  if (!projection.ok) return projection;
+
+  const { roundKey: key, payloadJson, events } = projection;
+  const supersedes = round.supersedesRoundKey === undefined ? {} : { supersedesRoundKey: round.supersedesRoundKey };
+  const existing = existingPayload.get(key);
+  if (existing !== undefined) {
+    if (existing.payload_json !== payloadJson) {
+      return { ok: false, code: "ROUND_CONFLICT", problems: [
+        `round ${round.correlationId} at ${repo}@${round.targetRef} is already recorded with different content`,
+      ] };
+    }
+    const count = database.prepare("SELECT COUNT(*) AS count FROM review_event WHERE round_key = ?").get(key)?.count;
+    if (typeof count !== "number") throw new ReviewHistoryError("invalid-row", "Invalid stored review event count");
+    return { ok: true, status: "already_recorded", roundKey: key, eventCount: count, ...supersedes };
+  }
+
+  if (round.supersedesRoundKey !== undefined) {
+    const problems = supersessionProblems(database, round.supersedesRoundKey, key);
+    if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
+  }
+  insertReviewRound(database, projection, timestamp);
+  return { ok: true, status: "recorded", roundKey: key, eventCount: events.length, ...supersedes };
+}
+
+function writeReceipted(
+  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation,
+): ReceiptedReviewResult {
+  const { operation, timestamp } = request;
+  switch (operation) {
+    case "round": {
+      const { input } = request;
+      const validated = validateReviewRoundInput(input, input?.repo);
+      if (!validated.ok) return validated;
+      verifyWriterSchema(database);
+      return recordReviewReceipt(database, identity, operation, input, () => {
+        if (!isISO8601DateTime(timestamp)) {
+          return { ok: false, code: "INVALID_ROUND", problems: ["timestamp must be an ISO-8601 timestamp"] };
+        }
+        return recordWithin(database, validated.round, timestamp);
+      });
+    }
+    case "cluster-disposition": {
+      const patch = normalizeDispositionInput(request.input);
+      const problems = dispositionProblems(patch);
+      if (problems.length > 0) return { ok: false, code: "INVALID_DISPOSITION", problems };
+      verifyWriterSchema(database, "disposition");
+      return recordReviewReceipt(database, identity, operation, request.input,
+        () => recordDispositionWithin(database, {
+          ...patch,
+          ...(patch.dismissalExpiresAt == null ? {} : { dismissalExpiresAt: new Date(patch.dismissalExpiresAt).toISOString() }),
+        }, timestamp, storedRepoCounts(database)));
+    }
+    case "legacy-reactivate": {
+      const { targetBatchId } = request;
+      if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();
+      verifyWriterSchema(database, "legacy");
+      return recordReviewReceipt(database, identity, operation, targetBatchId,
+        () => reactivateLegacyWithin(database, targetBatchId, timestamp));
+    }
+    default:
+      throw new ReviewHistoryError("invalid-use", "This operation does not support review receipts");
+  }
+}
+
+function openWritableHistory(options: WriterOptions, initialize?: (database: DatabaseSync) => void) {
+  let database: DatabaseSync | undefined;
+  try {
+    const { path, identity } = inspectWritableHistory(options);
+    const checkIdentity = () => {
+      const current = inspectWritableHistory(options);
+      if (current.path !== path || !sameFile(current.identity, identity)) {
+        throw new ReviewHistoryError("invalid-path", "Review history file changed during writer use");
+      }
+    };
+    const readOnly = new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
+    try {
+      readOnly.exec("BEGIN");
+      verifyWriterSchema(readOnly);
+    } finally {
+      readOnly.close();
+    }
+    checkIdentity();
+    const uri = pathToFileURL(path);
+    uri.searchParams.set("mode", "rw");
+    const opened = new DatabaseSync(uri.href, { open: false, enableForeignKeyConstraints: true, timeout: 5_000 });
+    database = opened;
+    opened.open();
+    withWriteLock(opened, checkIdentity, () => {
+      verifyWriterSchema(opened);
+      initialize?.(opened);
+    });
+    return { database: opened, checkIdentity, path };
+  } catch (cause) {
+    if (database !== undefined) closeAfterFailure(database);
+    const error = translateHistoryBusy(cause);
+    if (error instanceof ReviewHistoryError) throw error;
+    throw new ReviewHistoryError("unreadable", "Review history cannot be opened for writing", { cause });
+  }
+}
+
+/** Prepare receipts on the existing history file during writer transfer. */
+export function provisionReviewReceipts(options: WriterOptions): void {
+  openWritableHistory(options, provisionReceiptTable).database.close();
+}
+
+export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter {
+  const { database, checkIdentity, path } = openWritableHistory(options);
+  return {
+    databasePath: path,
+    recordRound: (input, timestamp) => {
+      if (!database.isOpen) throw new ReviewHistoryError("invalid-use", "Review writer is closed");
+      const validated = validateReviewRound(input, timestamp, input?.repo);
+      if (!validated.ok) return validated;
+      return withWriteLock(database, checkIdentity, () => {
+        verifyWriterSchema(database);
+        return recordWithin(database, validated.round, timestamp);
+      });
+    },
+    recordClusterDisposition: (input, timestamp) => withWriteLock(database, checkIdentity, () => {
+      verifyWriterSchema(database, "disposition");
+      return recordDispositionWithin(database, normalizeDispositionInput(input), timestamp, storedRepoCounts(database));
+    }),
+    reactivateLegacyBatch: (targetBatchId, timestamp) => withWriteLock(database, checkIdentity, () => {
+      verifyWriterSchema(database, "legacy");
+      return reactivateLegacyWithin(database, targetBatchId, timestamp);
+    }),
+    writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request)),
+    writeJudge(callerNodeId, request) {
+      if (options.judgeWrites !== true) return judgeRefusal("JUDGE_WRITES_DISABLED", "Judge writes are disabled");
+      const parsed = judgeWriteRequest.safeParse(request);
+      if (!isReviewReceiptId(callerNodeId) || !parsed.success) return judgeRefusal("BAD_INPUT", "Invalid judge write");
+      try {
+        const clock = options.judgeClock ?? prepareHostJudgeClock();
+        return withWriteLock(database, checkIdentity, () => {
+          verifyWriterSchema(database);
+          return writeJudgeWithin(database, callerNodeId, parsed.data, clock());
+        });
+      } catch (cause) {
+        if (cause instanceof ReviewHistoryError && cause.code === "busy") return judgeRefusal("STORE_BUSY", cause.message);
+        throw cause;
+      }
+    },
+    close: () => {
+      if (database.isOpen) database.close();
+    },
+  };
+}

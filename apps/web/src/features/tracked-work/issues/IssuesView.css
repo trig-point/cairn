@@ -1,0 +1,163 @@
+.tracked-issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.tracked-issues__muted {
+  color: var(--color-ink-2);
+  font-weight: 400;
+}
+
+.tracked-issues__keel-line {
+  margin: 0;
+  color: var(--color-caution);
+  font-weight: 550;
+}
+
+.tracked-issues__next,
+.tracked-issues__lane-head,
+.tracked-issues__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+  margin: 0;
+}
+
+.tracked-issues__next {
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.tracked-issues__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-4);
+  align-items: start;
+}
+
+@media (min-width: 64rem) {
+  .tracked-issues__columns[data-side] {
+    grid-template-columns: minmax(0, 1.57fr) minmax(0, 1fr);
+  }
+}
+
+.tracked-issues__column,
+.tracked-issues__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.tracked-issues__heading {
+  font-size: var(--step-0);
+  font-weight: 600;
+}
+
+.tracked-issues__lane-head {
+  padding: var(--spacing-2) var(--spacing-3);
+}
+
+.tracked-issues__rows {
+  margin: 0;
+  padding: 0 var(--spacing-3) var(--spacing-2) 0;
+  list-style: none;
+}
+
+/* Keel task, ticket, title and state on one line; a narrow window moves the title under them. */
+.tracked-issues__row {
+  display: grid;
+  grid-template-columns: 4rem 6.5rem minmax(0, 1fr) auto;
+  grid-template-areas: "keel ticket title state";
+  gap: var(--spacing-2);
+  align-items: center;
+  padding: var(--spacing-1) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 40rem) {
+  .tracked-issues__row {
+    grid-template-columns: 4rem minmax(0, 1fr) auto;
+    grid-template-areas: "keel ticket state" "title title title";
+  }
+}
+
+.tracked-issues__keel-cell { grid-area: keel; }
+.tracked-issues__row > .tracked-issues__ticket { grid-area: ticket; }
+.tracked-issues__row > .tracked-issues__title { grid-area: title; }
+.tracked-issues__state { grid-area: state; }
+
+.tracked-issues__stalled {
+  color: var(--diagram-chip-warning);
+  font-size: var(--step--1);
+}
+
+.tracked-issues__task,
+.tracked-issues__title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tracked-issues__title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.tracked-issues__title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracked-issues__ticket,
+.tracked-issues__chip-link {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+}
+
+.tracked-issues__ticket {
+  color: var(--color-accent);
+}
+
+.tracked-issues__task:hover,
+.tracked-issues__title:hover,
+.tracked-issues__ticket:hover {
+  text-decoration: underline;
+}
+
+.tracked-issues__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding: 0 var(--spacing-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.tracked-issues__chip-link > .tracked-issues__chip {
+  text-decoration: underline;
+}
+
+/* Blocked here means a ticket waits on another ticket, not an agent stopped on a prompt. */
+.tracked-issues__dot--blocked {
+  background: var(--color-caution);
+}
+
+.tracked-issues__dot--in-review {
+  border: 1.5px solid var(--color-accent);
+}

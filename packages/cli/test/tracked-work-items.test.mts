@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage } from "@cairn/contract";
+import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
+import { machineSubprotocols } from "@cairn/contract/fleet";
+import { encodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
+import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { composeSidecar, TrackedWorkStore, trackedWorkStorePath } from "@cairn/sidecar";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import type { InstallProgress } from "../src/install-progress.ts";
+import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
+import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
+
+const SOCKET = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS, skip: process.platform === "win32" };
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  dns: { name: string }; testInputs: { uplinkUrl: string };
+};
+
+/** A member machine's config, whose only way to the host is the connector uplink, with this credential. */
+async function member(context: TestContext, uplinkUrl: string, secret: string, progress?: InstallProgress) {
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "tracked-work-member-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const config = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl });
+  for (const [path, value] of [[resolveConfigFilePath(environment), config], [config.connector!.uplink.credentialPath, { nodeId: REMOTE_NODE, secret }]] as const) {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  return async (...args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runTrackedWorkCommand(args, { environment, progress, print: line => out.push(line), warn: line => err.push(line) });
+    return { code, out, err };
+  };
+}
+
+/** A real host with one tracked item; its Linear key file is missing, so no read leaves the machine. */
+async function hostWithItem(context: TestContext) {
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "tracked-work-host-")));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const { credentialPath } = resolveHostInstallPaths(environment, REMOTE_NODE);
+  const installed = buildHostInstallConfig({ nodeId: REMOTE_NODE, browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: new URL(recorded.testInputs.uplinkUrl).hostname,
+    tunnelName: "test", reviewResearchHostNodeId: REMOTE_NODE, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  const secret = randomBytes(32).toString("base64url");
+  await mkdir(dirname(credentialPath), { recursive: true, mode: 0o700 });
+  await writeFile(credentialPath, JSON.stringify({ nodeId: REMOTE_NODE, secret }), { mode: 0o600 });
+  const statePath = join(root, "fleet.json");
+  const opened = TrackedWorkStore.open(trackedWorkStorePath(statePath));
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return assert.fail();
+  const registered = opened.store.register({ projectRef: { connectionId: "linear-work", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
+  opened.store.close();
+  assert.equal(registered.kind, "registered");
+  if (registered.kind !== "registered") return assert.fail();
+  const fleet = installed.sidecar.fleet!;
+  const linear = { connections: { "linear-work": { tokenPath: join(root, "missing-linear.key"), reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
+  const sidecar = await composeSidecar(configSchema.parse({ ...installed, sidecar: { ...installed.sidecar, webBuildDirectory: undefined, port: 0,
+    authToken: randomBytes(32).toString("base64url"), linear, fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } } } }));
+  context.after(async () => { await sidecar.close(); await rm(root, { recursive: true, force: true }); });
+  const cairn = await member(context, `ws://127.0.0.1:${sidecar.connectorUplink!.address().port}`, secret);
+  return { cairn, itemId: registered.itemId };
+}
+
+// Purpose: list reads over the /lane uplink that cairn ask post uses, so a member config with no host token can read.
+void test("tracked-work list reads over the lane uplink and list --json returns each tracked item once", SOCKET, async context => {
+  const { cairn, itemId } = await hostWithItem(context);
+  const listed = await cairn("list", "--json");
+  assert.equal(listed.code, 0, listed.err.join("\n"));
+  const { items } = JSON.parse(listed.out[0]!) as { items: { itemId: string; status: { word: string } }[] };
+  assert.deepEqual(items.map(item => [item.itemId, item.status.word]), [[itemId, "not-read-yet"]]);
+  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`]);
+});
+
+// Purpose: show reports the item's own evidence, including a source that has not been read, in plain and --json text.
+void test("tracked-work show prints the item with its source state, and --json carries the same item", SOCKET, async context => {
+  const { cairn, itemId } = await hostWithItem(context);
+  const shown = await cairn("show", itemId);
+  assert.equal(shown.code, 0, shown.err.join("\n"));
+  assert.equal(shown.out[0], `${itemId}  not read yet`);
+  assert.ok(shown.out.some(line => /^Linear: /u.test(line)), shown.out.join("\n"));
+  const parsed = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { item: { itemId: string }; sources: { linear: { state: string } } };
+  assert.deepEqual([parsed.item.itemId, typeof parsed.sources.linear.state], [itemId, "string"]);
+});
+
+// Purpose: an unknown item, register and stray arguments each fail with one short line and change nothing.
+void test("tracked-work refuses an unknown item, register and extra arguments", SOCKET, async context => {
+  const { cairn, itemId } = await hostWithItem(context);
+  assert.deepEqual(await cairn("show", "no-such-item"), { code: 1, out: [], err: ["cairn tracked-work: No tracked item no-such-item"] });
+  assert.deepEqual(await cairn("register", "0123456789ab"), { code: 1, out: [], err: ["Register projects with the Track form on the Tracked work page."] });
+  for (const args of [["list", "extra"], ["show", "a", "b"], ["list", "--json", "--json"]]) {
+    const refused = await cairn(...args);
+    assert.deepEqual([refused.code, refused.out], [64, []], args.join(" "));
+  }
+  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`]);
+});
+
+// Purpose: a metered lane read and a host that cannot serve lanes each give one plain line, a non-zero exit and no retry.
+void test("tracked-work prints one line for a too-soon reply and for a host without lane reads", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const capabilities: string[] = [TRACKED_WORK_SLICES_CAPABILITY];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities,
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "error", requestId: message.requestId, code: "too-soon", message: "Too many tracked work reads. Try again shortly." }] });
+  context.after(plane.close);
+  const steps: string[] = [];
+  const cairn = await member(context, plane.endpoint.url, secret, { isTerminal: false, write: text => { steps.push(text); return true; } });
+  assert.deepEqual(await cairn("list"), { code: 1, out: [], err: ["cairn tracked-work: Busy, try again shortly"] });
+  assert.equal(steps[0], "cairn: Reading tracked work (0s)\n", "the wait shows its step and elapsed time");
+  assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "one read, no retry");
+  capabilities.length = 0;
+  assert.deepEqual(await cairn("show", "item"), { code: 1, out: [], err: ["cairn tracked-work: Host does not support tracked work reads"] });
+  assert.equal(plane.received.filter(message => message.type.startsWith("tracked-work.")).length, 1, "no read on an unsupported host");
+});
+
+const HOSTILE = "\u001b[2J\u009b31m\u202e\u{e0041}\u2028end";
+const HOSTILE_ESCAPED = "\\u001b[2J\\u009b31m\\u202e\\udb40\\udc41\\u2028end";
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** The sample tracker project as a summary, with a hostile string in every field the CLI prints. */
+function hostileSummary(): string {
+  const page = trackedWorkSamplePage("tracker");
+  if (page.selection.kind !== "project") return assert.fail("no sample project");
+  const { pullRequests, keelNotes, members, ...rest } = page.selection.detail;
+  const entry = page.rail[0];
+  const first = members?.[0];
+  if (entry === undefined || entry.project === null || entry.orchestrator === null || first === undefined || rest.nextStep === null) return assert.fail("the sample project changed");
+  assert.ok(pullRequests.length > 0 && keelNotes !== undefined);
+  const detail = { ...rest, nextStep: { ...rest.nextStep, identifier: HOSTILE },
+    members: [{ ...first, identifier: HOSTILE, title: HOSTILE, workflowStateName: HOSTILE, classChanges: { earlier: 0, unreadableComments: 1,
+      records: [{ record: "matched" as const, changedAt: "2026-12-07T01:44:33.544Z", from: "standard", to: "judgment", actor: HOSTILE, reason: HOSTILE }] } }], notes: [], keelNotes: { notInKeel: 0 },
+    completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } };
+  const rail = [{ ...entry, tier: HOSTILE, project: { ...entry.project, name: HOSTILE }, status: { word: "blocked" as const, reason: HOSTILE },
+    orchestrator: { ...entry.orchestrator, name: HOSTILE, node: HOSTILE } }];
+  const encoded = encodeTrackedWorkSummary({ ...page, rail, selection: { kind: "project", detail } });
+  return encoded.ok ? encoded.value : assert.fail(encoded.detail);
+}
+
+// Purpose: a collaborator-edited Linear or GitHub title cannot steer the terminal, split a printed row, or break the JSON text.
+void test("tracked-work escapes control, format and line-separator characters in every printed field, plain and --json", SOCKET, async context => {
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: hostileSummary() }] });
+  context.after(plane.close);
+  const cairn = await member(context, plane.endpoint.url, secret);
+  const listed = await cairn("list");
+  assert.deepEqual(listed.out, [`tracker  ${HOSTILE_ESCAPED}  blocked: ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`]);
+  const shown = await cairn("show", "tracker");
+  assert.equal(shown.out.length, 9, shown.out.join("\n"));
+  assert.ok(shown.out.every(line => !UNPRINTABLE.test(line)), "a printed line holds a raw control or separator character");
+  assert.ok(shown.out.join("\n").includes(`Members shown: 1\n  ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`));
+  for (const args of [["list", "--json"], ["show", "tracker", "--json"]]) {
+    const json = await cairn(...args);
+    assert.equal(json.out.length, 1);
+    assert.ok(!UNPRINTABLE.test(json.out[0]!), `${args.join(" ")} printed a raw control or separator character`);
+    const parsed = JSON.parse(json.out[0]!) as { item?: { tier: string }; items?: { tier: string; project: { name: string } }[];
+      detail?: { members: { title: string; classChanges: { records: { actor: string; reason: string }[] } }[] } };
+    const item = parsed.item ?? parsed.items?.[0];
+    assert.deepEqual([item?.tier, parsed.items?.[0]?.project.name ?? parsed.detail?.members[0]?.title], [HOSTILE, HOSTILE], "the escapes do not decode to the original text");
+    const history = parsed.detail?.members[0]?.classChanges.records[0];
+    if (parsed.detail !== undefined) assert.deepEqual([history?.actor, history?.reason], [HOSTILE, HOSTILE], "show --json carries the class history");
+  }
+});

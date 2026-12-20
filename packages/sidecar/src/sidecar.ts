@@ -1,0 +1,622 @@
+import type { GitHubAccessRoutes } from "./github-access.ts";
+import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
+import { createLaneTemplatesHandler } from "./lane-templates.ts";
+import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
+import { createRecentLanesHandler } from "./recent-lanes.ts";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { performance } from "node:perf_hooks";
+import type { Duplex } from "node:stream";
+import {
+  isLoopbackBind,
+  JOIN_REQUESTS_CAPABILITY,
+  JOIN_ANSWER_CAPABILITY,
+  GEMINI_KIND_CAPABILITY,
+  RAIL_GROUPS_CAPABILITY,
+  TRACKED_WORK_SLICES_CAPABILITY,
+  LEASE_RENEW_CAPABILITY,
+  REPORT_QUEUED_CAPABILITY,
+  MAX_CLIENT_FRAME_BYTES,
+  PROMPT_ATTACHMENTS_CAPABILITY,
+  PROTOCOL_VERSION_MAX,
+  PROTOCOL_VERSION_MIN,
+  SIDECAR_AUTH_SUBPROTOCOL,
+  SIDECAR_HEALTHZ_PATH,
+  SIDECAR_WEBSOCKET_PATH,
+  type RecentClosedLane,
+} from "@cairn/contract";
+import {
+  ConfigResolutionError,
+  configSchema,
+  ownReleasePath,
+  resolveWebBuildDirectory,
+  runningRelease,
+  type CairnConfig,
+} from "@cairn/contract/config";
+import { decodeMachineSubprotocol, LANE_MESSAGE_TYPES, MACHINE_TOKEN_SUBPROTOCOL_PREFIX, RELEASE_BUILD_UNKNOWN } from "@cairn/contract/fleet";
+import { SIDECAR_OPERATOR_EMAIL_MISSING } from "@cairn/contract/protocol";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { authorizeUpgrade, type UpgradeAuthDecision } from "./auth.ts";
+import type { AgentProfileRoutes } from "./agent-profile.ts";
+import {
+  createAccessAssertionVerifier,
+  isLiveOperator,
+  type AccessAssertionVerifier,
+  type VerifiedOperatorAccess,
+} from "./access/index.ts";
+import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
+import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
+import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
+import { createStaticWebHandler } from "./static-web.ts";
+import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
+
+export const SIDECAR_VERSION = "0.1.0";
+
+const ACCESS_REFUSAL_CLOSE_CODE = 1008;
+/** Carried on the upgrade request so the connection handler can read the identity Access proved. */
+const ACCESS_EMAIL_PROPERTY = Symbol("cairnAccessEmail");
+const AUTOMATION_EXPIRY_PROPERTY = Symbol("cairnAutomationExpiry");
+const OPERATOR_ACCESS_PROPERTY = Symbol("cairnOperatorAccess");
+const SETUP_HOST_PROPERTY = Symbol("cairnSetupHost");
+/** A lane is told the host answers summary and slice reads exactly when it may send them. */
+const LANE_READS_SLICES = LANE_MESSAGE_TYPES.has("tracked-work.summary.get") && LANE_MESSAGE_TYPES.has("tracked-work.slice.get");
+
+export type SidecarConfig = CairnConfig["sidecar"];
+
+export type SidecarAddress = Readonly<{
+  host: string;
+  port: number;
+}>;
+
+export type SidecarHandle = Readonly<{
+  address: SidecarAddress;
+  close(): Promise<void>;
+}>;
+
+export type SidecarConnection = Readonly<{
+  socket: WebSocket;
+  version: number;
+  peerCapabilities: readonly string[];
+  /** Absent only for a connection built without a handshake, which no client ever sees. */
+  ownerId?: string;
+  operatorAccess?: VerifiedOperatorAccess;
+  automationExpiresAt?: number;
+  accessRequired?: boolean;
+  operatorEmailMissing?: boolean;
+  /** How the upgrade authenticated; see inputOriginForConnection. Absent means automation. */
+  inputOrigin?: InputOrigin;
+  browserSocket?: boolean;
+  /** The configured token authenticated this connection with Access disabled. */
+  operatorAuthenticated?: boolean;
+  setupHostCurrent?: () => boolean;
+  joinRequestsEligible?: boolean;
+  /**
+   * The machine whose admitted credential opened this socket on the uplink's lane path. Present
+   * limits the socket to the lane messages and tags its prompts with this node (CAI-3275).
+   */
+  laneNodeId?: string;
+  laneCredentialCurrent?: () => boolean;
+  laneAskOwner?: string | undefined;
+  /** A lane's credential revocation; once aborted, no frame from the socket is dispatched. */
+  revoked?: AbortSignal;
+}>;
+
+/**
+ * Who a connection's input is from, decided by how the sidecar authenticated its upgrade and never
+ * by anything the connection sends. With Access configured only an Access-verified upgrade is the
+ * operator; without it the token is the operator's only credential, so every connection is.
+ */
+type InputOrigin = "operator" | "automation";
+
+function inputOriginForConnection(
+  connection: Readonly<{ accessConfigured: boolean; operator: boolean }>,
+): InputOrigin {
+  return connection.operator || !connection.accessConfigured ? "operator" : "automation";
+}
+
+export type StartSidecarOptions = Readonly<{
+  /** The real release this sidecar runs from; defaults to the folder above its own built module. */
+  releaseRoot?: string;
+  railGroupsHosted?: boolean;
+  agentProfile?: AgentProfileRoutes;
+  githubAccess?: GitHubAccessRoutes | undefined;
+  linearConnections?: LinearConnectionRoutes | undefined;
+  laneTemplatesPath?: string | undefined;
+  providerSettingsPaths?: ProviderSettingsPaths | undefined;
+  readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
+  authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
+  onConnection?: (connection: SidecarConnection) => void | Promise<void>;
+  readFleetOccupancy?: () => FleetOccupancyReport;
+  readLaneCounts?: () => LaneCounts;
+  nodeId?: string | undefined;
+  resolveIdentity?: (presentedResumeToken: string | undefined) => HelloIdentity;
+  /** Supplied by tests; production reads the team's rotating key set over the network. */
+  accessKeySet?: Parameters<typeof createAccessAssertionVerifier>[0]["keySet"];
+  /** The release's source sha, the value the web bundle serves as /source-sha.txt. */
+  build?: string | undefined;
+  /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
+  readReady?: () => boolean;
+}>;
+
+export async function startSidecar(
+  config: SidecarConfig,
+  options: StartSidecarOptions = {},
+): Promise<SidecarHandle> {
+  const validatedConfig = validateConfig(config);
+  const configuredToken =
+    !validatedConfig.authToken.isConfigured()
+      ? undefined
+      : validatedConfig.authToken;
+  if (configuredToken === undefined && !isLoopbackBind(validatedConfig.bindHost)) {
+    throw new ConfigResolutionError(
+      "Tokenless sidecar configuration requires a literal loopback bind host.",
+    );
+  }
+  const accessVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
+  const laneTemplates = options.laneTemplatesPath === undefined ? undefined
+    : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
+  const providerSettings = options.providerSettingsPaths === undefined ? undefined
+    : createProviderSettingsHandler(validatedConfig, options.providerSettingsPaths, accessVerifier);
+  const recentLanes = options.readRecentLanes === undefined ? undefined
+    : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
+  const operatorEmailMissing = validatedConfig.access !== undefined && validatedConfig.access.operatorEmail === undefined;
+  const configuredWeb = resolveWebBuildDirectory(validatedConfig.webBuildDirectory);
+  // A web build named through releases\current is served from this sidecar's own release.
+  const staticWeb = await createStaticWebHandler(configuredWeb === undefined ? undefined : ownReleasePath(configuredWeb, options.releaseRoot ?? runningRelease(import.meta.url, 3)));
+  const startedAt = performance.now();
+  const webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_CLIENT_FRAME_BYTES,
+    handleProtocols: (protocols) =>
+      protocols.has(SIDECAR_AUTH_SUBPROTOCOL)
+        ? SIDECAR_AUTH_SUBPROTOCOL
+        : false,
+  });
+  webSocketServer.on("connection", (webSocket, request: IncomingMessage) => {
+    const accessEmail = readAccessEmail(request);
+    const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess,
+      [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
+    // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
+    keepBrowserSocketAlive(webSocket);
+    serveBrowserSocket(webSocket, {
+      helloTimeoutMilliseconds: validatedConfig.helloTimeoutMilliseconds,
+      nodeId: options.nodeId,
+      ...(options.resolveIdentity === undefined || setupHostCurrent !== undefined || automationExpiresAt !== undefined ? {} : { resolveIdentity: options.resolveIdentity }),
+      ...(options.onConnection === undefined ? {} : { onConnection: options.onConnection }),
+      ...(accessEmail === undefined ? {} : { accessEmail }),
+      ...(operatorAccess === undefined ? {} : { operatorAccess }),
+      ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
+      accessRequired: accessVerifier !== undefined,
+      operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
+      railGroupsHosted: options.railGroupsHosted === true,
+      browserSocket: accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket",
+      inputOrigin: setupHostCurrent === undefined
+        ? inputOriginForConnection({ accessConfigured: accessVerifier !== undefined, operator: operatorAccess !== undefined })
+        : "automation",
+      operatorAuthenticated: accessVerifier === undefined && configuredToken !== undefined,
+      ...(setupHostCurrent === undefined ? {} : { setupHostCurrent }),
+    });
+  });
+
+  const server = createServer((request, response) => {
+    const path = requestPath(request.url);
+    if (path === LANE_COUNT_PATH) {
+      serveLoopbackReading(request, response, options.readLaneCounts ?? (() => ({ machines: [], total: null })));
+      return;
+    }
+    if (path === FLEET_OCCUPANCY_PATH && options.readFleetOccupancy !== undefined) {
+      serveLoopbackReading(request, response, options.readFleetOccupancy);
+      return;
+    }
+    if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
+    if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
+    if (providerSettings?.(request, response) === true) return;
+    if (recentLanes?.(request, response) === true) return;
+    if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
+    if (laneTemplates?.(request, response) === true) return;
+    void handleHttpRequest(request, response, startedAt, { accessEnabled: accessVerifier !== undefined, operatorEmailMissing }, staticWeb, {
+      build: options.build ?? RELEASE_BUILD_UNKNOWN,
+      ready: options.readReady ?? (() => true),
+    });
+  });
+  let closing = false;
+  server.on("upgrade", (request, socket, head) => {
+    void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, accessVerifier, options.authenticateSetupHost, () => closing);
+  });
+
+  await listen(server, validatedConfig.port, validatedConfig.bindHost);
+  const boundAddress = server.address();
+  if (boundAddress === null || typeof boundAddress === "string") {
+    await closeServers(server, webSocketServer);
+    throw new Error("Sidecar did not bind to a TCP address");
+  }
+
+  let closePromise: Promise<void> | undefined;
+  return {
+    address: {
+      host: boundAddress.address,
+      port: boundAddress.port,
+    },
+    close(): Promise<void> {
+      closing = true;
+      closePromise ??= closeServers(server, webSocketServer);
+      return closePromise;
+    },
+  };
+}
+
+export type BrowserSocketOptions = Readonly<{
+  helloTimeoutMilliseconds: number;
+  nodeId: string | undefined;
+  onConnection?: (connection: SidecarConnection) => void | Promise<void>;
+  /** The owner identity the hello hands out, given the resume token the client presented. */
+  resolveIdentity?: (presentedResumeToken: string | undefined) => HelloIdentity;
+  accessEmail?: string;
+  operatorAccess?: VerifiedOperatorAccess;
+  automationExpiresAt?: number;
+  accessRequired?: boolean;
+  operatorEmailMissing?: boolean;
+  inputOrigin: InputOrigin;
+  browserSocket?: boolean;
+  railGroupsHosted?: boolean;
+  operatorAuthenticated?: boolean;
+  setupHostCurrent?: () => boolean;
+  laneNodeId?: string;
+  laneCredentialCurrent?: () => boolean;
+  laneAskOwner?: string | undefined;
+  revoked?: AbortSignal;
+}>;
+
+/** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
+export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketOptions): void {
+  webSocket.on("error", () => undefined);
+  const bufferedFrames: Array<readonly [RawData, boolean, number]> = [];
+  let receivedFrameCount = 0;
+  const bufferPostHelloFrames = (data: RawData, isBinary: boolean): void => {
+    receivedFrameCount += 1;
+    if (receivedFrameCount > 1) {
+      bufferedFrames.push([data, isBinary, performance.now()]);
+    }
+  };
+  webSocket.on("message", bufferPostHelloFrames);
+  let joinRequestsEligible = false;
+  void runServerHello(webSocket, {
+    protocolVersions: {
+      min: PROTOCOL_VERSION_MIN,
+      max: PROTOCOL_VERSION_MAX,
+    },
+    capabilities: [PROMPT_ATTACHMENTS_CAPABILITY],
+    capabilitiesForHello: (hello) => {
+      joinRequestsEligible = isLiveOperator(options)
+        && options.laneNodeId === undefined
+        && hello.capabilities.includes(JOIN_REQUESTS_CAPABILITY);
+      const supported = hello.capabilities.includes(GEMINI_KIND_CAPABILITY)
+        ? [PROMPT_ATTACHMENTS_CAPABILITY, GEMINI_KIND_CAPABILITY]
+        : [PROMPT_ATTACHMENTS_CAPABILITY];
+      if (options.laneNodeId === undefined && options.setupHostCurrent === undefined
+        && (options.accessRequired !== true || isLiveOperator(options))
+        && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
+      if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
+      if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
+      if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);
+      return joinRequestsEligible
+        ? [...supported, JOIN_REQUESTS_CAPABILITY,
+          ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [JOIN_ANSWER_CAPABILITY] : [])]
+        : supported;
+    },
+    timeoutMilliseconds: options.helloTimeoutMilliseconds,
+    ...(options.laneNodeId === undefined ? {} : {
+      usageConnectionCurrent: () => options.revoked?.aborted === false && options.laneCredentialCurrent?.() === true,
+    }),
+    nodeId: options.nodeId,
+    ...(options.resolveIdentity === undefined
+      ? {}
+      : { resolveIdentity: options.resolveIdentity }),
+    ...(options.accessEmail === undefined ? {} : { identity: { ownerId: options.accessEmail } }),
+  }).then(
+    (helloResult) => {
+      webSocket.off("message", bufferPostHelloFrames);
+      const connectionResult = options.onConnection?.({
+        socket: webSocket,
+        version: helloResult.version,
+        peerCapabilities: helloResult.peerCapabilities,
+        ownerId: helloResult.ownerId,
+        ...(options.operatorAccess === undefined ? {} : { operatorAccess: options.operatorAccess }),
+        ...(options.automationExpiresAt === undefined ? {} : { automationExpiresAt: options.automationExpiresAt }),
+        accessRequired: options.accessRequired === true,
+        operatorEmailMissing: options.operatorEmailMissing === true,
+        inputOrigin: options.inputOrigin,
+        browserSocket: options.browserSocket === true,
+        operatorAuthenticated: options.operatorAuthenticated === true,
+        ...(options.setupHostCurrent === undefined ? {} : { setupHostCurrent: options.setupHostCurrent }),
+        joinRequestsEligible,
+        ...(options.laneNodeId === undefined ? {} : { laneNodeId: options.laneNodeId }),
+        ...(options.laneCredentialCurrent === undefined ? {} : { laneCredentialCurrent: options.laneCredentialCurrent }),
+        ...(options.laneAskOwner === undefined ? {} : { laneAskOwner: options.laneAskOwner }),
+        ...(options.revoked === undefined ? {} : { revoked: options.revoked }),
+      });
+      for (const [data, isBinary, receivedAt] of bufferedFrames) {
+        webSocket.emit("message", data, isBinary, receivedAt);
+      }
+      return connectionResult;
+    },
+    () => {
+      webSocket.off("message", bufferPostHelloFrames);
+    },
+  ).catch((error: unknown) => {
+    webSocket.close(1011, "connection-handler-failed");
+    console.error(error);
+  });
+}
+
+function validateConfig(config: SidecarConfig): SidecarConfig {
+  const rawConfig = {
+    bindHost: config.bindHost,
+    port: config.port,
+    helloTimeoutMilliseconds: config.helloTimeoutMilliseconds,
+    allowedOrigins: config.allowedOrigins,
+    authToken:
+      !config.authToken.isConfigured()
+        ? null
+        : config.authToken.reveal(),
+    ...(config.access === undefined ? {} : { access: config.access }),
+    ...(config.webBuildDirectory === undefined ? {} : { webBuildDirectory: config.webBuildDirectory }),
+  };
+  const validationResult = configSchema.shape.sidecar.safeParse(rawConfig);
+  if (!validationResult.success) {
+    throw new ConfigResolutionError(
+      `Sidecar configuration is invalid: ${validationResult.error.issues
+        .map((issue) => issue.path.join("."))
+        .join(", ")}.`,
+    );
+  }
+  return validationResult.data;
+}
+
+async function handleHttpRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  startedAt: number,
+  access: Readonly<{ accessEnabled: boolean; operatorEmailMissing: boolean }>,
+  staticWeb: Awaited<ReturnType<typeof createStaticWebHandler>>,
+  serving: Readonly<{ build: string; ready: () => boolean }>,
+): Promise<void> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    sendJson(response, 404, { error: "not found" });
+    return;
+  }
+  if (request.method === "HEAD" && requestPath(request.url) === SIDECAR_HEALTHZ_PATH) {
+    sendJson(response, 404, { error: "not found" });
+    return;
+  }
+  if (requestPath(request.url) !== SIDECAR_HEALTHZ_PATH) {
+    if (requestPath(request.url) === SIDECAR_WEBSOCKET_PATH) {
+      sendJson(response, 404, { error: "not found" });
+      return;
+    }
+    await staticWeb(request, response);
+    return;
+  }
+  const ready = serving.ready();
+  sendJson(response, access.operatorEmailMissing || !ready ? 503 : 200, {
+    status: access.operatorEmailMissing ? "error" : ready ? "ok" : "unavailable",
+    version: SIDECAR_VERSION,
+    build: serving.build,
+    ready,
+    uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
+    // Stated so a deploy that forgot sidecar.access is a readable fact rather than a quiet
+    // fall-through to the passphrase for everyone.
+    accessVerification: access.accessEnabled ? "on" : "off",
+    ...(access.operatorEmailMissing ? { error: SIDECAR_OPERATOR_EMAIL_MISSING } : {}),
+  });
+}
+
+async function handleUpgrade(
+  request: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  config: SidecarConfig,
+  webSocketServer: WebSocketServer,
+  accessVerifier: AccessAssertionVerifier | undefined,
+  authenticateSetupHost: StartSidecarOptions["authenticateSetupHost"],
+  closing: () => boolean,
+): Promise<void> {
+  socket.on("error", () => undefined);
+  if (requestPath(request.url) !== SIDECAR_WEBSOCKET_PATH) {
+    rejectUpgrade(socket, 404, "WebSocket path not found");
+    return;
+  }
+  if (closing()) {
+    rejectUpgrade(socket, 503, "Sidecar is restarting");
+    return;
+  }
+  const authDecision = await authorizeUpgrade(request.headers, request.url ?? "", {
+    allowedOrigins: config.allowedOrigins,
+    authToken: config.authToken.isConfigured() ? config.authToken : undefined,
+    accessVerifier,
+  }, request.rawHeaders);
+  // Checked again: close may have started while the Access check was in flight.
+  if (closing()) {
+    rejectUpgrade(socket, 503, "Sidecar is restarting");
+    return;
+  }
+  if (!authDecision.accepted && "refusedAssertion" in authDecision) {
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      refuseAssertion(webSocket);
+    });
+    return;
+  }
+  if (!authDecision.accepted) {
+    rejectUpgrade(socket, authDecision.statusCode, authDecision.message);
+    return;
+  }
+  recordUpgradeAuth(request, authDecision, authenticateSetupHost);
+  webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+    webSocketServer.emit("connection", webSocket, request);
+  });
+}
+
+function recordUpgradeAuth(
+  request: AccessTaggedRequest,
+  decision: Extract<UpgradeAuthDecision, { accepted: true }>,
+  authenticateSetupHost: StartSidecarOptions["authenticateSetupHost"],
+): void {
+  if (decision.accessEmail !== undefined) {
+    writeAccessEmail(request, decision.accessEmail);
+  }
+  if (decision.automationExpiresAt !== undefined) request[AUTOMATION_EXPIRY_PROPERTY] = decision.automationExpiresAt;
+  if (decision.operatorAccess !== undefined) request[OPERATOR_ACCESS_PROPERTY] = decision.operatorAccess;
+  if (decision.tokenVerified && authenticateSetupHost !== undefined && directLoopbackRequest(request, true)) {
+    const protocols = request.headers["sec-websocket-protocol"];
+    const candidates = typeof protocols === "string"
+      ? protocols.split(",").map(protocol => protocol.trim()).filter(protocol => protocol.startsWith(MACHINE_TOKEN_SUBPROTOCOL_PREFIX))
+      : [];
+    if (candidates.length === 1) {
+      const secret = decodeMachineSubprotocol(candidates[0]!);
+      if (secret !== undefined) {
+        const current = authenticateSetupHost(secret);
+        if (current !== undefined) request[SETUP_HOST_PROPERTY] = current;
+      }
+    }
+  }
+}
+
+function buildAccessVerifier(
+  config: SidecarConfig,
+  keySet: StartSidecarOptions["accessKeySet"],
+): AccessAssertionVerifier | undefined {
+  const access = config.access;
+  if (access === undefined) {
+    return undefined;
+  }
+  return createAccessAssertionVerifier({
+    teamDomain: access.teamDomain,
+    audienceTag: access.audienceTag,
+    ...(access.operatorEmail === undefined ? {} : { operatorEmail: access.operatorEmail }),
+    ...(keySet === undefined ? {} : { keySet }),
+  });
+}
+
+type AccessTaggedRequest = IncomingMessage & { [ACCESS_EMAIL_PROPERTY]?: string; [OPERATOR_ACCESS_PROPERTY]?: VerifiedOperatorAccess; [AUTOMATION_EXPIRY_PROPERTY]?: number; [SETUP_HOST_PROPERTY]?: () => boolean };
+
+function writeAccessEmail(request: IncomingMessage, email: string): void {
+  (request as AccessTaggedRequest)[ACCESS_EMAIL_PROPERTY] = email;
+}
+
+function readAccessEmail(request: IncomingMessage | undefined): string | undefined {
+  return request === undefined ? undefined : (request as AccessTaggedRequest)[ACCESS_EMAIL_PROPERTY];
+}
+
+function refuseAssertion(webSocket: WebSocket): void {
+  webSocket.on("error", () => undefined);
+  webSocket.send(
+    JSON.stringify({
+      type: "error",
+      code: "access-assertion-invalid",
+      message: "Your Cloudflare sign-in was not accepted.",
+    }),
+    () => {
+      webSocket.close(ACCESS_REFUSAL_CLOSE_CODE, "access-assertion-invalid");
+    },
+  );
+}
+
+function requestPath(requestTarget: string | undefined): string {
+  if (requestTarget === undefined) {
+    return "";
+  }
+  const queryStart = requestTarget.indexOf("?");
+  return queryStart === -1 ? requestTarget : requestTarget.slice(0, queryStart);
+}
+
+function sendJson(
+  response: ServerResponse,
+  statusCode: number,
+  body: Readonly<Record<string, unknown>>,
+): void {
+  const payload = JSON.stringify(body);
+  response.writeHead(statusCode, {
+    "content-length": Buffer.byteLength(payload),
+    "content-type": "application/json",
+  });
+  response.end(payload);
+}
+
+function rejectUpgrade(socket: Duplex, statusCode: number, message: string): void {
+  const statusText = statusCode === 400 ? "Bad Request" : statusCode === 403 ? "Forbidden"
+    : statusCode === 503 ? "Service Unavailable" : "Not Found";
+  const payload = JSON.stringify({ error: message });
+  socket.end(
+    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+  );
+}
+
+async function listen(
+  server: ReturnType<typeof createServer>,
+  port: number,
+  host: string,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const handleError = (error: Error): void => {
+      server.off("listening", handleListening);
+      reject(error);
+    };
+    const handleListening = (): void => {
+      server.off("error", handleError);
+      resolve();
+    };
+    server.once("error", handleError);
+    server.once("listening", handleListening);
+    server.listen(port, host);
+  });
+}
+
+/** Sends 1012 and waits for the peer's close, so an immediate terminate does not drop the frame. */
+function closeWithRestart(webSocket: WebSocket): Promise<void> {
+  if (webSocket.readyState === webSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    const backstop = setTimeout(() => webSocket.terminate(), SIDECAR_CLOSE_HANDSHAKE_MS);
+    backstop.unref();
+    webSocket.once("close", () => {
+      clearTimeout(backstop);
+      resolve();
+    });
+    try {
+      if (webSocket.readyState === webSocket.OPEN) webSocket.close(1012, "service-restart");
+    } catch {
+      // A socket that cannot send its close frame is cut; the "close" listener still resolves.
+      webSocket.terminate();
+    }
+  });
+}
+
+async function closeServers(
+  server: ReturnType<typeof createServer>,
+  webSocketServer: WebSocketServer,
+): Promise<void> {
+  // Listening stops before the close handshakes, so nothing new connects while open sockets finish.
+  const serversClosed = Promise.all([
+    new Promise<void>((resolve, reject) => {
+      webSocketServer.close((error) => {
+        if (error === undefined) {
+          resolve();
+          return;
+        }
+        reject(error);
+      });
+    }),
+    new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error === undefined) {
+          resolve();
+          return;
+        }
+        reject(error);
+      });
+    }),
+  ]);
+  // Marked handled while the handshakes run; the await below still rethrows the failure.
+  serversClosed.catch(() => undefined);
+  await Promise.all([...webSocketServer.clients].map(closeWithRestart));
+  await serversClosed;
+}

@@ -1,0 +1,2563 @@
+import type { LaneReservations, LiveFleetInventory } from "../spawn/reservations.ts";
+import { ManagedOccupancy, type ManagedLaunchTarget } from "./managed-occupancy.ts";
+import type { MachineSlashCommands } from "@cairn/contract";
+import { randomUUID } from "node:crypto";
+import {
+  fleetParentRefFromWire,
+  fleetParentRefKey,
+  herdrAgentKindFor,
+  herdrSessionSourceFor,
+  parseServerMessage,
+  agentFeedStatusSchema,
+  sameLaunchSeat,
+  SUPPORTED_AGENT_KINDS,
+  supportedAgentKindFor,
+  type AgentFeedStatusMessage as ContractAgentFeedStatusMessage,
+  type AgentFeedSubscribeMessage,
+  type AgentFeedUnsubscribeMessage,
+  type AgentGoneMessage as ContractAgentGoneMessage,
+  type AgentStateMessage,
+  type LaunchSeat,
+  type SupportedAgentKind,
+} from "@cairn/contract";
+import type { AgentCliPresence, LaunchEnvironment, LaunchModels, LaunchRoutes } from "@cairn/contract";
+import type { CorpusHelperReading } from "@cairn/contract";
+import type { FleetSettings, HelloBypass, InventoryPosition, UplinkActionName } from "@cairn/contract/fleet";
+import { managedStartForeground } from "@cairn/contract/fleet";
+import type { HarnessStatusField } from "../harness-status.ts";
+import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
+import {
+  NOT_READ,
+  screenReadMode,
+  type ScreenReadMode,
+  type ScreenReadOutcome,
+} from "./input-inference.ts";
+import {
+  agentKindForSnapshot,
+  classifyRawAgent,
+  mapRawAgentSnapshot,
+  withoutSessionStatus,
+  usableSessionId,
+  type SnapshotMappingContext,
+} from "./mapping.ts";
+import type { LaunchRecordStore } from "./launch-records.ts";
+import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
+import { agentKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
+import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
+import {
+  QUESTION_DISCOVERY_SCHEDULE_MS,
+  QUESTION_TRACKING_INTERVAL_MS,
+  type QuestionStateOptions,
+} from "./question-observer.ts";
+import type {
+  AgentFeedMessage,
+  AttributedAgentGoneMessage,
+  KillSettlement,
+  KillTargetRecord,
+  PendingKillHandlers,
+  PendingKillMembership,
+  PendingKillTarget,
+  PaneEndedEvent,
+  PaneEndedListener,
+  AttributedAgentFeedStatusMessage,
+  AttributedAgentStateMessage,
+  DaemonFeedSource,
+  FeedEventListener,
+  FeedMessageListener,
+  FeedSourceLifecycle,
+  FeedSubscription,
+  FeedUnsubscribe,
+  InternalAgentState,
+  RawAgentSnapshot,
+  RawFeedEvent,
+  RawRecordObservation,
+  RawRecordObserver,
+  RawRecordSource,
+  DaemonAgentStatus,
+} from "./types.ts";
+
+export type FeedConsumerOptions = Readonly<{
+  heartbeatSilenceMs: number;
+  now?: () => string;
+  corpusApprovalEpochFor?: (nodeId: string) => string | undefined;
+  actionCapabilitiesFor?: (nodeId: string) => readonly UplinkActionName[];
+  launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
+  promptAttachmentsFor?: (nodeId: string) => boolean;
+  /** Whether the node's connector stamps Claude agents with their session file's status. */
+  readsClaudeSessionStatusFor?: (nodeId: string) => boolean;
+  bypassFor?: (nodeId: string) => HelloBypass | undefined;
+  agentCliPresenceFor?: (nodeId: string) => AgentCliPresence | undefined;
+  launchRoutesFor?: (nodeId: string) => LaunchRoutes | undefined;
+  launchEnvironmentFor?: (nodeId: string) => LaunchEnvironment | undefined;
+  corpusHelperFor?: (nodeId: string) => CorpusHelperReading | undefined;
+  machineNameFor?: (nodeId: string) => string | undefined;
+  corpusHostFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusHost"];
+  fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
+  /** Absent leaves harness off the status. */
+  harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
+  slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
+  /** Called after a machine's feed becomes available or unavailable, once its status is published. */
+  onAvailabilityChange?: (nodeId: string) => void;
+  fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
+  onDiagnostic?: (event: FeedDiagnostic) => void;
+  /** Absent leaves every questionId null: the feed cannot derive one without a tracker to ask. */
+  question?: QuestionStateOptions;
+  /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
+  launchRecords?: LaunchRecordStore;
+  /** When absent, turn detection stays in memory, so a lane that finishes while the sidecar restarts is never noticed. */
+  turnCheckpoint?: TurnCheckpointStore;
+}>;
+
+export type FeedDiagnostic =
+  | Readonly<{ kind: "lane-reservation-observation-failed"; nodeId: string; error: unknown }>
+  | Readonly<{ kind: "lane-close-record-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
+  | Readonly<{
+      kind: "agent-gone-without-session" | "agent-gone-dropped-unannounced";
+      nodeId: string;
+      agentId: string;
+      paneId: string;
+      reason: ContractAgentGoneMessage["reason"];
+      agentStatus: RawAgentSnapshot["agent_status"];
+    }>
+  | Readonly<{
+      /** Once per width a snapshot newly carries, so one resize can be traced to the browser. */
+      kind: "feed-width-received";
+      nodeId: string;
+      agentId: string;
+      paneId: string;
+      width: string;
+      /** Whether that snapshot produced an agent.state for the browser. */
+      published: boolean;
+    }>;
+
+type InternalAgentRecord = {
+  snapshot: RawAgentSnapshot;
+  // Minted once when this record is created and never re-derived, so every message about the
+  // launch it holds names the same occurrence.
+  occurrenceId: string;
+  // The connection cycle this record was applied under; a spawn proves pane ownership against it.
+  generation: number | undefined;
+  state: InternalAgentState;
+  message: AgentStateMessage | undefined;
+  // Beside a background frame only: the same record mapped without the session file, for pages below 32.
+  olderMessage: AgentStateMessage | undefined;
+  // False after a status change: its stamp belonged to the previous list, so refreshes map without it until the next list.
+  mappedWithSessionStatus: boolean;
+  paneId: string;
+  sessionId: string | undefined;
+  // True once an agent.state for the occupant of this record has reached subscribers. A
+  // departure for a record nobody was told about would name a row the browser never had.
+  announced: boolean;
+  // Held for the record's occupant only; see WORKED_STATUS.
+  hasWorked: boolean;
+  // Set when a roster omitted this record and it was kept for a control-leg replacement. A session
+  // change seen after that absence is not a direct replacement, because the pane went unobserved.
+  absenceObserved: boolean;
+  // The launch this occurrence directly replaced in the same pane, repeated on every state so a
+  // subscriber that never saw the departure can still find the chain (CAI-2219).
+  replaces: ReplacedLaunch | undefined;
+  // The seat of the last agent.state that went out for this occurrence, set only where a frame is
+  // published, so a link is decided against what subscribers saw, never against an unpublished tick.
+  publishedSeat: LaunchSeat | undefined;
+};
+
+type ReplacedLaunch = Readonly<{ occurrenceId: string; sessionId: string }>;
+
+function withoutSessionStamp(snapshot: RawAgentSnapshot): RawAgentSnapshot {
+  const unstamped = { ...snapshot };
+  delete unstamped.claude_session_status;
+  return unstamped;
+}
+
+/**
+ * The only raw status that proves a sessionless agent has run a turn is done (CAI-2129). working
+ * appears once at a fresh Codex launch before any prompt, and blocked is also a startup trust
+ * dialog (the cai-1829 record), so neither counts.
+ */
+const WORKED_STATUS: RawAgentSnapshot["agent_status"] = "done";
+
+// The mark rides only on a starting frame; a frame with a session already shows the agent started.
+function withWorkedMark(
+  message: AgentStateMessage | undefined,
+  hasWorked: boolean,
+): AgentStateMessage | undefined {
+  if (message === undefined || message.state !== "starting" || !hasWorked) {
+    return message;
+  }
+  return { ...message, hasWorked: true };
+}
+
+/**
+ * A departure names a launch that may no longer have a retained record, so the identity crosses
+ * the boundary rather than the record. agentStatus exists only for the null-session diagnostic.
+ */
+type DepartureIdentity = Readonly<{
+  paneId: string;
+  sessionId: string | undefined;
+  occurrenceId: string;
+  agentStatus: RawAgentSnapshot["agent_status"];
+}>;
+
+function pendingKillKey(agentId: string, occurrenceId: string): string {
+  return `${agentId}\u0000${occurrenceId}`;
+}
+
+type PendingKillMember = {
+  writeAttempted: boolean;
+  settled: boolean;
+  /** A roster update can move an occurrence between two admissions, so panes differ per member. */
+  readonly target: PendingKillTarget;
+  readonly handlers: PendingKillHandlers;
+};
+
+type PendingKillEntry = {
+  readonly target: PendingKillTarget;
+  readonly members: Map<string, PendingKillMember>;
+};
+
+type ReplacementReconciliation = {
+  graceAgentIds: Set<string>;
+  missingAgentIds: Set<string>;
+  pendingKillKeys: ReadonlySet<string>;
+};
+
+type QuestionReadMode = "idle" | "discovery" | "tracking";
+
+/**
+ * One pane's question observation. It is keyed by pane rather than by agent because the read
+ * budget, the in-flight rule, and the tracker's own records are all per pane.
+ */
+type PaneQuestionState = {
+  agentId: string;
+  paneId: string;
+  occurrenceId: string;
+  status: DaemonAgentStatus;
+  // The parser is harness-aware, so every read carries the kind the snapshot reported (CAI-1881).
+  agentKind: SupportedAgentKind | undefined;
+  // True while this pane's current run is being read; readMode selects parsing or recognition.
+  waiting: boolean;
+  readMode: ScreenReadMode | undefined;
+  cycle: number | undefined;
+  // Advanced only by a material change, so an unchanged poll cannot fence a read that is still current.
+  statusSequence: number;
+  issueGeneration: number;
+  inFlightGeneration: number | undefined;
+  readAgain: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  mode: QuestionReadMode;
+  scheduleIndex: number;
+  stateChangeSeq: number | undefined;
+  // What the latest fenced read of this waiting run saw. The tracker keeps its record through an
+  // unparsed read so a repaint keeps its id, but only this outcome decides what the wire shows.
+  readOutcome: ScreenReadOutcome;
+};
+
+const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
+const READ_FAILED: ScreenReadOutcome = { kind: "read-failed" };
+const EMPTY_PROMPT: ScreenReadOutcome = { kind: "empty-prompt" };
+const PROMPT_UNRECOGNIZED: ScreenReadOutcome = { kind: "unrecognized" };
+const TURN_RUNNING: ScreenReadOutcome = { kind: "turn-running" };
+
+/** What a completing read must still match before it may touch the tracker. */
+type QuestionReadTag = Readonly<{
+  paneId: string;
+  cycle: number | undefined;
+  occurrenceId: string;
+  statusSequence: number;
+  issueGeneration: number;
+}>;
+
+export type MachineVersionMismatch = NonNullable<ContractAgentFeedStatusMessage["versionMismatch"]>;
+
+/** One lease target a completed roster lists: a session, or a launch that has none yet. */
+export type RosterTarget = Readonly<{ occurrenceId: string; sessionId: string | undefined }>;
+
+export type RosterCompleteListener = (nodeId: string) => void;
+
+type MachineState = {
+  source: DaemonFeedSource;
+  generation: number | undefined;
+  rawObservers: Map<number, RawRecordObserver>;
+  pendingKills: Map<string, PendingKillEntry>;
+  // Set when the feed drops and cleared by the first authoritative list after it. Feed loss
+  // clears every record, so a departure that happened during the outage leaves no trace and the
+  // decision table is the only thing that can settle a kill registered before it.
+  awaitingResetReconciliation: boolean;
+  available: boolean;
+  // The roster-complete marker: true from the first agent.list applied after the feed opened until
+  // the feed is next lost. Feed availability alone does not mark completion, because the open is
+  // published before any roster arrives and a lost feed clears every record (CAI-2220).
+  rosterComplete: boolean;
+  inventorySession: string | undefined;
+  inventorySequence: number;
+  inventoryAgents: readonly AgentStateMessage[] | undefined;
+  inventoryAt: number | undefined;
+  inventoryPanes: ReadonlySet<string>;
+  inventoryActivity: Map<string, InventoryActivity>;
+  retainedInventory: readonly AgentStateMessage[] | undefined;
+  // The lease targets the last completed roster listed when the feed was lost, kept until the next
+  // completed roster so a session that departed before the loss cannot be claimed again meanwhile.
+  lastCompletedRoster: readonly RosterTarget[] | undefined;
+  everOpened: boolean;
+  unavailableReason: string;
+  unavailable: NonNullable<ContractAgentFeedStatusMessage["unavailable"]>;
+  /** Set exactly while the machine is unavailable as a version mismatch. */
+  versionMismatch: MachineVersionMismatch | undefined;
+  statusAnnounced: boolean;
+  agents: Map<string, InternalAgentRecord>;
+  // A replacement can produce one partial successor roster, so sessionful records stay until the
+  // next list confirms whether the omitted occupant departed.
+  replacement: ReplacementReconciliation | undefined;
+  questionPanes: Map<string, PaneQuestionState>;
+  // Pane-scoped rather than record-scoped: a read outstanding over a torn-down observation still
+  // occupies the daemon, so a rebuilt pane must wait for it rather than open a second one.
+  questionReadsInFlight: Set<string>;
+  unsubscribe: FeedUnsubscribe | null;
+  heartbeatTimer: ReturnType<typeof setTimeout> | null;
+  droppedEventCount: number;
+};
+
+export class FeedConsumer implements RawRecordSource, AgentStateReader {
+  private readonly options: FeedConsumerOptions;
+  private readonly now: () => string;
+  private readonly questionState: QuestionStateOptions | undefined;
+  private readonly machines: Map<string, MachineState>;
+  private readonly slashRevisions = new Map<number, Map<string, string | null>>();
+  private readonly listeners = new Map<number, FeedMessageListener>();
+  private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
+  private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
+  private readonly listListeners = new Map<number, AuthoritativeListListener>();
+  private readonly turns: TurnCompletions;
+  private readonly clientSubscriptions = new Map<string, FeedSubscription>();
+  private nextListenerId = 1;
+  private started = false;
+  private closed = false;
+
+  public constructor(
+    sources: readonly DaemonFeedSource[],
+    options: FeedConsumerOptions,
+  ) {
+    if (!Number.isFinite(options.heartbeatSilenceMs) || options.heartbeatSilenceMs <= 0) {
+      throw new Error("heartbeatSilenceMs must be a finite number greater than zero");
+    }
+    this.options = options;
+    this.now = options.now ?? (() => new Date().toISOString());
+    this.questionState = options.question;
+    this.machines = new Map();
+    // Loaded before the first source opens, so every machine's first list has its checkpoint loaded, including later members.
+    this.turns = new TurnCompletions(options.turnCheckpoint);
+    for (const source of sources) {
+      this.registerMachine(source);
+    }
+    this.start();
+  }
+
+  /**
+   * The one home of the membership checks, so a machine added at composition and one added by a
+   * registry reload cannot disagree about what a valid, unique feed source is.
+   */
+  private registerMachine(source: DaemonFeedSource): MachineState {
+    if (source.nodeId.trim().length === 0) {
+      throw new Error("Daemon feed sources require a non-empty nodeId");
+    }
+    if (
+      source.heartbeatIntervalMs !== undefined
+      && (!Number.isFinite(source.heartbeatIntervalMs) || source.heartbeatIntervalMs <= 0)
+    ) {
+      throw new Error("heartbeatIntervalMs must be a finite number greater than zero");
+    }
+    if (this.machines.has(source.nodeId)) {
+      throw new Error(`Duplicate daemon feed source nodeId: ${source.nodeId}`);
+    }
+    const machine: MachineState = {
+      source,
+      generation: undefined,
+      rawObservers: new Map(),
+      pendingKills: new Map(),
+      awaitingResetReconciliation: false,
+      available: false,
+      rosterComplete: false,
+      inventorySession: undefined,
+      inventorySequence: 0,
+      inventoryAgents: undefined,
+      inventoryAt: undefined,
+      inventoryPanes: new Set(),
+      inventoryActivity: new Map(),
+      retainedInventory: undefined,
+      lastCompletedRoster: undefined,
+      everOpened: false,
+      unavailableReason: "feed has not opened",
+      unavailable: "never-connected",
+      versionMismatch: undefined,
+      statusAnnounced: false,
+      agents: new Map(),
+      replacement: undefined,
+      questionPanes: new Map(),
+      questionReadsInFlight: new Set(),
+      unsubscribe: null,
+      heartbeatTimer: null,
+      droppedEventCount: 0,
+    };
+    this.machines.set(source.nodeId, machine);
+    return machine;
+  }
+
+  /**
+   * Admits a machine the fleet registry has just added. It joins the roster and is subscribed at
+   * once, so a machine that dialled in before the reload finished is not waiting on a later event.
+   */
+  public addMachine(source: DaemonFeedSource): void {
+    if (this.closed) {
+      throw new Error("Cannot add a machine to a closed feed consumer");
+    }
+    const machine = this.registerMachine(source);
+    if (!this.started) {
+      return;
+    }
+    try {
+      this.subscribeMachine(machine);
+    } catch (error: unknown) {
+      // A source that refuses to be subscribed is not a member: leaving it in the roster would
+      // publish a machine nothing can ever deliver for, and block the node id from being re-added.
+      this.machines.delete(source.nodeId);
+      throw error;
+    }
+    if (!machine.statusAnnounced) {
+      // A configured machine whose connector has not dialled in is absent, and absence is stated
+      // rather than left for a browser to infer from a roster that grew between two renders.
+      machine.statusAnnounced = true;
+      this.publish(this.statusMessage(machine));
+    }
+  }
+
+  /**
+   * Drops a machine the fleet registry no longer holds. Absence is stated while the machine is
+   * still a member, so a browser hears the line rather than inferring it from a shorter roster,
+   * and the node id is free afterwards for the same machine re-added with a new credential.
+   */
+  public removeMachine(nodeId: string): void {
+    if (this.closed) {
+      throw new Error("Cannot remove a machine from a closed feed consumer");
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    }
+    // Every step runs whatever the step before it threw, because a machine left half removed keeps
+    // its node id occupied and blocks the replacement machine from registering (F2). The failures
+    // are collected and raised together, so the caller still hears about them.
+    const failures: unknown[] = [];
+    this.collectFailure(failures, () => {
+      this.handleSourceUnavailable(
+        machine,
+        "the machine was removed from the fleet registry",
+        "revoked",
+      );
+    });
+    const unsubscribe = machine.unsubscribe;
+    machine.unsubscribe = null;
+    machine.rawObservers.clear();
+    this.collectFailure(failures, () => this.cancelPendingKills(machine));
+    this.machines.delete(nodeId);
+    this.turns.forget(nodeId);
+    this.collectFailure(failures, () => unsubscribe?.());
+    if (failures.length === 1) {
+      throw failures[0];
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `machine ${nodeId} was removed but parts of its teardown failed`);
+    }
+  }
+
+  private collectFailure(failures: unknown[], step: () => void): void {
+    try {
+      step();
+    } catch (error: unknown) {
+      failures.push(error);
+    }
+  }
+
+  public start(): void {
+    if (this.closed) {
+      throw new Error("Cannot start a closed feed consumer");
+    }
+    if (this.started) {
+      return;
+    }
+    this.started = true;
+    try {
+      for (const machine of this.machines.values()) {
+        this.subscribeMachine(machine);
+      }
+    } catch (error: unknown) {
+      this.started = false;
+      for (const machine of this.machines.values()) {
+        this.stopHeartbeatTimer(machine);
+        machine.unsubscribe?.();
+        machine.unsubscribe = null;
+      }
+      throw error;
+    }
+  }
+
+  private subscribeMachine(machine: MachineState): void {
+    const lifecycle: FeedSourceLifecycle = {
+      open: (generation) => this.handleSourceOpen(machine, generation),
+      closed: (reason) => this.handleSourceClosed(machine, reason),
+      error: (error) => this.handleSourceError(machine, error),
+      inventorySession: (sessionId) => {
+        if (machine.inventorySession !== sessionId) {
+          this.resetInventory(machine, sessionId);
+        }
+      },
+    };
+    const listener: FeedEventListener = (event, inventory) => this.handleRawEvent(machine, event, inventory);
+    machine.unsubscribe = machine.source.subscribe(listener, lifecycle);
+  }
+
+  /** Fired before the pane's records are removed, whether or not a roster row still names it. */
+  public onPaneEnded(listener: PaneEndedListener): FeedSubscription {
+    const listenerId = this.nextListenerId;
+    this.nextListenerId += 1;
+    this.paneEndedListeners.set(listenerId, listener);
+    return () => {
+      this.paneEndedListeners.delete(listenerId);
+    };
+  }
+
+  private notifyPaneEnded(machine: MachineState, paneId: string, event: PaneEndedEvent["event"]): void {
+    if (this.paneEndedListeners.size === 0) {
+      return;
+    }
+    const occupantOccurrenceIds = [...machine.agents.values()]
+      .filter((record) => record.paneId === paneId)
+      .map((record) => record.occurrenceId);
+    const ended: PaneEndedEvent = { nodeId: machine.source.nodeId, paneId, event, occupantOccurrenceIds };
+    for (const listener of [...this.paneEndedListeners.values()]) {
+      listener(ended);
+    }
+  }
+
+  /** Fired after every applied agent.list, an empty one included, once its departures are published. */
+  public onRosterComplete(listener: RosterCompleteListener): FeedSubscription {
+    const listenerId = this.nextListenerId;
+    this.nextListenerId += 1;
+    this.rosterCompleteListeners.set(listenerId, listener);
+    return () => {
+      this.rosterCompleteListeners.delete(listenerId);
+    };
+  }
+
+  /** Stops turn checkpoint comparisons and writes; called before the lane-finished notices close, so no finish is consumed without a notice. */
+  public freezeTurnCheckpoint(): void {
+    this.turns.freeze();
+  }
+
+  /** Deletes a machine's turn state and checkpoint, including one revoked before this process registered it. */
+  public forgetTurns(nodeId: string): void {
+    this.turns.forget(nodeId);
+  }
+
+  /** Deletes turn state and checkpoints for every machine not named in `keep`. */
+  public forgetTurnsExcept(keep: ReadonlySet<string>): void {
+    for (const nodeId of this.turns.nodeIds()) if (!keep.has(nodeId)) this.turns.forget(nodeId);
+  }
+
+  /** Fired after each authoritative fresh agent.list is applied, with the turns it finished and whether it proves absence. */
+  public onAuthoritativeList(listener: AuthoritativeListListener): FeedSubscription {
+    const listenerId = this.nextListenerId;
+    this.nextListenerId += 1;
+    this.listListeners.set(listenerId, listener);
+    return () => {
+      this.listListeners.delete(listenerId);
+    };
+  }
+
+  /**
+   * Every lease target the machine's completed roster lists. Between a feed loss and the next
+   * completed roster, this is the last completed roster, or undefined if there has never been
+   * one. Undefined differs from an empty roster: absence cannot be inferred from it.
+   */
+  public rosterTargets(nodeId: string): readonly RosterTarget[] | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return undefined;
+    }
+    return machine.available && machine.rosterComplete
+      ? listedTargets(machine)
+      : machine.lastCompletedRoster;
+  }
+
+  public subscribe(listener: FeedMessageListener): FeedSubscription {
+    if (this.closed) {
+      throw new Error("Cannot subscribe to a closed feed consumer");
+    }
+    const listenerId = this.nextListenerId;
+    this.nextListenerId += 1;
+    this.listeners.set(listenerId, listener);
+
+    for (const machine of this.machines.values()) {
+      if (!machine.available) {
+        continue;
+      }
+      for (const record of machine.agents.values()) {
+        if (record.message !== undefined) {
+          this.deliverToListener(listenerId, attributedState(
+            machine.source.nodeId,
+            refreshAgentStateSidecarNow(record.message, this.now()),
+            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
+          ));
+        }
+      }
+    }
+    for (const machine of this.machines.values()) {
+      this.deliverToListener(listenerId, this.statusMessage(machine));
+    }
+
+    return () => {
+      this.listeners.delete(listenerId);
+      this.slashRevisions.delete(listenerId);
+    };
+  }
+
+  public feedGenerationFor(nodeId: string): number | undefined {
+    const machine = this.machines.get(nodeId);
+    return !this.closed && machine?.available === true ? machine.generation : undefined;
+  }
+
+  public rosterGenerationFor(nodeId: string): number | undefined {
+    return this.machines.get(nodeId)?.rosterComplete === true ? this.feedGenerationFor(nodeId) : undefined;
+  }
+
+  /** True when an agent missing from the machine's roster is known to be gone, not hidden by a partial successor list or a lost feed. */
+  public absenceProvenFor(nodeId: string): boolean {
+    const machine = this.machines.get(nodeId);
+    return !this.closed && machine !== undefined && this.absenceProven(machine);
+  }
+
+  /** Derived on each read: a list with a null position skips `publishTurns`, and a feed loss must read as not proven. */
+  private absenceProven(machine: MachineState): boolean {
+    if (!machine.available || !machine.rosterComplete) return false;
+    // A closed pane removes its record but not its id from the missing set; only a still-held record hides an agent.
+    for (const agentId of machine.replacement?.missingAgentIds ?? []) if (machine.agents.has(agentId)) return false;
+    // A second replacement clears the missing set before its list arrives, but the hidden record stays marked.
+    for (const record of machine.agents.values()) if (record.absenceObserved) return false;
+    return true;
+  }
+
+  /**
+   * Delivers the machine's retained records synchronously on subscribe and then every applied
+   * record. The snapshot preserves observations that land before their acknowledgement.
+   */
+  public observeRawRecords(nodeId: string, observer: RawRecordObserver): FeedSubscription {
+    if (this.closed) {
+      throw new Error("Cannot observe raw records on a closed feed consumer");
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    }
+    const observerId = this.nextListenerId;
+    this.nextListenerId += 1;
+    machine.rawObservers.set(observerId, observer);
+    if (machine.available) {
+      for (const record of machine.agents.values()) {
+        observer({
+          generation: record.generation,
+          record: record.snapshot,
+          occurrenceId: record.occurrenceId,
+        });
+      }
+    }
+    return () => {
+      machine.rawObservers.delete(observerId);
+    };
+  }
+
+  public handleClientMessage(
+    message: AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage,
+    listener?: FeedMessageListener,
+  ): FeedSubscription | undefined {
+    if (message.type === "agent.feed.unsubscribe") {
+      this.clientSubscriptions.get(message.requestId)?.();
+      this.clientSubscriptions.delete(message.requestId);
+      return undefined;
+    }
+    if (listener === undefined) {
+      throw new Error("agent.feed.subscribe requires a message listener");
+    }
+    this.clientSubscriptions.get(message.requestId)?.();
+    const subscription = this.subscribe(listener);
+    const removeSubscription: FeedSubscription = () => {
+      if (this.clientSubscriptions.get(message.requestId) === removeSubscription) {
+        this.clientSubscriptions.delete(message.requestId);
+      }
+      subscription();
+    };
+    this.clientSubscriptions.set(message.requestId, removeSubscription);
+    return removeSubscription;
+  }
+
+  /**
+   * A connector whose hello the uplink refused for its protocol version. The machine is published
+   * as a mismatch naming both sides rather than left reading as never connected or offline.
+   */
+  public recordVersionMismatch(nodeId: string, mismatch: MachineVersionMismatch): void {
+    if (this.closed) {
+      throw new Error("Cannot record a version mismatch on a closed feed consumer");
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    }
+    const { connector, plane } = mismatch;
+    this.handleSourceUnavailable(
+      machine,
+      `connector protocol version ${String(connector.protocolVersion)} (build ${connector.build}) is not`
+        + ` the plane's ${String(plane.protocolVersion)} (build ${plane.build})`,
+      "version-mismatch",
+      mismatch,
+    );
+  }
+
+  /** Each machine's feed availability, as its status states it. */
+  public availability(): ReadonlyMap<string, boolean> {
+    return new Map(Array.from(this.machines, ([nodeId, machine]) => [nodeId, machine.available]));
+  }
+
+  /** Why a machine's feed is unavailable, as its status states it; undefined while the feed is available. */
+  public unavailableValue(nodeId: string): MachineState["unavailable"] | undefined {
+    const machine = this.machines.get(nodeId);
+    return machine === undefined || machine.available ? undefined : machine.unavailable;
+  }
+
+  /** Publishes each named machine's status again, available or not, once it has been announced. */
+  public restateStatuses(nodeIds: Iterable<string>, includeUnannounced = false): void {
+    if (this.closed) {
+      return;
+    }
+    for (const nodeId of nodeIds) {
+      const machine = this.machines.get(nodeId);
+      if (machine !== undefined && (includeUnannounced || machine.statusAnnounced)) this.publish(this.statusMessage(machine));
+    }
+  }
+
+  public republishStatus(nodeId: string): void {
+    if (this.closed) {
+      throw new Error("Cannot republish a status from a closed feed consumer");
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    }
+    if (machine.available) {
+      this.publish(this.statusMessage(machine));
+    }
+  }
+
+  public liveFleetInventory(nodeId: string): LiveFleetInventory {
+    const machine = this.machines.get(nodeId);
+    if (machine?.available !== true || machine.replacement !== undefined || machine.inventoryAgents === undefined) return undefined;
+    if (!inventoryIsFresh(machine.inventoryAt, performance.now(), this.options.heartbeatSilenceMs)) return "stale";
+    const agents = [...machine.agents.values()].flatMap(record => record.message === undefined ? [] : [record.message]);
+    return { agents, panes: machine.inventoryPanes };
+  }
+
+  public getRoster({ completedOnly = false }: { completedOnly?: boolean } = {}): readonly AttributedAgentStateMessage[] {
+    const roster: AttributedAgentStateMessage[] = [];
+    for (const machine of this.machines.values()) {
+      if (!machine.available || (completedOnly && !machine.rosterComplete)) {
+        continue;
+      }
+      for (const record of machine.agents.values()) {
+        if (completedOnly && record.absenceObserved) continue;
+        if (record.message !== undefined) {
+          roster.push(attributedState(
+            machine.source.nodeId,
+            refreshAgentStateSidecarNow(record.message, this.now()),
+            record.olderMessage === undefined ? undefined : refreshAgentStateSidecarNow(record.olderMessage, this.now()),
+          ));
+        }
+      }
+    }
+    return roster;
+  }
+
+  private readonly managedOccupancy = new ManagedOccupancy();
+  private reservations: LaneReservations | undefined;
+
+  public useLaneReservations(reservations: LaneReservations | undefined): void {
+    this.reservations = reservations;
+  }
+
+  public beginManagedLaunch(nodeId: string, requestId: string, target: ManagedLaunchTarget) {
+    const machine = this.machines.get(nodeId);
+    const sessionId = machine?.inventorySession;
+    const prior = machine?.inventoryAgents?.find((agent) => agent.paneId === target.paneId);
+    const settle = this.managedOccupancy.begin(nodeId, requestId, target,
+      machine === undefined || sessionId === undefined ? undefined : { sessionId, sequence: machine.inventorySequence },
+      prior?.occurrenceId);
+    return (result: Parameters<typeof settle>[0]): void => {
+      const currentSession = machine?.inventorySession;
+      const position = machine === undefined || currentSession === undefined
+        ? undefined : { sessionId: currentSession, sequence: machine.inventorySequence };
+      settle(result, position);
+      if (result !== null && machine?.inventoryAgents !== undefined && position !== undefined) {
+        this.managedOccupancy.observe(nodeId, position, machine.inventoryAgents, machine.replacement?.missingAgentIds, machine.inventoryPanes);
+      }
+    };
+  }
+
+  public holdManagedRestart(nodeId: string, occurrenceId: string) {
+    return this.reservations?.holdRestart(nodeId, occurrenceId) ?? this.managedOccupancy.holdRestart(nodeId, occurrenceId);
+  }
+
+  public occupancyInventory(): readonly OccupancyInventory[] {
+    return this.laneCountInventory().map((inventory) => {
+      const machine = this.machines.get(inventory.nodeId)!;
+      const launches = this.managedOccupancy.reading(inventory.nodeId, inventory.agents);
+      const credits = this.reservations?.credits(inventory.nodeId);
+      for (const [id, occurrenceId] of credits ?? []) {
+        if (launches.credits.has(occurrenceId)) launches.incomplete = true;
+        else launches.credits.set(occurrenceId, id);
+      }
+      return {
+        ...inventory,
+        receivedAt: machine.inventoryAt,
+        activity: machine.inventoryActivity,
+        launches,
+        launchRevision: this.managedOccupancy.revision,
+      };
+    });
+  }
+
+  private resetInventory(machine: MachineState, sessionId: string | undefined): void {
+    this.managedOccupancy.endSession(machine.source.nodeId, machine.inventorySession);
+    this.reservations?.endInventory(machine.source.nodeId);
+    resetInventory(machine, sessionId);
+  }
+
+  public laneCountInventory(): readonly LaneCountInventory[] {
+    return [...this.machines].map(([nodeId, machine]) => ({
+      nodeId,
+      complete: machine.inventoryAgents !== undefined && !this.closed,
+      sessionId: machine.inventorySession ?? null,
+      sequence: machine.inventoryAgents === undefined ? null : machine.inventorySequence,
+      agents: this.closed ? [] : machine.inventoryAgents ?? [],
+      ...(machine.retainedInventory === undefined ? {} : { retained: machine.retainedInventory }),
+    }));
+  }
+
+  /**
+   * The answer handler's reader. It resolves against the same retained records the feed publishes,
+   * so a pane the handler answers is the pane the browser was shown.
+   */
+  public current(
+    nodeId: string,
+    agentId: string,
+  ): {
+    paneId: string;
+    sessionId: string | undefined;
+    status: DaemonAgentStatus;
+    agentKind: SupportedAgentKind | undefined;
+    inputState: AgentStateMessage["state"] | undefined;
+  } | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return undefined;
+    }
+    const record = machine.agents.get(agentId);
+    if (record === undefined) {
+      return undefined;
+    }
+    return {
+      paneId: record.paneId,
+      sessionId: record.sessionId,
+      status: record.snapshot.agent_status,
+      agentKind: agentKindForSnapshot(record.snapshot),
+      // What the browser was last shown, which is what an automatic write must not contradict.
+      inputState: record.message?.state,
+    };
+  }
+
+  public inputStateForAgent(nodeId: string, agentId: string): AgentStateMessage["state"] | undefined {
+    const machine = this.machines.get(nodeId);
+    const record = machine?.available === true ? machine.agents.get(agentId) : undefined;
+    return this.inputStateForRecord(record);
+  }
+
+  private inputStateForRecord(record: InternalAgentRecord | undefined): AgentStateMessage["state"] | undefined {
+    // Muse and Gemini approvals need operator input even while the blocked screen read is pending.
+    const kind = record === undefined ? undefined : agentKindForSnapshot(record.snapshot);
+    if (record?.snapshot.agent_status === "blocked" && (kind === "muse" || kind === "gemini")) {
+      return "unknown";
+    }
+    return record?.message?.state;
+  }
+
+  /** The input state used for admission when the caller only knows the session. */
+  public inputStateForSession(nodeId: string, sessionId: string): AgentStateMessage["state"] | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return undefined;
+    }
+    for (const record of machine.agents.values()) {
+      if (record.sessionId === sessionId) {
+        return this.inputStateForRecord(record);
+      }
+    }
+    return undefined;
+  }
+
+  public questionNeedsOpen(nodeId: string, sessionId: string, agentId?: string): boolean {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return false;
+    }
+    return [...machine.agents].some(([candidateId, record]) => record.sessionId === sessionId
+      && (agentId === undefined || candidateId === agentId) && record.message?.questionNeedsOpen === true);
+  }
+
+  /**
+   * The delivery guard refused an answer as stale, so the screen it read is newer than the id on
+   * the wire. One read re-syncs the pane rather than waiting out the tracking cadence.
+   */
+  public noteQuestionStale(nodeId: string, paneId: string): void {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return;
+    }
+    const state = machine.questionPanes.get(paneId);
+    if (state === undefined) {
+      return;
+    }
+    this.issueQuestionRead(machine, state);
+  }
+
+  public locate(nodeId: string, sessionId: string): { paneId: string } | undefined {
+    const located = this.locateSession(nodeId, sessionId);
+    return located === undefined ? undefined : { paneId: located.paneId };
+  }
+
+  /** The one pane occurrence an agent session runs in, or nothing when none or several do. */
+  public locateSession(
+    nodeId: string,
+    sessionId: string,
+  ): { paneId: string; occurrenceId: string; agentId: string } | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return undefined;
+    }
+    let matched: { paneId: string; occurrenceId: string; agentId: string } | undefined;
+    for (const [agentId, record] of machine.agents) {
+      if (record.snapshot.agent_session?.value !== sessionId) {
+        continue;
+      }
+      if (matched !== undefined) {
+        return undefined;
+      }
+      matched = { paneId: record.snapshot.pane_id, occurrenceId: record.occurrenceId, agentId };
+    }
+    return matched;
+  }
+
+  /** Whether the machine's current feed lists an agent in this pane. */
+  public listsPane(nodeId: string, paneId: string): boolean {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return false;
+    }
+    for (const record of machine.agents.values()) {
+      if (record.paneId === paneId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public locateOccurrence(
+    nodeId: string,
+    occurrenceId: string,
+  ): {
+    paneId: string;
+    agentId: string;
+    sessionId: string | null;
+    agentStatus: DaemonAgentStatus;
+  } | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined || !machine.available) {
+      return undefined;
+    }
+    for (const [agentId, record] of machine.agents) {
+      if (record.occurrenceId === occurrenceId) {
+        return {
+          paneId: record.paneId,
+          agentId,
+          sessionId: record.sessionId ?? null,
+          agentStatus: record.snapshot.agent_status,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The retained record for one agent, including the two fields getRoster cannot expose. A kill
+   * fences on the generation and refuses an unannounced record, so both must cross the boundary.
+   */
+  public lookupKillTarget(nodeId: string, agentId: string): KillTargetRecord | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return undefined;
+    }
+    const record = machine.agents.get(agentId);
+    if (record === undefined) {
+      return undefined;
+    }
+    return {
+      occurrenceId: record.occurrenceId,
+      paneId: record.paneId,
+      sessionId: record.sessionId,
+      stateChangeSeq: record.snapshot.state_change_seq,
+      agentKind: agentKindForSnapshot(record.snapshot) ?? "unknown",
+      generation: record.generation,
+      announced: record.announced,
+      terminalId: record.snapshot.terminal_id,
+      agentStatus: record.snapshot.agent_status,
+    };
+  }
+
+  /**
+   * Joins a shared occurrence entry, creating it when this is the first request for the launch.
+   * A second request never replaces or resets what another member holds, so two callers killing
+   * one occurrence each keep their own write marker and their own settlement.
+   */
+  public registerPendingKill(
+    nodeId: string,
+    target: PendingKillTarget,
+    memberId: string,
+    handlers: PendingKillHandlers,
+  ): PendingKillMembership | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return undefined;
+    }
+    const entryKey = pendingKillKey(target.agentId, target.occurrenceId);
+    let entry = machine.pendingKills.get(entryKey);
+    if (entry === undefined) {
+      entry = { target, members: new Map() };
+      machine.pendingKills.set(entryKey, entry);
+    }
+    const existingEntry = entry;
+    if (existingEntry.members.has(memberId)) {
+      throw new Error(`Duplicate pending kill member ${memberId} for occurrence ${target.occurrenceId}`);
+    }
+    const member: PendingKillMember = { writeAttempted: false, settled: false, target, handlers };
+    existingEntry.members.set(memberId, member);
+    return {
+      markWriteAttempted: () => {
+        member.writeAttempted = true;
+      },
+      remove: () => {
+        existingEntry.members.delete(memberId);
+        if (existingEntry.members.size === 0) {
+          machine.pendingKills.delete(entryKey);
+        }
+      },
+    };
+  }
+
+  public getFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
+    return Array.from(this.machines.values(), (machine) => this.statusMessage(machine));
+  }
+
+  public latestFeedObservation(nodeId: string): number | undefined {
+    return this.machines.get(nodeId)?.inventoryAt;
+  }
+
+  public getDroppedEventCount(nodeId: string): number {
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    }
+    return machine.droppedEventCount;
+  }
+
+  /**
+   * Bury only rows with no usable session when a control leg is replaced; the live feed and its
+   * generation remain unchanged so sessionful records stay addressable across the handoff.
+   */
+  public evictSessionlessRecords(nodeId: string): void {
+    if (this.closed) {
+      return;
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return;
+    }
+    const preservedAgentIds = new Set<string>();
+    for (const [agentId, record] of machine.agents) {
+      if (record.sessionId !== undefined) {
+        preservedAgentIds.add(agentId);
+      }
+    }
+    machine.replacement = {
+      graceAgentIds: new Set(preservedAgentIds),
+      missingAgentIds: new Set(),
+      pendingKillKeys: new Set(machine.pendingKills.keys()),
+    };
+    for (const [agentId, record] of [...machine.agents]) {
+      if (record.sessionId !== undefined) {
+        continue;
+      }
+      machine.agents.delete(agentId);
+      this.discardQuestionPane(machine, record.paneId);
+      this.publishDeparture(machine, agentId, record, "snapshot-absent");
+    }
+  }
+
+  public close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    for (const machine of this.machines.values()) {
+      this.stopHeartbeatTimer(machine);
+      this.discardQuestionPanes(machine);
+      machine.unsubscribe?.();
+      machine.unsubscribe = null;
+      machine.available = false;
+      machine.generation = undefined;
+      machine.agents.clear();
+      this.options.launchRecords?.forgetMachine(machine.source.nodeId);
+      machine.rawObservers.clear();
+      this.cancelPendingKills(machine);
+    }
+    this.listeners.clear();
+    this.slashRevisions.clear();
+    this.rosterCompleteListeners.clear();
+    this.listListeners.clear();
+    this.clientSubscriptions.clear();
+  }
+
+  /**
+   * A member holds its own deadline timer, so dropping the map would leave it armed and the real
+   * one can hold the process open until the deadline it was given.
+   */
+  private cancelPendingKills(machine: MachineState): void {
+    for (const entry of machine.pendingKills.values()) {
+      for (const member of entry.members.values()) {
+        if (!member.settled) {
+          member.handlers.onCancelled();
+        }
+      }
+    }
+    machine.pendingKills.clear();
+  }
+
+  private handleSourceOpen(machine: MachineState, generation?: number): void {
+    if (this.closed) {
+      return;
+    }
+    const shouldPublish = !machine.statusAnnounced || !machine.available;
+    const becameAvailable = !machine.available;
+    if (becameAvailable || machine.generation !== generation) {
+      this.resetInventory(machine, randomUUID());
+    }
+    machine.everOpened = true;
+    machine.generation = generation;
+    machine.available = true;
+    machine.versionMismatch = undefined;
+    machine.statusAnnounced = true;
+    if (shouldPublish) {
+      this.publish(this.statusMessage(machine));
+    }
+    this.armHeartbeatTimer(machine);
+    if (becameAvailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
+  }
+
+  private handleSourceClosed(machine: MachineState, reason: string): void {
+    this.handleSourceUnavailable(machine, reason || "feed connection closed");
+  }
+
+  private handleSourceError(machine: MachineState, error: Error): void {
+    this.handleSourceUnavailable(machine, error.message || "feed connection error");
+  }
+
+  private handleSourceUnavailable(
+    machine: MachineState,
+    reason: string,
+    unavailable?: MachineState["unavailable"],
+    versionMismatch?: MachineVersionMismatch,
+  ): void {
+    if (this.closed) {
+      return;
+    }
+    this.stopHeartbeatTimer(machine);
+    this.discardQuestionPanes(machine);
+    const nextUnavailable = unavailable ?? (machine.everOpened ? "offline" : "never-connected");
+    const nextReason = reason || "feed unavailable";
+    const shouldPublish = !machine.statusAnnounced
+      || machine.available
+      || machine.unavailable !== nextUnavailable
+      || machine.unavailableReason !== nextReason;
+    if (machine.available && machine.rosterComplete) {
+      machine.lastCompletedRoster = listedTargets(machine);
+    }
+    const becameUnavailable = machine.available;
+    machine.available = false;
+    machine.rosterComplete = false;
+    this.resetInventory(machine, undefined);
+    machine.generation = undefined;
+    machine.replacement = undefined;
+    // A dead feed cannot retain a browser-visible roster because its count would be stale.
+    machine.agents.clear();
+    this.options.launchRecords?.forgetMachine(machine.source.nodeId);
+    // Pending kills survive the clear: they are the only record that a launch the feed no longer
+    // knows about was being killed, and the table below needs their original identities.
+    machine.awaitingResetReconciliation = true;
+    if (shouldPublish) {
+      machine.unavailableReason = nextReason;
+      machine.unavailable = nextUnavailable;
+      machine.versionMismatch = nextUnavailable === "version-mismatch" ? versionMismatch : undefined;
+      machine.statusAnnounced = true;
+      this.publish(this.statusMessage(machine));
+    }
+    if (becameUnavailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
+  }
+
+  private observeInventory(machine: MachineState, position: InventoryPosition, snapshots: readonly RawAgentSnapshot[]): void {
+    machine.inventoryAt = performance.now();
+    const rowsByPane = new Map((machine.inventoryAgents ?? []).map((agent) => [agent.paneId, agent]));
+    const activity = new Map<string, InventoryActivity>();
+    for (const snapshot of snapshots) {
+      if (!snapshot.agent?.trim() || !snapshot.pane_id.trim() || !snapshot.terminal_id.trim()) continue;
+      const agent = rowsByPane.get(snapshot.pane_id);
+      const previous = machine.inventoryActivity.get(snapshot.pane_id);
+      activity.set(snapshot.pane_id, previous !== undefined && previous.sequence > position.sequence
+        && previous.occurrenceId === agent?.occurrenceId ? previous : {
+          sequence: position.sequence, status: snapshot.agent_status, occurrenceId: agent?.occurrenceId,
+          receivedAt: machine.inventoryAt,
+        });
+    }
+    machine.inventoryActivity = activity;
+    machine.inventoryPanes = new Set(snapshots.map(({ pane_id }) => pane_id));
+    this.managedOccupancy.observe(machine.source.nodeId, position, machine.inventoryAgents ?? [], machine.replacement?.missingAgentIds, machine.inventoryPanes);
+    try {
+      this.reservations?.observe(machine.source.nodeId, {
+        position, agents: machine.inventoryAgents ?? [], panes: machine.inventoryPanes,
+        deferred: machine.replacement?.missingAgentIds,
+        foregrounds: managedForegroundRows(snapshots),
+        readyRows: readyRows(snapshots),
+        sessionWorkspaces: new Map(snapshots.flatMap(({ pane_id, workspace_id, agent, agent_session }) => {
+          const supportedKind = supportedAgentKindFor(agent);
+          return supportedKind !== undefined
+            && agent_session?.agent === herdrAgentKindFor(supportedKind)
+            && agent_session.source === herdrSessionSourceFor(supportedKind)
+            ? [[pane_id, workspace_id]] : [];
+        })),
+      });
+    } catch (error) {
+      this.reportDiagnostic({ kind: "lane-reservation-observation-failed", nodeId: machine.source.nodeId, error });
+    }
+  }
+
+  private applyInventoryActivity(
+    machine: MachineState,
+    status: Extract<RawFeedEvent, { event: "pane.agent_status_changed" }>["data"],
+    position: InventoryPosition | null | undefined,
+  ): void {
+    const previous = machine.inventoryActivity.get(status.pane_id);
+    if (position == null || position.sessionId !== machine.inventorySession || previous?.occurrenceId === undefined
+      || position.sequence <= previous.sequence) return;
+    machine.inventoryActivity.set(status.pane_id, {
+      sequence: position.sequence, status: status.agent_status, occurrenceId: previous.occurrenceId, receivedAt: performance.now(),
+    });
+  }
+
+  private handleRawEvent(machine: MachineState, event: RawFeedEvent, inventory?: InventoryPosition | null): void {
+    if (this.closed || !machine.available) {
+      machine.droppedEventCount += 1;
+      return;
+    }
+    this.armHeartbeatTimer(machine);
+    const receivedAt = this.now();
+    switch (event.event) {
+      case "agent.list": {
+        if (inventory === null && event.fresh === false) {
+          this.applyFeedMetadata(machine, event.agents, receivedAt);
+          return;
+        }
+        const sessionId = machine.inventorySession;
+        if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
+        const rows = this.applyAgentList(machine, event.agents, receivedAt);
+        // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
+        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
+        if (sessionId === undefined || inventory === null) return;
+        const position = inventory ?? { sessionId, sequence: machine.inventorySequence + 1 };
+        machine.inventorySequence = position.sequence;
+        machine.inventoryAgents = inventoryRows(rows, event.agents, machine.inventoryAgents ?? []);
+        machine.retainedInventory = undefined;
+        this.observeInventory(machine, position, event.agents);
+        return;
+      }
+      case "subscription.started":
+        return;
+      case "pane.agent_status_changed":
+        this.applyInventoryActivity(machine, event.data, inventory);
+        for (const record of machine.agents.values()) {
+          if (record.paneId === event.data.pane_id) this.turns.statusChanged(machine.source.nodeId, agentKey(record), event.data.agent_status, record.sessionId != null);
+        }
+        this.applyStatusChanged(machine, event.data.pane_id, event.data.agent_status, receivedAt);
+        return;
+      case "pane.agent_detected":
+        return;
+      case "pane.closed":
+      case "pane.exited":
+        this.notifyPaneEnded(machine, event.data.pane_id, event.event);
+        this.removePane(machine, event.data.pane_id);
+        return;
+    }
+  }
+
+  /**
+   * The incoming list first, so a child that arrives before its parent in the same snapshot still
+   * qualifies against it rather than falling back to an id nothing answers to.
+   */
+  private mappingContextFor(
+    machine: MachineState,
+    incoming?: ReadonlyMap<string, RawAgentSnapshot>,
+  ): SnapshotMappingContext {
+    const launchRecords = this.options.launchRecords;
+    return {
+      nodeId: machine.source.nodeId,
+      readsClaudeSessionStatus: this.options.readsClaudeSessionStatusFor?.(machine.source.nodeId) === true,
+      ...(launchRecords === undefined
+        ? {}
+        : {
+            launchRecordFor: (paneId: string, agentName: string) =>
+              launchRecords.lookup(machine.source.nodeId, paneId, agentName),
+          }),
+      nameForTerminalId: (terminalId) => {
+        const incomingSnapshot = incoming?.get(terminalId);
+        if (incomingSnapshot !== undefined) {
+          const incomingName = incomingSnapshot.name;
+          return incomingName === undefined || incomingName === null || incomingName.trim().length === 0
+            ? undefined
+            : incomingName;
+        }
+        const knownName = machine.agents.get(terminalId)?.snapshot.name;
+        return knownName === undefined || knownName === null || knownName.trim().length === 0
+          ? undefined
+          : knownName;
+      },
+    };
+  }
+
+  private applyAgentList(
+    machine: MachineState,
+    snapshots: readonly RawAgentSnapshot[],
+    receivedAt: string,
+  ): readonly AgentStateMessage[] {
+    const snapshotsByAgentId = new Map<string, RawAgentSnapshot>();
+    for (const snapshot of snapshots) {
+      if (snapshot.terminal_id.trim().length > 0) {
+        snapshotsByAgentId.set(snapshot.terminal_id, snapshot);
+      }
+    }
+    const replacement = machine.replacement;
+    for (const agentId of machine.agents.keys()) {
+      if (!snapshotsByAgentId.has(agentId)) {
+        const record = machine.agents.get(agentId);
+        if (record === undefined) {
+          throw new Error(`Agent record disappeared during snapshot reconciliation: ${agentId}`);
+        }
+        if (replacement?.graceAgentIds.delete(agentId) === true) {
+          replacement.missingAgentIds.add(agentId);
+          record.absenceObserved = true;
+          continue;
+        }
+        replacement?.missingAgentIds.delete(agentId);
+        machine.agents.delete(agentId);
+        this.discardQuestionPane(machine, record.paneId);
+        this.publishDeparture(machine, agentId, record, "snapshot-absent");
+      }
+    }
+    const mappingContext = this.mappingContextFor(machine, snapshotsByAgentId);
+    for (const [agentId, snapshot] of snapshotsByAgentId) {
+      replacement?.graceAgentIds.delete(agentId);
+      replacement?.missingAgentIds.delete(agentId);
+      this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, mappingContext, true);
+    }
+    if (machine.awaitingResetReconciliation) {
+      machine.awaitingResetReconciliation = false;
+      this.reconcilePendingKills(machine, snapshotsByAgentId);
+    }
+    if (replacement !== undefined) {
+      this.reconcilePendingKills(
+        machine,
+        snapshotsByAgentId,
+        replacement.pendingKillKeys,
+        replacement.missingAgentIds,
+      );
+      if (replacement.graceAgentIds.size === 0 && replacement.missingAgentIds.size === 0) {
+        machine.replacement = undefined;
+      }
+    }
+    machine.rosterComplete = true;
+    machine.lastCompletedRoster = undefined;
+    for (const listener of [...this.rosterCompleteListeners.values()]) {
+      listener(machine.source.nodeId);
+    }
+    return [...snapshotsByAgentId.keys()].flatMap((agentId) => {
+      const message = machine.agents.get(agentId)?.message;
+      return message === undefined ? [] : [message];
+    });
+  }
+
+  private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string): void {
+    const listed = snapshots.flatMap((snapshot) => {
+      const record = machine.agents.get(snapshot.terminal_id);
+      return record === undefined ? [] : [{ record, snapshot, key: agentKey(record) }];
+    });
+    const rows: TurnRow[] = listed.map(({ key, record, snapshot }) => ({
+      key, status: snapshot.agent_status, completionSeq: snapshot.completion_seq, stateSeq: snapshot.state_change_seq, hasSession: record.sessionId != null,
+      delivered: record.message !== undefined,
+    }));
+    const complete = this.absenceProven(machine);
+    // Every raw row counts toward the high-water, including rows with no roster record.
+    const highestSeq = snapshots.flatMap(({ state_change_seq: state, completion_seq: done }) => [state, done])
+      .reduce<number | undefined>((max, value) => value === undefined || (max !== undefined && max >= value) ? max : value, undefined);
+    const { completed, recovered } = this.turns.list(machine.source.nodeId, machine.generation, rows, complete, { highestSeq, subscribed: this.listListeners.size > 0 });
+    const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
+      lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
+        role: message.role, parentRef: message.parentRef },
+      status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
+    }]);
+    const keys = new Set(listed.map(({ key }) => key));
+    for (const listener of [...this.listListeners.values()]) {
+      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete });
+    }
+  }
+
+  private applyFeedMetadata(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string): void {
+    for (const incoming of snapshots) {
+      const record = machine.agents.get(incoming.terminal_id);
+      if (record === undefined || record.paneId !== incoming.pane_id
+        || record.snapshot.agent !== incoming.agent || record.snapshot.name !== incoming.name
+        || record.sessionId !== usableSessionId(incoming)) continue;
+      const snapshot = { ...record.snapshot };
+      for (const field of FEED_METADATA_FIELDS) copyOptionalField(snapshot, incoming, field);
+      this.applyAgentSnapshot(machine, incoming.terminal_id, snapshot, receivedAt);
+    }
+  }
+
+  /**
+   * Reconcile pending kills against the first authoritative roster after a feed reset or control-leg
+   * replacement. A reset remints occurrences, while a replacement retains usable-session records.
+   */
+  private reconcilePendingKills(
+    machine: MachineState,
+    roster: ReadonlyMap<string, RawAgentSnapshot>,
+    pendingKillKeys?: ReadonlySet<string>,
+    deferredAgentIds?: ReadonlySet<string>,
+  ): void {
+    for (const [entryKey, entry] of machine.pendingKills) {
+      if (pendingKillKeys !== undefined && !pendingKillKeys.has(entryKey)) {
+        continue;
+      }
+      const unsettledMembers = [...entry.members.values()].filter((member) => !member.settled);
+      if (unsettledMembers.length === 0) {
+        continue;
+      }
+      if (deferredAgentIds !== undefined && unsettledMembers.some((member) =>
+        deferredAgentIds.has(member.target.agentId))) {
+        continue;
+      }
+      const occupantSeen = unsettledMembers.some((member) =>
+        roster.get(member.target.terminalId) !== undefined
+        || [...roster.values()].some((snapshot) => snapshot.pane_id === member.target.paneId));
+      if (occupantSeen) {
+        // agent.gone speaks for the whole occurrence, not for one request.
+        for (const member of unsettledMembers) {
+          this.settlePendingKillMember(member, { kind: "stalled", evidence: "post-reset-occupant" }, true);
+        }
+        continue;
+      }
+      this.publishPendingKillDeparture(machine, entry.target);
+      for (const member of unsettledMembers) {
+        this.settlePendingKillMember(member, { kind: "confirmed", departure: "snapshot-absent" }, false);
+      }
+    }
+  }
+
+  /**
+   * Rows A to C reach only members whose write was attempted, because a request refused before
+   * any write has nothing to report an observation about. Row D reaches every member: the
+   * occurrence really is absent, whoever asked.
+   */
+  private settlePendingKillMembers(
+    entry: PendingKillEntry,
+    settlement: KillSettlement,
+    writeAttemptedOnly: boolean,
+  ): void {
+    for (const member of entry.members.values()) {
+      this.settlePendingKillMember(member, settlement, writeAttemptedOnly);
+    }
+  }
+
+  private settlePendingKillMember(
+    member: PendingKillMember,
+    settlement: KillSettlement,
+    writeAttemptedOnly: boolean,
+  ): void {
+    if (member.settled || (writeAttemptedOnly && !member.writeAttempted)) {
+      return;
+    }
+    member.settled = true;
+    member.handlers.onSettled(settlement);
+  }
+
+  private publishPendingKillDeparture(machine: MachineState, target: PendingKillTarget): void {
+    this.publish(this.agentGoneMessage(machine, target.agentId, {
+      paneId: target.paneId,
+      sessionId: target.sessionId,
+      occurrenceId: target.occurrenceId,
+      agentStatus: target.agentStatus,
+    }, "snapshot-absent"));
+  }
+
+  private settlePendingKillDeparture(
+    machine: MachineState,
+    agentId: string,
+    occurrenceId: string,
+    reason: ContractAgentGoneMessage["reason"],
+  ): void {
+    const entry = machine.pendingKills.get(pendingKillKey(agentId, occurrenceId));
+    if (entry === undefined) {
+      return;
+    }
+    const departure = reason === "pane-closed" ? "pane-ended" : "snapshot-absent";
+    this.settlePendingKillMembers(entry, { kind: "confirmed", departure }, false);
+  }
+
+  private applyStatusChanged(
+    machine: MachineState,
+    paneId: string,
+    agentStatus: RawAgentSnapshot["agent_status"],
+    receivedAt: string,
+  ): void {
+    for (const [agentId, record] of machine.agents) {
+      if (record.snapshot.pane_id === paneId) {
+        this.applyAgentSnapshot(machine, agentId, {
+          ...withoutSessionStamp(record.snapshot),
+          agent_status: agentStatus,
+        }, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
+        return;
+      }
+    }
+  }
+
+  private applyAgentSnapshot(
+    machine: MachineState,
+    agentId: string,
+    snapshot: RawAgentSnapshot,
+    receivedAt: string,
+    mappingContext: SnapshotMappingContext = this.mappingContextFor(machine),
+    listedInRoster = false,
+  ): void {
+    const previousRecord = machine.agents.get(agentId);
+    // The same usable-session rule the mapper applies, so a blank value is absent here
+    // too and can never reach the contract's non-empty sessionId.
+    const incomingSessionId = usableSessionId(snapshot);
+    // A session that goes away is a replacement too: the row the browser holds names an
+    // occurrence that no longer exists, so it is buried before the starting frame lands.
+    const replacesSession = previousRecord?.sessionId !== undefined
+      && incomingSessionId !== previousRecord.sessionId;
+    const freshOccurrenceId = randomUUID();
+    // The seat of the frame this snapshot would publish, none when it publishes no frame.
+    const nextSeat = frameSeat(machine, mapRawAgentSnapshot(snapshot, freshOccurrenceId));
+    // A linked launch still waiting for its first session keeps its link only while the same
+    // occupant holds the seat; any other occupant is a new launch with no predecessor.
+    const leavesLinkedGap = previousRecord?.replaces !== undefined
+      && previousRecord.sessionId === undefined
+      && nextSeat !== undefined
+      && !samePublishedSeat(previousRecord.publishedSeat, nextSeat);
+    const startsLaunch = replacesSession || leavesLinkedGap;
+    // A record with no predecessor and a record that replaces one are the two launch boundaries
+    // the feed makes visible, so those are the only two places an id is minted.
+    const occurrenceId = previousRecord === undefined || startsLaunch
+      ? freshOccurrenceId
+      : previousRecord.occurrenceId;
+    const replacedLaunch = previousRecord !== undefined && startsLaunch
+      ? this.buryEndedLaunch(machine, agentId, previousRecord, snapshot, occurrenceId, replacesSession, nextSeat)
+      : undefined;
+    // The link belongs to the launch that replaced the departed one while it holds the same seat, so
+    // a later session it reaches keeps it, and a rename or another kind keeps the launch but not the link.
+    const replaces = startsLaunch
+      ? replacedLaunch
+      : carriedLink(previousRecord, nextSeat);
+    const state = classifyRawAgent(snapshot);
+    // Another kind or name in the same terminal is a new occupant even when no session changed.
+    const sameOccupant = previousRecord !== undefined
+      && !startsLaunch
+      && previousRecord.snapshot.agent === snapshot.agent
+      && previousRecord.snapshot.name === snapshot.name;
+    const hasWorked = (sameOccupant && previousRecord.hasWorked)
+      || snapshot.agent_status === WORKED_STATUS;
+    const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord);
+    const { message, olderMessage } = mapAgentStateFrames(
+      snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
+      startsLaunch ? undefined : previousRecord?.message, receivedAt,
+    );
+    const publishesState = message !== undefined
+      && (!sameAgentState(previousRecord?.message, message) || !sameOlderMessage(previousRecord?.olderMessage, olderMessage));
+    machine.agents.set(agentId, {
+      snapshot,
+      occurrenceId,
+      generation: machine.generation,
+      state,
+      message,
+      olderMessage,
+      mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
+      paneId: snapshot.pane_id,
+      // Never carried forward from the previous record, so the retained session and the
+      // mapped message can never disagree about which occupant this record holds.
+      sessionId: incomingSessionId,
+      // A replacement is a different occurrence, so it inherits nothing from the one just buried.
+      announced: publishesState || (!startsLaunch && previousRecord?.announced === true),
+      hasWorked,
+      absenceObserved: !listedInRoster && !startsLaunch && previousRecord?.absenceObserved === true,
+      replaces,
+      publishedSeat: publishesState
+        ? frameSeat(machine, message)
+        : unchangedSeat(previousRecord, startsLaunch),
+    });
+    if (publishesState && message !== undefined) {
+      this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+    }
+    if (
+      snapshot.native_columns !== undefined
+      && (previousRecord?.snapshot.native_columns !== snapshot.native_columns
+        || previousRecord.snapshot.native_rows !== snapshot.native_rows)
+    ) {
+      this.reportDiagnostic({
+        kind: "feed-width-received",
+        nodeId: machine.source.nodeId,
+        agentId,
+        paneId: snapshot.pane_id,
+        width: `${snapshot.native_columns}x${snapshot.native_rows ?? "?"}`,
+        published: publishesState,
+      });
+    }
+    this.notifyRawObservers(machine, {
+      generation: machine.generation,
+      record: snapshot,
+      occurrenceId,
+    });
+  }
+
+  /** Publishes the departure of an ended launch, naming its successor when its session changed and it may. */
+  private buryEndedLaunch(
+    machine: MachineState,
+    agentId: string,
+    previousRecord: InternalAgentRecord,
+    snapshot: RawAgentSnapshot,
+    successorOccurrenceId: string,
+    replacesSession: boolean,
+    successorSeat: LaunchSeat | undefined,
+  ): ReplacedLaunch | undefined {
+    const replacedLaunch = replacesSession
+      ? this.directReplacement(machine, previousRecord, successorSeat)
+      : undefined;
+    const successorSessionId = usableSessionId(snapshot);
+    this.publishDeparture(
+      machine,
+      agentId,
+      previousRecord,
+      "snapshot-absent",
+      replacedLaunch === undefined
+        ? undefined
+        : { occurrenceId: successorOccurrenceId, ...(successorSessionId === undefined ? {} : { sessionId: successorSessionId }) },
+    );
+    return replacedLaunch;
+  }
+
+  /**
+   * The predecessor a changed session may name: only a launch the browser was told about, in the
+   * same published seat (sameLaunchSeat) in this feed generation with no roster omitting it, and
+   * replaced by a launch that will itself be published (CAI-2219). This observes a
+   * session change; it cannot prove the process never stopped between two rosters.
+   */
+  private directReplacement(
+    machine: MachineState,
+    previousRecord: InternalAgentRecord,
+    successorSeat: LaunchSeat | undefined,
+  ): ReplacedLaunch | undefined {
+    const previousSessionId = previousRecord.sessionId;
+    if (
+      previousSessionId === undefined
+      || !previousRecord.announced
+      || previousRecord.absenceObserved
+      || previousRecord.generation !== machine.generation
+      || !samePublishedSeat(previousRecord.publishedSeat, successorSeat)
+    ) {
+      return undefined;
+    }
+    return { occurrenceId: previousRecord.occurrenceId, sessionId: previousSessionId };
+  }
+
+  /**
+   * Applies one snapshot to the pane's screen observation and returns the read outcome the wire's
+   * input state is inferred from. A pane, launch, or waiting run that ends takes its outcome with
+   * it, so a new run starts unread.
+   */
+  private updateQuestionState(
+    machine: MachineState,
+    agentId: string,
+    snapshot: RawAgentSnapshot,
+    occurrenceId: string,
+    previousRecord: InternalAgentRecord | undefined,
+  ): ScreenReadOutcome {
+    const question = this.questionState;
+    if (question === undefined) {
+      return NOT_OBSERVED;
+    }
+    const paneId = snapshot.pane_id;
+    if (previousRecord !== undefined && previousRecord.paneId !== paneId) {
+      this.discardQuestionPane(machine, previousRecord.paneId);
+    }
+    const retained = machine.questionPanes.get(paneId);
+    if (
+      retained !== undefined
+      && (retained.agentId !== agentId || retained.occurrenceId !== occurrenceId)
+    ) {
+      // A different launch on this pane inherits nothing: its predecessor's id is never re-emitted.
+      this.discardQuestionPane(machine, paneId);
+    }
+    const state = machine.questionPanes.get(paneId)
+      ?? this.createQuestionPane(machine, agentId, snapshot, occurrenceId);
+    const agentKind = agentKindForSnapshot(snapshot);
+    state.agentKind = agentKind;
+    const sessionlessCodex = agentKind === "codex" && usableSessionId(snapshot) === undefined;
+    // A sessionless Codex may report working before its first input, so inspect its prompt without parsing dialogs.
+    const readMode = sessionlessCodex ? "recognizer" : screenReadMode(snapshot.agent_status, agentKind);
+    const waiting = readMode !== undefined;
+    // Startup screens can exhaust discovery before the first usable session binds.
+    const sessionBecameUsable = previousRecord !== undefined
+      && previousRecord.sessionId === undefined
+      && usableSessionId(snapshot) !== undefined;
+    const previousStateChangeSeq = state.stateChangeSeq;
+    const repaintedWhileWaiting = waiting && previousStateChangeSeq !== snapshot.state_change_seq;
+    const statusChangedWhileWaiting = state.waiting && state.status !== snapshot.agent_status;
+    if (
+      state.status !== snapshot.agent_status
+      || state.cycle !== machine.generation
+      || repaintedWhileWaiting
+      || sessionBecameUsable
+    ) {
+      state.statusSequence += 1;
+    }
+    state.status = snapshot.agent_status;
+    state.cycle = machine.generation;
+    state.stateChangeSeq = snapshot.state_change_seq;
+    // A read-mode change or first session changes what the same screen means, so discard the prior run.
+    if (state.waiting && (state.readMode !== readMode || sessionBecameUsable)) {
+      this.endQuestionRun(machine, state, snapshot, agentKind);
+    }
+    if (!waiting) {
+      return NOT_READ;
+    }
+    if (!state.waiting) {
+      state.waiting = true;
+      state.readMode = readMode;
+      state.readOutcome = NOT_READ;
+      this.beginQuestionDiscovery(machine, state);
+    } else if (repaintedWhileWaiting || statusChangedWhileWaiting) {
+      if (sessionlessCodex) state.readOutcome = NOT_READ;
+      this.issueQuestionRead(machine, state);
+    }
+    this.rereadUnknownAfterDiscovery(machine, state);
+    // A person can dismiss a startup dialog after discovery expires without changing daemon status.
+    if (sessionlessCodex && snapshot.interactive_ready === true && state.scheduleIndex === QUESTION_DISCOVERY_SCHEDULE_MS.length && state.mode !== "tracking") {
+      this.beginQuestionTracking(machine, state);
+    }
+    return this.currentReadOutcome(state);
+  }
+
+  /**
+   * Discovery stops after 60 s and nothing else reads an unchanged idle pane, so an unknown reading
+   * gets one read per feed refresh until it resolves; tracking and a pending read already re-read.
+   */
+  private rereadUnknownAfterDiscovery(machine: MachineState, state: PaneQuestionState): void {
+    const outcome = state.readOutcome.kind;
+    // A running turn ends without a status change when Herdr already reported done, so it is re-read too.
+    const unknown = outcome === "read-failed"
+      || outcome === "unrecognized"
+      || outcome === "turn-running"
+      || (outcome === "empty-prompt" && state.status === "blocked");
+    if (
+      unknown
+      && state.timer === null
+      && state.mode !== "tracking"
+      && !machine.questionReadsInFlight.has(state.paneId)
+    ) {
+      this.issueQuestionRead(machine, state);
+    }
+  }
+
+  private endQuestionRun(
+    machine: MachineState,
+    state: PaneQuestionState,
+    snapshot: RawAgentSnapshot,
+    agentKind: SupportedAgentKind | undefined,
+  ): void {
+    state.waiting = false;
+    state.readMode = undefined;
+    state.readOutcome = NOT_READ;
+    this.cancelQuestionTimer(state);
+    state.mode = "idle";
+    // A non-waiting observation closes the waiting run, so the next question is a new occurrence.
+    this.questionState?.observer.observePane(
+      machine.source.nodeId,
+      state.paneId,
+      "",
+      snapshot.agent_status,
+      agentKind,
+    );
+  }
+
+  private createQuestionPane(
+    machine: MachineState,
+    agentId: string,
+    snapshot: RawAgentSnapshot,
+    occurrenceId: string,
+  ): PaneQuestionState {
+    const state: PaneQuestionState = {
+      agentId,
+      paneId: snapshot.pane_id,
+      occurrenceId,
+      status: snapshot.agent_status,
+      agentKind: agentKindForSnapshot(snapshot),
+      waiting: false,
+      readMode: undefined,
+      cycle: machine.generation,
+      statusSequence: 0,
+      issueGeneration: 0,
+      inFlightGeneration: undefined,
+      readAgain: false,
+      timer: null,
+      mode: "idle",
+      scheduleIndex: 0,
+      stateChangeSeq: snapshot.state_change_seq,
+      readOutcome: NOT_READ,
+    };
+    machine.questionPanes.set(snapshot.pane_id, state);
+    return state;
+  }
+
+  private discardQuestionPanes(machine: MachineState): void {
+    for (const paneId of [...machine.questionPanes.keys()]) {
+      this.discardQuestionPane(machine, paneId);
+    }
+  }
+
+  private discardQuestionPane(machine: MachineState, paneId: string): void {
+    const state = machine.questionPanes.get(paneId);
+    if (state === undefined) {
+      return;
+    }
+    this.cancelQuestionTimer(state);
+    state.readAgain = false;
+    machine.questionPanes.delete(paneId);
+    if (state.waiting) {
+      this.questionState?.observer.loseContinuity(machine.source.nodeId, paneId);
+    }
+  }
+
+  private beginQuestionDiscovery(machine: MachineState, state: PaneQuestionState): void {
+    this.cancelQuestionTimer(state);
+    state.mode = "discovery";
+    state.scheduleIndex = 0;
+    this.runQuestionDiscoveryStep(machine, state);
+  }
+
+  private runQuestionDiscoveryStep(machine: MachineState, state: PaneQuestionState): void {
+    const scheduleIndex = state.scheduleIndex;
+    const currentOffsetMs = QUESTION_DISCOVERY_SCHEDULE_MS[scheduleIndex];
+    if (currentOffsetMs === undefined) {
+      return;
+    }
+    state.scheduleIndex = scheduleIndex + 1;
+    this.issueQuestionRead(machine, state);
+    const nextOffsetMs = QUESTION_DISCOVERY_SCHEDULE_MS[state.scheduleIndex];
+    if (nextOffsetMs === undefined) {
+      return;
+    }
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      this.runQuestionDiscoveryStep(machine, state);
+    }, nextOffsetMs - currentOffsetMs);
+  }
+
+  private beginQuestionTracking(machine: MachineState, state: PaneQuestionState): void {
+    this.cancelQuestionTimer(state);
+    state.mode = "tracking";
+    this.armQuestionTrackingTimer(machine, state);
+  }
+
+  private armQuestionTrackingTimer(machine: MachineState, state: PaneQuestionState): void {
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      // Every exit from waiting cancels this timer, so only the read's own waiting check
+      // decides anything here.
+      this.issueQuestionRead(machine, state);
+      this.armQuestionTrackingTimer(machine, state);
+    }, QUESTION_TRACKING_INTERVAL_MS);
+  }
+
+  private cancelQuestionTimer(state: PaneQuestionState): void {
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  private issueQuestionRead(machine: MachineState, state: PaneQuestionState): void {
+    const question = this.questionState;
+    if (question === undefined || !state.waiting) {
+      return;
+    }
+    if (machine.questionReadsInFlight.has(state.paneId)) {
+      state.readAgain = true;
+      return;
+    }
+    state.issueGeneration += 1;
+    const tag: QuestionReadTag = {
+      paneId: state.paneId,
+      cycle: machine.generation,
+      occurrenceId: state.occurrenceId,
+      statusSequence: state.statusSequence,
+      issueGeneration: state.issueGeneration,
+    };
+    state.inFlightGeneration = tag.issueGeneration;
+    machine.questionReadsInFlight.add(state.paneId);
+    void question.reader
+      .readPane(machine.source.nodeId, state.paneId, question.paneReadLines)
+      .then(
+        (paneText: string) => {
+          this.completeQuestionRead(machine, tag, paneText);
+        },
+        () => {
+          this.completeQuestionRead(machine, tag, undefined);
+        },
+      );
+  }
+
+  private completeQuestionRead(
+    machine: MachineState,
+    tag: QuestionReadTag,
+    paneText: string | undefined,
+  ): void {
+    const question = this.questionState;
+    if (question === undefined) {
+      return;
+    }
+    machine.questionReadsInFlight.delete(tag.paneId);
+    const state = machine.questionPanes.get(tag.paneId);
+    if (state === undefined) {
+      return;
+    }
+    // A pane torn down and rebuilt under this read leaves a state that never issued it, so the
+    // result decides nothing; the rebuilt observation still gets its own read below.
+    if (state.inFlightGeneration === tag.issueGeneration) {
+      state.inFlightGeneration = undefined;
+      if (this.questionReadStillCurrent(machine, state, tag)) {
+        if (paneText === undefined) {
+          this.handleFailedQuestionRead(machine, state);
+        } else {
+          this.handleReadQuestionScreen(machine, state, paneText);
+        }
+      }
+    }
+    if (state.readAgain) {
+      state.readAgain = false;
+      this.issueQuestionRead(machine, state);
+    }
+  }
+
+  private questionReadStillCurrent(
+    machine: MachineState,
+    state: PaneQuestionState,
+    tag: QuestionReadTag,
+  ): boolean {
+    return machine.generation === tag.cycle
+      && state.occurrenceId === tag.occurrenceId
+      && state.statusSequence === tag.statusSequence
+      && state.issueGeneration === tag.issueGeneration
+      && state.waiting;
+  }
+
+  private handleReadQuestionScreen(
+    machine: MachineState,
+    state: PaneQuestionState,
+    paneText: string,
+  ): void {
+    const question = this.questionState;
+    if (question === undefined) {
+      return;
+    }
+    // A recognizer-only read never reaches the parser, so it can never mint a question id.
+    const questionId = state.readMode === "question"
+      ? question.observer.observePane(
+          machine.source.nodeId,
+          state.paneId,
+          paneText,
+          state.status,
+          state.agentKind,
+        )
+      : undefined;
+    if (questionId === undefined) {
+      const canRecognizePrompt = (state.agentKind !== "muse" && state.agentKind !== "gemini") || state.readMode === "recognizer";
+      state.readOutcome = !canRecognizePrompt ? PROMPT_UNRECOGNIZED
+        : recognizeEmptyPrompt(paneText, state.agentKind) ? EMPTY_PROMPT
+          : recognizeTurnInProgress(paneText, state.agentKind) ? TURN_RUNNING : PROMPT_UNRECOGNIZED;
+    } else {
+      const observation = question.observer.observation(machine.source.nodeId, state.paneId);
+      state.readOutcome = {
+        kind: "question", questionId,
+        ...(observation?.acceptsFreeText === true ? { acceptsFreeText: true } : {}),
+        ...(observation?.needsOpen === true ? { needsOpen: true } : {}),
+      };
+      if (state.mode !== "tracking") {
+        this.beginQuestionTracking(machine, state);
+      }
+    }
+    this.refreshQuestionFrame(machine, state);
+  }
+
+  /**
+   * A failed current read is shown at once: the screen it was meant to confirm is unreadable now.
+   * Tracker continuity survives only while a retry is scheduled, and the answer handler refuses to
+   * write while the wire says unknown, so a retained identity never authorizes a keystroke.
+   */
+  private handleFailedQuestionRead(machine: MachineState, state: PaneQuestionState): void {
+    state.readOutcome = READ_FAILED;
+    if (state.timer === null && !state.readAgain) {
+      this.questionState?.observer.loseContinuity(machine.source.nodeId, state.paneId);
+    }
+    this.refreshQuestionFrame(machine, state);
+  }
+
+  private currentReadOutcome(state: PaneQuestionState): ScreenReadOutcome {
+    return state.waiting ? state.readOutcome : NOT_READ;
+  }
+
+  private refreshQuestionFrame(machine: MachineState, state: PaneQuestionState): void {
+    const record = machine.agents.get(state.agentId);
+    if (record === undefined) {
+      return;
+    }
+    const refreshedAt = this.now();
+    const mappingContext = record.mappedWithSessionStatus
+      ? this.mappingContextFor(machine)
+      : withoutSessionStatus(this.mappingContextFor(machine));
+    const { message, olderMessage } = mapAgentStateFrames(
+      record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
+      record.replaces, mappingContext, record.message, refreshedAt,
+    );
+    if (message === undefined
+      || (sameAgentState(record.message, message) && sameOlderMessage(record.olderMessage, olderMessage))) {
+      return;
+    }
+    machine.agents.set(state.agentId, {
+      ...record,
+      message,
+      olderMessage,
+      announced: true,
+      publishedSeat: frameSeat(machine, message),
+    });
+    this.publish(attributedState(machine.source.nodeId, message, olderMessage));
+  }
+
+  private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
+    for (const [observerId] of machine.rawObservers) {
+      machine.rawObservers.get(observerId)?.(observation);
+    }
+  }
+
+  private removePane(machine: MachineState, paneId: string): void {
+    // Departures cover an agent that leaves a pane that stays open; this covers the reverse,
+    // a pane closing while no roster row names it.
+    this.options.launchRecords?.forget(machine.source.nodeId, paneId);
+    this.discardQuestionPane(machine, paneId);
+    for (const [agentId, record] of machine.agents) {
+      if (record.paneId === paneId) {
+        machine.agents.delete(agentId);
+        this.publishDeparture(machine, agentId, record, "pane-closed");
+      }
+    }
+  }
+
+  private publishDeparture(
+    machine: MachineState,
+    agentId: string,
+    record: InternalAgentRecord,
+    reason: ContractAgentGoneMessage["reason"],
+    replacedBy?: ContractAgentGoneMessage["replacedBy"],
+  ): void {
+    // A launch belongs to the occurrence that departed, so it is released here rather than waiting
+    // for the pane to close: an agent can leave the roster with its pane still open, and the next
+    // occupant of that pane and name would otherwise map as the spawn this one asked for.
+    this.options.launchRecords?.forget(machine.source.nodeId, record.paneId);
+    if (!record.announced) {
+      this.reportDiagnostic({
+        kind: "agent-gone-dropped-unannounced",
+        nodeId: machine.source.nodeId,
+        agentId,
+        paneId: record.paneId,
+        reason,
+        agentStatus: record.snapshot.agent_status,
+      });
+      return;
+    }
+    this.publish(this.agentGoneMessage(machine, agentId, {
+      paneId: record.paneId,
+      sessionId: record.sessionId,
+      occurrenceId: record.occurrenceId,
+      agentStatus: record.snapshot.agent_status,
+    }, reason, replacedBy));
+    // The gone is the confirmation a kill waits for, so the settlement follows the publish and
+    // never precedes it: a member must not be settled by a departure nobody was told about.
+    this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, reason);
+    this.recordLaneClose(machine.source.nodeId, agentId, record);
+  }
+
+  private recordLaneClose(nodeId: string, agentId: string, record: InternalAgentRecord): void {
+    const reservations = this.reservations;
+    if (reservations === undefined) return;
+    try {
+      const outcome = reservations.recordClose(nodeId, {
+        agentId,
+        paneId: record.paneId,
+        occurrenceId: record.occurrenceId,
+        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+      }, this.now());
+      if (!outcome.ok) {
+        this.reportDiagnostic({ kind: "lane-close-record-failed", nodeId, agentId, paneId: record.paneId, error: outcome.error });
+      }
+    } catch (error: unknown) {
+      this.reportDiagnostic({ kind: "lane-close-record-failed", nodeId, agentId, paneId: record.paneId, error });
+    }
+  }
+
+  private agentGoneMessage(
+    machine: MachineState,
+    agentId: string,
+    identity: DepartureIdentity,
+    reason: ContractAgentGoneMessage["reason"],
+    replacedBy?: ContractAgentGoneMessage["replacedBy"],
+  ): AttributedAgentGoneMessage {
+    const sessionId = identity.sessionId;
+    if (sessionId === undefined) {
+      // The departure is published either way; the diagnostic carries the raw status
+      // that state: starting deliberately hides from the wire (amendment A10).
+      this.reportDiagnostic({
+        kind: "agent-gone-without-session",
+        nodeId: machine.source.nodeId,
+        agentId,
+        paneId: identity.paneId,
+        reason,
+        agentStatus: identity.agentStatus,
+      });
+    }
+    const message = parseServerMessage({
+      type: "agent.gone",
+      agentId,
+      sessionId: sessionId ?? null,
+      paneId: identity.paneId,
+      occurrenceId: identity.occurrenceId,
+      reason,
+      ...(replacedBy === undefined ? {} : { replacedBy }),
+    });
+    if (message.type !== "agent.gone") {
+      throw new Error("Agent gone mapping produced an unexpected server message");
+    }
+    return { nodeId: machine.source.nodeId, message };
+  }
+
+  private reportDiagnostic(event: FeedDiagnostic): void {
+    try {
+      this.options.onDiagnostic?.(event);
+    } catch (diagnosticError: unknown) {
+      // Diagnostic reporting is best-effort, so logger failures must not abort reconciliation.
+      void diagnosticError;
+    }
+  }
+
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands"> {
+    const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
+    const harness = this.options.harnessFor?.(machine.source.nodeId);
+    const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
+    const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
+    return {
+      ...(fleetSettings === undefined ? {} : { fleetSettings: {
+        ...fleetSettings, pinned: [...fleetSettings.pinned], freshness: machine.available ? fleetSettings.freshness : "stale",
+      } }),
+      ...(fleetDefaultsSource === undefined ? {} : { fleetDefaultsSource: { ...fleetDefaultsSource } }),
+      ...(harness === undefined ? {} : { harness }),
+      ...(slashCommands === undefined ? {} : { slashCommands }),
+    };
+  }
+
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch"> {
+    const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
+    const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
+    return {
+      ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
+      ...(actionCapabilities === undefined ? {} : {
+        actionCapabilities: actionCapabilities.filter(
+          (action): action is NonNullable<ContractAgentFeedStatusMessage["actionCapabilities"]>[number] =>
+            agentFeedStatusSchema.shape.actionCapabilities.unwrap().element.safeParse(action).success,
+        ),
+      }),
+    };
+  }
+
+  private corpusHelperStatus(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "corpusHelper"> {
+    if (this.options.corpusHelperFor === undefined) return {};
+    if (!machine.available) return { corpusHelper: null };
+    const reading = this.options.corpusHelperFor(machine.source.nodeId);
+    return reading === undefined ? {} : { corpusHelper: reading };
+  }
+
+  private statusMessage(machine: MachineState): AttributedAgentFeedStatusMessage {
+    const launchModels = this.options.launchModelsFor?.(machine.source.nodeId);
+    const agentCliPresence = this.options.agentCliPresenceFor?.(machine.source.nodeId);
+    const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
+    const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
+    const fleetFields = this.fleetStatusFields(machine);
+    const message: ContractAgentFeedStatusMessage = machine.available
+      ? {
+          type: "agent.feed.status",
+          status: "feed-available",
+          ...this.offerFields(machine.source.nodeId),
+          ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
+          ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
+          ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
+          ...(agentCliPresence === undefined ? {} : { agentCliPresence: { ...agentCliPresence } }),
+          ...(launchRoutes === undefined ? {} : { launchRoutes }),
+          ...(launchEnvironment === undefined ? {} : { launchEnvironment }),
+          ...fleetFields,
+        }
+      : {
+          type: "agent.feed.status",
+          status: "feed-unavailable",
+          reason: machine.unavailableReason,
+          unavailable: machine.unavailable,
+          ...(machine.versionMismatch === undefined ? {} : { versionMismatch: machine.versionMismatch }),
+          ...fleetFields,
+        };
+    const corpusHost = machine.available ? this.options.corpusHostFor?.(machine.source.nodeId) : undefined;
+    const machineName = this.options.machineNameFor?.(machine.source.nodeId);
+    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(corpusHost === undefined ? {} : { corpusHost }) });
+    if (parsedMessage.type !== "agent.feed.status") {
+      throw new Error("Feed status mapping produced an unexpected server message");
+    }
+    return { nodeId: machine.source.nodeId, message: parsedMessage };
+  }
+
+  private publish(message: AgentFeedMessage): void {
+    for (const [listenerId] of this.listeners) {
+      this.deliverToListener(listenerId, message);
+    }
+  }
+
+  private deliverToListener(listenerId: number, message: AgentFeedMessage): void {
+    const listener = this.listeners.get(listenerId);
+    if (listener !== undefined) {
+      if (message.message.type !== "agent.feed.status") { listener(message); return; }
+      const report = message.message.slashCommands;
+      const revision = report?.revision ?? null;
+      let revisions = this.slashRevisions.get(listenerId);
+      if (revisions === undefined) { revisions = new Map(); this.slashRevisions.set(listenerId, revisions); }
+      if (revisions.has(message.nodeId) && revisions.get(message.nodeId) === revision) {
+        const status = { ...message.message };
+        delete status.slashCommands;
+        listener({ ...message, message: status });
+      } else {
+        const clearing = report === undefined && typeof revisions.get(message.nodeId) === "string";
+        listener(clearing ? { ...message, message: { ...message.message, slashCommands: null } } : message);
+        revisions.set(message.nodeId, revision);
+      }
+    }
+  }
+
+  private armHeartbeatTimer(machine: MachineState): void {
+    this.stopHeartbeatTimer(machine);
+    const heartbeatIntervalMs = machine.source.heartbeatIntervalMs;
+    if (!machine.available || this.closed || heartbeatIntervalMs === undefined) {
+      return;
+    }
+    machine.heartbeatTimer = setTimeout(() => {
+      machine.heartbeatTimer = null;
+      if (machine.available) {
+        this.handleSourceUnavailable(
+          machine,
+          `heartbeat silence exceeded ${this.options.heartbeatSilenceMs}ms`,
+        );
+      }
+    }, this.options.heartbeatSilenceMs);
+  }
+
+  private stopHeartbeatTimer(machine: MachineState): void {
+    if (machine.heartbeatTimer !== null) {
+      clearTimeout(machine.heartbeatTimer);
+      machine.heartbeatTimer = null;
+    }
+  }
+}
+
+function managedForegroundRows(snapshots: readonly RawAgentSnapshot[]) {
+  const panes = new Map<string, number>();
+  const terminals = new Map<string, number>();
+  for (const snapshot of snapshots) {
+    panes.set(snapshot.pane_id, (panes.get(snapshot.pane_id) ?? 0) + 1);
+    terminals.set(snapshot.terminal_id, (terminals.get(snapshot.terminal_id) ?? 0) + 1);
+  }
+  return new Map(snapshots.flatMap(snapshot => {
+    const foreground = managedStartForeground(snapshot);
+    return foreground === undefined || panes.get(snapshot.pane_id) !== 1 || terminals.get(snapshot.terminal_id) !== 1 ? []
+      : [[snapshot.pane_id, { ...foreground, terminalId: snapshot.terminal_id, workspaceId: snapshot.workspace_id }]] as const;
+  }));
+}
+
+/** Unique agent rows by pane, with or without a session, for matching a connector's ready proof. */
+function readyRows(snapshots: readonly RawAgentSnapshot[]) {
+  const counts = new Map<string, number>();
+  for (const { pane_id, terminal_id } of snapshots) {
+    counts.set(`p:${pane_id}`, (counts.get(`p:${pane_id}`) ?? 0) + 1);
+    counts.set(`t:${terminal_id}`, (counts.get(`t:${terminal_id}`) ?? 0) + 1);
+  }
+  return new Map(snapshots.flatMap(snapshot => {
+    const { agent, state_change_seq: sequence, agent_session: session } = snapshot;
+    const kind = supportedAgentKindFor(agent);
+    if ((kind !== "codex" && kind !== "claude" && kind !== "gemini") || agent !== herdrAgentKindFor(kind) || sequence === undefined
+      || counts.get(`p:${snapshot.pane_id}`) !== 1 || counts.get(`t:${snapshot.terminal_id}`) !== 1) return [];
+    return [[snapshot.pane_id, { kind, name: snapshot.name ? snapshot.name : null, sequence,
+      terminalId: snapshot.terminal_id, workspaceId: snapshot.workspace_id,
+      sessionId: session?.kind === "id" && typeof session.value === "string" ? session.value : null }]] as const;
+  }));
+}
+
+function listedTargets(machine: MachineState): readonly RosterTarget[] {
+  return Array.from(machine.agents.values(), (record) => ({
+    occurrenceId: record.occurrenceId,
+    sessionId: record.sessionId,
+  }));
+}
+
+function inventoryRows(
+  rows: readonly AgentStateMessage[],
+  snapshots: readonly RawAgentSnapshot[],
+  previous: readonly AgentStateMessage[],
+): readonly AgentStateMessage[] {
+  const byAgent = new Map(snapshots.map((snapshot) => [snapshot.terminal_id, snapshot]));
+  const worked = new Map(previous.filter((row) => row.hasWorked === true).map((row) => [row.agentId, row]));
+  return rows.map((row) => {
+    if (row.state !== "starting") return row;
+    const prior = worked.get(row.agentId);
+    const sameOccupant = prior !== undefined && prior.sessionId === null && prior.paneId === row.paneId
+      && prior.agentKind === row.agentKind && prior.name === row.name
+      && prior.cairnAgentId === row.cairnAgentId;
+    const hasWorked = byAgent.get(row.agentId)?.agent_status === WORKED_STATUS || sameOccupant;
+    const current = { ...row };
+    delete current.hasWorked;
+    return withWorkedMark(current, hasWorked) ?? current;
+  });
+}
+
+const FEED_METADATA_FIELDS = [
+  "slash_commands", "parent_link", "parent_links_unavailable",
+  "parent_agent_id", "parent_label", "parent_name", "parent_node",
+] as const;
+
+function copyOptionalField<TSnapshot, TField extends keyof TSnapshot>(
+  target: TSnapshot, source: TSnapshot, field: TField,
+): void {
+  if (source[field] === undefined) delete target[field];
+  else target[field] = source[field];
+}
+
+function resetInventory(
+  machine: MachineState,
+  sessionId: string | undefined,
+): void {
+  // Losing the feed does not prove that its children stopped affecting another machine's count.
+  machine.retainedInventory = machine.inventoryAgents ?? machine.retainedInventory;
+  machine.inventorySession = sessionId;
+  machine.inventorySequence = 0;
+  machine.inventoryAgents = undefined;
+  machine.inventoryAt = undefined;
+  machine.inventoryPanes = new Set();
+  machine.inventoryActivity.clear();
+}
+
+/** Whether a new agent.state frame carries nothing a subscriber has not already been sent. */
+function attributedState(
+  nodeId: string,
+  message: AgentStateMessage,
+  olderMessage: AgentStateMessage | undefined,
+): AttributedAgentStateMessage {
+  return olderMessage === undefined ? { nodeId, message } : { nodeId, message, olderMessage };
+}
+
+function mapAgentStateFrames(
+  snapshot: RawAgentSnapshot,
+  occurrenceId: string,
+  readOutcome: ScreenReadOutcome,
+  hasWorked: boolean,
+  replaces: ReplacedLaunch | undefined,
+  mappingContext: SnapshotMappingContext,
+  previousMessage: AgentStateMessage | undefined,
+  observedAt: string,
+): Pick<InternalAgentRecord, "message" | "olderMessage"> {
+  const mapWith = (context: SnapshotMappingContext, changedAt?: string) => withReplacedLaunch(withWorkedMark(
+    mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, changedAt, observedAt, context), hasWorked,
+  ), replaces);
+  const candidate = mapWith(mappingContext);
+  if (candidate === undefined) return { message: undefined, olderMessage: undefined };
+  const changedAt = previousMessage?.state === candidate.state
+    ? previousMessage.changedAt ?? observedAt
+    : observedAt;
+  return {
+    message: { ...candidate, changedAt },
+    olderMessage: candidate.background === true ? mapWith(withoutSessionStatus(mappingContext), changedAt) : undefined,
+  };
+}
+
+function sameOlderMessage(previous: AgentStateMessage | undefined, current: AgentStateMessage | undefined): boolean {
+  return previous === undefined || current === undefined ? previous === current : sameAgentState(previous, current);
+}
+
+export function sameAgentState(
+  previousMessage: AgentStateMessage | undefined,
+  currentMessage: AgentStateMessage,
+): boolean {
+  return previousMessage?.agentId === currentMessage.agentId
+    && previousMessage.name === currentMessage.name
+    && previousMessage.agentName === currentMessage.agentName
+    && previousMessage.restoredName === currentMessage.restoredName
+    && previousMessage.sessionId === currentMessage.sessionId
+    && previousMessage.cwd === currentMessage.cwd
+    && previousMessage.paneId === currentMessage.paneId
+    && previousMessage.parentAgentId === currentMessage.parentAgentId
+    && previousMessage.parentLinksUnavailable === currentMessage.parentLinksUnavailable
+    && sameParentRef(previousMessage.parentRef, currentMessage.parentRef)
+    && previousMessage.parentLabel === currentMessage.parentLabel
+    && previousMessage.role === currentMessage.role
+    && previousMessage.agentKind === currentMessage.agentKind
+    && previousMessage.harness === currentMessage.harness
+    && previousMessage.model === currentMessage.model
+    && previousMessage.effort === currentMessage.effort
+    && previousMessage.nativeRows === currentMessage.nativeRows
+    && previousMessage.nativeColumns === currentMessage.nativeColumns
+    && previousMessage.launchSource === currentMessage.launchSource
+    && previousMessage.questionId === currentMessage.questionId
+    && previousMessage.questionAcceptsText === currentMessage.questionAcceptsText
+    && previousMessage.unknownReason === currentMessage.unknownReason
+    && previousMessage.questionNeedsOpen === currentMessage.questionNeedsOpen
+    && previousMessage.background === currentMessage.background
+    && previousMessage.activeRun?.label === currentMessage.activeRun?.label
+    && previousMessage.activeRun?.startedAt === currentMessage.activeRun?.startedAt
+    && previousMessage.inputReady === currentMessage.inputReady
+    && previousMessage.hasWorked === currentMessage.hasWorked
+    && previousMessage.cairnAgentId === currentMessage.cairnAgentId
+    && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
+    && previousMessage.permissionMode === currentMessage.permissionMode
+    && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && ticketReading(previousMessage) === ticketReading(currentMessage)
+    && JSON.stringify(previousMessage.slashCommands) === JSON.stringify(currentMessage.slashCommands)
+    && previousMessage.replaces?.occurrenceId === currentMessage.replaces?.occurrenceId
+    && previousMessage.replaces?.sessionId === currentMessage.replaces?.sessionId
+    && previousMessage.state === currentMessage.state;
+}
+
+function ticketReading(message: AgentStateMessage): string | undefined {
+  return message.ticket?.status === "known" ? message.ticket.key : message.ticket?.status;
+}
+
+// A tick that publishes no frame decides nothing: the next frame is compared with the last one sent.
+function carriedLink(
+  previousRecord: InternalAgentRecord | undefined,
+  nextSeat: LaunchSeat | undefined,
+): ReplacedLaunch | undefined {
+  if (previousRecord === undefined || nextSeat === undefined) {
+    return previousRecord?.replaces;
+  }
+  return samePublishedSeat(previousRecord.publishedSeat, nextSeat) ? previousRecord.replaces : undefined;
+}
+
+// The seat a frame publishes, read from the frame itself so the browser and this check see one set of values.
+function frameSeat(machine: MachineState, frame: AgentStateMessage | undefined): LaunchSeat | undefined {
+  return frame === undefined
+    ? undefined
+    : {
+        machine: machine.source.nodeId,
+        agentId: frame.agentId,
+        paneId: frame.paneId,
+        name: frame.name,
+        agentKind: frame.agentKind,
+      };
+}
+
+// A new launch has published nothing yet; otherwise the last frame sent still stands.
+function unchangedSeat(previousRecord: InternalAgentRecord | undefined, startsLaunch: boolean): LaunchSeat | undefined {
+  return startsLaunch ? undefined : previousRecord?.publishedSeat;
+}
+
+function samePublishedSeat(previous: LaunchSeat | undefined, next: LaunchSeat | undefined): boolean {
+  return previous !== undefined && next !== undefined && sameLaunchSeat(previous, next);
+}
+
+function withReplacedLaunch(
+  message: AgentStateMessage | undefined,
+  replaces: ReplacedLaunch | undefined,
+): AgentStateMessage | undefined {
+  return message === undefined || replaces === undefined ? message : { ...message, replaces };
+}
+
+/**
+ * A reference can change while every other field holds: a placeholder qualifies after a redeploy,
+ * or an id re-resolves to a different name under the same parent_agent_id. Suppressing that
+ * republish would leave the browser grouping on the reference it first saw.
+ */
+function sameParentRef(
+  previousRef: AgentStateMessage["parentRef"],
+  currentRef: AgentStateMessage["parentRef"],
+): boolean {
+  if (previousRef === undefined || currentRef === undefined) {
+    return previousRef === currentRef;
+  }
+  return fleetParentRefKey(fleetParentRefFromWire(previousRef))
+    === fleetParentRefKey(fleetParentRefFromWire(currentRef));
+}
+
+function refreshAgentStateSidecarNow(message: AgentStateMessage, sidecarNow: string): AgentStateMessage {
+  return { ...message, sidecarNow };
+}
+
+function copiedLaunchModels(
+  launchModels: LaunchModels,
+): NonNullable<ContractAgentFeedStatusMessage["launchModels"]> {
+  const copied: Partial<Record<SupportedAgentKind, string[]>> = {};
+  for (const kind of SUPPORTED_AGENT_KINDS) {
+    const models = launchModels[kind];
+    if (models !== undefined) copied[kind] = [...models];
+  }
+  return copied;
+}
+
+function bypassField(bypass: HelloBypass | undefined): Pick<ContractAgentFeedStatusMessage, "bypass"> {
+  return bypass === undefined ? {} : { bypass };
+}

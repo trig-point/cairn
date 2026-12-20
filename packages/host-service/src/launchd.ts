@@ -1,0 +1,1242 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { CONNECTOR_SUPERVISOR_EXECUTABLES } from "@cairn/contract/config";
+import { agentCliRefusal } from "./agent-cli-refusal.ts";
+import { launchdAgentDirectories, resolveAgentCliInLoginShell, resolveServiceAgentCli, servicePathDirectories, type AgentCliLookup, type AgentCliResolver } from "./agent-cli-lookup.ts";
+import { keepAgentWinners } from "./launchd-agent-winners.ts";
+import { launchdLaunchCommand, launchdPlistDifferences } from "./launchd-plist.ts";
+import { createLaunchdDaemon, launchdRemovalCommand, launchdSudoInvocation, SYSTEM_LAUNCHCTL, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
+import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY, antigravityPathProblem, antigravityRenderEvidence, definitionHasAntigravity, readAntigravityPaths,
+  revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
+import { parseLaunchdReading } from "./darwin-launchd-reading.ts";
+import { serviceCommand } from "./service-log.ts";
+import { pathLeadProblem, serviceName, servicePathLead, SERVICE_ENVIRONMENT_KEYS, type AgentWinner, type ConnectorSnapshot, type PreviousJobState, type ServiceDefinition, type ServiceInspection,
+  type ServiceInspectionOptions, type ServiceManager, type ServiceResult, type ServiceSpec, type ServiceTarget } from "./service.ts";
+
+import type { ServiceToolRunner, ToolRun } from "./command-policy.ts";
+export type { ToolRun, ToolRunner } from "./command-policy.ts";
+
+/** The filesystem calls that write job definitions; `read` answers undefined for a missing file. */
+type DefinitionFiles = Readonly<{
+  makeDirectory(path: string): Promise<void>;
+  read(path: string): Promise<string | undefined>;
+  write(path: string, text: string): Promise<void>;
+  move(fromPath: string, toPath: string): Promise<void>;
+  remove(path: string): Promise<void>;
+}>;
+
+export type LaunchdServiceOptions = Readonly<{
+  platform?: NodeJS.Platform;
+  userId?: number;
+  /** Where job definitions are written; defaults to the user's LaunchAgents directory. */
+  agentsDirectory?: string;
+  boot?: LaunchdBootOptions;
+  resolveAgentCli?: AgentCliResolver;
+  runTool?: ServiceToolRunner;
+  /** Waits between checks that a booted-out job has left launchd. */
+  pauseBetweenChecks?: () => Promise<void>;
+  probeProcess?: (pid: number) => boolean;
+  deadline?: (milliseconds: number) => AbortSignal;
+}>;
+
+export const LAUNCHD_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] as const;
+
+/**
+ * The only variables a job definition may carry besides PATH. The plist is a file on disk, so
+ * anything else (a provider key above all) is refused rather than persisted. The config loader
+ * reads HOME and the two XDG roots; `PROCESS_LAUNCHED_BY_Q` keeps Kiro and Amazon Q shell
+ * hooks out of agent panes (design decision 22). `CAIRN_INSTALLED_AGENT_KINDS` tells the
+ * connector which installed CLIs to probe.
+ */
+export { SERVICE_ENVIRONMENT_KEYS };
+
+const PLIST_LINTER = "/usr/bin/plutil";
+const LABEL_PATTERN = /^[A-Za-z0-9_.-]+$/u;
+const START_CHECK_LIMIT = 50;
+const CHECK_SPACING_MILLISECONDS = 100;
+const BOOTOUT_DEADLINE_MILLISECONDS = 10_000;
+const INSPECT_DEADLINE_MILLISECONDS = 8_000;
+
+type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; environment: ReturnType<typeof launchdServiceEnvironment>;
+  pair?: PreparedAntigravityPaths; agentWinners?: readonly AgentWinner[] }>;
+type StepFailure = Readonly<{ step: string; message: string }>;
+type DefinitionState = Readonly<{ text: string | undefined; loaded: boolean }>;
+type StopMode = "stop" | "stop owned replacement" | "observe";
+type RestoreMode = StopMode | "confirmed gone";
+type TeardownResult = { gone: true; stopped: boolean; interrupted: string | undefined }
+  | { gone: false; stopped: boolean; detail: string; running: boolean; refusal?: "status" | "ownership" };
+type RestoreResult = Readonly<{ state: PreviousJobState; note: string; refusal?: string;
+  recovery?: "definition write failed" | "definition restored, not running" | "definition restored, activation unconfirmed" }>;
+type PublicationProgress = { published: boolean; bootstrapAttempted: boolean; cleanupWarning?: string };
+type MigrationProgress = {
+  stop: "not attempted" | "attempted" | "confirmed";
+  plistRemoved: boolean;
+  wasLoaded: boolean;
+  lastConfirmed: "loaded" | "unloaded";
+  daemon: PublicationProgress;
+};
+
+const files: DefinitionFiles = {
+  async makeDirectory(path) {
+    await mkdir(path, { recursive: true });
+  },
+  async read(path) {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  },
+  write: (path, text) => writeFile(path, text, { mode: 0o600 }),
+  move: (fromPath, toPath) => rename(fromPath, toPath),
+  remove: (path) => rm(path, { force: true }),
+};
+
+export function createLaunchdServiceManager(options: LaunchdServiceOptions = {}): ServiceManager & {
+  unload(label: string): Promise<void>;
+} {
+  const agent = createLaunchdDomain(options);
+  if (options.boot === undefined || (options.platform ?? process.platform) !== "darwin") return agent.manager;
+  const boot = options.boot;
+  const system = createLaunchdDaemon(boot, options.userId ?? process.getuid?.(), options.runTool ?? runToolProcess);
+  const daemon = createLaunchdDomain(options, system);
+
+  async function select(target: ServiceTarget, reading?: ServiceInspectionOptions) {
+    if (target.kind !== "launchd" || !LABEL_PATTERN.test(target.label) || !boot.labels.includes(target.label)) return { current: agent, desired: agent };
+    const name = target.label;
+    try {
+      if (boot.requested !== true) {
+        const installed = await Promise.all(boot.labels.map(label => system.read(label)));
+        if (installed.every(text => text === undefined)) return { current: agent, desired: agent };
+      }
+      const installed = await daemon.manager.inspect(target, reading);
+      if (installed.status === "unreadable") return { problem: installed.message };
+      const user = await agent.manager.inspect(target, reading);
+      if (user.status === "unreadable") return { problem: user.message };
+      if (installed.status === "present" && user.status === "present") return { problem: `${name} has both a LaunchAgent and a LaunchDaemon. Remove the duplicate before continuing.` };
+      if (user.status === "present") return { current: agent, desired: daemon, inspection: user };
+      return { current: daemon, desired: daemon, inspection: installed };
+    } catch (error) { return { problem: errorText(error) }; }
+  }
+
+  return {
+    unload: label => agent.manager.unload(label),
+    async inspect(target, reading) {
+      const scope = await select(target, reading);
+      return scope.problem !== undefined ? { status: "unreadable", name: serviceName(target), message: scope.problem }
+        : scope.inspection ?? scope.current.manager.inspect(target, reading);
+    },
+    async render(spec) {
+      const scope = await select(spec.target);
+      const name = serviceName(spec.target);
+      if (scope.problem !== undefined) return { status: "refused", name, message: scope.problem };
+      if (scope.desired === daemon && name.endsWith(".herdr")) {
+        const legacy = await agent.manager.inspect({ kind: "launchd", label: "dev.herdr.server" });
+        if (legacy.status !== "absent") return { status: "refused", name, message: legacy.status === "unreadable" ? legacy.message
+          : "Remove the dev.herdr.server LaunchAgent before installing the Cairn Herdr LaunchDaemon." };
+      }
+      return scope.desired.manager.render(spec);
+    },
+    async preflight(target, definitions) {
+      const scope = await select(target);
+      if (scope.problem !== undefined) return scope.problem;
+      const name = serviceName(target);
+      if (!definitions.some(({ path }) => path === system.definitionPath(name))) return undefined;
+      return system.authorize();
+    },
+    async register(spec, apply) {
+      const scope = await select(spec.target);
+      const name = serviceName(spec.target);
+      if (scope.problem !== undefined) return refused(name, "replacement-blocked", scope.problem);
+      if (scope.inspection?.status === "present") return refused(name, "already-registered", `${name} already exists; use replace`);
+      return scope.desired.manager.register(spec, apply);
+    },
+    async replace(spec, beforeStop, apply, beforeRestore, restartHerdr) {
+      const scope = await select(spec.target);
+      const name = serviceName(spec.target);
+      if (scope.problem !== undefined) return refused(name, "replacement-blocked", scope.problem);
+      if (scope.desired === daemon && name.endsWith(".herdr") && restartHerdr !== true) {
+        return refused(name, "replacement-blocked", "Replacing the Herdr LaunchDaemon requires --restart-herdr.");
+      }
+      return scope.desired.replace(spec, beforeStop, apply, beforeRestore, scope.current === scope.desired ? undefined : scope.current);
+    },
+    async remove(target, expected) {
+      const scope = await select(target);
+      if (scope.problem !== undefined) return refused(serviceName(target), "replacement-blocked", scope.problem);
+      return scope.current.manager.remove(target, expected);
+    },
+    async start(target, expected) {
+      const scope = await select(target);
+      if (scope.problem !== undefined) return refused(serviceName(target), "replacement-blocked", scope.problem);
+      return scope.current.manager.start(target, expected);
+    },
+  };
+}
+
+export async function launchdDaemonRestartInvocation(label: string, options: LaunchdServiceOptions = {}) {
+  if ((options.platform ?? process.platform) !== "darwin" || !LABEL_PATTERN.test(label)) return undefined;
+  const boot = options.boot ?? { labels: [label] };
+  const system = createLaunchdDaemon(boot, options.userId ?? process.getuid?.(), options.runTool ?? runToolProcess);
+  if (await system.read(label) === undefined) return undefined;
+  const actual = await createLaunchdServiceManager({ ...options, boot }).inspect({ kind: "launchd", label });
+  if (actual.status === "unreadable") throw new Error(actual.message);
+  if (actual.status !== "present" || !actual.loaded || actual.definitions[0]?.path !== system.definitionPath(label)) {
+    throw new Error(`${label} LaunchDaemon is unloaded. Rerun cairn install to start it.`);
+  }
+  const kickstart = ["kickstart", "-k", `system/${label}`];
+  const denied = await system.authorize(["sudo", "launchctl", ...kickstart].join(" "));
+  if (denied !== undefined) throw new Error(denied);
+  return launchdSudoInvocation(SYSTEM_LAUNCHCTL, kickstart);
+}
+
+type PriorLaunchdDomain = Readonly<{
+  definitionPathFor(label: string): string;
+  readReplacedDefinition(spec: ServiceSpec, job: PreparedJob): Promise<string | undefined | ServiceResult>;
+  readJob(label: string, signal: AbortSignal, expectedPath?: string): Promise<Exclude<ReturnType<typeof launchdInspectionState>, string>>;
+  guardDefinition(job: PreparedJob, expected: readonly ServiceDefinition[]): Promise<DefinitionState>;
+  bootOut(label: string, expectedPath?: string): Promise<TeardownResult>;
+  restorePrevious(label: string, previous: string | undefined, wasLoaded: boolean, guardedJob?: PreparedJob,
+    beforeRestore?: Parameters<ServiceManager["replace"]>[3], stopMode?: RestoreMode): Promise<RestoreResult>;
+  restoreMigratedAgent(job: PreparedJob, previous: string, progress: MigrationProgress, daemonGone: boolean,
+    beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult>;
+}>;
+
+function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDaemon) {
+  const platform = options.platform ?? process.platform;
+  const agentsDirectory = options.agentsDirectory ?? join(homedir(), "Library", "LaunchAgents");
+  const resolveAgentCli = options.resolveAgentCli ?? resolveAgentCliInLoginShell;
+  const runTool = options.runTool ?? runToolProcess;
+  const launchctl = CONNECTOR_SUPERVISOR_EXECUTABLES.launchd;
+
+  const domain = (): string => {
+    if (daemon !== undefined) return "system";
+    const userId = options.userId ?? process.getuid?.();
+    if (userId === undefined) throw new Error("launchd needs the current user's numeric id");
+    return `gui/${String(userId)}`;
+  };
+  const definitionPathFor = (label: string): string => daemon?.definitionPath(label) ?? join(agentsDirectory, `${label}.plist`);
+  // A crash can leave a guarded stage behind, so each attempt owns a distinct path.
+  const stagedPathFor = (label: string, guarded = false): string => join(agentsDirectory, `${label}.plist.next${guarded ? `-${randomUUID()}` : ""}`);
+  const removeDefinition = daemon?.remove ?? files.remove;
+  async function publishDefinition(staged: string, job: PreparedJob, fresh: boolean, progress?: PublicationProgress): Promise<void> {
+    if (daemon === undefined) {
+      if (fresh) await link(staged, job.definitionPath);
+      else await files.move(staged, job.definitionPath);
+      return;
+    }
+    const { error, cleanupWarning } = await daemon.publish(job.plist, job.definitionPath, fresh);
+    if (cleanupWarning !== undefined) {
+      if (progress === undefined) process.emitWarning(cleanupWarning);
+      else progress.cleanupWarning = cleanupWarning;
+    }
+    if (error !== undefined) throw new Error(error);
+    if (progress !== undefined) progress.published = true;
+  }
+  const changeLaunchctl = (args: readonly string[], signal?: AbortSignal) =>
+    daemon === undefined ? runTool(launchctl, args, signal) : daemon.elevated(SYSTEM_LAUNCHCTL, args, signal);
+  const missingGui = daemon === undefined && options.boot !== undefined;
+  const isLoaded = async (label: string): Promise<boolean> =>
+    (await runTool(launchctl, ["print", `${domain()}/${label}`])).exitCode === 0;
+
+  const teardownDeadline = () => (options.deadline ?? AbortSignal.timeout)(BOOTOUT_DEADLINE_MILLISECONDS);
+  const pauseCheck = (signal: AbortSignal) => options.pauseBetweenChecks?.() ?? pause(CHECK_SPACING_MILLISECONDS, undefined, { signal });
+
+  async function readJob(label: string, signal: AbortSignal, expectedPath?: string) {
+    signal.throwIfAborted();
+    const printed = await printJob(label, signal);
+    signal.throwIfAborted();
+    const job = launchdInspectionState(printed, true, missingGui);
+    if (typeof job === "string") throw new Error(job);
+    if (!job.loaded) return job;
+    if (expectedPath !== undefined && job.path !== expectedPath) throw new Error(`${label} is loaded from a different definition`);
+    if (job.running && job.pid === undefined) throw new Error(`launchctl print missing PID for ${label}`);
+    return job;
+  }
+
+  async function bootOut(label: string, expectedPath?: string, mode: RestoreMode = "stop",
+      ownsLoadedJob?: (path: string, program: string | undefined) => boolean): Promise<TeardownResult> {
+    let signal = teardownDeadline();
+    const pids = new Set<number>();
+    let readPath = mode === "stop" ? expectedPath : undefined;
+    let stopped = false;
+    let running = false;
+    let interrupted: string | undefined;
+    let commandFailure: string | undefined;
+    while (!signal.aborted) {
+      try {
+        const current = await readJob(label, signal, readPath);
+        running = current.running;
+        rememberPid(pids, current);
+        const next = nextBootoutStep(current, pids, { stopped, interrupted, commandFailure, mode, expectedPath, ownsLoadedJob }, options.probeProcess);
+        if (typeof next !== "string") return next;
+        if (next === "stop") {
+          stopped = true;
+          readPath = undefined;
+          running = false;
+          const result = await changeLaunchctl(["bootout", `${domain()}/${label}`], signal);
+          commandFailure = daemonBootoutFailure(result, daemon);
+          if (commandFailure !== undefined && signal.aborted) signal = teardownDeadline();
+          continue;
+        }
+      } catch (error) {
+        const refusal = initialBootOutFailure(mode, stopped, error);
+        if (refusal !== undefined) return refusal;
+        running = signal.aborted && running;
+        interrupted ??= errorText(error);
+      }
+      const pauseFailure = await pauseBootout(signal);
+      if (pauseFailure !== undefined) return { gone: false, stopped, running, detail: pauseFailure };
+    }
+    return { gone: false, stopped, running, detail: `Could not confirm removal of ${label}: ${errorText(signal.reason)}` };
+  }
+
+  async function pauseBootout(signal: AbortSignal): Promise<string | undefined> {
+    if (signal.aborted) return undefined;
+    try { await pauseCheck(signal); }
+    catch (error) { if (!signal.aborted) return errorText(error); }
+    return undefined;
+  }
+
+  async function bootIn(label: string, guarded = false): Promise<string | undefined> {
+    const bootstrap = await changeLaunchctl(["bootstrap", domain(), definitionPathFor(label)]);
+    if (bootstrap.exitCode !== 0) {
+      return `launchctl bootstrap exited ${String(bootstrap.exitCode)}: ${bootstrap.stderr.trim()}`;
+    }
+    const loaded = guarded ? (await readJob(label, teardownDeadline(), definitionPathFor(label))).loaded : await isLoaded(label);
+    return loaded ? undefined : `launchctl bootstrap returned 0 but ${label} is not loaded`;
+  }
+
+  async function confirmRestoredProcess(label: string): Promise<boolean> {
+    const path = definitionPathFor(label);
+    const signal = (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS);
+    const parsed = await runTool(PLIST_LINTER, ["-convert", "json", "-o", "-", "--", path], signal);
+    if (parsed.exitCode !== 0) throw Error(`Could not read restored launchd policy: ${parsed.stderr.trim() || parsed.stdout.trim()}`);
+    const definition: unknown = JSON.parse(parsed.stdout);
+    if (typeof definition !== "object" || definition === null || Array.isArray(definition)) throw Error("Invalid restored launchd definition");
+    if (!("KeepAlive" in definition) || definition.KeepAlive !== true) return true;
+    let unreadable: string | undefined;
+    try {
+      for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
+        const state = launchdInspectionState(await printJob(label, signal));
+        signal.throwIfAborted();
+        unreadable = typeof state === "string" ? state : undefined;
+        if (typeof state !== "string" && state.running && state.path === path && state.pid !== undefined
+          && !processExited(state.pid, options.probeProcess)) return true;
+        await pauseCheck(signal);
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+    // Only a readable reading confirms the job is not running.
+    if (unreadable !== undefined) throw Error(unreadable);
+    return false;
+  }
+
+  // Staging and linting before any bootout means a bad definition never costs the running job.
+  async function stage(job: PreparedJob, stagedPath: string, guarded: boolean): Promise<StepFailure | undefined> {
+    let ownsStage = !guarded;
+    try {
+      await files.makeDirectory(agentsDirectory);
+      if (guarded) {
+        const staged = await open(stagedPath, "wx", 0o600);
+        ownsStage = true;
+        try { await staged.writeFile(job.plist); } finally { await staged.close(); }
+      } else await files.write(stagedPath, job.plist);
+      const lint = await runTool(PLIST_LINTER, ["-lint", stagedPath]);
+      if (lint.exitCode === 0) return undefined;
+      await files.remove(stagedPath).catch(() => undefined);
+      return { step: "lint", message: `plutil rejected the job definition: ${lint.stdout.trim()} ${lint.stderr.trim()}`.trim() };
+    } catch (error) {
+      if (ownsStage) await files.remove(stagedPath).catch(() => undefined);
+      return { step: "stage", message: `could not write ${stagedPath}: ${errorText(error)}` };
+    }
+  }
+
+  // Moves the staged definition into place and loads it; every failure comes back as a value.
+  async function install(job: PreparedJob, stagedPath: string, guarded: boolean, clear = false, progress?: PublicationProgress, fresh = false): Promise<StepFailure | undefined> {
+    try {
+      try {
+        if (job.pair !== undefined) await verifyAntigravityPaths(job.pair);
+      } catch (error) { return { step: "verify", message: errorText(error) }; }
+      try {
+        await publishDefinition(stagedPath, job, fresh, progress);
+      } catch (error) {
+        return { step: "install", message: `could not move the staged definition into place: ${errorText(error)}` };
+      }
+    } finally {
+      if (guarded) await files.remove(stagedPath).catch(() => undefined);
+    }
+    try {
+      if (progress !== undefined) progress.bootstrapAttempted = true;
+      const booted = await bootIn(job.label, guarded);
+      if (booted !== undefined) return { step: "bootstrap", message: booted };
+      if (job.pair !== undefined || clear || job.agentWinners !== undefined) await confirmEnvironment(job);
+      return undefined;
+    } catch (error) { return { step: "verify", message: errorText(error) }; }
+  }
+
+  // Runs after the running job was booted out, so it must leave launchd in a stated state.
+  async function restorePrevious(
+    label: string,
+    previous: string | undefined,
+    wasLoaded: boolean,
+    guardedJob?: PreparedJob,
+    beforeRestore?: Parameters<ServiceManager["replace"]>[3],
+    stopMode: RestoreMode = "stop",
+  ): Promise<RestoreResult> {
+    try {
+      let mode = stopMode;
+      if (guardedJob !== undefined) {
+        const allowed = [guardedJob.plist, ...(previous === undefined ? [] : [previous])]
+          .map(text => ({ path: guardedJob.definitionPath, text }));
+        const owned = await readOwnedDefinition(guardedJob, allowed, true);
+        if (owned === undefined && mode !== "confirmed gone") mode = "observe";
+      }
+      const teardownFailure = await confirmRestoreTeardown(label, mode, guardedJob);
+      if (teardownFailure !== undefined) return { state: "lost", note: teardownFailure };
+      if (guardedJob === undefined) await files.remove(stagedPathFor(label)).catch(() => undefined);
+      if (previous === undefined) {
+        await removeDefinitionIfPresent(label);
+        return wasLoaded
+          ? { state: "lost", note: `the previous ${label} was booted out and cannot be restored: it had no definition file` }
+          : { state: "restored", note: "no previous definition existed and none is left behind" };
+      }
+      const definitionPath = definitionPathFor(label);
+      const refusal = await beforeRestore?.([{ path: definitionPath, text: previous }]);
+      if (refusal !== undefined) {
+        await removeDefinition(definitionPath);
+        return { state: "lost", note: refusal, refusal };
+      }
+      const written = await writePreviousDefinition(definitionPath, previous, guardedJob)
+        .catch((error: unknown): StepFailure => ({ step: "restore", message: errorText(error) }));
+      if (written !== undefined) {
+        return { state: "lost", note: `restoring the previous definition failed: ${written.message}`, recovery: "definition write failed" };
+      }
+      if (!wasLoaded) return { state: "restored", note: "previous definition restored (it was not loaded before)" };
+      return await resumePrevious(label, guardedJob !== undefined);
+    } catch (error) {
+      return { state: "lost", note: `could not restore the previous job: ${errorText(error)}` };
+    }
+  }
+
+  async function removeDefinitionIfPresent(label: string): Promise<void> {
+    const path = definitionPathFor(label);
+    if (daemon === undefined || await serviceFileExists(path)) await removeDefinition(path);
+  }
+
+  async function confirmRestoreTeardown(label: string, mode: RestoreMode, guardedJob?: PreparedJob): Promise<string | undefined> {
+    if (mode === "confirmed gone" && guardedJob === undefined) return undefined;
+    // Only the loop's own exit 113 read confirms absence: a transient error retries and a reload blocks the restore.
+    const expectedPath = mode === "stop owned replacement" ? definitionPathFor(label) : guardedJob?.definitionPath;
+    const stopped = await bootOut(label, expectedPath, mode);
+    return stopped.gone ? undefined : stopped.detail;
+  }
+
+  async function resumePrevious(label: string, guarded: boolean): Promise<RestoreResult> {
+    let note = "the previous definition was restored but is not running";
+    try {
+      const reloaded = await bootIn(label, guarded);
+      if (reloaded !== undefined) note = `could not resume the previous job: ${reloaded}`;
+      else if (await confirmRestoredProcess(label)) return { state: "restored", note: "previous definition restored and reloaded" };
+    } catch (error) {
+      return { state: "lost", note: `could not confirm the previous job resumed: ${errorText(error)}`, recovery: "definition restored, activation unconfirmed" };
+    }
+    return { state: "lost", note, recovery: "definition restored, not running" };
+  }
+
+  async function writePreviousDefinition(path: string, previous: string, guardedJob?: PreparedJob, fresh = false): Promise<StepFailure | undefined> {
+    if (guardedJob === undefined) {
+      await files.write(path, previous);
+      return undefined;
+    }
+    const restore = { ...guardedJob, plist: previous };
+    const stagedPath = stagedPathFor(restore.label, true);
+    const staged = await stage(restore, stagedPath, true);
+    if (staged !== undefined) return staged;
+    try { await publishDefinition(stagedPath, restore, fresh); }
+    finally { await files.remove(stagedPath).catch(() => undefined); }
+    return undefined;
+  }
+
+  async function prepare(spec: ServiceSpec): Promise<PreparedJob | ServiceResult> {
+    const name = serviceName(spec.target);
+    const invalid = validate(spec, platform);
+    if (invalid !== undefined) return invalid;
+    const required = await Promise.all(spec.agentCommands.map(async (command) => snapshotLookup(spec.connectorSnapshot, command) ?? await resolveAgentCli(command)));
+    const refusal = agentCliRefusal(name, required);
+    if (refusal !== undefined) return refusal;
+    const optional = await Promise.all((spec.optionalAgentCommands ?? []).map(async (command): Promise<AgentCliLookup> => {
+      try {
+        return await resolveAgentCli(command);
+      } catch (error) {
+        return { found: false, command, detail: errorText(error) };
+      }
+    }));
+    const failed = agentCliRefusal(name, optional.filter((lookup) => !lookup.found && lookup.absent !== true));
+    if (failed !== undefined) return failed;
+    const agentDirectories = launchdAgentDirectories([...required, ...optional], servicePathLead(spec, dirname));
+    const planned = keptEnvironment(name, spec, launchdServiceEnvironment(spec, agentDirectories));
+    if ("outcome" in planned) return planned;
+    const { agentWinners } = planned;
+    try {
+      const identity = await daemon?.identity(spec.environment.HOME);
+      const { environment, pair } = await keptPathReading(spec, identity === undefined ? planned.environment : { ...planned.environment, USER: identity.username });
+      return { label: name, definitionPath: definitionPathFor(name), plist: renderPlist(name, spec, environment, identity), environment,
+        ...(pair === undefined ? {} : { pair }), ...(agentWinners === undefined ? {} : { agentWinners }) };
+    } catch (error) { return refused(name, "invalid-spec", errorText(error)); }
+  }
+
+  async function readReplacedDefinition(spec: ServiceSpec, job: PreparedJob): Promise<string | undefined | ServiceResult> {
+    const previous = await readDefinition(job.label);
+    if (typeof previous === "object") return failed(job.label, previous, undefined, "untouched");
+    const drift = keptWinnerDrift(spec, job, definitionPathFor(job.label), previous);
+    return drift === undefined ? previous : refused(job.label, "replacement-blocked", drift);
+  }
+
+  async function readDefinition(label: string): Promise<string | undefined | StepFailure> {
+    try {
+      return daemon === undefined ? await files.read(definitionPathFor(label)) : await daemon.read(label);
+    } catch (error) {
+      return { step: "read", message: `could not read ${definitionPathFor(label)}: ${errorText(error)}` };
+    }
+  }
+
+  const printJob = (name: string, signal: AbortSignal) => runTool(launchctl, ["print", `${domain()}/${name}`], signal);
+
+  function environmentMatches(name: string, printed: ToolRun, path: string, pair?: ServiceSpec["antigravityPaths"]): boolean {
+    const blocks = ["default environment", "inherited environment", "environment"];
+    const reading = parseLaunchdReading(printed.stdout, `${domain()}/${name}`, new Set(blocks));
+    if (reading === undefined || reading.fields.get("environment")?.length !== 1) return false;
+    const values = new Map<string, string>();
+    for (const block of blocks) {
+      if ((reading.fields.get(block)?.length ?? 0) > 1) return false;
+      for (const key of ["PATH", AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY]) {
+        const matches = reading.blocks.get(block)?.filter(line => line.startsWith(`${key} => `)) ?? [];
+        if (matches.length > 1) return false;
+        const required = pair !== undefined && (key !== AGY_LAUNCHER_PATH_KEY || pair.launcher !== undefined);
+        if (required && block === "environment" && matches.length !== 1) return false;
+        if (matches[0] !== undefined) values.set(key, matches[0].slice(key.length + 4));
+      }
+    }
+    return values.get("PATH") === path && values.get(AGY_PATH_KEY) === pair?.binary && values.get(AGY_LAUNCHER_PATH_KEY) === pair?.launcher;
+  }
+
+  async function confirmEnvironment(job: PreparedJob): Promise<void> {
+    const signal = (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS);
+    for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
+      signal.throwIfAborted();
+      const printed = await printJob(job.label, signal);
+      const state = launchdInspectionState(printed);
+      if (typeof state === "string" || !state.loaded || state.path !== job.definitionPath
+        || !environmentMatches(job.label, printed, job.environment.PATH, job.pair?.paths)) break;
+      confirmAgentWinners(job);
+      if (job.pair === undefined) return;
+      if (state.pid !== undefined && !processExited(state.pid, options.probeProcess)) {
+        await verifyAntigravityPaths(job.pair);
+        return;
+      }
+      await pauseCheck(signal);
+    }
+    throw new Error(job.pair === undefined ? "launchd did not confirm the applied PATH" : "launchd did not confirm the applied Antigravity environment");
+  }
+
+  async function readOwnedDefinition(job: PreparedJob, expected: readonly ServiceDefinition[], recovery = false): Promise<string | undefined> {
+    const text = await files.read(job.definitionPath);
+    if (text === undefined && await serviceFileExists(job.definitionPath)) throw new Error("Service definition exists without readable bytes");
+    await verifyOwnedDefinitions(text === undefined ? [] : [{ path: job.definitionPath, text }], expected, recovery, daemon?.owner);
+    return text;
+  }
+
+  async function guardDefinition(job: PreparedJob, expected: readonly ServiceDefinition[]): Promise<DefinitionState> {
+    const text = await readOwnedDefinition(job, expected);
+    const { loaded } = await readJob(job.label, teardownDeadline(), job.definitionPath);
+    if (loaded && text === undefined) throw new Error("Loaded job has no owned service definition");
+    return { text, loaded };
+  }
+
+  async function replacementStopFailure(label: string, stagedPath: string, teardown: TeardownResult,
+    restore: (mode: RestoreMode) => Promise<RestoreResult>): Promise<ServiceResult | undefined> {
+    const detail = teardown.gone ? teardown.interrupted : teardown.detail;
+    if (detail === undefined) return undefined;
+    await files.remove(stagedPath).catch(() => undefined);
+    const failure = { step: "bootout", message: detail };
+    if (teardown.gone) return replacementFailure(label, failure, await restore("confirmed gone"));
+    if (teardown.running) return { ...failed(label, failure, "still running", "untouched"), recovery: "still running" };
+    return failed(label, failure, undefined, teardown.stopped ? "lost" : "untouched");
+  }
+
+  async function checkStaged(job: PreparedJob, path: string): Promise<void> {
+    await verifyOwnedDefinitions([{ path, text: job.plist }], [{ path, text: job.plist }]);
+  }
+
+  async function replacementOwnershipFailure(job: PreparedJob, stagedPath: string, expected: readonly ServiceDefinition[] | undefined,
+    stopped: boolean, restore: (mode: RestoreMode) => Promise<RestoreResult>, readPrior: PriorLaunchdDomain["guardDefinition"]): Promise<ServiceResult | undefined> {
+    if (expected === undefined) return undefined;
+    try {
+      await checkStaged(job, stagedPath);
+      const current = await readPrior(job, expected);
+      if (current.loaded) throw new Error("Service loaded again before apply");
+    } catch (error) {
+      await files.remove(stagedPath).catch(() => undefined);
+      const failure = { step: "ownership", message: errorText(error) };
+      return stopped ? replacementFailure(job.label, failure, await restore("confirmed gone")) : failed(job.label, failure, undefined, "untouched");
+    }
+    return undefined;
+  }
+
+  async function inspectAntigravity(printed: ToolRun, name: string, state: Exclude<ReturnType<typeof launchdInspectionState>, string>,
+      pair: PreparedAntigravityPaths | undefined): Promise<boolean> {
+    if (!state.loaded || state.pid === undefined || pair === undefined || !environmentMatches(name, printed, pair.path, pair.paths)
+        || processExited(state.pid, options.probeProcess)) return false;
+    await verifyAntigravityPaths(pair);
+    return !processExited(state.pid, options.probeProcess);
+  }
+
+  async function inspect(target: ServiceTarget, reading?: ServiceInspectionOptions): Promise<ServiceInspection> {
+    const name = serviceName(target);
+    const unsupported = targetProblem(target, platform, "inspect");
+    if (unsupported !== undefined) return { status: "unreadable", name, message: unsupported };
+    if (!LABEL_PATTERN.test(name)) return { status: "unreadable", name, message: `invalid launchd label: ${name}` };
+    try {
+      const definition = await readDefinition(name);
+      if (typeof definition === "object") return { status: "unreadable", name, message: definition.message };
+      const definitions = definition === undefined ? [] : [{ path: definitionPathFor(name), text: definition }];
+      const expected = reading?.antigravity;
+      if (expected !== undefined) await verifyOwnedDefinitions(definitions, definitions, false, daemon?.owner);
+      const pair = expected !== undefined && definition !== undefined && definitionHasAntigravity(definition)
+        ? await readAntigravityPaths(expected.paths, expected.path).catch(() => undefined) : undefined;
+      const printed = await printJob(name, (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS));
+      const state = launchdInspectionState(printed, false, missingGui);
+      if (typeof state === "string") return { status: "unreadable", name, message: state };
+      // An owned file does not establish which definition launchd loaded for the label.
+      if (state.loaded && state.path !== definitionPathFor(name)) {
+        const definitionMismatch = { expectedPath: definitionPathFor(name), loadedPath: state.path };
+        return { status: "unreadable", name, definitionMismatch, message: `${name} is loaded from ${definitionMismatch.loadedPath}, expected ${definitionMismatch.expectedPath}; the other job must be removed by hand` };
+      }
+      if (definition === undefined) {
+        return state.loaded
+          ? { status: "unreadable", name, message: `${name} is loaded but its definition is missing at ${definitionPathFor(name)}` }
+          : { status: "absent", name };
+      }
+      if (definition.trim() === "") return { status: "unreadable", name, message: `${definitionPathFor(name)} is empty` };
+      const antigravityReady = await inspectAntigravity(printed, name, state, pair);
+      return { status: "present", name, definitions, loaded: state.loaded, running: state.running,
+        ...(expected === undefined ? {} : { antigravityReady }),
+        ...(state.loaded && state.pid !== undefined ? { pid: state.pid } : {}),
+        // A waiting job has no PID but launchd still reports the program it will run.
+        ...(state.loaded && state.program !== undefined ? { loadedProgram: state.program } : {}) };
+    } catch (error) {
+      return { status: "unreadable", name, message: `could not inspect ${name}: ${errorText(error)}` };
+    }
+  }
+
+  async function applyReplacement(job: PreparedJob, stagedPath: string, guarded: boolean, wasPaired: boolean,
+    restore: (mode: RestoreMode) => Promise<RestoreResult>): Promise<ServiceResult> {
+    const progress: PublicationProgress = { published: false, bootstrapAttempted: false };
+    const failure = await install(job, stagedPath, guarded, wasPaired && job.pair === undefined, progress);
+    if (progress.cleanupWarning !== undefined) process.emitWarning(progress.cleanupWarning);
+    if (failure === undefined) return appliedResult(job, "replaced");
+    if (!guarded) await files.remove(stagedPath).catch(() => undefined);
+    return replacementFailure(job.label, failure, await restore(progress.bootstrapAttempted ? "stop owned replacement" : "observe"));
+  }
+
+  async function confirmReplacementDefinitions(current: DefinitionState, previous: string | undefined, migration: boolean, job: PreparedJob): Promise<void> {
+    if (current.text !== previous) throw new Error("Service definition changed during preparation");
+    if (migration && (await guardDefinition(job, [])).loaded) throw new Error("LaunchDaemon loaded during preparation");
+  }
+
+  async function cleanUpMigratedDaemon(job: PreparedJob, progress: PublicationProgress): Promise<{ gone: boolean; warning?: string }> {
+    if (!progress.published) return { gone: true };
+    let gone = false;
+    const target = `system/${job.label}`;
+    const remove = launchdRemovalCommand(job.definitionPath);
+    const bootout = `/usr/bin/sudo ${SYSTEM_LAUNCHCTL} bootout ${target}`;
+    try {
+      const expected = [{ path: job.definitionPath, text: job.plist }];
+      gone = !(await readJob(job.label, teardownDeadline(), job.definitionPath)).loaded;
+      const owned = await readOwnedDefinition(job, expected, true);
+      if (!gone) {
+        if (!progress.bootstrapAttempted) throw new Error("LaunchDaemon loaded before Cairn attempted bootstrap");
+        const teardown = await bootOut(job.label, job.definitionPath, "stop", (path, program) =>
+          isRecordedLaunchdJob(path, program, job.definitionPath, owned));
+        if (!teardown.gone) throw new Error(teardown.detail);
+        gone = true;
+      }
+      if (owned !== undefined && await readOwnedDefinition(job, expected, true) !== undefined) await removeDefinition(job.definitionPath);
+      return { gone };
+    } catch (error) {
+      const stop = gone ? "" : ` If the daemon is loaded, run ${bootout}.`;
+      return { gone, warning: `Could not clean up the LaunchDaemon: ${errorText(error)}. Verify the daemon definition.${stop} Then run ${remove}.` };
+    }
+  }
+
+  async function restoreMigratedAgent(job: PreparedJob, previous: string, progress: MigrationProgress, daemonGone: boolean,
+    beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
+    const expected = [{ path: job.definitionPath, text: previous }];
+    try {
+      const existing = await readOwnedDefinition(job, expected, true);
+      const refusal = await beforeRestore?.(expected);
+      if (refusal !== undefined) return { state: "lost", note: refusal, refusal };
+      if (existing === undefined) {
+        const written = await writePreviousDefinition(job.definitionPath, previous, job, true);
+        if (written !== undefined) return { state: "lost", note: written.message, recovery: "definition write failed" };
+      }
+    } catch (error) {
+      return { state: "lost", note: `Could not restore the LaunchAgent plist: ${errorText(error)}.`, recovery: "definition write failed" };
+    }
+    return confirmMigratedAgentRecovery(job, previous, progress, daemonGone);
+  }
+
+  async function confirmMigratedAgentRecovery(job: PreparedJob, previous: string, progress: MigrationProgress, daemonGone: boolean): Promise<RestoreResult> {
+    try {
+      const current = await readJob(job.label, teardownDeadline(), job.definitionPath);
+      if (current.loaded) {
+        if (!isRecordedLaunchdJob(current.path, current.program, job.definitionPath, previous)) throw new Error("Loaded job does not match the saved definition");
+        progress.lastConfirmed = "loaded";
+        if (await confirmRestoredProcess(job.label)) return { state: "restored", note: "Previous LaunchAgent plist restored and job confirmed loaded." };
+        return { state: "lost", note: "Previous LaunchAgent plist restored but its process is not running.", recovery: "definition restored, not running" };
+      }
+      progress.lastConfirmed = "unloaded";
+      if (!progress.wasLoaded) return { state: "restored", note: "Previous LaunchAgent plist restored. It was unloaded before migration." };
+      if (daemonGone) return await resumePrevious(job.label, true);
+      const path = job.definitionPath.replaceAll("'", "'\\''");
+      return { state: "lost", note: `Previous LaunchAgent plist restored. After removing the daemon, run ${SYSTEM_LAUNCHCTL} bootstrap ${domain()} '${path}'.`,
+        recovery: "definition restored, activation unconfirmed" };
+    } catch (error) {
+      return { state: "lost", note: `Previous LaunchAgent plist restored. Last confirmed state: ${progress.lastConfirmed}. Could not confirm recovery: ${errorText(error)}.`,
+        recovery: "definition restored, activation unconfirmed" };
+    }
+  }
+
+  async function stopMigratingAgent(origin: PriorLaunchdDomain, job: PreparedJob, progress: MigrationProgress): Promise<void> {
+    const teardown = await origin.bootOut(job.label, job.definitionPath);
+    if (teardown.stopped) {
+      progress.wasLoaded = true;
+      if (teardown.gone) progress.stop = "confirmed";
+      else if (progress.stop === "not attempted") progress.stop = "attempted";
+    }
+    if (teardown.gone) progress.lastConfirmed = "unloaded";
+    else if (teardown.running) progress.lastConfirmed = "loaded";
+    const failure = teardown.gone ? teardown.interrupted : teardown.detail;
+    if (failure !== undefined) throw new Error(failure);
+  }
+
+  async function migrateAgent(job: PreparedJob, prior: PreparedJob, stagedPath: string, origin: PriorLaunchdDomain, previous: string, wasLoaded: boolean,
+    accepted: readonly ServiceDefinition[], beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<ServiceResult> {
+    const progress: MigrationProgress = { stop: "not attempted", plistRemoved: false, wasLoaded, lastConfirmed: wasLoaded ? "loaded" : "unloaded",
+      daemon: { published: false, bootstrapAttempted: false } };
+    let step = "bootout";
+    let failure: StepFailure | undefined;
+    try {
+      await stopMigratingAgent(origin, prior, progress);
+      step = "ownership";
+      await checkStaged(job, stagedPath);
+      if ((await origin.guardDefinition(prior, accepted)).loaded) throw new Error("Service loaded again before apply");
+      step = "delete";
+      await files.remove(prior.definitionPath);
+      progress.plistRemoved = true;
+      step = "bootout";
+      await stopMigratingAgent(origin, prior, progress);
+      failure = await install(job, stagedPath, true, definitionHasAntigravity(previous) && job.pair === undefined, progress.daemon, true);
+    } catch (error) {
+      failure = { step, message: errorText(error) };
+    }
+    if (failure === undefined) {
+      if (progress.daemon.cleanupWarning !== undefined) process.emitWarning(progress.daemon.cleanupWarning);
+      return appliedResult(job, "replaced");
+    }
+    await files.remove(stagedPath).catch(() => undefined);
+    if (progress.stop === "not attempted" && !progress.plistRemoved) return failed(job.label, failure, undefined, "untouched");
+    const cleanup = await cleanUpMigratedDaemon(job, progress.daemon);
+    const restored = await origin.restoreMigratedAgent(prior, previous, progress, cleanup.gone, beforeRestore);
+    const warnings = [progress.daemon.cleanupWarning, cleanup.warning].filter(warning => warning !== undefined).join(" ");
+    if (warnings !== "") process.emitWarning(warnings);
+    return replacementFailure(job.label, failure, appendRestoreWarning(restored, warnings));
+  }
+
+  const currentDomain = { definitionPathFor, readReplacedDefinition, readJob, bootOut, guardDefinition, restorePrevious,
+    restoreMigratedAgent } satisfies PriorLaunchdDomain;
+  async function replace(spec: ServiceSpec, beforeStop?: Parameters<ServiceManager["replace"]>[1], apply?: Parameters<ServiceManager["replace"]>[2],
+      beforeRestore?: Parameters<ServiceManager["replace"]>[3], origin: PriorLaunchdDomain = currentDomain): Promise<ServiceResult> {
+    const job = await prepare(spec);
+    if ("outcome" in job) return job;
+    const migration = origin !== currentDomain;
+    const priorJob = { ...job, definitionPath: origin.definitionPathFor(job.label) };
+    const previous = await origin.readReplacedDefinition(spec, job);
+    if (typeof previous === "object") return previous;
+    if (migration && previous === undefined) return refused(job.label, "replacement-blocked", "Migration needs an owned LaunchAgent definition");
+    const wasPaired = previous !== undefined && definitionHasAntigravity(previous);
+    const guarded = daemon !== undefined || apply !== undefined || job.pair !== undefined || wasPaired;
+    const expectedPath = guarded ? priorJob.definitionPath : undefined;
+    let wasLoaded: boolean;
+    try { ({ loaded: wasLoaded } = await origin.readJob(job.label, teardownDeadline(), expectedPath)); }
+    catch (error) { return failed(job.label, { step: "bootout", message: errorText(error) }, undefined, guarded ? "untouched" : "lost"); }
+    if (!wasLoaded && previous === undefined) return refused(job.label, "not-registered", `${job.label} is not registered; use register`);
+    const accepted = apply?.expectedDefinitions;
+    if (guarded && accepted === undefined) return refused(job.label, "replacement-blocked", "Guarded replacement needs an accepted prior definition");
+    const denied = await daemon?.authorize();
+    if (denied !== undefined) return refused(job.label, "replacement-blocked", denied);
+    const stagedPath = stagedPathFor(job.label, guarded);
+    const staged = await stage(job, stagedPath, guarded);
+    if (staged !== undefined) return failed(job.label, staged, undefined, "untouched");
+    // Runs whatever the loaded read said: a job can load during staging, and bootOut stops it either way.
+    const blocked = await checkReplacementBoundary(beforeStop, guarded, apply, job, async () => {
+      await checkStaged(job, stagedPath);
+      const current = await origin.guardDefinition(priorJob, accepted ?? []);
+      await confirmReplacementDefinitions(current, previous, migration, job);
+      wasLoaded = current.loaded;
+    });
+    if (blocked !== undefined) {
+      await files.remove(stagedPath).catch(() => undefined);
+      return refused(job.label, "replacement-blocked", blocked);
+    }
+    if (migration && previous !== undefined) return migrateAgent(job, priorJob, stagedPath, origin, previous, wasLoaded, accepted ?? [], beforeRestore);
+    // The lane check can outlast the boot-out deadline, so the deadline starts after the check.
+    const teardown = await origin.bootOut(job.label, expectedPath);
+    const restore = (mode: RestoreMode) => origin.restorePrevious(job.label, previous, wasLoaded, guarded ? priorJob : undefined, beforeRestore, mode);
+    const stopFailure = await replacementStopFailure(job.label, stagedPath, teardown, restore);
+    if (stopFailure !== undefined) return stopFailure;
+    const ownershipFailure = await replacementOwnershipFailure(priorJob, stagedPath, accepted, teardown.stopped, restore, origin.guardDefinition);
+    if (ownershipFailure !== undefined) return ownershipFailure;
+    return applyReplacement(job, stagedPath, guarded, wasPaired, restore);
+  }
+
+  async function finishRemoval(name: string, path: string, guard: () => Promise<void> | undefined): Promise<ServiceResult> {
+    try {
+      await guard();
+      await removeDefinition(path);
+    } catch (error) {
+      return failed(name, { step: "delete", message: `${name} is unloaded but its definition could not be deleted: ${errorText(error)}` });
+    }
+    return { outcome: "removed", name, definitionPath: path };
+  }
+
+  const manager: ServiceManager & { unload(label: string): Promise<void> } = {
+    async unload(label) {
+      if (platform !== "darwin" || !LABEL_PATTERN.test(label)) throw Error("Invalid launchd job.");
+      const stopped = await bootOut(label);
+      if (!stopped.gone) throw Error(stopped.detail);
+    },
+    async render(spec) {
+      const name = serviceName(spec.target);
+      try {
+        const job = await prepare(spec);
+        if ("outcome" in job) {
+          return { status: "refused", name, message: "message" in job ? job.message : `could not render ${name}` };
+        }
+        return { status: "rendered", name, definitions: [{ path: job.definitionPath, text: job.plist }], environment: job.environment, ...antigravityRenderEvidence(job.pair),
+          ...(daemon === undefined ? {} : { requiresOwnedPrior: true }),
+          ...(job.agentWinners === undefined ? {} : { agentWinners: job.agentWinners }) };
+      } catch (error) {
+        return { status: "refused", name, message: `could not render ${name}: ${errorText(error)}` };
+      }
+    },
+    inspect,
+    async register(spec, apply) {
+      const job = await prepare(spec);
+      if ("outcome" in job) return job;
+      const existing = await readDefinition(job.label);
+      if (typeof existing === "object") return failed(job.label, existing);
+      if (existing !== undefined || (await isLoaded(job.label))) {
+        return refused(job.label, "already-registered", `${job.label} already exists; use replace`);
+      }
+      const denied = await daemon?.authorize();
+      if (denied !== undefined) return refused(job.label, "replacement-blocked", denied);
+      const guarded = daemon !== undefined || apply !== undefined || job.pair !== undefined;
+      const stagedPath = stagedPathFor(job.label, guarded);
+      const staged = await stage(job, stagedPath, guarded);
+      if (staged !== undefined) return failed(job.label, staged);
+      if (guarded) {
+        const blocked = await revalidateServiceApply(apply, job.pair, async () => {
+          await checkStaged(job, stagedPath);
+          const state = await guardDefinition(job, apply?.expectedDefinitions ?? []);
+          if (state.text !== undefined) throw new Error("Fresh registration has a prior definition");
+        });
+        if (blocked !== undefined) {
+          await files.remove(stagedPath);
+          return refused(job.label, "replacement-blocked", blocked);
+        }
+      }
+      const installFailure = await install(job, stagedPath, guarded, false, undefined, daemon !== undefined);
+      if (installFailure === undefined) return appliedResult(job, "registered");
+      const cleanup = await restorePrevious(job.label, undefined, false, guarded ? job : undefined);
+      return failed(job.label, installFailure, cleanup.note);
+    },
+
+    replace: (spec, beforeStop, apply, beforeRestore) => replace(spec, beforeStop, apply, beforeRestore),
+
+    async remove(target: ServiceTarget, expected?: readonly ServiceDefinition[]) {
+      const name = serviceName(target);
+      const unsupported = targetProblem(target, platform, "remove");
+      if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
+      if (!LABEL_PATTERN.test(name)) return refused(name, "invalid-spec", `invalid launchd label: ${name}`);
+      const denied = await daemon?.authorize();
+      if (denied !== undefined) return refused(name, "replacement-blocked", denied);
+      const existing = await readDefinition(name);
+      if (typeof existing === "object") return failed(name, existing);
+      let loaded = expected === undefined && await isLoaded(name);
+      const path = definitionPathFor(name);
+      const guard = () => expected === undefined ? undefined
+        : verifyOwnedDefinitions(existing === undefined ? [] : [{ path, text: existing }], expected, false, daemon?.owner);
+      try { await guard(); }
+      catch (error) { return failed(name, { step: "ownership", message: errorText(error) }); }
+      if (loaded || expected !== undefined) {
+        // A job can keep running from an older version of the plist at the same path.
+        const ownsLoadedJob = expected === undefined ? undefined : (loadedPath: string, program: string | undefined) =>
+          isRecordedLaunchdJob(loadedPath, program, path, existing);
+        const stuck = await bootOut(name, undefined, "stop", ownsLoadedJob);
+        if (!stuck.gone) return failed(name, { step: expected === undefined ? "bootout" : stuck.refusal ?? "bootout", message: stuck.detail });
+        loaded ||= stuck.stopped;
+      }
+      if (!loaded && existing === undefined) {
+        return refused(name, "not-registered", `${name} is not registered`);
+      }
+      return finishRemoval(name, path, guard);
+    },
+
+    async start(target: ServiceTarget, expected: readonly ServiceDefinition[]) {
+      const name = serviceName(target);
+      const unsupported = targetProblem(target, platform, "start");
+      if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
+      if (!LABEL_PATTERN.test(name)) return refused(name, "invalid-spec", `invalid launchd label: ${name}`);
+      const path = definitionPathFor(name);
+      const existing = await readDefinition(name);
+      if (typeof existing === "object") return failed(name, existing);
+      if (existing === undefined) return refused(name, "not-registered", `${name} is not registered; use register`);
+      // Planning calls a plutil reformat of the expected plist the same definition, so start must too.
+      if (expected.length !== 1 || expected[0]!.path !== path
+        || (expected[0]!.text !== existing && launchdPlistDifferences(expected[0]!.text, existing)?.length !== 0)) {
+        return failed(name, { step: "ownership", message: `${path} differs from the expected definition` });
+      }
+      try {
+        const job = await readJob(name, teardownDeadline());
+        if (job.loaded && job.path !== path) return failed(name, { step: "ownership", message: `${name} is loaded from ${job.path}, expected ${path}` });
+        if (job.loaded && job.running) return { outcome: "started", name, definitionPath: path, alreadyRunning: true };
+        const denied = await daemon?.authorize();
+        if (denied !== undefined) return refused(name, "replacement-blocked", denied);
+        if (!job.loaded) {
+          const booted = await bootIn(name);
+          if (booted !== undefined) return failed(name, { step: "bootstrap", message: booted });
+        }
+      } catch (error) {
+        return failed(name, { step: "read", message: errorText(error) });
+      }
+      // Without -k, kickstart starts a stopped job and leaves a running one alone.
+      const kicked = await changeLaunchctl(["kickstart", `${domain()}/${name}`]);
+      if (kicked.exitCode !== 0) return failed(name, { step: "kickstart", message: `launchctl kickstart exited ${String(kicked.exitCode)}: ${kicked.stderr.trim()}` });
+      return { outcome: "started", name, definitionPath: path };
+    },
+  };
+  return { ...currentDomain, manager, replace };
+}
+
+// With a snapshot, claude and codex come only from it; a missing or uncertain kind refuses rather than looking again.
+function snapshotLookup(snapshot: ConnectorSnapshot | undefined, command: string): AgentCliLookup | undefined {
+  if (snapshot === undefined || (command !== "claude" && command !== "codex")) return undefined;
+  const kind = snapshot.kinds.find((entry) => (entry.status === "found" ? entry.lookup.command : entry.command) === command);
+  if (kind?.status === "found") return kind.lookup;
+  return { found: false, command, detail: kind?.status === "unknown" ? kind.detail : `the upgrade did not find ${command}` };
+}
+
+function keptEnvironment(name: string, spec: ServiceSpec, environment: ReturnType<typeof launchdServiceEnvironment>):
+  Readonly<{ environment: ReturnType<typeof launchdServiceEnvironment>; agentWinners?: readonly AgentWinner[] }> | ServiceResult {
+  if (spec.connectorSnapshot === undefined) return { environment };
+  const kept = keepAgentWinners(name, spec.agentCommands, spec.connectorSnapshot.kinds, environment.PATH);
+  if (kept.status === "kept") return { environment: launchdServiceEnvironment(spec, kept.path.split(":")), agentWinners: kept.winners };
+  return { outcome: "refused", name, reason: "agent-cli-changed", command: kept.command, message: kept.message,
+    ...(kept.from === undefined ? {} : { from: kept.from }), ...(kept.to === undefined ? {} : { to: kept.to }) };
+}
+
+// PATH order alone never rewrites a definition, so it never restarts the service (CAI-6118). The recorded
+// order stays only while it passes the Antigravity read; otherwise the rendered order's read decides.
+async function keptPathReading(spec: ServiceSpec, rendered: ReturnType<typeof launchdServiceEnvironment>) {
+  const kept = keptPathOrder(spec.keptPath, rendered);
+  const paths = spec.antigravityPaths;
+  if (paths === undefined) return { environment: kept };
+  const keptPair = kept === rendered ? undefined : await readAntigravityPaths(paths, kept.PATH).catch(() => undefined);
+  if (keptPair !== undefined) return { environment: kept, pair: keptPair };
+  return { environment: rendered, pair: await readAntigravityPaths(paths, rendered.PATH) };
+}
+
+function keptPathOrder(kept: string | undefined, environment: ReturnType<typeof launchdServiceEnvironment>): ReturnType<typeof launchdServiceEnvironment> {
+  if (kept === undefined) return environment;
+  const [prior, rendered] = [kept.split(":"), environment.PATH.split(":")];
+  const sameDirectories = prior.length === rendered.length && new Set(prior).size === prior.length && rendered.every(directory => prior.includes(directory));
+  return sameDirectories ? { ...environment, PATH: kept } : environment;
+}
+
+function appliedResult(job: PreparedJob, outcome: "registered" | "replaced"): ServiceResult {
+  return { outcome, name: job.label, definitionPath: job.definitionPath, path: job.environment.PATH,
+    ...(job.agentWinners === undefined ? {} : { agentWinners: job.agentWinners }) };
+}
+
+// The plan was checked against these exact bytes; anything else must not stop the running job.
+function keptWinnerDrift(spec: ServiceSpec, job: PreparedJob, priorPath: string, previous: string | undefined): string | undefined {
+  const keep = spec.connectorSnapshot;
+  if (keep === undefined) return undefined;
+  if (keep.prior.path !== priorPath || keep.prior.text !== previous) return `${job.label} changed after it was checked`;
+  if (keep.planned !== undefined && (keep.planned.length !== 1 || keep.planned[0]?.path !== job.definitionPath || keep.planned[0].text !== job.plist)) {
+    return `${job.label} no longer renders as planned`;
+  }
+  return undefined;
+}
+
+function confirmAgentWinners(job: PreparedJob): void {
+  for (const { command, executable } of job.agentWinners ?? []) {
+    const loaded = resolveServiceAgentCli(command, { PATH: job.environment.PATH });
+    if (!loaded.found || loaded.executable !== executable) throw new Error(`${job.label} does not resolve ${command} to ${executable}`);
+  }
+}
+
+function rememberPid(pids: Set<number>, job: Readonly<{ loaded: boolean; pid?: number }>): void {
+  if (job.loaded && job.pid !== undefined) pids.add(job.pid);
+}
+
+function missingLaunchdService(printed: ToolRun, missingGui: boolean): boolean {
+  return (printed.exitCode === 113 && /could not find service/iu.test(printed.stderr))
+    || (missingGui && [112, 113, 125].includes(printed.exitCode) && /could not find domain for user gui: \d+\s*$/imu.test(printed.stderr));
+}
+
+function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string }> | string {
+  if (printed.exitCode !== 0) return missingLaunchdService(printed, missingGui)
+    ? { loaded: false, running: false }
+    : `launchctl print exited ${String(printed.exitCode)}: ${printed.stderr.trim()}`;
+  const fields = serviceBlockFields(printed.stdout);
+  if (typeof fields === "string") return fields;
+  const states = fields.get("state") ?? [];
+  switch (states.length) {
+    case 0: return "launchctl print missing service-level state";
+    case 1: break;
+    default: return "launchctl print reported multiple service-level state entries";
+  }
+  const paths = fields.get("path") ?? [];
+  if (paths.length === 0 || paths[0] === "") return "launchctl print missing service-level path";
+  if (paths.length > 1) return "launchctl print reported multiple service-level path entries";
+  const path = paths[0]!;
+  const state = states[0]!;
+  const programs = fields.get("program") ?? [];
+  if (programs.length > 1) return "launchctl print reported multiple service-level program entries";
+  const running = state === "running";
+  const inactive = ["waiting", "exited", "not running", "spawn scheduled", "xpcproxy", "SIGTERMed"].includes(state);
+  const program = programs[0];
+  const job = { loaded: true, running, path, ...(program === undefined ? {} : { program }) } as const;
+  if (running || (inactive && readAllPids)) {
+    const pids = fields.get("pid") ?? [];
+    if (pids.length > 1) return "launchctl print reported multiple service-level pid entries";
+    if (pids.length === 0) return job;
+    const pid = Number(pids[0]);
+    if (!/^[1-9]\d*$/u.test(pids[0]!) || pid > 0x7fff_ffff) return "launchctl print reported an invalid service-level pid";
+    return { ...job, pid };
+  }
+  if (inactive) return job;
+  return `launchctl print reported an unknown service state: ${state}`;
+}
+
+function serviceBlockFields(output: string): Map<string, string[]> | string {
+  const lines = output.trimEnd().split("\n");
+  if (!lines[0]?.trim().endsWith("= {")) return "launchctl print missing service block";
+  const fields = new Map<string, string[]>();
+  let depth = 1;
+  let ownIndent: string | undefined;
+  for (const line of lines.slice(1)) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    if (trimmed === "}") { depth -= 1; if (depth === 0) return fields; continue; }
+    if (depth === 1) {
+      const indent = /^[\t ]*/u.exec(line)![0];
+      ownIndent ??= indent;
+      if (indent !== ownIndent) return "launchctl print inconsistent service-level indentation";
+      const separator = trimmed.indexOf(" = ");
+      if (separator >= 0) {
+        const key = trimmed.slice(0, separator);
+        const values = fields.get(key) ?? [];
+        values.push(trimmed.slice(separator + 3));
+        fields.set(key, values);
+      }
+    }
+    if (trimmed.endsWith("= {")) depth += 1;
+  }
+  return "launchctl print incomplete service block";
+}
+
+function targetProblem(target: ServiceTarget, platform: NodeJS.Platform, verb: string): string | undefined {
+  if (target.kind !== "launchd") return `the launchd module cannot ${verb} a ${target.kind} target`;
+  if (platform !== "darwin") return `launchd jobs can only be managed on macOS, not ${platform}`;
+  return undefined;
+}
+
+function validate(spec: ServiceSpec, platform: NodeJS.Platform): ServiceResult | undefined {
+  const name = serviceName(spec.target);
+  const unsupported = targetProblem(spec.target, platform, "register");
+  if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
+  const allowedKeys: readonly string[] = SERVICE_ENVIRONMENT_KEYS;
+  const problems = [
+    antigravityPathProblem(spec),
+    LABEL_PATTERN.test(name) ? undefined : `label "${name}" is not a plain launchd label`,
+    isAbsolute(spec.program) ? undefined : "program must be an absolute path",
+    pathLeadProblem(spec, { dirname, isAbsolute }, ":"),
+    isAbsolute(spec.workingDirectory) ? undefined : "workingDirectory must be an absolute path",
+    spec.logPath === undefined || isAbsolute(spec.logPath) ? undefined : "logPath must be an absolute path",
+    spec.logNode === undefined || isAbsolute(spec.logNode) ? undefined : "logNode must be an absolute path",
+    "PATH" in spec.environment ? "environment must not set PATH; launchd builds it from command lookups" : undefined,
+    ...Object.keys(spec.environment)
+      .filter((key) => key !== "PATH" && !allowedKeys.includes(key))
+      .map((key) => `environment key "${key}" is not one a service may persist (${allowedKeys.join(", ")})`),
+    spec.run.kind === "every" && !(Number.isSafeInteger(spec.run.intervalSeconds) && spec.run.intervalSeconds > 0)
+      ? "run.intervalSeconds must be a positive whole number"
+      : undefined,
+    spec.run.kind === "always" &&
+    spec.run.restartThrottleSeconds !== undefined &&
+    !(Number.isSafeInteger(spec.run.restartThrottleSeconds) && spec.run.restartThrottleSeconds > 0)
+      ? "run.restartThrottleSeconds must be a positive whole number"
+      : undefined,
+  ].filter((problem) => problem !== undefined);
+  return problems.length === 0 ? undefined : refused(name, "invalid-spec", problems.join("; "));
+}
+
+export function launchdServiceEnvironment(spec: Pick<ServiceSpec, "program" | "pathLead" | "environment" | "antigravityPaths">, agentDirectories: readonly string[]): Record<string, string> & { PATH: string } {
+  const path = [...new Set([...servicePathDirectories(servicePathLead(spec, dirname), agentDirectories), ...LAUNCHD_SYSTEM_PATH])].join(":");
+  return withAntigravityEnvironment({ ...spec.environment, PATH: path }, spec.antigravityPaths);
+}
+
+function renderPlist(label: string, spec: ServiceSpec, environment: Readonly<Record<string, string>>, identity?: Readonly<{ username: string; group: string }>): string {
+  const text = (value: string): string => `<string>${escapeXml(value)}</string>`;
+  const entries = [
+    `<key>Label</key>${text(label)}`,
+    ...(identity === undefined ? [] : [`<key>UserName</key>${text(identity.username)}`, `<key>GroupName</key>${text(identity.group)}`]),
+    launchdProgramArgumentsElement(serviceCommand(spec)),
+    `<key>WorkingDirectory</key>${text(spec.workingDirectory)}`,
+    `<key>EnvironmentVariables</key><dict>${Object.entries(environment)
+      .map(([key, value]) => `<key>${escapeXml(key)}</key>${text(value)}`)
+      .join("")}</dict>`,
+    "<key>RunAtLoad</key><true/>",
+    spec.run.kind === "always"
+      ? "<key>KeepAlive</key><true/>"
+      : `<key>StartInterval</key><integer>${String(spec.run.intervalSeconds)}</integer>`,
+    ...(spec.run.kind === "always" && spec.run.restartThrottleSeconds !== undefined
+      ? [`<key>ThrottleInterval</key><integer>${String(spec.run.restartThrottleSeconds)}</integer>`]
+      : []),
+  ];
+  return [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+    `<plist version="1.0"><dict>${entries.join("")}</dict></plist>`,
+    "",
+  ].join("\n");
+}
+
+/** The plist's program and arguments element exactly as a launchd definition renders it. */
+function launchdProgramArgumentsElement(programArguments: readonly string[]): string {
+  return `<key>ProgramArguments</key><array>${programArguments.map((value) => `<string>${escapeXml(value)}</string>`).join("")}</array>`;
+}
+
+function escapeXml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function refused(
+  name: string,
+  reason: "already-registered" | "not-registered" | "invalid-spec" | "unsupported-target" | "replacement-blocked",
+  message: string,
+): ServiceResult {
+  return { outcome: "refused", name, reason, message };
+}
+
+function replacementFailure(label: string, failure: StepFailure, restore: RestoreResult): ServiceResult {
+  if (restore.refusal !== undefined) return failed(label, { step: "rollback", message: restore.refusal }, undefined, restore.state);
+  const result = failed(label, failure, restore.note, restore.state);
+  return restore.recovery === undefined ? result : { ...result, recovery: restore.recovery };
+}
+
+function appendRestoreWarning(restore: RestoreResult, warning: string): RestoreResult {
+  if (warning === "") return restore;
+  const note = `${restore.note} ${warning}`;
+  return restore.refusal === undefined ? { ...restore, note } : { ...restore, note, refusal: note };
+}
+
+function failed(name: string, failure: StepFailure, note?: string, previousJob?: PreviousJobState): Extract<ServiceResult, { outcome: "failed" }> {
+  const message = note === undefined ? failure.message : `${failure.message}; ${note}`;
+  return previousJob === undefined
+    ? { outcome: "failed", name, step: failure.step, message }
+    : { outcome: "failed", name, step: failure.step, message, previousJob };
+}
+
+function launchdJobDeparted(job: Readonly<{ loaded: boolean }>, pids: ReadonlySet<number>, probe?: LaunchdServiceOptions["probeProcess"]): boolean {
+  return !job.loaded && [...pids].every(pid => processExited(pid, probe));
+}
+
+function initialBootOutFailure(mode: RestoreMode, stopped: boolean, error: unknown): TeardownResult | undefined {
+  return mode === "stop" && !stopped
+    ? { gone: false, stopped, running: false, detail: errorText(error), refusal: "status" } : undefined;
+}
+
+function isRecordedLaunchdJob(loadedPath: string, program: string | undefined, savedPath: string, definition: string | undefined): boolean {
+  return loadedPath === savedPath && program !== undefined && program !== "" && definition !== undefined
+    && launchdLaunchCommand(definition)?.[0] === program;
+}
+
+function nextBootoutStep(job: Exclude<ReturnType<typeof launchdInspectionState>, string>, pids: ReadonlySet<number>, state: {
+  stopped: boolean;
+  interrupted: string | undefined;
+  commandFailure: string | undefined;
+  mode: RestoreMode;
+  expectedPath: string | undefined;
+  ownsLoadedJob: ((path: string, program: string | undefined) => boolean) | undefined;
+}, probe: LaunchdServiceOptions["probeProcess"]): "stop" | "wait" | TeardownResult {
+  const { stopped, interrupted, commandFailure, mode, expectedPath, ownsLoadedJob } = state;
+  if (job.loaded && commandFailure !== undefined) return { gone: false, stopped: false, running: job.running, detail: commandFailure };
+  if (job.loaded && !stopped && shouldBootOut(mode, job.path, expectedPath)) {
+    return ownsLoadedJob?.(job.path, job.program) === false
+      ? { gone: false, stopped, running: job.running, detail: "Loaded job does not match the saved definition", refusal: "ownership" }
+      : "stop";
+  }
+  // launchd can hide the label while its processes are still exiting.
+  return launchdJobDeparted(job, pids, probe) ? { gone: true, stopped, interrupted: commandFailure ?? interrupted } : "wait";
+}
+
+function daemonBootoutFailure(result: ToolRun, daemon: LaunchdDaemon | undefined): string | undefined {
+  return daemon === undefined || result.exitCode === 0 ? undefined
+    : `launchctl bootout exited ${String(result.exitCode)}: ${result.stderr.trim()}`;
+}
+
+async function checkReplacementBoundary(beforeStop: Parameters<ServiceManager["replace"]>[1], guarded: boolean,
+  apply: Parameters<ServiceManager["replace"]>[2], job: PreparedJob, confirm: () => Promise<void>): Promise<string | undefined> {
+  return await beforeStop?.() ?? (guarded ? revalidateServiceApply(apply, job.pair, confirm) : undefined);
+}
+
+function shouldBootOut(mode: RestoreMode, path: string, expectedPath?: string): boolean {
+  return mode === "stop" || (mode === "stop owned replacement" && path === expectedPath);
+}
+
+/** Our jobs run as this user, so a PID we cannot signal (EPERM) is no longer ours. */
+export function processExited(pid: number, probe: (pid: number) => boolean = pid => process.kill(pid, 0)): boolean {
+  try { probe(pid); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH" || code === "EPERM") return true;
+    throw error;
+  }
+  return false;
+}
+
+function runToolProcess(executable: string, argumentList: readonly string[], signal?: AbortSignal, input?: string): Promise<ToolRun> {
+  return new Promise((settle) => {
+    let inputError: Error | undefined;
+    const child = execFile(executable, [...argumentList], { encoding: "utf8", ...(signal === undefined ? {} : { signal, killSignal: "SIGKILL" as const }), windowsHide: true }, (error, stdout, stderr) => {
+      const exitCode = error === null && inputError === undefined ? 0 : typeof error?.code === "number" ? error.code : 1;
+      settle({ exitCode, stdout, stderr: stderr || error?.message || inputError?.message || "" });
+    });
+    if (input !== undefined) {
+      child.stdin?.on("error", error => { inputError = error; });
+      child.stdin?.end(input);
+    }
+  });
+}

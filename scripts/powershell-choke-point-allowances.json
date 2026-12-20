@@ -1,0 +1,3137 @@
+{
+  "guarded": {
+    "packages/cli/src/admission-files.ts#qualifyProtectedDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "qualifyProtectedDirectory: a parameter reaches assertWindowsDirectory"
+    },
+    "packages/cli/src/admission-files.ts#readAdmissionSnapshot": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readAdmissionSnapshot: a parameter reaches readProtectedText"
+    },
+    "packages/cli/src/admission-files.ts#readProtectedText": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readProtectedText: a parameter reaches privateParent"
+    },
+    "packages/cli/src/admission-front-door.ts#admissionFrontDoor": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "admissionFrontDoor: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/admission-front-door.ts#completeAdmission": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "completeAdmission: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/admission-front-door.ts#hostAdmissionOptions": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hostAdmissionOptions: a parameter reaches inspectOwnedSidecar"
+    },
+    "packages/cli/src/admission-recovery.ts#inspectAdmissionRepair": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "inspectAdmissionRepair: a parameter reaches inspectBlocked"
+    },
+    "packages/cli/src/admission-reload-client.ts#applyRegistryReload": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "applyRegistryReload: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/admission-reload-client.ts#readReloadRefusal": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readReloadRefusal: a parameter reaches readProtectedText"
+    },
+    "packages/cli/src/admission-service.ts#inspectOwnedSidecar": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "inspectOwnedSidecar: a parameter reaches inspectOwnedSidecarTask; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/admit.ts#runAdmit": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runAdmit: a parameter reaches platformManager"
+    },
+    "packages/cli/src/adopted-member-record.ts#prepareAdoptedMemberRecord": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareAdoptedMemberRecord: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/backup/commands.ts#runBackupCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runBackupCommand: a parameter reaches runInit"
+    },
+    "packages/cli/src/backup/init.ts#runBackupInit": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runBackupInit: a parameter reaches checkKey"
+    },
+    "packages/cli/src/backup/key-acl.ts#readWindowsKeyDescriptor": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "readWindowsKeyDescriptor: hands out a PowerShell value; a parameter reaches keyDescriptorInvocation"
+    },
+    "packages/cli/src/backup/windows-processes.ts#windowsSupervisorPorts": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "startScript"
+      ],
+      "arguments": "launch",
+      "reason": "windowsSupervisorPorts: hands out a PowerShell value; a parameter reaches runJobScriptInvocation"
+    },
+    "packages/cli/src/bot-round-sweep/store.ts#routeCall": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "routeCall: a parameter reaches requestLocalReviewHistory"
+    },
+    "packages/cli/src/cli-main.ts#finishCli": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "finishCli: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/cli-main.ts#runCliEntry": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "runCliEntry: stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/commands.ts#runModelGatewayLoginCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runModelGatewayLoginCommand: a parameter reaches retryModelGatewayLogin"
+    },
+    "packages/cli/src/corpus-files.ts#exclusiveCorpusMove": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "exclusiveCorpusMove: a parameter reaches moveWindowsCorpus"
+    },
+    "packages/cli/src/corpus-files.ts#requirePrivateFile": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "requirePrivateFile: a parameter reaches readWindowsKeyDescriptor"
+    },
+    "packages/cli/src/corpus-init.ts#createCorpusWriteOperations": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCorpusWriteOperations: a parameter reaches createWindowsConfigWriteOperations"
+    },
+    "packages/cli/src/corpus-init.ts#inspectCorpusInitialization": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "inspectCorpusInitialization: a parameter reaches preflightCorpusBootstrapInputs"
+    },
+    "packages/cli/src/corpus-init.ts#runCorpusCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runCorpusCommand: a parameter reaches createCorpusWriteOperations"
+    },
+    "packages/cli/src/corpus-pending.ts#readCorpusPending": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readCorpusPending: a parameter reaches readPendingText; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/corpus-pending.ts#readLocalCorpusPending": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readLocalCorpusPending: a parameter reaches readPendingText"
+    },
+    "packages/cli/src/corpus-preflight.ts#preflightCorpusBootstrapInputs": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "preflightCorpusBootstrapInputs: a parameter reaches requirePrivateFile"
+    },
+    "packages/cli/src/corpus-preflight.ts#preflightLegacyCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "preflightLegacyCorpus: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/corpus-private-directories.ts#nativeDirectoryProtection": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "nativeDirectoryProtection: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/corpus-registration-release.ts#claudeRegistrationDrift": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "claudeRegistrationDrift: a parameter reaches readRegistrationRecord"
+    },
+    "packages/cli/src/corpus-restart-command.ts#runRestartCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runRestartCorpus: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/host-install-config.ts#verifyLegacyHostPlan": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "verifyLegacyHostPlan: a parameter reaches preflightLegacyCorpus"
+    },
+    "packages/cli/src/host-install-corpus-sync.ts#retireHostCorpusSync": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "retireHostCorpusSync: a parameter reaches createCorpusSyncWindowsServiceManager"
+    },
+    "packages/cli/src/host-install-materials.ts#runKeyTool": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runKeyTool: a parameter reaches captureLoggedToolProcess"
+    },
+    "packages/cli/src/install-host.ts#runHostInstall": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runHostInstall: a parameter reaches hostServiceManager; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/install-member.ts#resolveMemberContext": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "resolveCli"
+      ],
+      "arguments": "launch",
+      "reason": "resolveMemberContext: hands out a PowerShell value; a parameter reaches createWindowsTaskServiceManager"
+    },
+    "packages/cli/src/install-member.ts#runMemberInstall": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runMemberInstall: a parameter reaches installMember"
+    },
+    "packages/cli/src/install.ts#prepareHostInstallConfig": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareHostInstallConfig: a parameter reaches runInstallOperation"
+    },
+    "packages/cli/src/install.ts#runInstall": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runInstall: a parameter reaches runInstallOperation"
+    },
+    "packages/cli/src/install.ts#runInstallCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runInstallCommand: a parameter reaches runInstallOperation"
+    },
+    "packages/cli/src/lane-direct-runtime.ts#openDirectRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openDirectRuntime: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/lane-direct.ts#runLaneDirectCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runLaneDirectCommand: a parameter reaches executeDirect"
+    },
+    "packages/cli/src/lane-start.ts#runLaneStartCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runLaneStartCommand: a parameter reaches runLocalResume"
+    },
+    "packages/cli/src/machine-rename.ts#runMachineRenameCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runMachineRenameCommand: a parameter reaches renameFleetMachine"
+    },
+    "packages/cli/src/mcp-command.ts#runMcpCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runMcpCommand: a parameter reaches runRestartCorpus"
+    },
+    "packages/cli/src/mcp-install.ts#installClaudeCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installClaudeCorpus: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/mcp-install.ts#readClaudeCorpusDefinition": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readClaudeCorpusDefinition: a parameter reaches readInstalledCorpus"
+    },
+    "packages/cli/src/mcp-install.ts#readInstalledCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readInstalledCorpus: a parameter reaches readRegistrationRecord"
+    },
+    "packages/cli/src/mcp-registration-record.ts#readRegistrationRecord": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readRegistrationRecord: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/member-handoff.ts#runMemberHandoff": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runMemberHandoff: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/member-herdr-restore.ts#memberHerdrRestore": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "memberHerdrRestore: a parameter reaches readWindowsProcessStartedAtMs"
+    },
+    "packages/cli/src/member-revoke.ts#installedMember": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installedMember: a parameter reaches readProtectedText"
+    },
+    "packages/cli/src/model-gateway-install.ts#installModelGateway": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installModelGateway: a parameter reaches installModelGatewayResources"
+    },
+    "packages/cli/src/profile-command.ts#runProfileCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runProfileCommand: a parameter reaches localCodexProfile"
+    },
+    "packages/cli/src/review-panel/approach.ts#prepareApproach": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareApproach: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runCalibrationPanel: a parameter reaches runPanel"
+    },
+    "packages/cli/src/review-panel/command.ts#runReviewPanelCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runReviewPanelCommand: a parameter reaches runPanel"
+    },
+    "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runShipReviewCommand: a parameter reaches runReview"
+    },
+    "packages/cli/src/review-request.ts#runInstalledReviewRequest": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runInstalledReviewRequest: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/revoke-cleanup.ts#waitForRevokeCleanup": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "waitForRevokeCleanup: a parameter reaches readEvidence"
+    },
+    "packages/cli/src/revoke-command.ts#runRevokeCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runRevokeCommand: a parameter reaches revokeMachine"
+    },
+    "packages/cli/src/revoke.ts#revokeMachine": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "revokeMachine: a parameter reaches readConfig; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-adopt.ts#adoptExistingConnector": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "adoptExistingConnector: a parameter reaches handoff"
+    },
+    "packages/cli/src/setup-answers.ts#readSavedSetupAnswers": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readSavedSetupAnswers: a parameter reaches readSetupDocument"
+    },
+    "packages/cli/src/setup-answers.ts#readSetupDocument": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readSetupDocument: a parameter reaches requirePrivateFile"
+    },
+    "packages/cli/src/setup-check.ts#runSetupCheck": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runSetupCheck: a parameter reaches readSetupParts"
+    },
+    "packages/cli/src/setup-command-runner.ts#createSetupCliResolver": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupCliResolver: a parameter reaches windowsAgentPowerShell"
+    },
+    "packages/cli/src/setup-command-runner.ts#createSetupCommandRunner": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "createSetupCommandRunner: hands out a PowerShell value; a parameter reaches captureServiceCommand"
+    },
+    "packages/cli/src/setup-command-runner.ts#withLoggedServiceCommands": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "withLoggedServiceCommands: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup-command.ts#runSetupCommand": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "runSetupCommand: hands out a PowerShell value; a parameter reaches executeSetupCommand"
+    },
+    "packages/cli/src/setup-final-check.ts#runSetupPlaneProbe": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runSetupPlaneProbe: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup-final-runtime.ts#createSetupFinalRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupFinalRuntime: a parameter reaches captureLoggedToolProcess"
+    },
+    "packages/cli/src/setup-gateway-runtime.ts#checkSetupGateway": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupGateway: a parameter reaches readProtectedText"
+    },
+    "packages/cli/src/setup-handoffs.ts#createSetupHandoffs": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupHandoffs: a parameter reaches readPastedValue"
+    },
+    "packages/cli/src/setup-handoffs.ts#readPastedValue": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readPastedValue: a parameter reaches securePrivateDirectory"
+    },
+    "packages/cli/src/setup-host-corpus.ts#setupHostCorpusSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupHostCorpusSteps: a parameter reaches verifySetupLegacyCorpus"
+    },
+    "packages/cli/src/setup-host-corpus.ts#verifySetupLegacyCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "verifySetupLegacyCorpus: a parameter reaches preflightLegacyCorpus"
+    },
+    "packages/cli/src/setup-host-runtime.ts#checkSetupHost": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupHost: a parameter reaches checkInstalledHost; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-host-runtime.ts#checkSetupHostConfig": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupHostConfig: a parameter reaches checkSetupHost; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-host-runtime.ts#createSetupHostRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "install"
+      ],
+      "arguments": "launch",
+      "reason": "createSetupHostRuntime: hands out a PowerShell value; a parameter reaches captureLoggedToolProcess; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-host.ts#setupHostConfigStep": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupHostConfigStep: a parameter reaches createSetupHostRuntime; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-host.ts#setupHostSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupHostSteps: a parameter reaches createSetupHostRuntime; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-mcp.ts#repointStaleMcpRegistrations": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "repointStaleMcpRegistrations: hands out a PowerShell value; a parameter reaches inspect; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-mcp.ts#setupMcpSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupMcpSteps: a parameter reaches mcpSteps; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-member-runtime.ts#checkSetupMember": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupMember: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-member-runtime.ts#checkSetupMemberCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupMemberCorpus: a parameter reaches readProtectedText"
+    },
+    "packages/cli/src/setup-member-runtime.ts#createSetupMemberRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupMemberRuntime: a parameter reaches createSetupCliResolver; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-member.ts#setupMemberSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupMemberSteps: a parameter reaches createSetupMemberRuntime"
+    },
+    "packages/cli/src/setup-parts.ts#readSetupParts": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readSetupParts: a parameter reaches readSetupDocument"
+    },
+    "packages/cli/src/setup-parts.ts#recordCheckConfirmation": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recordCheckConfirmation: a parameter reaches readSetupParts"
+    },
+    "packages/cli/src/setup-parts.ts#setupInvocationSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupInvocationSteps: a parameter reaches finishedStep"
+    },
+    "packages/cli/src/setup-plane-check.ts#checkSetupPlane": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupPlane: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup-plane-check.ts#runSetupPlaneCli": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runSetupPlaneCli: a parameter reaches checkSetupPlane"
+    },
+    "packages/cli/src/setup-prerequisite-runtime.ts#checkSetupPrerequisites": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupPrerequisites: a parameter reaches checkPrerequisites"
+    },
+    "packages/cli/src/setup-readiness-runtime.ts#captureReadinessProgram": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "captureReadinessProgram: a parameter reaches captureLoggedToolProcess"
+    },
+    "packages/cli/src/setup-readiness-runtime.ts#createSetupReadinessRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupReadinessRuntime: a parameter reaches captureReadinessProgram; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-readiness-runtime.ts#createWslHolderManager": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createWslHolderManager: a parameter reaches createWindowsTaskServiceManager"
+    },
+    "packages/cli/src/setup-readiness-runtime.ts#createWslHolderRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createWslHolderRuntime: a parameter reaches legacyWindowsTaskDefinitions"
+    },
+    "packages/cli/src/setup-readiness.ts#checkSetupReadiness": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupReadiness: a parameter reaches createSetupReadinessRuntime"
+    },
+    "packages/cli/src/setup-readiness.ts#createSetupReadinessSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupReadinessSteps: a parameter reaches checkSetupReadiness"
+    },
+    "packages/cli/src/setup-runner.ts#runSetupSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runSetupSteps: a parameter reaches runSteps"
+    },
+    "packages/cli/src/setup-tool-install.ts#installToolFiles": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installToolFiles: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup-tool-install.ts#preflightToolInstall": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "preflightToolInstall: a parameter reaches checkToolUser"
+    },
+    "packages/cli/src/setup-tool-platform.ts#exposeToolDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "exposeToolDirectory: a parameter reaches runToolPowerShell"
+    },
+    "packages/cli/src/setup-tool-platform.ts#runToolPowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "runToolPowerShell: hands out a PowerShell value; a parameter reaches runToolProgram; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-tool-platform.ts#runToolProgram": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "runToolProgram: hands out a PowerShell value; a parameter reaches runToolProcess"
+    },
+    "packages/cli/src/setup-tool-process.ts#captureLoggedToolProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "captureLoggedToolProcess: a parameter reaches loggedCapture"
+    },
+    "packages/cli/src/setup-tool-process.ts#captureToolProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "captureToolProcess: a parameter reaches captureWindowsCooperativeToolProcess"
+    },
+    "packages/cli/src/setup-tool-process.ts#runToolProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runToolProcess: a parameter reaches loggedCapture"
+    },
+    "packages/cli/src/setup-tool-runtime.ts#createSetupToolRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "version"
+      ],
+      "arguments": "launch",
+      "reason": "createSetupToolRuntime: hands out a PowerShell value; a parameter reaches resolveTool"
+    },
+    "packages/cli/src/setup-tool-windows-job.ts#prepareWindowsToolJob": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "invocation.argumentsList",
+        "invocation.executable",
+        "start"
+      ],
+      "arguments": "launch",
+      "reason": "prepareWindowsToolJob: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup-tool-windows-process.ts#captureWindowsCooperativeToolProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "captureWindowsCooperativeToolProcess: a parameter reaches prepareWindowsToolJob"
+    },
+    "packages/cli/src/setup-tools.ts#checkSetupTool": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkSetupTool: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-tools.ts#createSetupToolSteps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSetupToolSteps: a parameter reaches checkSetupTool; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup-tools.ts#installSetupTool": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installSetupTool: a parameter reaches checkSetupTool; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/setup/cloudflare-client.ts#readCloudflareToken": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readCloudflareToken: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup/cloudflare-flow.ts#cloudflareSetupFlow": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "hostInstallArguments",
+        "repair"
+      ],
+      "arguments": "launch",
+      "reason": "cloudflareSetupFlow: hands out a PowerShell value; a parameter reaches tunnelFiles"
+    },
+    "packages/cli/src/setup/cloudflare-steps.ts#cloudflareSetup": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "questions",
+        "steps.*.check"
+      ],
+      "arguments": "launch",
+      "reason": "cloudflareSetup: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup/cloudflare-tunnel-files.ts#tunnelFiles": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "read",
+        "write"
+      ],
+      "arguments": "launch",
+      "reason": "tunnelFiles: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/setup/cloudflare-tunnel.ts#cloudflareTunnel": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "check",
+        "create",
+        "result"
+      ],
+      "arguments": "launch",
+      "reason": "cloudflareTunnel: hands out a PowerShell value; a parameter reaches tunnelFiles"
+    },
+    "packages/cli/src/setup/cloudflare-tunnel.ts#setupCloudflareTunnel": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "setupCloudflareTunnel: a parameter reaches cloudflareTunnel"
+    },
+    "packages/cli/src/tunnel-strays.ts#applyThenClearTunnelStrays": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "applyThenClearTunnelStrays: a parameter reaches clearTunnelStrays"
+    },
+    "packages/cli/src/tunnel-strays.ts#clearTunnelStrays": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "clearTunnelStrays: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/uninstall-bootstrap.ts#gitGlobalConfig": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "gitGlobalConfig: a parameter reaches runGit"
+    },
+    "packages/cli/src/uninstall-bootstrap.ts#windowsUserPath": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "windowsUserPath: a parameter reaches userPathEntriesInside"
+    },
+    "packages/cli/src/uninstall-command.ts#runUninstallTool": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runUninstallTool: a parameter reaches captureLoggedToolProcess"
+    },
+    "packages/cli/src/uninstall-legacy-corpus.ts#createCorpusSyncWindowsServiceManager": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCorpusSyncWindowsServiceManager: a parameter reaches createWindowsTaskServiceManager"
+    },
+    "packages/cli/src/uninstall-legacy-corpus.ts#signedInGithub": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "signedInGithub: a parameter reaches runUninstallTool"
+    },
+    "packages/cli/src/uninstall-mcp.ts#runAgentMcp": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runAgentMcp: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/uninstall-receipt.ts#removeRecordedWindowsHolder": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "removeRecordedWindowsHolder: a parameter reaches removeWindowsHolder"
+    },
+    "packages/cli/src/uninstall-receipt.ts#runCloudflared": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runCloudflared: a parameter reaches runUninstallTool"
+    },
+    "packages/cli/src/uninstall-services.ts#runLaunchdListing": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runLaunchdListing: a parameter reaches runUninstallTool"
+    },
+    "packages/cli/src/uninstall.ts#runUninstallCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runUninstallCommand: a parameter reaches uninstallWithCommands"
+    },
+    "packages/cli/src/windows-corpus-files.ts#moveWindowsCorpus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "moveWindowsCorpus: a parameter reaches runWindowsCorpusMove"
+    },
+    "packages/cli/src/windows-corpus-files.ts#runWindowsCorpusMove": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runWindowsCorpusMove: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/windows-host-install-smoke.mts#heldOpenControl": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "heldOpenControl: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/windows-user-environment.ts#windowsUserEnvironment": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "windowsUserEnvironment: a parameter reaches userEnvironmentValue"
+    },
+    "packages/connector/src/actions/executor.ts#ActionExecutor": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "",
+        "endProcesses"
+      ],
+      "arguments": "launch",
+      "reason": "ActionExecutor: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/actions/launch-flags.ts#codexMcpRegistrationReader": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "codexMcpRegistrationReader: a parameter reaches codexCommandRunner"
+    },
+    "packages/connector/src/agent-session-clients.ts#createCodexAppServer": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createCodexAppServer: a parameter reaches codexAppServerFromConfig"
+    },
+    "packages/connector/src/bin.ts#buildConnector": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "actionExecutor",
+        "actionExecutor.endProcesses"
+      ],
+      "arguments": "launch",
+      "reason": "buildConnector: hands out a PowerShell value; a parameter reaches FleetConnector; stores a PowerShell value callers can reach"
+    },
+    "packages/connector/src/bin.ts#closeOperationStore": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "closeOperationStore: a parameter reaches FleetConnector"
+    },
+    "packages/connector/src/claude-session-status.ts#claudeSessionFileSource": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "claudeSessionFileSource: a parameter reaches readWindowsProcessStatuses"
+    },
+    "packages/connector/src/claude-session-status.ts#claudeSessionStatusReaderFor": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "claudeSessionStatusReaderFor: a parameter reaches claudeSessionFileSource"
+    },
+    "packages/connector/src/codex-profile.ts#manageCodexProfile": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "manageCodexProfile: a parameter reaches verifyCodexProfile"
+    },
+    "packages/connector/src/codex-profile.ts#reconcileCodexHookRuntime": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reconcileCodexHookRuntime: a parameter reaches verifyCodexProfile"
+    },
+    "packages/connector/src/connector.ts#FleetConnector": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "actionExecutor",
+        "actionExecutor.endProcesses"
+      ],
+      "arguments": "launch",
+      "reason": "FleetConnector: hands out a PowerShell value; a parameter reaches ActionExecutor"
+    },
+    "packages/connector/src/corpus/publication-collector.ts#systemCollectorDependencies": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "systemCollectorDependencies: a parameter reaches publicationGitRunner"
+    },
+    "packages/connector/src/corpus/publication-job.ts#PublicationJobReader": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "#inspectFile"
+      ],
+      "arguments": "launch",
+      "reason": "PublicationJobReader: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/github-lane-command.ts#runGitHubCli": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runGitHubCli: a parameter reaches readToken"
+    },
+    "packages/connector/src/github-lane-environment.ts#installGitHubLaneCommands": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installGitHubLaneCommands: a parameter reaches securePrivateDirectory"
+    },
+    "packages/connector/src/github-scheduled-fetch.ts#scheduledGitFetch": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "scheduledGitFetch: a parameter reaches loadSpawnRelayKey"
+    },
+    "packages/connector/src/launch-models.ts#AgentCliPresenceProbe": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "AgentCliPresenceProbe: a parameter reaches probeAgentCliKindPresence"
+    },
+    "packages/connector/src/launch-models.ts#agentSignedOut": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "agentSignedOut: a parameter reaches readAgentSignIn"
+    },
+    "packages/connector/src/launch-models.ts#codexCatalogRunner": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "codexCatalogRunner: a parameter reaches codexCommandRunner"
+    },
+    "packages/connector/src/launch-models.ts#codexCommandRunner": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "codexCommandRunner: a parameter reaches agentCommandRunner"
+    },
+    "packages/connector/src/launch-models.ts#LaunchModelProbe": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "LaunchModelProbe: a parameter reaches codexCatalogRunner"
+    },
+    "packages/connector/src/launch-models.ts#probeAgentCliKindPresence": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "probeAgentCliKindPresence: a parameter reaches readAgentVersion"
+    },
+    "packages/connector/src/launch-models.ts#probeAgentCliPresence": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "probeAgentCliPresence: a parameter reaches AgentCliPresenceProbe"
+    },
+    "packages/connector/src/launch-models.ts#readAgentSignIn": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readAgentSignIn: a parameter reaches agentCommandRunner"
+    },
+    "packages/connector/src/launch-models.ts#readAgentVersion": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readAgentVersion: a parameter reaches agentCommandRunner"
+    },
+    "packages/connector/src/local-listeners.ts#prepareConnectorLocalListeners": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareConnectorLocalListeners: a parameter reaches loadSpawnRelayKey"
+    },
+    "packages/connector/src/local-review-history.ts#requestLocalReviewHistory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "requestLocalReviewHistory: a parameter reaches loadIdentity"
+    },
+    "packages/connector/src/local-review-history.ts#startLocalReviewHistoryListener": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startLocalReviewHistoryListener: a parameter reaches loadIdentity"
+    },
+    "packages/connector/src/model-gateway/client-key.ts#readPrivateClientKey": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readPrivateClientKey: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/key-records.ts#GatewayKeyRecords": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "GatewayKeyRecords: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "powershellPrivacy: a parameter reaches readWindowsFileDescriptor"
+    },
+    "packages/connector/src/process-table.ts#readProcessTable": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "detail"
+      ],
+      "arguments": "launch",
+      "reason": "readProcessTable: hands out a PowerShell value; a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
+    "packages/connector/src/process-table.ts#WINDOWS_PROCESS_TABLE_COMMAND": {
+      "value": [
+        "executable"
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "WINDOWS_PROCESS_TABLE_COMMAND: hands out a PowerShell value"
+    },
+    "packages/connector/src/restart.ts#connectorRestartInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "executable"
+      ],
+      "arguments": "data",
+      "reason": "connectorRestartInvocation: hands out a PowerShell value"
+    },
+    "packages/connector/src/restart.ts#recordConnectorProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recordConnectorProcess: a parameter reaches readProcessIdentity"
+    },
+    "packages/connector/src/restart.ts#restartConnector": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restartConnector: a parameter reaches waitForSystemdReplacement; stores a PowerShell value callers can reach"
+    },
+    "packages/connector/src/restart.ts#stopUnsupervisedConnector": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "stopUnsupervisedConnector: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "loadSpawnRelayKey: a parameter reaches readSpawnRelayIdentity"
+    },
+    "packages/connector/src/spawn-relay.ts#startSpawnRelayListener": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startSpawnRelayListener: a parameter reaches startWindowsPrivatePipe"
+    },
+    "packages/connector/src/transcript/codex/app-server.ts#CodexAppServer": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "CodexAppServer: a parameter reaches runResolvedAgentCli"
+    },
+    "packages/connector/src/transcript/codex/app-server.ts#codexAppServerFromConfig": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "codexAppServerFromConfig: a parameter reaches CodexAppServer"
+    },
+    "packages/connector/src/uplink/teamclaude-usage.ts#openTeamClaudeUsage": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "isCurrent"
+      ],
+      "arguments": "launch",
+      "reason": "openTeamClaudeUsage: hands out a PowerShell value; a parameter reaches readPrivateClientKey"
+    },
+    "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installWindowsGitHubLauncher: a parameter reaches runScript"
+    },
+    "packages/connector/src/windows-private-pipe.ts#startWindowsPrivatePipe": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startWindowsPrivatePipe: a parameter reaches startWindowsScriptProcess"
+    },
+    "packages/connector/src/windows-process-end.ts#endWindowsProcesses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "endWindowsProcesses: a parameter reaches runScript"
+    },
+    "packages/connector/src/windows-process-end.ts#readWindowsProcessStartedAtMs": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsProcessStartedAtMs: a parameter reaches readWindowsProcessStatuses"
+    },
+    "packages/connector/src/windows-process-end.ts#readWindowsProcessStatuses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsProcessStatuses: a parameter reaches runScript"
+    },
+    "packages/connector/src/windows-process-end.ts#readWindowsProcessTable": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsProcessTable: a parameter reaches runScript"
+    },
+    "packages/contract/src/config-values.ts#CONNECTOR_SUPERVISOR_EXECUTABLES": {
+      "value": [
+        "windowsTask"
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "CONNECTOR_SUPERVISOR_EXECUTABLES: hands out a PowerShell value"
+    },
+    "packages/critic-harness/src/approach-seat.ts#approachLauncher": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "approachLauncher: a parameter reaches a PowerShell launch"
+    },
+    "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "createAgentCliResolver: hands out a PowerShell value; a parameter reaches createWindowsAgentCliResolver"
+    },
+    "packages/host-service/src/agent-cli-lookup.ts#createWindowsAgentCliResolver": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "createWindowsAgentCliResolver: hands out a PowerShell value; a parameter reaches runScript"
+    },
+    "packages/host-service/src/agent-cli-lookup.ts#runResolvedAgentCli": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runResolvedAgentCli: a parameter reaches windowsAgentPowerShell"
+    },
+    "packages/host-service/src/agent-cli-lookup.ts#windowsAgentPowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "windowsAgentPowerShell: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "packages/host-service/src/native-file.ts#durableReplaceFile": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "replaces a file through the native-file PowerShell helper; source and target are checked paths"
+    },
+    "packages/host-service/src/native-file.ts#durableReplaceInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "builds the PowerShell invocation for a durable replace"
+    },
+    "packages/host-service/src/native-file.ts#inspectNativeFile": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "reads a file's identity and access list through the native-file PowerShell helper"
+    },
+    "packages/host-service/src/native-file.ts#inspectNativeFiles": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "reads several files' identities and access lists in one native-file PowerShell script"
+    },
+    "packages/host-service/src/native-file.ts#nativeFileInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "builds the PowerShell invocation that inspects a file"
+    },
+    "packages/host-service/src/native-file.ts#nativeUserPathsEnvironment": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "builds the environment for the user-paths PowerShell launch"
+    },
+    "packages/host-service/src/native-file.ts#nativeUserPathsInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "builds the PowerShell invocation that reads the user's paths"
+    },
+    "packages/host-service/src/native-file.ts#readNativeUserPaths": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "reads the user's home, temp and SID through PowerShell"
+    },
+    "packages/host-service/src/native-file.ts#withNativeFileHelper": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "holds one PowerShell helper session open for the work it runs"
+    },
+    "packages/host-service/src/private-directory.ts#protectPrivateDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "protectPrivateDirectory: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-atomic-supervisor.ts#atomicSupervisorFiles": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "atomicSupervisorFiles: hands out a PowerShell value; a parameter reaches a PowerShell string"
+    },
+    "packages/host-service/src/windows-job.ts#hasArguments": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hasArguments: a parameter reaches underLink"
+    },
+    "packages/host-service/src/windows-job.ts#readTaskJobProcesses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readTaskJobProcesses: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-job.ts#runsProgram": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runsProgram: a parameter reaches samePathOrdinalIgnoreCase"
+    },
+    "packages/host-service/src/windows-job.ts#samePathOrdinalIgnoreCase": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "samePathOrdinalIgnoreCase: a parameter reaches a PowerShell launch"
+    },
+    "packages/host-service/src/windows-job.ts#stopTaskJob": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "stopTaskJob: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-job.ts#taskProgramProcessId": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "taskProgramProcessId: a parameter reaches runsProgram"
+    },
+    "packages/host-service/src/windows-key-acl.ts#keyDescriptorInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "keyDescriptorInvocation: hands out a PowerShell value; a parameter reaches scriptInvocation"
+    },
+    "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsFileDescriptor: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-powershell.ts#encodedInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "builds an allocation-free PowerShell script recipe"
+    },
+    "packages/host-service/src/windows-powershell.ts#openScriptSession": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "starts a long-lived PowerShell session running the given script"
+    },
+    "packages/host-service/src/windows-powershell.ts#preparePowerShellScript": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
+    },
+    "packages/host-service/src/windows-powershell.ts#runInSharedPowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runs one whole script in the open shared PowerShell session"
+    },
+    "packages/host-service/src/windows-powershell.ts#runScript": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runs a PowerShell script body and reads its answer"
+    },
+    "packages/host-service/src/windows-powershell.ts#runScriptInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runs a script recipe through a ToolRunner with file lifetime cleanup"
+    },
+    "packages/host-service/src/windows-powershell.ts#runToolProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "starts the given program, PowerShell included, hidden"
+    },
+    "packages/host-service/src/windows-powershell.ts#scriptInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "builds a PowerShell invocation from a script body"
+    },
+    "packages/host-service/src/windows-powershell.ts#startPowerShellScript": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "starts a file-backed PowerShell child and cleans on completion"
+    },
+    "packages/host-service/src/windows-powershell.ts#startWindowsScriptProcess": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "starts the Windows script worker for the owner-only pipe"
+    },
+    "packages/host-service/src/windows-powershell.ts#userEnvironmentValue": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reads, sets or deletes one User-level environment value through a PowerShell script"
+    },
+    "packages/host-service/src/windows-powershell.ts#userPathEntriesInside": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reads, or takes entries out of, the user Path through a PowerShell script"
+    },
+    "packages/host-service/src/windows-powershell.ts#withPowerShellScript": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "passes a file-backed PowerShell invocation to the caller until child completion"
+    },
+    "packages/host-service/src/windows-powershell.ts#withSharedPowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runs work with one long-lived PowerShell session answering its default-runner scripts"
+    },
+    "packages/host-service/src/windows-private-publication.ts#createWindowsConfigWriteOperations": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createWindowsConfigWriteOperations: a parameter reaches readPublicationFile; stores a PowerShell value callers can reach"
+    },
+    "packages/host-service/src/windows-private-publication.ts#securePrivateDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "securePrivateDirectory: a parameter reaches a PowerShell launch"
+    },
+    "packages/host-service/src/windows-private-publication.ts#secureWindowsDirectories": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "secureWindowsDirectories: a parameter reaches a PowerShell string; stores a PowerShell value callers can reach"
+    },
+    "packages/host-service/src/windows-private-publication.ts#secureWindowsPrivateDirectories": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "secureWindowsPrivateDirectories: a parameter reaches secureWindowsDirectories; stores a PowerShell value callers can reach"
+    },
+    "packages/host-service/src/windows-private-publication.ts#sweepWindowsPublicationTemps": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sweepWindowsPublicationTemps: a parameter reaches sweepPublicationTarget"
+    },
+    "packages/host-service/src/windows-private-publication.ts#takePrivateRunLock": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "takePrivateRunLock: a parameter reaches securePrivateDirectory"
+    },
+    "packages/host-service/src/windows-run-job.ts#runJobScriptInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "runJobScriptInvocation: hands out a PowerShell value; a parameter reaches scriptInvocation"
+    },
+    "packages/host-service/src/windows-run-job.ts#runLauncherInvocation": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "runLauncherInvocation: hands out a PowerShell value; a parameter reaches encodedInvocation"
+    },
+    "packages/host-service/src/windows-task-action.ts#legacyWindowsTaskDefinitions": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "legacyWindowsTaskDefinitions: a parameter reaches a PowerShell launch"
+    },
+    "packages/host-service/src/windows-task-host-asset.ts#windowsTaskHostAsset": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "sources"
+      ],
+      "arguments": "data",
+      "reason": "windowsTaskHostAsset: hands out a PowerShell value"
+    },
+    "packages/host-service/src/windows-task-host.ts#TASK_HOST_SOURCE": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "data",
+      "reason": "TASK_HOST_SOURCE: hands out a PowerShell value"
+    },
+    "packages/host-service/src/windows-task-xml.ts#windowsTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "windowsTaskXml: a parameter reaches a PowerShell string"
+    },
+    "packages/host-service/src/windows-task.ts#checkWindowsTaskTimeLimits": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "checkWindowsTaskTimeLimits: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-task.ts#createWindowsTaskServiceManager": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createWindowsTaskServiceManager: a parameter reaches ownedRemovalRunner; stores a PowerShell value callers can reach"
+    },
+    "packages/host-service/src/windows-task.ts#launcherRunsProgram": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "launcherRunsProgram: a parameter reaches samePathOrdinalIgnoreCase"
+    },
+    "packages/host-service/src/windows-tunnel-strays.ts#readCloudflaredProcesses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readCloudflaredProcesses: a parameter reaches runScript"
+    },
+    "packages/host-service/src/windows-tunnel-strays.ts#sweepTunnelStrays": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sweepTunnelStrays: a parameter reaches hasArguments"
+    },
+    "packages/model-relay/src/follower.ts#RegistryFollower": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "RegistryFollower: a parameter reaches createRegistryRead"
+    },
+    "packages/model-relay/src/registry-read.ts#createRegistryRead": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createRegistryRead: a parameter reaches windowsRegistryRead"
+    },
+    "packages/sidecar/src/agent-profile.ts#profileStoreSeparation": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "profileStoreSeparation: a parameter reaches a PowerShell launch"
+    },
+    "packages/sidecar/src/compose.ts#composeSidecar": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "reloadFleet"
+      ],
+      "arguments": "launch",
+      "reason": "composeSidecar: hands out a PowerShell value; a parameter reaches composeGatewayCleanupStatus"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#captureRegistryReloadReporter": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "captureRegistryReloadReporter: a parameter reaches publishReport"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#createRequestedReload": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createRequestedReload: a parameter reaches readExactReloadConfig"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#qualifyDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "qualifyDirectory: a parameter reaches windowsPrivate"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#readExactReloadConfig": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readExactReloadConfig: a parameter reaches readProtectedDocument"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#readProtectedDocument": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readProtectedDocument: a parameter reaches readWindowsDocument"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#reportRegistryReload": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reportRegistryReload: a parameter reaches captureRegistryReloadReporter"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts#verifyReloadConfigDigest": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "verifyReloadConfigDigest: a parameter reaches readExactReloadConfig"
+    },
+    "packages/sidecar/src/connector-uplink/self-revoke.ts#createSelfRevokeHandler": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createSelfRevokeHandler: a parameter reaches readExactReloadConfig"
+    },
+    "packages/sidecar/src/fleet-model-gateway.ts#secureFleetGatewayCaDirectory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "secureFleetGatewayCaDirectory: a parameter reaches securePrivateDirectory"
+    },
+    "packages/sidecar/src/gateway-keys/status.ts#composeGatewayCleanupStatus": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "composeGatewayCleanupStatus: a parameter reaches createGatewayCleanupPublisher"
+    },
+    "packages/sidecar/src/gateway-keys/status.ts#createGatewayCleanupPublisher": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createGatewayCleanupPublisher: a parameter reaches publish"
+    },
+    "packages/sidecar/src/provider-settings.ts#createProviderSettingsHandler": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createProviderSettingsHandler: a parameter reaches serve"
+    },
+    "packages/sidecar/src/sidecar.ts#startSidecar": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startSidecar: a parameter reaches createProviderSettingsHandler"
+    },
+    "packages/sidecar/src/tracked-work-refresh.ts#startTrackedWork": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startTrackedWork: a parameter reaches startWebhooks"
+    },
+    "packages/sidecar/src/webhooks.ts#startWebhooks": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startWebhooks: a parameter reaches webhookGate"
+    },
+    "packages/sidecar/src/webhooks.ts#webhookGate": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "webhookGate: a parameter reaches readPrivateSecret; stores a PowerShell value callers can reach"
+    },
+    "scripts/bootstrap-checkout.mts#prepareCheckout": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareCheckout: a parameter reaches command"
+    },
+    "scripts/bootstrap-checkout.mts#selectCheckout": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "selectCheckout: a parameter reaches git"
+    },
+    "scripts/bootstrap-tools.mts#bootstrapSelection": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "bootstrapSelection: a parameter reaches validateBootstrapCorpus"
+    },
+    "scripts/bootstrap-tools.mts#provisionTools": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "provisionTools: a parameter reaches refreshWindowsPath"
+    },
+    "scripts/check-powershell-choke-point.mts#check": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "problems"
+      ],
+      "arguments": "launch",
+      "reason": "check: hands out a PowerShell value; a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
+    "scripts/check-powershell-choke-point.mts#generateAllowances": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "generateAllowances: a parameter reaches derive; stores a PowerShell value callers can reach"
+    },
+    "scripts/check-powershell-choke-point.mts#scanProblems": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "scanProblems: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
+    "scripts/host-deploy-runner.mts#agentLister": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "agentLister: a parameter reaches runChild"
+    },
+    "scripts/host-deploy-runner.mts#deploy": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "deploy: a parameter reaches runChild; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#herdrReader": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "herdrReader: a parameter reaches an expression the rule cannot follow"
+    },
+    "scripts/host-deploy-runner.mts#rollBack": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "rollBack: a parameter reaches runChild; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#runGo": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runGo: a parameter reaches unpack"
+    },
+    "scripts/host-deploy-runner.mts#saveStores": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "saveStores: a parameter reaches runChild; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#unpack": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "unpack: a parameter reaches checkReleaseInstalls; stores a PowerShell value callers can reach"
+    }
+  },
+  "internal": {
+    "packages/cli/src/agent-report-command.ts#reportFromStdin": {
+      "reason": "reportFromStdin starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
+      "reason": "runBotRoundSweepCommand starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/outside-command.ts#runOutsideCommand": {
+      "reason": "runOutsideCommand starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/outside-command.ts#withOutsideCommandLog": {
+      "reason": "withOutsideCommandLog starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/outside-command.ts#withOutsideCommands": {
+      "reason": "withOutsideCommands starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/setup-answers.ts#setupAnswersStep": {
+      "reason": "setupAnswersStep starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/setup-final-check.ts#setupProbeDirectoryStep": {
+      "reason": "setupProbeDirectoryStep starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/setup-host.ts#setupGatewayReadinessSteps": {
+      "reason": "setupGatewayReadinessSteps starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/uninstall-legacy-corpus.ts#releaseStoppedRunIndexLock": {
+      "reason": "releaseStoppedRunIndexLock starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/uninstall-plan.ts#planUninstall": {
+      "reason": "planUninstall starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/windows-codex-config.ts#setWindowsCodexPath": {
+      "reason": "setWindowsCodexPath starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/windows-host-install-smoke.mts#postMoveReadbackControl": {
+      "reason": "postMoveReadbackControl starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/windows-host-principal.ts#checkWindowsInstallerToken": {
+      "reason": "checkWindowsInstallerToken starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/model-gateway/balancer-keys.ts#BalancerKeyAdmin": {
+      "reason": "BalancerKeyAdmin starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/model-gateway/index.ts#launchArgsWith": {
+      "reason": "launchArgsWith starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/model-gateway/index.ts#launchRoutesWith": {
+      "reason": "launchRoutesWith starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/model-gateway/index.ts#ModelGateway": {
+      "reason": "ModelGateway starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/process-table.ts#parsePosixProcessTable": {
+      "reason": "parsePosixProcessTable starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs": {
+      "reason": "readPosixProcessStartedAtMs starts PowerShell inside and hands callers data only"
+    },
+    "packages/host-service/src/profile-storage-privacy.ts#createProfileStoragePrivacy": {
+      "reason": "createProfileStoragePrivacy starts PowerShell inside and hands callers data only"
+    },
+    "packages/host-service/src/windows-atomic-session.ts#ATOMIC_SESSION_SOURCE": {
+      "reason": "ATOMIC_SESSION_SOURCE starts PowerShell inside and hands callers data only"
+    },
+    "packages/host-service/src/windows-powershell.ts#nativeArgumentProblem": {
+      "reason": "nativeArgumentProblem checks one launch argument and returns a refusal message; it starts nothing"
+    },
+    "packages/host-service/src/windows-powershell.ts#readableError": {
+      "reason": "readableError does not hand callers a PowerShell launcher"
+    },
+    "packages/host-service/src/windows-powershell.ts#readScriptResult": {
+      "reason": "readScriptResult parses the output of a run that already finished; it starts nothing"
+    },
+    "packages/host-service/src/windows-powershell.ts#readWindowsBootIdentity": {
+      "reason": "readWindowsBootIdentity runs a fixed local probe and returns only a validated startup event identity"
+    },
+    "packages/host-service/src/windows-powershell.ts#windowsUserData": {
+      "reason": "windowsUserData runs a fixed DPAPI conversion and returns data only"
+    },
+    "packages/host-service/src/windows-powershell.ts#withWindowsScriptSignal": {
+      "reason": "withWindowsScriptSignal does not hand callers a PowerShell launcher"
+    },
+    "packages/host-service/src/windows-task-action.ts#windowsTaskAssetHealthy": {
+      "reason": "windowsTaskAssetHealthy starts PowerShell inside and hands callers data only"
+    },
+    "packages/host-service/src/windows-task.ts#packagedTaskHost": {
+      "reason": "packagedTaskHost starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#githubAccessVault": {
+      "reason": "githubAccessVault starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
+      "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
+    },
+    "scripts/bootstrap-tools.mts#nativeRun": {
+      "reason": "nativeRun starts PowerShell inside and hands callers data only"
+    }
+  },
+  "barrels": {
+    "packages/cli/src/windows-private-publication.ts#createWindowsConfigWriteOperations": "packages/host-service/src/windows-private-publication.ts#createWindowsConfigWriteOperations",
+    "packages/cli/src/windows-private-publication.ts#secureWindowsPrivateDirectories": "packages/host-service/src/windows-private-publication.ts#secureWindowsPrivateDirectories",
+    "packages/connector/src/index.ts#ActionExecutor": "packages/connector/src/actions/executor.ts#ActionExecutor",
+    "packages/connector/src/index.ts#claudeSessionStatusReaderFor": "packages/connector/src/claude-session-status.ts#claudeSessionStatusReaderFor",
+    "packages/connector/src/index.ts#createCodexAppServer": "packages/connector/src/agent-session-clients.ts#createCodexAppServer",
+    "packages/connector/src/index.ts#FleetConnector": "packages/connector/src/connector.ts#FleetConnector",
+    "packages/connector/src/index.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
+    "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
+    "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
+    "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
+    "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
+    "packages/connector/src/index.ts#readWindowsProcessStartedAtMs": "packages/connector/src/windows-process-end.ts#readWindowsProcessStartedAtMs",
+    "packages/connector/src/index.ts#requestLocalReviewHistory": "packages/connector/src/local-review-history.ts#requestLocalReviewHistory",
+    "packages/connector/src/index.ts#startLocalReviewHistoryListener": "packages/connector/src/local-review-history.ts#startLocalReviewHistoryListener",
+    "packages/connector/src/index.ts#startSpawnRelayListener": "packages/connector/src/spawn-relay.ts#startSpawnRelayListener",
+    "packages/connector/src/index.ts#systemCollectorDependencies": "packages/connector/src/corpus/publication-collector.ts#systemCollectorDependencies",
+    "packages/connector/src/spawn-relay.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
+    "packages/contract/src/config.ts#CONNECTOR_SUPERVISOR_EXECUTABLES": "packages/contract/src/config-values.ts#CONNECTOR_SUPERVISOR_EXECUTABLES",
+    "packages/critic-harness/src/index.ts#approachLauncher": "packages/critic-harness/src/approach-seat.ts#approachLauncher",
+    "packages/host-service/src/index.ts#checkWindowsTaskTimeLimits": "packages/host-service/src/windows-task.ts#checkWindowsTaskTimeLimits",
+    "packages/host-service/src/index.ts#createAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver",
+    "packages/host-service/src/index.ts#createWindowsAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createWindowsAgentCliResolver",
+    "packages/host-service/src/index.ts#createWindowsConfigWriteOperations": "packages/host-service/src/windows-private-publication.ts#createWindowsConfigWriteOperations",
+    "packages/host-service/src/index.ts#createWindowsTaskServiceManager": "packages/host-service/src/windows-task.ts#createWindowsTaskServiceManager",
+    "packages/host-service/src/index.ts#durableReplaceFile": "packages/host-service/src/native-file.ts#durableReplaceFile",
+    "packages/host-service/src/index.ts#durableReplaceInvocation": "packages/host-service/src/native-file.ts#durableReplaceInvocation",
+    "packages/host-service/src/index.ts#inspectNativeFile": "packages/host-service/src/native-file.ts#inspectNativeFile",
+    "packages/host-service/src/index.ts#keyDescriptorInvocation": "packages/host-service/src/windows-key-acl.ts#keyDescriptorInvocation",
+    "packages/host-service/src/index.ts#legacyWindowsTaskDefinitions": "packages/host-service/src/windows-task-action.ts#legacyWindowsTaskDefinitions",
+    "packages/host-service/src/index.ts#nativeFileInvocation": "packages/host-service/src/native-file.ts#nativeFileInvocation",
+    "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
+    "packages/host-service/src/index.ts#preparePowerShellScript": "packages/host-service/src/windows-powershell.ts#preparePowerShellScript",
+    "packages/host-service/src/index.ts#protectPrivateDirectory": "packages/host-service/src/private-directory.ts#protectPrivateDirectory",
+    "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
+    "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
+    "packages/host-service/src/index.ts#readWindowsFileDescriptor": "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor",
+    "packages/host-service/src/index.ts#runJobScriptInvocation": "packages/host-service/src/windows-run-job.ts#runJobScriptInvocation",
+    "packages/host-service/src/index.ts#runLauncherInvocation": "packages/host-service/src/windows-run-job.ts#runLauncherInvocation",
+    "packages/host-service/src/index.ts#runResolvedAgentCli": "packages/host-service/src/agent-cli-lookup.ts#runResolvedAgentCli",
+    "packages/host-service/src/index.ts#runScript": "packages/host-service/src/windows-powershell.ts#runScript",
+    "packages/host-service/src/index.ts#runScriptInvocation": "packages/host-service/src/windows-powershell.ts#runScriptInvocation",
+    "packages/host-service/src/index.ts#runWindowsServiceTool": "packages/host-service/src/windows-powershell.ts#runToolProcess",
+    "packages/host-service/src/index.ts#securePrivateDirectory": "packages/host-service/src/windows-private-publication.ts#securePrivateDirectory",
+    "packages/host-service/src/index.ts#secureWindowsDirectories": "packages/host-service/src/windows-private-publication.ts#secureWindowsDirectories",
+    "packages/host-service/src/index.ts#secureWindowsPrivateDirectories": "packages/host-service/src/windows-private-publication.ts#secureWindowsPrivateDirectories",
+    "packages/host-service/src/index.ts#startPowerShellScript": "packages/host-service/src/windows-powershell.ts#startPowerShellScript",
+    "packages/host-service/src/index.ts#startWindowsScriptProcess": "packages/host-service/src/windows-powershell.ts#startWindowsScriptProcess",
+    "packages/host-service/src/index.ts#stopTaskJob": "packages/host-service/src/windows-job.ts#stopTaskJob",
+    "packages/host-service/src/index.ts#sweepTunnelStrays": "packages/host-service/src/windows-tunnel-strays.ts#sweepTunnelStrays",
+    "packages/host-service/src/index.ts#sweepWindowsPublicationTemps": "packages/host-service/src/windows-private-publication.ts#sweepWindowsPublicationTemps",
+    "packages/host-service/src/index.ts#takePrivateRunLock": "packages/host-service/src/windows-private-publication.ts#takePrivateRunLock",
+    "packages/host-service/src/index.ts#taskProgramProcessId": "packages/host-service/src/windows-job.ts#taskProgramProcessId",
+    "packages/host-service/src/index.ts#userEnvironmentValue": "packages/host-service/src/windows-powershell.ts#userEnvironmentValue",
+    "packages/host-service/src/index.ts#userPathEntriesInside": "packages/host-service/src/windows-powershell.ts#userPathEntriesInside",
+    "packages/host-service/src/index.ts#windowsAgentPowerShell": "packages/host-service/src/agent-cli-lookup.ts#windowsAgentPowerShell",
+    "packages/host-service/src/index.ts#windowsTaskHostAsset": "packages/host-service/src/windows-task-host-asset.ts#windowsTaskHostAsset",
+    "packages/host-service/src/index.ts#windowsTaskXml": "packages/host-service/src/windows-task-xml.ts#windowsTaskXml",
+    "packages/host-service/src/index.ts#withNativeFileHelper": "packages/host-service/src/native-file.ts#withNativeFileHelper",
+    "packages/host-service/src/index.ts#withPowerShellScript": "packages/host-service/src/windows-powershell.ts#withPowerShellScript",
+    "packages/host-service/src/index.ts#withSharedPowerShell": "packages/host-service/src/windows-powershell.ts#withSharedPowerShell",
+    "packages/model-relay/src/index.ts#RegistryFollower": "packages/model-relay/src/follower.ts#RegistryFollower",
+    "packages/sidecar/src/index.ts#composeSidecar": "packages/sidecar/src/compose.ts#composeSidecar",
+    "packages/sidecar/src/index.ts#startSidecar": "packages/sidecar/src/sidecar.ts#startSidecar"
+  },
+  "files": {
+    "packages/cli/src/admission-files.ts": {
+      "count": 10,
+      "reason": "assertWindowsDirectory in qualifyProtectedDirectory; inspectNativeFile in windowsPrivate; privateFile in readPrivateFile (2); privateParent in readProtectedText; readPrivateFile in readProtectedText; readProtectedText in readAdmissionSnapshot; windowsPrivate in assertWindowsDirectory; windowsPrivate in privateFile; windowsPrivate in privateParent"
+    },
+    "packages/cli/src/admission-front-door.ts": {
+      "count": 13,
+      "reason": "inspectAdmissionRepair in admissionFrontDoor; inspectAdmissionRepair in completeAdmission; inspectOwnedSidecar in admissionFrontDoor; inspectOwnedSidecar in completeAdmission; inspectOwnedSidecar in hostAdmissionOptions; inspectOwnedSidecar in recoverRefusal; proveCommittedCompletion in prove; readAdmissionSnapshot in proveCommittedCompletion; readProtectedText in admissionFrontDoor; readProtectedText in completeAdmission (2); readReloadRefusal in recoverRefusal; recoverRefusal in admissionFrontDoor"
+    },
+    "packages/cli/src/admission-recovery.ts": {
+      "count": 9,
+      "reason": "inspectBlocked in inspectAdmissionRepair; neverAdmittedDecision in inspectBlocked; readAdmissionSnapshot in inspectBlocked; readProtectedText in inspectBlocked (5); readProtectedText in neverAdmittedDecision"
+    },
+    "packages/cli/src/admission-reload-client.ts": {
+      "count": 4,
+      "reason": "qualifyProtectedDirectory in applyRegistryReload (2); readProtectedText in applyRegistryReload; readProtectedText in readReloadRefusal"
+    },
+    "packages/cli/src/admission-service.ts": {
+      "count": 7,
+      "reason": "acceptsRendered in inspectOwnedSidecarTask; inspectOwnedSidecarTask in inspectOwnedSidecar; legacyWindowsTaskDefinitions in acceptsRendered; readTaskJobProcesses in inspectOwnedSidecar (2); readTaskJobProcesses in inspectOwnedSidecarTask; taskProgramProcessId in inspectOwnedSidecarTask"
+    },
+    "packages/cli/src/admit.ts": {
+      "count": 48,
+      "reason": "admissionFrontDoor in prepareUnderLock; admissionFrontDoor in runAdmit; applyRegistryReload in reloadAttempt; beginAttempt in prepareCandidate; completeAdmission in prepareUnderLock; confirmPublishedAdmission in finishCommittedAdmission; confirmPublishedAdmission in reloadAttempt; createWindowsConfigWriteOperations in runAdmit; createWindowsTaskServiceManager in platformManager; finishCommittedAdmission in prepareCandidate; hostAdmissionOptions in prepareUnderLock; hostAdmissionOptions in runAdmit; inspectOwnedSidecar in confirmPublishedAdmission; inspectOwnedSidecar in readHostState; inspectOwnedSidecar in reloadAttempt; platformManager in confirmPublishedAdmission; platformManager in reloadAttempt; platformManager in runAdmit; prepareCandidate in prepareUnderLock; prepareUnderLock in runAdmit; previewRows in prepareCandidate; previewRows in validateBeforePublication; qualifyProtectedDirectory in beginAttempt (2); qualifyProtectedDirectory in finishCommittedAdmission; qualifyProtectedDirectory in validateBeforePublication; readAdmissionSnapshot in confirmPublishedAdmission (2); readAdmissionSnapshot in prepareCandidate; readAdmissionSnapshot in readHostState; readAdmissionSnapshot in validateBeforePublication; readAdmitText in finishCommittedAdmission; readAdmitText in prepareCandidate; readAdmitText in prepareUnderLock; readAdmitText in previewRows; readAdmitText in readHostState (3); readAdmitText in readText; readAdmitText in recordCompletedAdmission (2); readAdmitText in validateBeforePublication; readHostState in prepareUnderLock; readHostState in runAdmit; readProtectedText in readAdmitText; recordCompletedAdmission in confirmPublishedAdmission; reloadAttempt in prepareCandidate; validateBeforePublication in runAdmit"
+    },
+    "packages/cli/src/adopted-member-record.ts": {
+      "count": 1,
+      "reason": "readAgentVersion in prepareAdoptedMemberRecord"
+    },
+    "packages/cli/src/agent-report-command.ts": {
+      "count": 2,
+      "reason": "loadSpawnRelayKey in loadKey; withSharedPowerShell in loadKey"
+    },
+    "packages/cli/src/backup/commands.ts": {
+      "count": 4,
+      "reason": "runBackupInit in runInit (2); runInit in runBackupCommand; windowsSupervisorPorts in runBackupCommand"
+    },
+    "packages/cli/src/backup/init.ts": {
+      "count": 4,
+      "reason": "checkKey in runBackupInit; checkWindowsKey in checkKey; readWindowsKeyDescriptor in checkWindowsKey (2)"
+    },
+    "packages/cli/src/backup/key-acl.ts": {
+      "count": 5,
+      "reason": "keyDescriptorInvocation in readWindowsKeyDescriptor (4); runScriptInvocation in readWindowsKeyDescriptor"
+    },
+    "packages/cli/src/backup/windows-processes.ts": {
+      "count": 26,
+      "reason": "a PowerShell string in startRunJobScript; runJobScriptInvocation in startRunJobScript (5); runJobScriptInvocation in startScript; runJobScriptInvocation in windowsSupervisorPorts (2); runLauncherInvocation in startLauncher (6); startLauncher in startLauncher; startPowerShellScript in kill (2); startPowerShellScript in startLauncher (3); startPowerShellScript in startRunJobScript (5)"
+    },
+    "packages/cli/src/bin.ts": {
+      "count": 1,
+      "reason": "runCliEntry in module scope"
+    },
+    "packages/cli/src/bot-round-sweep/command.ts": {
+      "count": 1,
+      "reason": "routeCall in sweepResult"
+    },
+    "packages/cli/src/bot-round-sweep/store.ts": {
+      "count": 2,
+      "reason": "requestLocalReviewHistory in routeCall (2)"
+    },
+    "packages/cli/src/cli-main.ts": {
+      "count": 37,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runInstalledReviewRequest in runCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayLoginCommand in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+    },
+    "packages/cli/src/commands.ts": {
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in retryModelGatewayLogin; installModelGateway in retryModelGatewayLogin; retryModelGatewayLogin in runModelGatewayLoginCommand"
+    },
+    "packages/cli/src/corpus-files.ts": {
+      "count": 3,
+      "reason": "moveWindowsCorpus in exclusiveCorpusMove; readWindowsKeyDescriptor in requirePrivateFile (2)"
+    },
+    "packages/cli/src/corpus-init.ts": {
+      "count": 14,
+      "reason": "bootstrapLocalUnderLock in runCorpusCommand; createCorpusWriteOperations in runCorpusCommand; createWindowsConfigWriteOperations in createCorpusWriteOperations; exclusiveCorpusMove in bootstrapLocalUnderLock; localPending in bootstrapLocalUnderLock; localPending in inspectCorpusInitialization; localPending in runCorpusCommand; nativeDirectoryProtection in bootstrapLocalUnderLock; nativeDirectoryProtection in inspectCorpusInitialization; nativeDirectoryProtection in protection; preflightCorpusBootstrapInputs in inspectCorpusInitialization; preflightCorpusBootstrapInputs in runCorpusCommand (2); readLocalCorpusPending in localPending"
+    },
+    "packages/cli/src/corpus-pending.ts": {
+      "count": 7,
+      "reason": "readPendingText in readCorpusPending; readPendingText in readLocalCorpusPending; readWindowsKeyDescriptor in readCorpusPending (2); readWindowsKeyDescriptor in readPendingText (2); requirePrivateFile in readPendingText"
+    },
+    "packages/cli/src/corpus-preflight.ts": {
+      "count": 4,
+      "reason": "nativeDirectoryProtection in preflightLegacyCorpus; readProtectedText in preflightLegacyCorpus; requirePrivateFile in preflightCorpusBootstrapInputs (2)"
+    },
+    "packages/cli/src/corpus-private-directories.ts": {
+      "count": 3,
+      "reason": "inspectNativeFile in childControl; inspectNativeFile in plan; protectPrivateDirectory in protect"
+    },
+    "packages/cli/src/corpus-registration-release.ts": {
+      "count": 2,
+      "reason": "readRegistrationRecord in claudeRegistrationDrift (2)"
+    },
+    "packages/cli/src/corpus-restart-command.ts": {
+      "count": 1,
+      "reason": "readInstalledCorpus in runRestartCorpus"
+    },
+    "packages/cli/src/host-install-config.ts": {
+      "count": 1,
+      "reason": "preflightLegacyCorpus in verifyLegacyHostPlan"
+    },
+    "packages/cli/src/host-install-corpus-sync.ts": {
+      "count": 1,
+      "reason": "createCorpusSyncWindowsServiceManager in retireHostCorpusSync"
+    },
+    "packages/cli/src/host-install-materials.ts": {
+      "count": 1,
+      "reason": "captureLoggedToolProcess in runKeyTool"
+    },
+    "packages/cli/src/install-host.ts": {
+      "count": 99,
+      "reason": "admissionFrontDoor in timedHostAdmission; applyHostServices in installUnderLock; applyThenClearTunnelStrays in installUnderLock; checkAddedGatewayResources in planOrInstallHost; checkedHostDirectories in directoriesAtStage; checkedHostServicePlans in planHostApplication; completeAdmission in completeHostAdmission; completeHostAdmission in installWithLock; confirmSidecarRestart in applyHostServices; createWindowsAgentCliResolver in applyHostServices (2); createWindowsAgentCliResolver in checkAddedGatewayResources; createWindowsAgentCliResolver in checkedHostServicePlans (2); createWindowsAgentCliResolver in completeHostAdmission; createWindowsAgentCliResolver in confirmSidecarRestart; createWindowsAgentCliResolver in finishHostReadiness; createWindowsAgentCliResolver in hostHerdrRestore; createWindowsAgentCliResolver in hostServiceManager (2); createWindowsAgentCliResolver in installGatewayAfterHostReadiness; createWindowsAgentCliResolver in installUnderLock (6); createWindowsAgentCliResolver in installWithLock; createWindowsAgentCliResolver in legacyHostInstallRefusal; createWindowsAgentCliResolver in planHostApplication (8); createWindowsAgentCliResolver in planOrInstallHost (3); createWindowsAgentCliResolver in preflightHost; createWindowsAgentCliResolver in publishWindowsHostConfigs (3); createWindowsAgentCliResolver in recordLauncherPin; createWindowsAgentCliResolver in resolveHostProgram; createWindowsAgentCliResolver in runHostInstall (3); createWindowsAgentCliResolver in saveHostConfigs (4); createWindowsAgentCliResolver in selectHostGatewayKinds; createWindowsAgentCliResolver in sweep; createWindowsAgentCliResolver in sweepWindowsHostStages; createWindowsAgentCliResolver in timedHostAdmission; createWindowsAgentCliResolver in windowsBeforeLock (2); createWindowsConfigWriteOperations in hostWriteOperations; createWindowsTaskServiceManager in hostServiceManager; directoriesAtStage in installUnderLock; directoriesAtStage in planHostApplication; finishHostReadiness in installUnderLock; hostAdmissionOptions in installAdmissionOptions; hostHerdrRestore in planHostApplication; hostServiceManager in runHostInstall; inspectOwnedSidecar in confirmSidecarRestart; installAdmissionOptions in runHostInstall; installGatewayAfterHostReadiness in installUnderLock; installModelGateway in installGatewayAfterHostReadiness; installUnderLock in installWithLock; installWithLock in planOrInstallHost; legacyHostInstallRefusal in installWithLock; legacyHostInstallRefusal in runHostInstall; legacyHostInstallRefusal in windowsBeforeLock; memberHerdrRestore in hostHerdrRestore; oldestLiveStart in oldestStart; planOrInstallHost in runHostInstall; preflightHost in planOrInstallHost; preflightLegacyCorpus in legacyHostInstallRefusal; publishWindowsHostConfigs in saveHostConfigs; readTaskJobProcesses in oldestLiveStart; recordLauncherPin in installWithLock; recordLauncherPin in runHostInstall; resolveHostProgram in preflightHost; retireHostCorpusSync in installUnderLock; saveHostConfigs in installUnderLock; secureWindowsPrivateDirectories in checkedHostDirectories; secureWindowsPrivateDirectories in windowsBeforeLock; selectHostGatewayKinds in planOrInstallHost; sweepTunnelStrays in sweep; sweepWindowsHostStages in installWithLock; sweepWindowsPublicationTemps in sweepWindowsHostStages; timedHostAdmission in installWithLock; timedHostAdmission in planOrInstallHost; verifyLegacyHostPlan in planHostApplication; verifyLegacyHostPlan in saveHostConfigs; windowsBeforeLock in planOrInstallHost"
+    },
+    "packages/cli/src/install-member.ts": {
+      "count": 77,
+      "reason": "apply in installMember; apply in withMemberInstallLock; applyFleetGateway in completeMemberAdmission; applyFleetGateway in settleGuidedAdmission; applyMemberModelRegistry in applyFleetGateway; applyMemberModelRegistry in installMemberUnderLock; applyMemberModelRegistry in settledRetainedMember; applyMemberServices in installMemberUnderLock; captureLoggedToolProcess in applyMemberModelRegistry; checkMemberGatewayPorts in installMemberUnderLock; checkWindowsFinalFiles in inspectCheckedMaterials; completeMemberAdmission in apply; createWindowsAgentCliResolver in resolveMemberContext (3); createWindowsConfigWriteOperations in resolveMemberContext; createWindowsTaskServiceManager in resolveMemberContext; inspectCheckedMaterials in installMember; inspectCheckedMaterials in installMemberUnderLock; installMember in runMemberInstall; installMemberBalancers in prepareGatewayPass; installMemberUnderLock in apply; installMemberUnderLock in applyFleetGateway; installModelGateway in installMemberBalancers; memberHerdrRestore in installMemberUnderLock; prepareGatewayPass in installMemberUnderLock; protectCairnFolder in withMemberInstallLock; protectPrivateDirectory in protectCairnFolder; readWindowsKeyDescriptor in checkWindowsFinalFiles (7); reportMemberAdmission in completeMemberAdmission; reportMemberAdmission in settleGuidedAdmission; resolveMemberContext in applyMemberServices; resolveMemberContext in installMember (5); resolveMemberContext in installMemberBalancers; resolveMemberContext in installMemberUnderLock (17); resolveMemberContext in owned; resolveMemberContext in reportMemberAdmission; resolveMemberContext in saveFleetGatewayCa; resolveMemberContext in setHerdrUserVariables; resolveMemberContext in withMemberInstallLock (3); saveFleetGatewayCa in prepareGatewayPass; securePrivateDirectory in saveFleetGatewayCa; secureWindowsPrivateDirectories in securePrivateDirectories; setHerdrUserVariables in installMemberUnderLock (2); settledRetainedMember in installMemberUnderLock; settleGuidedAdmission in installMember; withMemberInstallLock in installMember; withMemberInstallLock in settleGuidedAdmission"
+    },
+    "packages/cli/src/install.ts": {
+      "count": 12,
+      "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); registerInstalledCorpus in finish; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
+    },
+    "packages/cli/src/lane-direct-runtime.ts": {
+      "count": 4,
+      "reason": "createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in resolveExecutable; powershellPrivacy in prepareStart; resolveExecutable in prepareStart"
+    },
+    "packages/cli/src/lane-direct.ts": {
+      "count": 2,
+      "reason": "executeDirect in runLaneDirectCommand; openDirectRuntime in executeDirect"
+    },
+    "packages/cli/src/lane-start.ts": {
+      "count": 3,
+      "reason": "loadSpawnRelayKey in loadRelayIdentity; loadSpawnRelayKey in runLocalResume; runLocalResume in runLaneStartCommand"
+    },
+    "packages/cli/src/machine-rename.ts": {
+      "count": 3,
+      "reason": "readProtectedText in renameFleetMachine (2); renameFleetMachine in runMachineRenameCommand"
+    },
+    "packages/cli/src/mcp-command.ts": {
+      "count": 2,
+      "reason": "installClaudeCorpus in runMcpCommand; runRestartCorpus in runMcpCommand"
+    },
+    "packages/cli/src/mcp-install.ts": {
+      "count": 3,
+      "reason": "readInstalledCorpus in installClaudeCorpus; readInstalledCorpus in readClaudeCorpusDefinition; readRegistrationRecord in readInstalledCorpus"
+    },
+    "packages/cli/src/mcp-registration-record.ts": {
+      "count": 1,
+      "reason": "inspectNativeFile in readRegistrationRecord"
+    },
+    "packages/cli/src/member-handoff.ts": {
+      "count": 3,
+      "reason": "handoffLocked in runMemberHandoff; prepareAdoptedMemberRecord in startQualifiedHandoff; startQualifiedHandoff in handoffLocked"
+    },
+    "packages/cli/src/member-herdr-restore.ts": {
+      "count": 2,
+      "reason": "loadSpawnRelayKey in finish; readWindowsProcessStartedAtMs in prepare"
+    },
+    "packages/cli/src/member-revoke.ts": {
+      "count": 1,
+      "reason": "readProtectedText in installedMember"
+    },
+    "packages/cli/src/model-gateway-install.ts": {
+      "count": 18,
+      "reason": "attemptTeamClaudeLogin in prepareForAccountLogin; configureTeamClaudeAccounts in provisionTeamClaude; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in configureTeamClaudeAccounts; configureTeamClaudeCompanyWithRetry in provisionTeamClaude; createCaDirectory in keepTeamClaudeCa; createCaDirectory in provisionTeamClaude; installModelGatewayResources in installModelGateway; keepTeamClaudeCa in provisionTeamClaude; pastedTeamClaudeCode in runTeamClaudeLogin; prepareForAccountLogin in configureTeamClaudeAccounts; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogin; securePrivateDirectory in createCaDirectory"
+    },
+    "packages/cli/src/outside-command.ts": {
+      "count": 1,
+      "reason": "createWindowsConfigWriteOperations in write"
+    },
+    "packages/cli/src/profile-command.ts": {
+      "count": 2,
+      "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile"
+    },
+    "packages/cli/src/review-panel/approach.ts": {
+      "count": 1,
+      "reason": "approachLauncher in prepareApproach"
+    },
+    "packages/cli/src/review-panel/calibration-worker.ts": {
+      "count": 1,
+      "reason": "runCalibrationPanel in module scope"
+    },
+    "packages/cli/src/review-panel/command.ts": {
+      "count": 5,
+      "reason": "prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2)"
+    },
+    "packages/cli/src/review-panel/ship-review.ts": {
+      "count": 4,
+      "reason": "readRecords in runShipReviewCommand; requestLocalReviewHistory in readRecords; runReview in runShipReviewCommand; runReviewPanelCommand in runReview"
+    },
+    "packages/cli/src/review-request.ts": {
+      "count": 2,
+      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
+    },
+    "packages/cli/src/revoke-cleanup.ts": {
+      "count": 3,
+      "reason": "readEvidence in waitForRevokeCleanup (2); readProtectedText in readEvidence"
+    },
+    "packages/cli/src/revoke-command.ts": {
+      "count": 4,
+      "reason": "installedMember in revokeSelf; revokeMachine in runRevokeCommand; revokeSelf in runRevokeCommand; takePrivateRunLock in revokeSelf"
+    },
+    "packages/cli/src/revoke.ts": {
+      "count": 59,
+      "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless (2); observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in observeRowless; readCleanup in refreshCleanup; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readCleanup; readConfig in readHost; readConfig in refreshCleanup (2); readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; refreshCleanup in finishRevoke; reload in finishRevoke; reload in refreshCleanup; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
+    },
+    "packages/cli/src/setup-adopt.ts": {
+      "count": 3,
+      "reason": "handoff in adoptExistingConnector (2); runMemberHandoff in handoff"
+    },
+    "packages/cli/src/setup-answers.ts": {
+      "count": 5,
+      "reason": "createWindowsConfigWriteOperations in action; readSavedSetupAnswers in action; readSavedSetupAnswers in check; readSetupDocument in readSavedSetupAnswers; requirePrivateFile in readSetupDocument"
+    },
+    "packages/cli/src/setup-check.ts": {
+      "count": 3,
+      "reason": "readSetupParts in runSetupCheck; recordCheckConfirmation in runSetupCheck; runSetupPlaneProbe in runSetupCheck"
+    },
+    "packages/cli/src/setup-command-runner.ts": {
+      "count": 13,
+      "reason": "a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runTool; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver; runTool in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; windowsAgentPowerShell in runTool (2)"
+    },
+    "packages/cli/src/setup-command.ts": {
+      "count": 53,
+      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+    },
+    "packages/cli/src/setup-final-check.ts": {
+      "count": 3,
+      "reason": "createSetupFinalRuntime in runSetupPlaneProbe; qualifyProtectedDirectory in action; qualifyProtectedDirectory in check"
+    },
+    "packages/cli/src/setup-final-runtime.ts": {
+      "count": 1,
+      "reason": "captureLoggedToolProcess in plane"
+    },
+    "packages/cli/src/setup-gateway-runtime.ts": {
+      "count": 2,
+      "reason": "readProtectedText in checkSetupGateway (2)"
+    },
+    "packages/cli/src/setup-handoffs.ts": {
+      "count": 2,
+      "reason": "readPastedValue in secret; securePrivateDirectory in readPastedValue"
+    },
+    "packages/cli/src/setup-host-corpus.ts": {
+      "count": 8,
+      "reason": "inspectCorpusInitialization in check; preflightCorpusBootstrapInputs in action; preflightCorpusBootstrapInputs in check; preflightCorpusBootstrapInputs in verifySetupLegacyCorpus; preflightLegacyCorpus in verifySetupLegacyCorpus; runCorpusCommand in action; verifySetupLegacyCorpus in action; verifySetupLegacyCorpus in check"
+    },
+    "packages/cli/src/setup-host-runtime.ts": {
+      "count": 45,
+      "reason": "captureLoggedToolProcess in command; checkInstalledHost in checkSetupHost; checkSetupGateway in check; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare; createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; install in login; prepareHostInstallConfig in prepare; readProtectedText in checkSetupHostConfig; readProtectedText in readConfig; runInstall in install; runModelGatewayLoginCommand in login; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
+    },
+    "packages/cli/src/setup-host.ts": {
+      "count": 24,
+      "reason": "createSetupHostRuntime in action (4); createSetupHostRuntime in check (4); createSetupHostRuntime in hostStepParts; createSetupHostRuntime in runtime (6); createSetupHostRuntime in setupHostConfigStep; createSetupHostRuntime in setupHostSteps; createSetupReadinessSteps in setupGatewayReadinessSteps; hostConfigStep in action; hostConfigStep in setupHostConfigStep; hostInstallStep in action; hostInstallStep in setupHostSteps (2); preflightLegacyCorpus in action"
+    },
+    "packages/cli/src/setup-mcp.ts": {
+      "count": 32,
+      "reason": "apply in registrations; captureLoggedToolProcess in execute (2); createSetupCliResolver in execute; desired in apply; desired in inspect (2); earlierMux in matching; execute in apply (2); execute in inspect; execute in mcpSteps; execute in repointStaleMcpRegistrations (2); execute in setupMcpSteps (2); inspect in apply; inspect in registrations; inspect in repointStaleMcpRegistrations (6); matching in inspect (2); mcpSteps in setupMcpSteps; readClaudeCorpusDefinition in desired; readRegistrationRecord in earlierMux; registrations in mcpSteps; registrations in repointStaleMcpRegistrations; runResolvedAgentCli in execute"
+    },
+    "packages/cli/src/setup-member-runtime.ts": {
+      "count": 38,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime; windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+    },
+    "packages/cli/src/setup-member.ts": {
+      "count": 2,
+      "reason": "createSetupMemberRuntime in setupMemberSteps; createSetupReadinessSteps in setupMemberSteps"
+    },
+    "packages/cli/src/setup-parts.ts": {
+      "count": 11,
+      "reason": "createWindowsConfigWriteOperations in writeSetupParts; finishedStep in setupInvocationSteps (2); readSetupDocument in readSetupParts; readSetupParts in action (2); readSetupParts in check (2); readSetupParts in recordCheckConfirmation (2); takePrivateRunLock in recordCheckConfirmation"
+    },
+    "packages/cli/src/setup-plane-check.ts": {
+      "count": 5,
+      "reason": "checkSetupPlane in runSetupPlaneCli; loadSetupHostEndpoint in checkSetupPlane; readProtectedText in loadSetupHostEndpoint (2); runSetupPlaneCli in module scope"
+    },
+    "packages/cli/src/setup-prerequisite-runtime.ts": {
+      "count": 12,
+      "reason": "checkPrerequisites in checkSetupPrerequisites; createSetupCliResolver in checkPrerequisites; createSetupCommandRunner in checkSetupPrerequisites (2); createSetupCommandRunner in run; preflightLegacyCorpus in checkSetupPrerequisites; run in checkPrerequisites; run in runAgent; runResolvedAgentCli in runAgent; runToolPowerShell in checkPrerequisites (3)"
+    },
+    "packages/cli/src/setup-readiness-runtime.ts": {
+      "count": 16,
+      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (2); legacyWindowsTaskDefinitions in holder"
+    },
+    "packages/cli/src/setup-readiness.ts": {
+      "count": 6,
+      "reason": "checkSetupReadiness in check (2); createSetupReadinessRuntime in action; createSetupReadinessRuntime in check; createSetupReadinessRuntime in checkSetupReadiness; createSetupReadinessRuntime in createSetupReadinessSteps"
+    },
+    "packages/cli/src/setup-runner.ts": {
+      "count": 5,
+      "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
+    },
+    "packages/cli/src/setup-tool-install.ts": {
+      "count": 14,
+      "reason": "checkToolUser in installFiles; checkToolUser in preflightToolInstall; existingToolDirectory in installFiles; existingToolDirectory in preflightToolInstall; exposeToolDirectory in installFiles (2); installCloudflared in installFiles; installFiles in installToolFiles; installHerdr in installFiles; runToolPowerShell in checkToolUser (2); runToolPowerShell in installHerdr; runToolProgram in existingToolDirectory; runToolProgram in installCloudflared"
+    },
+    "packages/cli/src/setup-tool-platform.ts": {
+      "count": 7,
+      "reason": "a PowerShell string in runToolPowerShell; a PowerShell string in runToolProgram; runToolPowerShell in exposeToolDirectory (2); runToolProcess in runToolProgram; runToolProgram in runToolPowerShell; withPowerShellScript in runToolPowerShell"
+    },
+    "packages/cli/src/setup-tool-process.ts": {
+      "count": 4,
+      "reason": "captureToolProcess in loggedCapture; captureWindowsCooperativeToolProcess in captureToolProcess; loggedCapture in captureLoggedToolProcess; loggedCapture in runToolProcess"
+    },
+    "packages/cli/src/setup-tool-runtime.ts": {
+      "count": 8,
+      "reason": "installToolFiles in install; preflightToolInstall in preflight; resolveTool in resolve; runToolPowerShell in resolveTool (2); runToolPowerShell in version; runToolProgram in resolveTool; runToolProgram in version"
+    },
+    "packages/cli/src/setup-tool-windows-job.ts": {
+      "count": 9,
+      "reason": "a PowerShell string in dispose; a PowerShell string in prepareWindowsToolJob; a PowerShell string in start (3); preparePowerShellScript in dispose; preparePowerShellScript in prepareWindowsToolJob (2); preparePowerShellScript in start"
+    },
+    "packages/cli/src/setup-tool-windows-process.ts": {
+      "count": 3,
+      "reason": "prepareWindowsToolJob in captureWindowsCooperativeToolProcess (2); prepareWindowsToolJob in start"
+    },
+    "packages/cli/src/setup-tools.ts": {
+      "count": 11,
+      "reason": "checkSetupTool in check; checkSetupTool in installSetupTool (2); checkTool in checkSetupTool; createSetupToolRuntime in action; createSetupToolRuntime in check; createSetupToolRuntime in checkSetupTool; createSetupToolRuntime in checkTool; createSetupToolRuntime in createSetupToolSteps; createSetupToolRuntime in installSetupTool; installSetupTool in action"
+    },
+    "packages/cli/src/setup/cloudflare-client.ts": {
+      "count": 1,
+      "reason": "inspectNativeFile in readCloudflareToken"
+    },
+    "packages/cli/src/setup/cloudflare-flow.ts": {
+      "count": 14,
+      "reason": "hostInstallArguments in cloudflareSetupFlow; readRecorded in recordedArguments (2); recordedArguments in check; recordedArguments in hostInstallArguments; repair in cloudflareSetupFlow; setupCloudflareTunnel in cloudflareSetupFlow; tunnelFiles in cloudflareSetupFlow; tunnelFiles in readRecorded; tunnelFiles in recordedArguments; tunnelFiles in repair; tunnelFiles in verifyAndSave; verifyAndSave in check; verifyAndSave in hostInstallArguments"
+    },
+    "packages/cli/src/setup/cloudflare-steps.ts": {
+      "count": 4,
+      "reason": "questions in cloudflareSetup; readCloudflareToken in tokenCheck; tokenCheck in cloudflareSetup; tokenCheck in zones"
+    },
+    "packages/cli/src/setup/cloudflare-tunnel-files.ts": {
+      "count": 6,
+      "reason": "createWindowsConfigWriteOperations in tunnelFiles; inspectNativeFile in inspectDirectory; inspectNativeFile in read; read in tunnelFiles; read in write; write in tunnelFiles"
+    },
+    "packages/cli/src/setup/cloudflare-tunnel.ts": {
+      "count": 28,
+      "reason": "check in check; check in cloudflareTunnel; check in create; check in result; cloudflareTunnel in action (2); cloudflareTunnel in check (2); cloudflareTunnel in result; cloudflareTunnel in session; create in action; create in cloudflareTunnel; observe in check; observe in create (2); read in observe (2); result in cloudflareTunnel; tunnelFiles in cloudflareTunnel; tunnelFiles in read; tunnelFiles in write; write in beforeDispatch; write in create (6)"
+    },
+    "packages/cli/src/tunnel-strays.ts": {
+      "count": 2,
+      "reason": "clearTunnelStrays in applyThenClearTunnelStrays; sweepTunnelStrays in clearTunnelStrays"
+    },
+    "packages/cli/src/uninstall-bootstrap.ts": {
+      "count": 7,
+      "reason": "createSetupCommandRunner in entriesInside; runGit in gitGlobalConfig; runGit in read; runGit in replace (2); runUninstallTool in runGit; userPathEntriesInside in entriesInside"
+    },
+    "packages/cli/src/uninstall-command.ts": {
+      "count": 1,
+      "reason": "captureLoggedToolProcess in run"
+    },
+    "packages/cli/src/uninstall-legacy-corpus.ts": {
+      "count": 7,
+      "reason": "createWindowsTaskServiceManager in createCorpusSyncWindowsServiceManager; inspectNativeFile in isAnchor; inspectNativeFile in readStoppedRunTransition (3); runUninstallTool in signedInGithub; withNativeFileHelper in readStoppedRunTransition"
+    },
+    "packages/cli/src/uninstall-mcp.ts": {
+      "count": 2,
+      "reason": "createSetupCliResolver in runAgentMcp; runUninstallTool in runAgentMcp"
+    },
+    "packages/cli/src/uninstall-plan.ts": {
+      "count": 1,
+      "reason": "checkWindowsTaskTimeLimits in unverifiedWindowsTasksAbsent"
+    },
+    "packages/cli/src/uninstall-receipt.ts": {
+      "count": 3,
+      "reason": "legacyWindowsTaskDefinitions in removeWindowsHolder; removeWindowsHolder in removeRecordedWindowsHolder; runUninstallTool in runCloudflared"
+    },
+    "packages/cli/src/uninstall-services.ts": {
+      "count": 1,
+      "reason": "runUninstallTool in runLaunchdListing"
+    },
+    "packages/cli/src/uninstall.ts": {
+      "count": 27,
+      "reason": "applyPlan in underInstallLock; clearTunnelStrays in applyPlan; confirmUninstall in uninstallWithCommands; createCorpusSyncWindowsServiceManager in uninstallWithCommands; createSetupCommandRunner in replayContext; createSetupCommandRunner in uninstallWithCommands (4); createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in uninstallWithCommands; createWslHolderManager in windowsHolder; idleWithoutReplay in confirmUninstall; idleWithoutReplay in uninstallWithCommands; installedMember in revokeBeforeUninstall; prepare in uninstallWithCommands; prepareUninstall in apply; prepareUninstall in prepare; removeRecordedWindowsHolder in prepareUninstall; replayContext in idleWithoutReplay; replayContext in prepareUninstall (2); replayContext in uninstallWithCommands; revokeBeforeUninstall in applyPlan; underInstallLock in apply; uninstallWithCommands in runUninstallCommand; withLoggedServiceCommands in runUninstallCommand"
+    },
+    "packages/cli/src/windows-codex-config.ts": {
+      "count": 1,
+      "reason": "createWindowsAgentCliResolver in setWindowsCodexPath"
+    },
+    "packages/cli/src/windows-corpus-files.ts": {
+      "count": 7,
+      "reason": "a PowerShell string in runWindowsCorpusMove (4); runWindowsCorpusMove in moveWindowsCorpus (2); withPowerShellScript in moveWindowsCorpus"
+    },
+    "packages/cli/src/windows-host-install-smoke.mts": {
+      "count": 35,
+      "reason": "a PowerShell string in heldOpenControl (10); a PowerShell string in postMoveReadbackControl (4); a PowerShell string in powershell (2); createWindowsConfigWriteOperations in postMoveReadbackControl; createWindowsConfigWriteOperations in runPreW3Controls; heldOpenControl in runPreW3Controls; inspectExactResources in main (2); main in module scope; powershell in inspectExactResources; powershell in qualifyTaskXml; powershell in runPreW3Controls (2); powershell in verifyCurrentAccount; qualifyTaskXml in runPreW3Controls; runCorpusCommand in runPreW3Controls; runPreW3Controls in main; secureWindowsPrivateDirectories in runPreW3Controls; windowsTaskXml in qualifyTaskXml; windowsUserEnvironment in compareHerdrSocketVariable; windowsUserEnvironment in main; withPowerShellScript in powershell"
+    },
+    "packages/cli/src/windows-host-principal.ts": {
+      "count": 5,
+      "reason": "a PowerShell string in checkWindowsInstallerToken (4); withPowerShellScript in checkWindowsInstallerToken"
+    },
+    "packages/cli/src/windows-user-environment.ts": {
+      "count": 1,
+      "reason": "userEnvironmentValue in windowsUserEnvironment"
+    },
+    "packages/connector/src/actions/executor.ts": {
+      "count": 16,
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTable; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTable"
+    },
+    "packages/connector/src/actions/launch-flags.ts": {
+      "count": 2,
+      "reason": "codexCommandRunner in codexMcpRegistrationReader (2)"
+    },
+    "packages/connector/src/agent-session-clients.ts": {
+      "count": 1,
+      "reason": "codexAppServerFromConfig in createCodexAppServer"
+    },
+    "packages/connector/src/bin.ts": {
+      "count": 43,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; withSharedPowerShell in module scope"
+    },
+    "packages/connector/src/claude-session-status.ts": {
+      "count": 3,
+      "reason": "claudeSessionFileSource in claudeSessionStatusReaderFor; readProcessTable in readProcessStartTimes; readWindowsProcessStatuses in readProcessStartTimes"
+    },
+    "packages/connector/src/codex-profile.ts": {
+      "count": 7,
+      "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
+    },
+    "packages/connector/src/connector.ts": {
+      "count": 18,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in handleControlMessage (3); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop"
+    },
+    "packages/connector/src/corpus/publication-collector.ts": {
+      "count": 3,
+      "reason": "inspectNativeFile in publicationGitRunner (2); publicationGitRunner in systemCollectorDependencies"
+    },
+    "packages/connector/src/corpus/publication-job.ts": {
+      "count": 5,
+      "reason": "inspectNativeFile in #readPrivateFileOnce; inspectNativeFile in #requireNativeIdentity; inspectNativeFile in #requirePrivateDirectory; inspectNativeFile in #verifyFilePath; inspectNativeFile in constructor"
+    },
+    "packages/connector/src/github-lane-command.ts": {
+      "count": 2,
+      "reason": "loadSpawnRelayKey in readToken; readToken in runGitHubCli"
+    },
+    "packages/connector/src/github-lane-entry.ts": {
+      "count": 3,
+      "reason": "loadSpawnRelayKey in runLaneGit; runGitHubCli in module scope; runLaneGit in module scope"
+    },
+    "packages/connector/src/github-lane-environment.ts": {
+      "count": 2,
+      "reason": "installWindowsGitHubLauncher in installGitHubLaneCommands; securePrivateDirectory in installGitHubLaneCommands"
+    },
+    "packages/connector/src/github-scheduled-fetch.ts": {
+      "count": 1,
+      "reason": "loadSpawnRelayKey in scheduledGitFetch"
+    },
+    "packages/connector/src/launch-models.ts": {
+      "count": 12,
+      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner (2); probeAgentCliKindPresence in probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
+    },
+    "packages/connector/src/local-listeners.ts": {
+      "count": 2,
+      "reason": "loadSpawnRelayKey in prepareConnectorLocalListeners; startSpawnRelayListener in prepareConnectorLocalListeners"
+    },
+    "packages/connector/src/local-review-history.ts": {
+      "count": 3,
+      "reason": "loadIdentity in requestLocalReviewHistory; loadIdentity in startLocalReviewHistoryListener; loadSpawnRelayKey in loadIdentity"
+    },
+    "packages/connector/src/model-gateway/balancer-keys.ts": {
+      "count": 4,
+      "reason": "GatewayKeyRecords in #failedIssue; GatewayKeyRecords in #issueMaterial; GatewayKeyRecords in #prepareIssueStores; GatewayKeyRecords in #retainedReconcile"
+    },
+    "packages/connector/src/model-gateway/client-key.ts": {
+      "count": 2,
+      "reason": "inspectNativeFile in readPrivateClientKey (2)"
+    },
+    "packages/connector/src/model-gateway/index.ts": {
+      "count": 2,
+      "reason": "powershellPrivacy in constructor; readPrivateClientKey in probeGemini"
+    },
+    "packages/connector/src/model-gateway/key-records.ts": {
+      "count": 5,
+      "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
+    },
+    "packages/connector/src/model-gateway/windows-privacy.ts": {
+      "count": 2,
+      "reason": "readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
+    },
+    "packages/connector/src/process-table.ts": {
+      "count": 15,
+      "reason": "a PowerShell string in module scope; WINDOWS_PROCESS_TABLE_COMMAND in commandFailure (3); WINDOWS_PROCESS_TABLE_COMMAND in parsePosixProcessTable (2); WINDOWS_PROCESS_TABLE_COMMAND in readProcessTable (9)"
+    },
+    "packages/connector/src/restart.ts": {
+      "count": 29,
+      "reason": "a PowerShell string in readProcessIdentity (3); a PowerShell string in runCommand; CONNECTOR_SUPERVISOR_EXECUTABLES in connectorRestartInvocation; CONNECTOR_SUPERVISOR_EXECUTABLES in isSupervisorAvailable (3); connectorRestartInvocation in presentSupervisorInvocation (2); connectorRestartInvocation in restartConnector (5); isRecordedProcessAlive in waitForReplacementConnector; isRecordedProcessAlive in waitForSystemdReplacement; isSupervisorAvailable in presentSupervisorInvocation; readProcessIdentity in isRecordedProcessAlive; readProcessIdentity in recordConnectorProcess (2); readProcessIdentity in stopUnsupervisedConnector (2); runCommand in readProcessIdentity (3); stopTaskJob in restartConnector; waitForReplacementConnector in restartConnector; waitForSystemdReplacement in restartConnector"
+    },
+    "packages/connector/src/spawn-relay-client.ts": {
+      "count": 6,
+      "reason": "inspectNativeFile in readSpawnRelayIdentity (2); inspectNativeFile in requirePrivateRelayPath; readSpawnRelayIdentity in loadSpawnRelayKey; requirePrivateRelayPath in readSpawnRelayIdentity; withNativeFileHelper in loadSpawnRelayKey"
+    },
+    "packages/connector/src/spawn-relay.ts": {
+      "count": 1,
+      "reason": "startWindowsPrivatePipe in startSpawnRelayListener"
+    },
+    "packages/connector/src/transcript/codex/app-server.ts": {
+      "count": 4,
+      "reason": "CodexAppServer in codexAppServerFromConfig; createAgentCliResolver in #lookupCodex (2); runResolvedAgentCli in #spawnResolvedAppServer"
+    },
+    "packages/connector/src/uplink/teamclaude-usage.ts": {
+      "count": 5,
+      "reason": "isCurrent in openTeamClaudeUsage; isCurrent in read; readPrivateClientKey in isCurrent; readPrivateClientKey in openTeamClaudeUsage (2)"
+    },
+    "packages/connector/src/windows-gh-launcher.ts": {
+      "count": 1,
+      "reason": "runScript in installWindowsGitHubLauncher"
+    },
+    "packages/connector/src/windows-private-pipe.ts": {
+      "count": 1,
+      "reason": "startWindowsScriptProcess in startWindowsPrivatePipe"
+    },
+    "packages/connector/src/windows-process-end.ts": {
+      "count": 4,
+      "reason": "readWindowsProcessStatuses in readWindowsProcessStartedAtMs; runScript in endWindowsProcesses; runScript in readWindowsProcessStatuses; runScript in readWindowsProcessTable"
+    },
+    "packages/contract/src/config-values.ts": {
+      "count": 1,
+      "reason": "a PowerShell string in module scope"
+    },
+    "packages/critic-harness/src/approach-seat.ts": {
+      "count": 1,
+      "reason": "createAgentCliResolver in approachLauncher"
+    },
+    "packages/host-service/src/agent-cli-lookup.ts": {
+      "count": 11,
+      "reason": "a PowerShell string in createWindowsAgentCliResolver (3); a PowerShell string in windowsAgentPowerShell; createWindowsAgentCliResolver in createAgentCliResolver; runScript in createWindowsAgentCliResolver; runToolProcess in createWindowsAgentCliResolver (2); windowsAgentPowerShell in runResolvedAgentCli (2); withPowerShellScript in runResolvedAgentCli"
+    },
+    "packages/host-service/src/private-directory.ts": {
+      "count": 3,
+      "reason": "inspectNativeFile in protectPrivateDirectory; runScript in protectPrivateDirectory; runToolProcess in protectPrivateDirectory"
+    },
+    "packages/host-service/src/profile-storage-privacy.ts": {
+      "count": 2,
+      "reason": "inspectNativeFiles in inspectBatch; protectPrivateDirectory in createPrivateDirectory"
+    },
+    "packages/host-service/src/windows-atomic-session.ts": {
+      "count": 1,
+      "reason": "a PowerShell string in module scope"
+    },
+    "packages/host-service/src/windows-atomic-supervisor.ts": {
+      "count": 1,
+      "reason": "a PowerShell string in atomicSupervisorFiles"
+    },
+    "packages/host-service/src/windows-job.ts": {
+      "count": 19,
+      "reason": "a PowerShell string in isLauncher; a PowerShell string in samePathOrdinalIgnoreCase (2); hasArguments in runsProgram; isLauncher in taskProgramProcessId; runScript in readTaskJobProcesses; runScript in stopTaskJob; runsProgram in taskProgramProcessId; runToolProcess in readTaskJobProcesses (2); runToolProcess in stopTaskJob (2); samePathOrdinalIgnoreCase in isLauncher (2); samePathOrdinalIgnoreCase in runsProgram; samePathOrdinalIgnoreCase in throughLink; samePathOrdinalIgnoreCase in underLink; throughLink in hasArguments; underLink in hasArguments"
+    },
+    "packages/host-service/src/windows-key-acl.ts": {
+      "count": 2,
+      "reason": "runScript in readWindowsFileDescriptor; scriptInvocation in keyDescriptorInvocation"
+    },
+    "packages/host-service/src/windows-private-publication.ts": {
+      "count": 86,
+      "reason": "a PowerShell string in commit (2); a PowerShell string in createPrivateDirectory; a PowerShell string in createWindowsConfigWriteOperations; a PowerShell string in defaultRunner (6); a PowerShell string in inspect; a PowerShell string in inspectPublishedFile; a PowerShell string in lookupHolders; a PowerShell string in privateFileCommand (8); a PowerShell string in publicationFailure; a PowerShell string in publish; a PowerShell string in readPublicationFile; a PowerShell string in readSnapshot (2); a PowerShell string in removeFile; a PowerShell string in removeStaleStage; a PowerShell string in run (2); a PowerShell string in runNamedPrivateScript (13); a PowerShell string in runPrivateScript (2); a PowerShell string in secureWindowsDirectories (7); a PowerShell string in secureWindowsPrivateDirectories (2); a PowerShell string in snapshot; a PowerShell string in writeNewFile; commit in commitReplacing; commit in commitWithoutReplacing; durableReplaceFile in publish; inspect in inspectPublishedFile; inspect in verify; lookupHolders in publicationFailure; privateFileCommand in lookupHolders; privateFileCommand in readPublicationFile; privateFileCommand in removeFile; privateFileCommand in removeStaleStage; privateFileCommand in writeNewFile; publicationFailure in inspectPublishedFile; publicationFailure in publish; publicationFailure in readSnapshot; publish in commit (2); readPublicationFile in inspect; readPublicationFile in readSnapshot; readPublicationFile in snapshot; removeStaleStage in sweepPublicationTarget; runInSharedPowerShell in runNamedPrivateScript (2); securePrivateDirectory in takePrivateRunLock; secureWindowsDirectories in createPrivateDirectory; secureWindowsDirectories in securePrivateDirectory; secureWindowsDirectories in secureWindowsPrivateDirectories; sweepPublicationTarget in sweepWindowsPublicationTemps; withPowerShellScript in runNamedPrivateScript; withSharedPowerShell in commit; withSharedPowerShell in runNamedPrivateScript"
+    },
+    "packages/host-service/src/windows-run-job.ts": {
+      "count": 2,
+      "reason": "encodedInvocation in runLauncherInvocation; scriptInvocation in runJobScriptInvocation"
+    },
+    "packages/host-service/src/windows-task-action.ts": {
+      "count": 4,
+      "reason": "a PowerShell string in isLegacyAction; a PowerShell string in legacyWindowsTaskDefinitions (2); a PowerShell string in module scope"
+    },
+    "packages/host-service/src/windows-task-host-asset.ts": {
+      "count": 5,
+      "reason": "TASK_HOST_SOURCE in windowsTaskHostAsset (5)"
+    },
+    "packages/host-service/src/windows-task-host.ts": {
+      "count": 1,
+      "reason": "a PowerShell string in module scope"
+    },
+    "packages/host-service/src/windows-task-xml.ts": {
+      "count": 2,
+      "reason": "a PowerShell string in windowsTaskXml (2)"
+    },
+    "packages/host-service/src/windows-task.ts": {
+      "count": 106,
+      "reason": "awaitReceipt in putBack; awaitReceipt in register; awaitReceipt in replaceTask; createWindowsAgentCliResolver in createWindowsTaskServiceManager; createWindowsAgentCliResolver in prepare; disable in remove; disable in replaceTask; disable in stop; disable in undoRegistration; disable in undoReplacement; discardHost in register; discardHost in replace; discardHost in undoRegistration; guardReplacement in replace; hashHostFile in hostProblem; hashHostFile in readHostHealth; hostProblem in putBack; hostProblem in register; hostProblem in replaceTask; ownedRemovalRunner in remove; ownedRemovalRunner in replaceTask; ownedRemovalRunner in stop; ownedRemovalRunner in undoRegistration; ownedRemovalRunner in undoReplacement; prepare in register; prepare in render; prepare in replace; putBack in replaceTask (2); putBack in undoReplacement; readHostHealth in readStableTask; renderPrepared in guardReplacement; renderPrepared in register; renderPrepared in render; replaceTask in replace; revalidate in guardReplacement; revalidate in register; run in discardHost; run in guardReplacement; run in hashHostFile; run in hostProblem; run in inspect; run in prepare; run in putBack; run in readHostHealth; run in readStableTask (2); run in reapHosts; run in register; run in remove; run in renderPrepared; run in replace; run in replaceTask; run in start; run in undoRegistration; run in verifyPair; runScript in checkWindowsTaskTimeLimits; runScript in disable; runScript in remove; runScript in run; runToolProcess in awaitReceipt (2); runToolProcess in checkWindowsTaskTimeLimits; runToolProcess in createWindowsTaskServiceManager (2); runToolProcess in disable (2); runToolProcess in ownedRemovalRunner; runToolProcess in remove (5); runToolProcess in replaceTask (3); runToolProcess in resolveTaskHost; runToolProcess in run; runToolProcess in stop; runToolProcess in undoRegistration (4); runToolProcess in undoReplacement (4); samePathOrdinalIgnoreCase in launcherRunsProgram; scriptInvocation in ownedRemovalRunner (5); stopTaskJob in remove; stopTaskJob in replaceTask; stopTaskJob in stop; stopTaskJob in undoRegistration; stopTaskJob in undoReplacement; undoRegistration in register (2); undoReplacement in replaceTask; verifyPair in prepare; verifyPair in revalidate; windowsTaskHostAsset in packagedTaskHost; windowsTaskXml in prepare; withPowerShellScript in ownedRemovalRunner"
+    },
+    "packages/host-service/src/windows-tunnel-strays.ts": {
+      "count": 14,
+      "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
+    },
+    "packages/model-relay/src/bin.ts": {
+      "count": 1,
+      "reason": "RegistryFollower in main"
+    },
+    "packages/model-relay/src/follower.ts": {
+      "count": 1,
+      "reason": "createRegistryRead in constructor"
+    },
+    "packages/model-relay/src/registry-read.ts": {
+      "count": 6,
+      "reason": "inspectNativeFile in inspectOne; inspectNativeFile in launch (2); inspectNativeFile in windowsRegistryRead; launch in startWaiting; windowsRegistryRead in createRegistryRead"
+    },
+    "packages/sidecar/src/agent-profile.ts": {
+      "count": 1,
+      "reason": "inspectNativeFile in profileStoreSeparation"
+    },
+    "packages/sidecar/src/bin.ts": {
+      "count": 8,
+      "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
+    },
+    "packages/sidecar/src/compose.ts": {
+      "count": 13,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeSidecar; composeProfile in composeSidecar; createSelfRevokeHandler in composeSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeSidecar (2); secureFleetGatewayCaDirectory in composeSidecar; startSidecar in composeSidecar; startTrackedWork in composeSidecar; verifyReloadConfigDigest in reloadFleet"
+    },
+    "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
+      "count": 23,
+      "reason": "captureRegistryReloadReporter in reportRegistryReload; inspectNativeFile in windowsPrivate; publishReport in captureRegistryReloadReporter; publishReport in createRequestedReload (3); qualifyDirectory in publishReport; qualifyDirectory in readProtectedDocument (2); qualifyDirectory in readWindowsDocument; readExactReloadConfig in createRequestedReload; readExactReloadConfig in verifyReloadConfigDigest; readProtectedDocument in createRequestedReload; readProtectedDocument in publishReport (2); readProtectedDocument in readExactReloadConfig; readProtectedDocument in readRequest; readRequest in captureRegistryReloadReporter; readRequest in createRequestedReload; readWindowsDocument in readProtectedDocument; windowsPrivate in qualifyDirectory; windowsPrivate in readWindowsDocument (2)"
+    },
+    "packages/sidecar/src/connector-uplink/self-revoke.ts": {
+      "count": 10,
+      "reason": "createWindowsConfigWriteOperations in removeRequestedRow; readExactReloadConfig in createSelfRevokeHandler (3); readProtectedDocument in readText; readProtectedDocument in requireSettledAdmissions; removeRequestedRow in createSelfRevokeHandler; requireSettledAdmissions in createSelfRevokeHandler; secureWindowsDirectories in createSelfRevokeHandler; withSharedPowerShell in createSelfRevokeHandler"
+    },
+    "packages/sidecar/src/credential-vault.ts": {
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in createPrivateDirectory; createWindowsConfigWriteOperations in replaceFile; inspectNativeFile in inspectFile"
+    },
+    "packages/sidecar/src/fleet-model-gateway.ts": {
+      "count": 1,
+      "reason": "securePrivateDirectory in secureFleetGatewayCaDirectory"
+    },
+    "packages/sidecar/src/gateway-keys/status.ts": {
+      "count": 6,
+      "reason": "createGatewayCleanupPublisher in composeGatewayCleanupStatus; publish in createGatewayCleanupPublisher (3); qualifyDirectory in publish; readProtectedDocument in publish"
+    },
+    "packages/sidecar/src/provider-settings.ts": {
+      "count": 5,
+      "reason": "createWindowsConfigWriteOperations in saveMode; saveMode in serve; serve in createProviderSettingsHandler; takePrivateRunLock in saveMode; withSharedPowerShell in serve"
+    },
+    "packages/sidecar/src/sidecar.ts": {
+      "count": 1,
+      "reason": "createProviderSettingsHandler in startSidecar"
+    },
+    "packages/sidecar/src/tracked-work-refresh.ts": {
+      "count": 2,
+      "reason": "startWebhooks in startTrackedWork (2)"
+    },
+    "packages/sidecar/src/webhooks.ts": {
+      "count": 5,
+      "reason": "inspectNativeFile in readPrivateSecret; inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
+    },
+    "scripts/bootstrap-checkout.mts": {
+      "count": 21,
+      "reason": "a PowerShell string in command (4); a PowerShell string in windowsPath (3); command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; selectCheckout in prepareCheckout; updateProfile in persistPath; windowsPath in persistPath"
+    },
+    "scripts/bootstrap-tools.mts": {
+      "count": 25,
+      "reason": "a PowerShell string in firstLine; a PowerShell string in nativeRun; a PowerShell string in processListing (4); a PowerShell string in refreshWindowsPath (4); a PowerShell string in snapshot (2); bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; refreshWindowsPath in provisionTools; runResolvedAgentCli in runAgent; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+    },
+    "scripts/check-powershell-choke-point.mts": {
+      "count": 110,
+      "reason": "a PowerShell string in check (12); a PowerShell string in classifyCarrier (18); a PowerShell string in derive (17); a PowerShell string in fileOf (2); a PowerShell string in generateAllowances (2); a PowerShell string in kept; a PowerShell string in lint (7); a PowerShell string in module scope (5); a PowerShell string in scanProblems (18); a PowerShell string in shared (2); a PowerShell string in siteReason (5); a PowerShell string in sorted; check in module scope (4); classifyCarrier in derive; derive in generateAllowances (2); fileOf in scanProblems; fileOf in shared; generateAllowances in check; kept in derive (2); scanProblems in check; shared in derive; shared in kept; siteReason in derive; sorted in derive (4)"
+    },
+    "scripts/check-setup-prerequisites.mts": {
+      "count": 7,
+      "reason": "createAgentCliResolver in module scope (2); createAgentCliResolver in tool; runResolvedAgentCli in runAgent; runResolvedAgentCli in tool; tool in module scope (2)"
+    },
+    "scripts/hide-windows-ci-runner.mts": {
+      "count": 1,
+      "reason": "runScript in module scope"
+    },
+    "scripts/host-deploy-go.mts": {
+      "count": 18,
+      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in main (3); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+    },
+    "scripts/host-deploy-runner.mts": {
+      "count": 60,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); agentLister in trackReads; check in checkReleaseInstalls (2); checkReleaseInstalls in unpack; deploy in module scope; deploy in runGo; herdrReader in trackReads; powershell in deploy (2); powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; powershell in trackReads; preflight in module scope; preflight in runGo; register in module scope; releaseRefusedTarget in deploy; rollBack in module scope; rollBack in runGo; runChild in agentLister; runChild in check; runChild in deploy; runChild in module scope; runChild in powershell; runChild in rollBack; runChild in trackedWork; runChild in trackReads; runChild in unpack (5); runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in rollBack; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+    },
+    "scripts/windows-spawn-smoke.mts": {
+      "count": 5,
+      "reason": "encodedInvocation in sshHost (5)"
+    }
+  }
+}

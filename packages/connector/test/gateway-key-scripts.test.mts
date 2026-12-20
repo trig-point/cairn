@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, managedGatewayKeyOwner } from "@cairn/contract/fleet";
+import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
+import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+
+const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+// On Windows `python3` is usually a Microsoft Store stub that fails; the real interpreter is `python`.
+const PYTHON = process.platform === "win32" ? "python" : "python3";
+const KEY = "fixture-key:script:test:0001";
+const OTHER = "fixture-key:script:test:0002";
+const fingerprintOf = (key: string): string => createHash("sha256").update(key).digest("hex");
+const nameOf = (nodeId: string, key: string): string => gatewayKeyName(nodeId, fingerprintOf(key));
+const WRONG = "cairn-alpha-000000000000";
+const OPERATOR = { name: "operator-laptop", key: "operator-own-key-000000" };
+
+async function run(command: string, argumentsList: readonly string[], input: string, cwd: string, environment: NodeJS.ProcessEnv = {}): Promise<Readonly<{ code: number; stdout: string; stderr: string }>> {
+  const child = spawn(command, [...argumentsList], { cwd, env: { ...process.env, ...environment }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+  child.stdin.end(input);
+  const [code] = await once(child, "close") as [number];
+  return { code, stdout, stderr };
+}
+
+// A stand-in for TeamClaude's src/config.js: the names the script relies on, over one JSON file.
+const TEAMCLAUDE_STUB = `import { readFileSync, writeFileSync } from "node:fs";
+const path = process.env.STUB_CONFIG_PATH;
+export const getConfigPath = () => path;
+export async function loadConfig() {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+export async function atomicConfigUpdate(updater) {
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  await updater(config);
+  writeFileSync(path, JSON.stringify(config));
+  return config;
+}
+`;
+
+type Reload = { status: number; body: unknown; onReload?: () => void };
+type TeamClaudeRig = Readonly<{
+  configPath: string;
+  reload: Reload;
+  reloads: () => number;
+  run: (input: Readonly<Record<string, unknown>>, stub?: string) => Promise<Readonly<{ code: number; stdout: string; stderr: string }>>;
+  close: () => Promise<void>;
+}>;
+
+async function teamClaudeRig(proxy: Readonly<Record<string, unknown>> = { port: 3456, clientKeys: [OPERATOR] }): Promise<TeamClaudeRig> {
+  const root = mkdtempSync(join(tmpdir(), "cairn-tc-script-"));
+  const configPath = join(root, "teamclaude.json");
+  writeFileSync(configPath, JSON.stringify({ proxy, accounts: [] }));
+  let reloads = 0;
+  const reload: Reload = { status: 200, body: { ok: true, added: 0 } };
+  const server: Server = createServer((request, response) => {
+    if (request.method === "POST" && request.url === "/teamclaude/reload") {
+      reloads += 1;
+      reload.onReload?.();
+    }
+    response.writeHead(reload.status, { "content-type": "application/json" }).end(JSON.stringify(reload.body));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const reloadUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/teamclaude/reload`;
+  return {
+    configPath,
+    reload,
+    reloads: () => reloads,
+    run: async (input, stub = TEAMCLAUDE_STUB) => {
+      const modulePath = join(root, `config-${String(Math.random()).slice(2)}.mjs`);
+      writeFileSync(modulePath, stub);
+      const fullInput = { configModule: pathToFileURL(modulePath).href, configPath, reloadUrl, placeholderPrefix: GATEWAY_KEY_PLACEHOLDER_PREFIX, ...input };
+      return await run(process.execPath, ["--input-type=module", "-"], `const INPUT = ${JSON.stringify(fullInput)};\n${TEAMCLAUDE_KEYS_SCRIPT}`, root, { STUB_CONFIG_PATH: configPath });
+    },
+    close: async () => {
+      server.close();
+      await once(server, "close");
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+type ClientKeyEntry = Readonly<{ name: string; key: string }>;
+
+function clientKeys(configPath: string): readonly ClientKeyEntry[] {
+  return (JSON.parse(readFileSync(configPath, "utf8")) as { proxy: { clientKeys: ClientKeyEntry[] } }).proxy.clientKeys;
+}
+
+function noKeyIn(output: Readonly<{ stdout: string; stderr: string }>, ...keys: readonly string[]): boolean {
+  return keys.every((key) => !output.stdout.includes(key) && !output.stderr.includes(key));
+}
+
+void test("TeamClaude script: an add writes the named key beside the operator's, reloads once, and prints no key", options, async () => {
+  const rig = await teamClaudeRig();
+  try {
+    const reply = await rig.run({ op: "add", name: nameOf("alpha", KEY), key: KEY });
+    assert.deepEqual(JSON.parse(reply.stdout), { done: true });
+    assert.deepEqual(clientKeys(rig.configPath), [OPERATOR, { name: nameOf("alpha", KEY), key: KEY }]);
+    assert.equal(rig.reloads(), 1);
+    assert.ok(noKeyIn(reply, KEY));
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: an add whose name an entry holding another key already has is refused, and nothing is written or reloaded", options, async () => {
+  const before = [OPERATOR, { name: nameOf("alpha", KEY), key: OTHER }];
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: before });
+  try {
+    const configBefore = readFileSync(rig.configPath, "utf8");
+    const reply = await rig.run({ op: "add", name: nameOf("alpha", KEY), key: KEY });
+    assert.equal(reply.code, 0);
+    assert.deepEqual(JSON.parse(reply.stdout), { refused: "gateway-key-name-taken" });
+    assert.equal(readFileSync(rig.configPath, "utf8"), configBefore);
+    assert.deepEqual(clientKeys(rig.configPath), before);
+    assert.equal(rig.reloads(), 0);
+    assert.ok(noKeyIn(reply, KEY, OTHER));
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: an add of a key already held under its name keeps the one entry and reloads", options, async () => {
+  const before = [{ name: nameOf("alpha", KEY), key: KEY }, OPERATOR];
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: before });
+  try {
+    assert.deepEqual(JSON.parse((await rig.run({ op: "add", name: nameOf("alpha", KEY), key: KEY })).stdout), { done: true });
+    assert.deepEqual(clientKeys(rig.configPath), before);
+    assert.equal(rig.reloads(), 1);
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: a list reports Cairn keys by fingerprint only once the reload says ok, and never a mislabelled one", options, async () => {
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: [OPERATOR, { name: nameOf("alpha", KEY), key: KEY }, { name: WRONG, key: OTHER }] });
+  try {
+    const reply = await rig.run({ op: "list" });
+    assert.deepEqual(JSON.parse(reply.stdout), { entries: [{ name: nameOf("alpha", KEY), fingerprint: fingerprintOf(KEY) }] });
+    assert.equal(rig.reloads(), 1);
+    assert.ok(noKeyIn(reply, KEY, OTHER, OPERATOR.key));
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: a delete removes the named keys that certify their hash, and keeps a named one that does not", options, async () => {
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: [OPERATOR, { name: nameOf("alpha", KEY), key: KEY }, { name: WRONG, key: OTHER }] });
+  try {
+    const reply = await rig.run({ op: "delete", names: [nameOf("alpha", KEY), WRONG] });
+    assert.deepEqual(JSON.parse(reply.stdout), { done: true });
+    assert.deepEqual(clientKeys(rig.configPath), [OPERATOR, { name: WRONG, key: OTHER }]);
+    assert.equal(rig.reloads(), 1);
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: with no shared apiKey, a delete that would leave no usable key first adds a placeholder nobody holds", options, async () => {
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: [{ name: nameOf("beta", KEY), key: KEY }, { name: "", key: "nameless" }] });
+  try {
+    const reply = await rig.run({ op: "delete", names: [nameOf("beta", KEY)] });
+    assert.deepEqual(JSON.parse(reply.stdout), { done: true });
+    const left = clientKeys(rig.configPath);
+    const placeholder = left.find((entry) => entry.name.startsWith(GATEWAY_KEY_PLACEHOLDER_PREFIX));
+    assert.ok(placeholder !== undefined && placeholder.key.length >= 32, "a usable placeholder entry");
+    assert.equal(placeholder.name, `${GATEWAY_KEY_PLACEHOLDER_PREFIX}${fingerprintOf(placeholder.key).slice(0, 12)}`);
+    assert.equal(managedGatewayKeyOwner(placeholder.name, fingerprintOf(placeholder.key)), undefined, "never a machine's key");
+    assert.ok(noKeyIn(reply, placeholder.key));
+    const again = await rig.run({ op: "list" });
+    assert.deepEqual(JSON.parse(again.stdout), { entries: [] }, "the placeholder is never listed as Cairn's");
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: with a shared apiKey the list may empty, because the proxy stays closed", options, async () => {
+  const rig = await teamClaudeRig({ port: 3456, apiKey: "operator-shared-key-0000", clientKeys: [{ name: nameOf("beta", KEY), key: KEY }] });
+  try {
+    await rig.run({ op: "delete", names: [nameOf("beta", KEY)] });
+    assert.deepEqual(clientKeys(rig.configPath), []);
+  } finally {
+    await rig.close();
+  }
+});
+
+const PYTHON_STUB_FILES: Readonly<Record<string, string>> = {
+  "app/__init__.py": "",
+  "app/db/__init__.py": "",
+  "app/modules/__init__.py": "",
+  "app/modules/api_keys/__init__.py": "",
+  "app/modules/settings/__init__.py": "",
+  "app/core/__init__.py": "",
+  "app/core/cache/__init__.py": "",
+  "app/stub_state.py": `import json, os
+PATH = os.environ["STUB_STATE"]
+def load():
+    with open(PATH) as handle:
+        return json.load(handle)
+def save(state):
+    with open(PATH, "w") as handle:
+        json.dump(state, handle)
+`,
+  "app/db/session.py": `class _Session:
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *exc):
+        return False
+def SessionLocal():
+    return _Session()
+`,
+  "app/modules/api_keys/repository.py": `import datetime
+from types import SimpleNamespace
+from app import stub_state
+def _moment(text):
+    return None if text is None else datetime.datetime.fromisoformat(text)
+class ApiKeysRepository:
+    def __init__(self, session):
+        self.session = session
+    async def list_all(self):
+        rows = stub_state.load()["keys"]
+        return [SimpleNamespace(id=row["id"], name=row["name"], key_hash=row["key_hash"], is_active=row["is_active"],
+                                created_at=_moment(row["created_at"]), expires_at=_moment(row["expires_at"])) for row in rows]
+`,
+  "app/modules/api_keys/service.py": `import hashlib, os
+from dataclasses import dataclass
+from app import stub_state
+def _generate_plain_key():
+    return "fixture-key:stub:generated"
+def _hash_key(plain_key):
+    return hashlib.sha256(plain_key.encode("utf-8")).hexdigest()
+@dataclass
+class ApiKeyCreateData:
+    name: str
+    allowed_models: object
+class ApiKeysService:
+    def __init__(self, repository):
+        pass
+    async def create_key(self, payload):
+        plain = _generate_plain_key()
+        state = stub_state.load()
+        state["serial"] += 1
+        state["keys"].append({"id": "id-%d" % state["serial"], "name": payload.name, "key_hash": _hash_key(plain), "is_active": True,
+                              "created_at": "2026-10-07T00:00:%02d" % state["serial"], "expires_at": None})
+        stub_state.save(state)
+    async def _delete_key(self, key_id):
+        state = stub_state.load()
+        state["keys"] = [row for row in state["keys"] if row["id"] != key_id]
+        stub_state.save(state)
+if os.environ.get("STUB_MISSING") != "delete_key":
+    ApiKeysService.delete_key = ApiKeysService._delete_key
+`,
+  "app/modules/settings/repository.py": `from types import SimpleNamespace
+from app import stub_state
+class SettingsRepository:
+    def __init__(self, session):
+        pass
+    async def get_or_create(self):
+        return SimpleNamespace(**stub_state.load()["settings"])
+    async def update(self, **fields):
+        state = stub_state.load()
+        state["settings"].update(fields)
+        stub_state.save(state)
+`,
+  "app/core/cache/invalidation.py": `import os
+from app import stub_state
+NAMESPACE_API_KEY = "api_key"
+NAMESPACE_SETTINGS = "settings"
+class CacheInvalidationPoller:
+    def __init__(self, session_factory):
+        pass
+    async def bump(self, namespace):
+        if os.environ.get("STUB_BUMP_FAILS") == "1":
+            return False
+        state = stub_state.load()
+        state["bumps"].append(namespace)
+        stub_state.save(state)
+        return True
+`,
+};
+
+type CodexRow = { id: string; name: string; key_hash: string; is_active: boolean; created_at: string | null; expires_at: string | null };
+type CodexState = { serial: number; keys: CodexRow[]; settings: Record<string, unknown>; bumps: string[] };
+
+async function codexLbRun(state: CodexState, input: Readonly<Record<string, unknown>>, environment: NodeJS.ProcessEnv = {}): Promise<Readonly<{ reply: unknown; state: CodexState; stdout: string; stderr: string }>> {
+  const root = mkdtempSync(join(tmpdir(), "cairn-codexlb-script-"));
+  try {
+    for (const [path, content] of Object.entries(PYTHON_STUB_FILES)) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    const statePath = join(root, "state.json");
+    writeFileSync(statePath, JSON.stringify(state));
+    const header = `import json as _json\nINPUT = _json.loads(${JSON.stringify(JSON.stringify(input))})\n`;
+    const result = await run(PYTHON, ["-"], header + CODEX_LB_KEYS_SCRIPT, root, { STUB_STATE: statePath, ...environment });
+    return { reply: JSON.parse(result.stdout) as unknown, state: JSON.parse(readFileSync(statePath, "utf8")) as CodexState, stdout: result.stdout, stderr: result.stderr };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function emptyCodexState(): CodexState {
+  return { serial: 0, keys: [], settings: { api_key_auth_enabled: false }, bumps: [] };
+}
+
+function codexRow(id: string, name: string, key: string, overrides: Partial<CodexRow> = {}): CodexRow {
+  return { id, name, key_hash: fingerprintOf(key), is_active: true, created_at: "2026-10-01T00:00:00", expires_at: null, ...overrides };
+}
+
+void test("codex-lb script: an add stores the key Cairn minted under its certifying name, turns key auth on and bumps both caches", options, async () => {
+  const result = await codexLbRun(emptyCodexState(), { op: "add", name: nameOf("alpha", KEY), key: KEY });
+  assert.deepEqual(result.reply, { done: true });
+  assert.deepEqual(result.state.keys.map((row) => [row.name, row.key_hash]), [[nameOf("alpha", KEY), fingerprintOf(KEY)]]);
+  assert.equal(result.state.settings["api_key_auth_enabled"], true);
+  assert.deepEqual(result.state.bumps, ["api_key", "settings"]);
+  assert.ok(noKeyIn(result, KEY));
+});
+
+void test("codex-lb script: an add of a key already held under its name keeps that row and adds no second", options, async () => {
+  const before = { ...emptyCodexState(), serial: 2, keys: [codexRow("id-1", nameOf("alpha", KEY), KEY), codexRow("id-2", "operator", OTHER)] };
+  const { reply, state } = await codexLbRun(before, { op: "add", name: nameOf("alpha", KEY), key: KEY });
+  assert.deepEqual(reply, { done: true });
+  assert.deepEqual(state.keys.map((row) => [row.id, row.name]), [["id-1", nameOf("alpha", KEY)], ["id-2", "operator"]]);
+});
+
+void test("codex-lb script: an add whose name a row holding another key already has is refused, and nothing is written", options, async () => {
+  const before: CodexState = { ...emptyCodexState(), serial: 1, keys: [codexRow("id-1", nameOf("alpha", KEY), OTHER)] };
+  const { reply, state } = await codexLbRun(before, { op: "add", name: nameOf("alpha", KEY), key: KEY });
+  assert.deepEqual(reply, { refused: "gateway-key-name-taken" });
+  assert.deepEqual(state, before);
+});
+
+void test("codex-lb script: a list reports certified rows by stored hash, with acceptance, and nothing else", options, async () => {
+  const expired = "fixture-key:script:expired";
+  const inactive = "fixture-key:script:inactive";
+  const before: CodexState = { ...emptyCodexState(), settings: { api_key_auth_enabled: true }, keys: [
+    codexRow("id-1", nameOf("alpha", KEY), KEY),
+    codexRow("id-2", nameOf("beta", expired), expired, { expires_at: "2020-01-01T00:00:00+00:00" }),
+    codexRow("id-3", nameOf("beta", inactive), inactive, { is_active: false }),
+    codexRow("id-4", WRONG, OTHER),
+    codexRow("id-5", "operator", "fixture-key:operator:0001"),
+  ] };
+  const result = await codexLbRun(before, { op: "list" });
+  assert.deepEqual(result.reply, { entries: [
+    { name: nameOf("alpha", KEY), fingerprint: fingerprintOf(KEY), accepted: true },
+    { name: nameOf("beta", expired), fingerprint: fingerprintOf(expired), accepted: false },
+    { name: nameOf("beta", inactive), fingerprint: fingerprintOf(inactive), accepted: false },
+  ] });
+  const authOff = await codexLbRun({ ...before, settings: { api_key_auth_enabled: false } }, { op: "list" });
+  assert.ok((authOff.reply as { entries: Array<{ accepted: boolean }> }).entries.every((entry) => !entry.accepted), "with key auth off nothing is enforced");
+});
+
+void test("codex-lb script: a delete removes the named rows that certify their hash and keeps a named one that does not", options, async () => {
+  const before: CodexState = { ...emptyCodexState(), keys: [codexRow("id-1", nameOf("alpha", KEY), KEY), codexRow("id-2", WRONG, OTHER), codexRow("id-3", "operator", "fixture-key:operator:0001")] };
+  const { reply, state } = await codexLbRun(before, { op: "delete", names: [nameOf("alpha", KEY), WRONG, "operator"] });
+  assert.deepEqual(reply, { done: true });
+  assert.deepEqual(state.keys.map((row) => row.name), [WRONG, "operator"]);
+});

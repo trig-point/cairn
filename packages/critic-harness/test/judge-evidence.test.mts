@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { acquireFileLineEvidence, collectEvidence, type EvidenceFinding } from "../src/judge-evidence.ts";
+import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { executeSubscriptionJudgeRound } from "../src/judge-execution.ts";
+import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
+import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
+import { inspectReviewProcess, reviewProcessCensus } from "../src/review-admission/calibration-processes.ts";
+import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
+import { checkoutGit } from "../src/seat-checkout.ts";
+import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord } from "../src/seat-cli-process.ts";
+import { verifyEvidenceIndex, type EvidenceGit } from "../src/judge-evidence-checkout.ts";
+
+const revision = "a".repeat(40);
+const blobId = "b".repeat(40);
+const file = "src/[review].ts";
+const bytes = Buffer.from("one\r\ntwo\n");
+const finding = { id: "finding", anchors: [{ file, line: 2 }, { file, line: 3 }] };
+const regularTree = (path: string, size = bytes.length) => Buffer.from(`100644 blob ${blobId}       ${size}\t${path}\0`);
+
+function checkout(git: EvidenceGit, verify = () => Promise.resolve(), signal = new AbortController().signal) {
+  return { git, verify, signal };
+}
+
+function checks(result: Awaited<ReturnType<typeof collectEvidence>>) {
+  const [outcome] = result;
+  assert.equal(outcome?.status, "recorded");
+  return outcome.record.checks;
+}
+
+void test("counts committed line bytes and retains ordered unique checks", async () => {
+  let blobReads = 0;
+  const padded = `${file} `;
+  const reader = checkout((args, limit, input) => {
+    if (args[0] === "ls-tree") {
+      if (args.at(-1) === padded) return Promise.resolve(Buffer.alloc(0));
+      if (args.at(-1) === "src") return Promise.resolve(Buffer.from(`040000 tree ${blobId} -\tsrc\0`));
+      assert.deepEqual(args.slice(-3), [revision, "--", file]);
+      return Promise.resolve(regularTree(file));
+    }
+    assert.deepEqual(args, ["cat-file", "--batch"]);
+    assert.equal(input, blobId + "\n");
+    assert(limit < 6 * 1024 * 1024);
+    blobReads++;
+    return Promise.resolve(Buffer.concat([Buffer.from(`${blobId} blob ${bytes.length}\n`), bytes, Buffer.from("\n")]));
+  });
+  const results = await collectEvidence([{ ...finding, anchors: [...finding.anchors, { file, line: 2 }, { file: padded }] },
+    { ...finding, id: "other" }], revision, reader);
+  assert.equal(blobReads, 1);
+  assert.deepEqual(checks(results), [
+    { kind: "file", file, line: null, symbol: null, status: "present", reason: null },
+    { kind: "line", file, line: 2, symbol: null, status: "present", reason: null },
+    { kind: "line", file, line: 3, symbol: null, status: "absent", reason: "cited line does not exist" },
+    { kind: "file", file: padded, line: null, symbol: null, status: "absent", reason: "cited file does not exist" },
+  ]);
+});
+
+void test("distinguishes missing symlink and oversized evidence", async () => {
+  const reader = checkout(args => {
+    assert.equal(args[0], "ls-tree");
+    const path = args.at(-1);
+    if (path === "too-large") return Promise.resolve(regularTree(path, 5 * 1024 * 1024 + 1));
+    if (path === "link") return Promise.resolve(Buffer.from(`120000 blob ${blobId} 6\tlink\0`));
+    return Promise.resolve(Buffer.alloc(0));
+  });
+  const anchors = ["missing", "link/inside", "too-large"].map(file => ({ file, line: 1 }));
+  const result = await collectEvidence([{ id: "finding", anchors }], revision, reader);
+  assert.deepEqual(checks(result).map(check => [check.kind, check.file, check.status]), [
+    ["file", "missing", "absent"], ["line", "missing", "unverifiable"],
+    ["file", "link/inside", "unverifiable"], ["line", "link/inside", "unverifiable"],
+    ["file", "too-large", "present"], ["line", "too-large", "unverifiable"],
+  ]);
+});
+
+void test("refuses malformed anchors and empty findings without reading Git objects", async () => {
+  const invalid: EvidenceFinding[] = [{ id: "empty" }, { id: "invalid-line", anchors: [{ file, line: 0 }] },
+    ...["../escape", ".git/config", "C:abc", "dir/", "dir//path"].map(path => ({ id: path, anchors: [{ file: path }] }))];
+  const results = await collectEvidence(invalid, revision, checkout(() => { assert.fail("unexpected read"); }));
+  assert.deepEqual(results.map(result => result.status), invalid.map(() => "failed"));
+  assert.match(JSON.stringify(results), /zero checks/u);
+  assert.match(JSON.stringify(results), /positive integer/u);
+  assert.match(JSON.stringify(results), /repository-relative/u);
+});
+
+void test("invalidates every record when the final checkout verification fails", async () => {
+  let verifications = 0;
+  const input = { id: "file-only", anchors: [{ file }] };
+  const reader = checkout(() => Promise.resolve(regularTree(file)), () => {
+    return ++verifications === 2 ? Promise.reject(new Error("HEAD moved")) : Promise.resolve();
+  });
+  const result = await collectEvidence([input, { ...input, id: "other" }], revision, reader);
+  for (const outcome of result) {
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.reason, /HEAD moved/u);
+    assert.equal(outcome.checks[0]?.status, "present");
+    assert(!("record" in outcome));
+  }
+});
+
+void test("aborted acquisition discards records after an object read", async () => {
+  const controller = new AbortController();
+  const reader = checkout(() => {
+    controller.abort(new Error("judge cancelled"));
+    return Promise.resolve(regularTree(file));
+  }, undefined, controller.signal);
+  const result = await collectEvidence([{ id: "file-only", anchors: [{ file }] }], revision, reader);
+  assert.deepEqual(result.map(outcome => outcome.status), ["failed"]);
+  assert.match(JSON.stringify(result), /judge cancelled/u);
+});
+
+void test("refuses duplicate finding IDs and symbolic revisions before opening a checkout", async () => {
+  const gate = () => { assert.fail("unexpected Git launch"); };
+  const signal = new AbortController().signal;
+  const args = { repoRoot: process.cwd(), revision, findings: [finding, finding], signal, gate, unverifiedDrain: () => {} };
+  assert.match(JSON.stringify(await acquireFileLineEvidence(args)), /duplicate findings/u);
+  assert.match(JSON.stringify(await acquireFileLineEvidence({ ...args, revision: "HEAD", findings: [finding] })), /full recorded commit/u);
+});
+
+void test("rejects hidden staged sparse and gitlink entries before status", () => {
+  assert.doesNotThrow(() => verifyEvidenceIndex(Buffer.from(`H 100644 ${blobId} 0\tfile\0`)));
+  for (const entry of [`h 100644 ${blobId} 0`, `S 100644 ${blobId} 0`, `H 100644 ${blobId} 1`,
+    `H 040000 ${blobId} 0`, `H 160000 ${blobId} 0`]) {
+    assert.throws(() => verifyEvidenceIndex(Buffer.from(`${entry}\tfile\0`)), /unsupported index/u);
+  }
+  assert.throws(() => verifyEvidenceIndex(Buffer.from(`H 100644 ${blobId} 0\tfile`)), /incomplete/u);
+});
+
+void test("paid judge evidence commits native births and only ordinary preparation writes the released file",
+  { skip: process.platform !== "darwin" && process.platform !== "linux", timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-evidence-")));
+    const directory = join(root, "admission");
+    const service = { directory, nodeId: "evidence", uid: process.geteuid!() };
+    await provisionReviewAdmission(service.nodeId, directory);
+    const database = new DatabaseSync(join(directory, "admission.sqlite"));
+    context.after(() => { database.close(); rmSync(root, { recursive: true, force: true }); });
+    const deadline = Date.now() + readTestTimeout();
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    const git = (args: string[]) => checkoutGit(repo, deadline, args);
+    await git(["init", "-q", "--template="]);
+    await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Evidence"]);
+    const revision = await git(["rev-parse", "HEAD"]);
+    const script = join(root, "seat.cjs");
+    const { role } = subscriptionJudgeIdentity;
+    writeFileSync(script, `
+      if (process.argv.includes("--version")) console.log("2.1.330 (Claude Code)");
+      else if (process.argv.includes("auth")) console.log(JSON.stringify({ loggedIn: true, authMethod: ["claude", "ai"].join("."), apiProvider: "firstParty" }));
+    `, { mode: 0o700 });
+    const fixture = { kind: "controlled-fixture" as const, role, uid: service.uid, script, scriptFingerprint: reviewLauncherFingerprint(script),
+      fingerprint: reviewLauncherFingerprint(realpathSync(process.execPath)) };
+    const window = { now: () => 0, executeUntil: readTestTimeout(), drainUntil: readTestTimeout() + DRAIN_MS,
+      schedule: () => () => {}, launchUntil: () => readTestTimeout() };
+    const receipts = database.prepare("SELECT pid,birth,stamp FROM launches ORDER BY id");
+    const run = (id: string, work: Parameters<typeof ReviewAdmission.runPaid<unknown>>[5]) =>
+      ReviewAdmission.runPaid(service, id, "fixture:fixture", window, context.signal, work);
+    const rows = reviewProcessCensus("launch").after;
+    const ancestors = new Set([1]);
+    for (let pid = process.pid; pid > 1 && !ancestors.has(pid); pid = rows.find(row => row.pid === pid)?.parentPid ?? 0) ancestors.add(pid);
+    let currentPid: number | undefined;
+    let evidenceReceipts = 0;
+    const result = await run("evidence", permit => permit.supervise((gate, unverifiedDrain, signal, executionFinished) =>
+      executeSubscriptionJudgeRound({ roundKey: "fixture", targetRef: revision, findings: [] }, repo, () => "", {
+        ...window, fixture, signal, unverifiedDrain, executionFinished,
+        onPhase(phase) { if (phase === "evidence") evidenceReceipts = receipts.all().length; },
+        readProcessRows(phase) {
+          const child = phase === "drain" && currentPid ? inspectReviewProcess(currentPid) : undefined;
+          return [...rows.filter(row => ancestors.has(row.pid)), ...(child ? [child] : [])];
+        },
+        gate: (start, launchRole) => gate(record => start(Object.assign((pid: number | undefined, birth?: string | null) => {
+          const pending = receipts.all().at(-1);
+          assert.equal(pending?.pid, null);
+          record(pid, birth);
+          currentPid = pid;
+          if (pid) assert.deepEqual({ ...receipts.all().at(-1) }, { pid, birth: inspectReviewProcess(pid)?.birth, stamp: pending?.stamp });
+        }, record.paid ? { paid: record.paid } : {})), launchRole),
+      }).then(outcome => {
+        assert.ok(evidenceReceipts >= 2 && receipts.all().length > evidenceReceipts);
+        assert.ok(receipts.all().every(row => typeof row.pid === "number" && row.pid > 0 && typeof row.birth === "string"));
+        return outcome;
+      })));
+    assert.equal((result as { ok: boolean }).ok, true, JSON.stringify(result));
+    const output = join(root, "released");
+    const preparation = { command: process.execPath, args: ["-e", 'require("node:fs").writeFileSync(process.argv[1], "released")', output],
+      cwd: root, limit: 1_024 };
+    await run("fallback", permit => permit.supervise(async (gate, _retain, signal) => {
+      await assert.rejects(runReviewPreparation(preparation, signal, gate), /Review ownership unknown/u);
+      assert.equal(receipts.get()?.pid, null);
+      assert.equal(existsSync(output), false, "Paid PID-only preparation wrote the released file");
+    }));
+    const ordinary: SeatLaunchRecord = (pid, birth) => {
+      assert.ok(pid && pid > 0);
+      assert.equal(birth, undefined);
+    };
+    await runReviewPreparation(preparation, context.signal, start => Promise.resolve(start(ordinary)));
+    assert.equal(readFileSync(output, "utf8"), "released", "Ordinary preparation did not write the released file");
+  });

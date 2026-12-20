@@ -1,0 +1,229 @@
+import { randomUUID } from "node:crypto";
+import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
+import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
+import {
+  MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
+} from "@cairn/contract/fleet";
+import type { ReviewJudgeRoundResult } from "@cairn/contract/judge-history";
+import { judgeRoundInput } from "@cairn/contract/review-history-tools";
+import { admissionClock } from "./admission-probe.ts";
+import { emitCommandRun } from "./command-telemetry.ts";
+import { bindInstallProgress, installWait } from "./install-progress.ts";
+
+type ConfigError = { readonly kind: "config-error"; readonly reason: Exclude<ConfigFailure, "missing"> };
+type RequestReply = LocalReviewHistoryResult | ConfigError;
+type JudgeReply = LocalReviewJudgeRoundResult | ConfigError | { readonly kind: "not-configured" };
+
+type RequestIO = Readonly<{
+  input: AsyncIterable<Uint8Array | string>;
+  write: (body: string) => void;
+  warn: (line: string) => void;
+  dispatch: (operation: ReviewHistoryOperation) => Promise<RequestReply>;
+  judge: (request: LocalReviewJudgeRequest) => Promise<JudgeReply>;
+  judgeUnenrolled: () => Promise<boolean>;
+}>;
+
+async function readOperation(input: RequestIO["input"]) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    for await (const chunk of input) {
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      bytes += buffer.byteLength;
+      if (bytes > MAX_REVIEW_HISTORY_FRAME_BYTES) return undefined;
+      chunks.push(decoder.decode(buffer, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return parseReviewRequest(chunks.join(""));
+  } catch {
+    return undefined;
+  }
+}
+
+function refusal(io: RequestIO, result: object, exitCode: number): number {
+  io.warn(JSON.stringify(result));
+  return exitCode;
+}
+
+type UnavailableReason = Exclude<Extract<LocalReviewJudgeRoundResult, { kind: "judge-unavailable" }>["reason"], "conflict">;
+
+// The connector answered, so the request was delivered; only busy, deadline and in-doubt are worth resending as is.
+const unavailableAdvice: Record<UnavailableReason, string> = {
+  busy: "Judge is busy with another round. Retry with the same operation ID.",
+  deadline: "Judge ran out of time before writing. Retry with the same operation ID.",
+  "in-doubt": "Judge outcome is unknown. Retry with the same operation ID to read it. "
+    + "A member without reviewHistory.subscriptionJudge also reports this.",
+  "control-unavailable": "Connector has no link to the history writer. Check the connector.",
+  stopped: "Connector is stopping. Start it again, then retry.",
+  "runner-failed": "Judge runner failed. Check the connector log.",
+  "reply-too-large": "Judge reply is too large for the local connection.",
+  "replay-capacity": "Connector cannot hold another judge replay. Retry later.",
+  "round-too-large": "Round has too many findings for one judge run. Split the round.",
+};
+
+type UnavailableDetail = { reason?: UnavailableReason; operationId: string; costUsd?: null; costStatus?: "unknown" };
+
+function writeJudgeFailure(io: RequestIO, code: string, message: string,
+  claim?: { judgeRunId: string; roundKey: string } | UnavailableDetail): number {
+  const result: Extract<ReviewJudgeRoundResult, { status: "failed" }> & { roundKey?: string; reason?: UnavailableReason; operationId?: string } = {
+    ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known", ...claim,
+  };
+  io.write(JSON.stringify(result));
+  return 4;
+}
+
+function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean) {
+  if (reply.kind !== "judge" || reply.invocationId !== invocationId || reply.receipt === undefined) return;
+  const { receipt, result } = reply;
+  if (receipt.roundKey !== roundKey || receipt.judgeRunId !== result.judgeRunId || receipt.status !== result.status ||
+      skip === ("subscription" in receipt)) return;
+  switch (receipt.status) {
+    case "completed": return result.status === "completed" &&
+      result.judgments === receipt.judgments && result.routings === receipt.routings &&
+      result.published === receipt.published && result.queued === receipt.queued &&
+      result.suppressRecommended === receipt.suppressRecommended ? result : undefined;
+    case "failed": return !skip ? result : undefined;
+    case "skipped": return skip ? result : undefined;
+  }
+}
+
+function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean): number | undefined {
+  if (skip && reply.kind === "local-unavailable" && reply.reason === "invalid-request") {
+    return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.");
+  }
+  if (reply.kind !== "judge" || reply.invocationId !== invocationId) return undefined;
+  const outcome = reply.result;
+  if (outcome.status === "noop" && reply.receipt === undefined) {
+    const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey };
+    return outcome.runStatus === "completed"
+      ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, claim)
+      : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, claim);
+  }
+  if (skip && outcome.status === "failed" && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")) {
+    io.write(JSON.stringify(outcome));
+    return 4;
+  }
+  return undefined;
+}
+
+async function runJudgeRequest(operation: Extract<ReturnType<typeof parseReviewRequest>, { name: "review_judge_round" }>, io: RequestIO): Promise<number> {
+  const input = judgeRoundInput.safeParse(operation.arguments);
+  if (!input.success) return writeJudgeFailure(io, "BAD_INPUT", input.error.message);
+  const invocationId = operation.operationId ?? randomUUID();
+  const unconfirmed = () => refusal(io, { kind: "delivery-unconfirmed", operationId: invocationId }, 3);
+  const skip = input.data.skip === true;
+  const request = { name: operation.name, arguments: input.data, invocationId, ...(skip ? { readReceipt: true as const } : { subscription: 1 as const }) } as const;
+  if (Buffer.byteLength(JSON.stringify(request)) > MAX_LOCAL_JUDGE_REQUEST_BYTES) {
+    return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large");
+  }
+  try {
+    if (!skip && await io.judgeUnenrolled()) {
+      return writeJudgeFailure(io, "JUDGE_NOT_ENROLLED",
+        "This machine has no reviewHistory.subscriptionJudge; enroll one to judge rounds here");
+    }
+    const reply = await io.judge(request);
+    if (reply.kind === "not-configured") {
+      return writeJudgeFailure(io, reply.kind, "Review history is not configured");
+    }
+    const result = verifiedJudgeResult(reply, invocationId, input.data.roundKey.trim(), skip);
+    if (result !== undefined) {
+      io.write(JSON.stringify(result));
+      return result.status === "failed" ? 4 : 0;
+    }
+    if (reply.kind === "local-unavailable" && reply.reason === "request-too-large") {
+      return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large");
+    }
+    if (reply.kind === "judge-unavailable" && reply.invocationId === invocationId) {
+      const { reason } = reply;
+      if (reason === "conflict") {
+        return writeJudgeFailure(io, "OPERATION_CONFLICT", "Judge invocation ID is in use", { operationId: invocationId });
+      }
+      // An in-doubt judge may have run and spent, so its cost is not known to be zero.
+      const cost = reason === "in-doubt" ? { costUsd: null, costStatus: "unknown" as const } : {};
+      return writeJudgeFailure(io, `JUDGE_${reason.toUpperCase().replaceAll("-", "_")}`, unavailableAdvice[reason],
+        { reason, operationId: invocationId, ...cost });
+    }
+    const exitCode = writeJudgeRefusal(io, reply, invocationId, input.data.roundKey.trim(), skip);
+    if (exitCode !== undefined) return exitCode;
+  } catch {
+    return unconfirmed();
+  }
+  return unconfirmed();
+}
+
+export async function runReviewRequest(args: readonly string[], io: RequestIO): Promise<number> {
+  if (args.length !== 0) return refusal(io, { kind: "invalid-request" }, 2);
+  const operation = await readOperation(io.input);
+  if (operation === undefined) return refusal(io, { kind: "invalid-request" }, 2);
+
+  if (operation.name === "review_judge_round") return runJudgeRequest(operation, io);
+  let reply: RequestReply;
+  try {
+    reply = await io.dispatch(operation);
+  } catch {
+    return refusal(io, { kind: "delivery-unconfirmed", operationId: reviewHistoryOperationId(operation) }, 1);
+  }
+  if (reply.kind !== "fleet") return refusal(io, reply, 1);
+  if (reply.result.outcome !== "tool-result") {
+    return refusal(io, { ...reply.result, operationId: reviewHistoryOperationId(operation) }, 1);
+  }
+
+  io.write(JSON.stringify(reply.result.result));
+  return 0;
+}
+
+type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
+  | { readonly stateRoot: string; readonly credentialPath: string; readonly unenrolledMember: boolean };
+
+// The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
+export function isUnenrolledMember(reviewHistory: { dataHostNodeId: string; subscriptionJudge?: object | undefined }, nodeId: string): boolean {
+  return reviewHistory.dataHostNodeId !== nodeId && reviewHistory.subscriptionJudge === undefined;
+}
+
+async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
+  const config = await loadConfig().catch((error: unknown) => ({
+    failure: error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable" as const,
+  }));
+  if ("failure" in config && config.failure !== "missing") {
+    return { kind: "config-error", reason: config.failure };
+  }
+  if ("failure" in config || config.connector === undefined || config.reviewHistory === undefined) {
+    return { kind: "not-configured" };
+  }
+  const { paths, uplink } = config.connector;
+  const unenrolledMember = isUnenrolledMember(config.reviewHistory, config.daemon.nodeId);
+  return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
+}
+
+export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
+  const started = process.hrtime.bigint();
+  let exitCode = 1;
+  try {
+    const progress = bindInstallProgress();
+    let route: ReturnType<typeof loadInstalledReviewRoute> | undefined;
+    const paths = () => route ??= loadInstalledReviewRoute();
+    const wait = { progress, elapsed: true };
+    exitCode = await runReviewRequest(args, {
+      input: process.stdin, write: body => { process.stdout.write(body); },
+      warn: line => progress.write(`${line}\n`),
+      dispatch: async operation => {
+        const local = await paths();
+        if ("kind" in local) {
+          return local.kind === "config-error" ? local : { kind: "fleet", result: { outcome: "unavailable", reason: local.kind } };
+        }
+        return installWait(wait, "Waiting for review history", admissionClock, () => requestLocalReviewHistory(local, operation));
+      },
+      judge: async request => {
+        const local = await paths();
+        if ("kind" in local) return local;
+        return installWait(wait, "Waiting for judge round", admissionClock, () => requestLocalReviewHistory(local, request));
+      },
+      judgeUnenrolled: async () => {
+        const local = await paths();
+        return !("kind" in local) && local.unenrolledMember;
+      },
+    });
+    return exitCode;
+  } finally { await emitCommandRun("review-request", started, exitCode, process.env); }
+}

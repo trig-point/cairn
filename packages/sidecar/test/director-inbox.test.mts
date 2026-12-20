@@ -1,0 +1,456 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import WebSocket from "ws";
+import {
+  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, parseServerMessage,
+  type AskOperation, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport,
+} from "@cairn/contract";
+import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
+import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
+import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
+import { runClientHello } from "../src/handshake/hello.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { askOwner, operatorAskDisposition } from "../src/operator-asks.ts";
+import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
+import { MessageRouter, type RouterHandlerContext } from "../src/router/router.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { serveBrowserSocket } from "../src/sidecar.ts";
+import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
+
+const host = "test-host";
+const member = "test-member";
+const sender = { kind: "session", node: host, value: JSON.stringify(["claude", "session-orch"]) } as const;
+const director = { kind: "session", node: member, value: JSON.stringify(["claude", "session-director"]) } as const;
+const now = "2026-12-17T14:00:00.000Z";
+const decision = { kind: "decision", ticket: "CAI-6096", need: "Select a release", evidence: "#3053", options: ["Ship"] } as const;
+type Operation = DirectorInboxRequestMessage["operation"];
+type Result = DirectorInboxResultMessage["result"];
+const report = (body: DirectorReport = { ...decision, options: [...decision.options] }, id = randomUUID()) =>
+  ({ action: "post", id, body } as const);
+
+async function fixture(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "director-inbox-"));
+  const hostFeed = new ScriptedFeedSource(host);
+  const memberFeed = new ScriptedFeedSource(member);
+  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout });
+  hostFeed.open();
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
+  memberFeed.open();
+  memberFeed.emit(agentList([rawAgent("director"), rawAgent("other")]));
+  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  const designation = { ref: director, label: null, updatedAt: now };
+  asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)").run(JSON.stringify(designation));
+  const roles = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
+  roles.setRole(sender, "orchestrator");
+  const crews = new Map<string, string>();
+  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: timeout }), () => undefined, {});
+  const inboxPath = join(directory, "inbox.sqlite");
+  const failures: unknown[] = [];
+  const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
+    asks, crewFor: node => crews.get(node), now: () => new Date(now), onError: error => { failures.push(error); },
+  });
+  let inbox = openInbox();
+  const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
+    ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
+    "operator.ask.request": asks,
+  } });
+  const reopen = () => { inbox.close(); inbox = openInbox(); };
+  const credential = (nodeId: string, secret = nodeId + "-test-secret", credentialGeneration = 1) =>
+    ({ nodeId, secretHash: machineSecretHash(secret), credentialGeneration });
+  const hostCredential = credential(host);
+  const memberCredential = credential(member);
+  const registry = new RevocableMachineRegistry({ generation: 1, admitted: [hostCredential, memberCredential], revokedHashes: [] });
+  const uplink = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, helloTimeoutMs: timeout, verifier: registry,
+    onLane: lane => serveBrowserSocket(lane.socket, { nodeId: host, helloTimeoutMilliseconds: timeout,
+      onConnection: connection => router.onConnection(connection), inputOrigin: "automation", laneNodeId: lane.nodeId,
+      revoked: lane.revoked, laneAskOwner: askOwner(registry.snapshot.admitted.find(row => row.nodeId === lane.nodeId)),
+      laneCredentialCurrent: () => registry.admittedGenerations().get(lane.nodeId) === lane.credentialGeneration }),
+  });
+  const sockets: WebSocket[] = [];
+  context.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    router.close();
+    feed.close();
+    inbox.close();
+    roles.close();
+    asks.close();
+    await uplink.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  async function connect(secret: string) {
+    const socket = new WebSocket(`ws://127.0.0.1:${uplink.address().port}/lane`, [...machineSubprotocols(secret)]);
+    sockets.push(socket);
+    await once(socket, "open");
+    await runClientHello(socket, { requestId: "hello", protocolVersions: { min: version, max: version }, capabilities: [], timeoutMilliseconds: timeout });
+    return socket;
+  }
+  const hostSocket = await connect(host + "-test-secret");
+  let memberSocket = await connect(member + "-test-secret");
+  const rotateDirectorCredential = async () => {
+    const secret = member + "-replacement-secret";
+    registry.applySnapshot({ generation: 2, admitted: [hostCredential, credential(member, secret, 2)], revokedHashes: [memberCredential.secretHash] });
+    memberSocket.terminate();
+    memberSocket = await connect(secret);
+  };
+  async function laneRequest(node: string, frame: object) {
+    const socket = node === host ? hostSocket : memberSocket;
+    const next = once(socket, "message");
+    const requestId = randomUUID();
+    socket.send(JSON.stringify({ ...frame, requestId }));
+    const [data] = await next as [WebSocket.RawData];
+    const reply = parseServerMessage(JSON.parse(decodeSocketText(data)));
+    assert.ok("requestId" in reply);
+    assert.equal(reply.requestId, requestId);
+    return reply;
+  }
+  async function request<Kind extends Result["kind"]>(operation: Operation, kind: Kind, node = host, pane = node === host ? "orch" : "director") {
+    const reply = await laneRequest(node, { type: "director.inbox.request", paneId: `pane-${pane}`, operation });
+    if (reply.type !== "director.inbox.result" || reply.result.kind !== kind) assert.fail(JSON.stringify(reply));
+    return reply.result as Extract<Result, { kind: Kind }>;
+  }
+  const operatorAsk = async (operation: AskOperation) => {
+    const replies: Parameters<RouterHandlerContext["send"]>[0][] = [];
+    await asks.handle({ type: "operator.ask.request", requestId: "asks", operation }, {
+      version, nodeIdDefault: host, peerCapabilities: [], ownerId: "operator",
+      operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Date.now() + timeout },
+      send: message => { replies.push(message); },
+      sendWithCompletion: message => { replies.push(message); return Promise.resolve(); },
+      terminate: reason => assert.fail(reason),
+    });
+    return parseServerMessage(replies[0]);
+  };
+  const listAsks = async () => {
+    const frame = await operatorAsk({ action: "list", offset: 0 });
+    assert.equal(frame.type, "operator.ask.result");
+    assert.equal(frame.result.kind, "list");
+    return frame.result.asks;
+  };
+  return { request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential };
+}
+
+void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
+  const { request, crews, reopen, roles } = await fixture(context);
+  crews.set(host, "director-tier");
+  crews.set(member, "director-tier");
+  const post = report();
+  const first = await request(post, "entry");
+  assert.deepEqual(first.entry, { id: post.id, sender, director, postedAt: now, body: post.body, acknowledgedAt: null, askId: null });
+  reopen();
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries, [first.entry]);
+  assert.deepEqual(await request(post, "entry"), first);
+  const peer = { ...director, value: JSON.stringify(["claude", "session-other"]) };
+  roles.setRole(peer, "orchestrator");
+  assert.deepEqual((await request(report(), "entry", member, "other")).entry.sender, peer);
+  roles.setRole(director, "director");
+  assert.deepEqual((await request(report(), "entry", member)).entry.sender, director);
+});
+
+void test("unset and lane roles cannot post and a name does not grant a role", { timeout }, async context => {
+  const { request, roles } = await fixture(context);
+  roles.clearRole(sender);
+  for (const [node, pane] of [[host, "orch"], [member, "director"]] as const) {
+    assert.deepEqual(await request(report(), "error", node, pane),
+      { kind: "error", code: "unauthorized", detail: "Set the agent's role on the Fleet page" });
+  }
+  roles.setRole(sender, "lane");
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "unauthorized", detail: "Orchestrator or director role required" });
+});
+
+void test("a crew member can only post to a director in the same crew", { timeout }, async context => {
+  const { request, crews } = await fixture(context);
+  crews.set(host, "build");
+  for (const recipientCrew of [undefined, "ops"]) {
+    if (recipientCrew !== undefined) crews.set(member, recipientCrew);
+    assert.deepEqual(await request(report(), "error"), { kind: "error", code: "unauthorized", detail: "Director belongs to another crew" });
+  }
+});
+
+void test("only the addressed director can read, acknowledge or escalate an entry", { timeout }, async context => {
+  const { request, roles, asks, designation } = await fixture(context);
+  const post = report();
+  await request(report(), "entry");
+  await request(post, "entry");
+  const operations = [{ action: "read" }, { action: "status-read" }, { action: "ack", id: post.id }, { action: "escalate", id: post.id }] as const;
+  roles.setRole({ ...director, value: JSON.stringify(["claude", "session-other"]) }, "director");
+  for (const operation of operations) {
+    assert.equal((await request(operation, "error", member, "other")).code, "unauthorized");
+    assert.equal((await request(operation, "error", host, "director")).code, "unauthorized");
+  }
+  assert.equal((await request({ action: "ack", id: post.id }, "entry", member)).entry.acknowledgedAt, now);
+  assert.equal((await request({ action: "read" }, "unread", member)).entries.length, 1);
+  const replacement = { ...designation, ref: { ...director, value: JSON.stringify(["claude", "session-other"]) } };
+  asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify(replacement));
+  assert.deepEqual(await request({ action: "read" }, "unread", member, "other"), { kind: "unread", entries: [], hasMore: false });
+  for (const operation of operations.slice(2)) {
+    assert.equal((await request(operation, "error", member, "other")).code, "not-found");
+  }
+});
+
+void test("a blocked report under 30 minutes is refused over the lane socket", { timeout }, async context => {
+  const { request } = await fixture(context);
+  const blocked = { kind: "blocked", ticket: "CAI-6096", need: "Waiting on CI", evidence: "#3053" } as const;
+  const short = report({ ...blocked, blockedSince: "2026-12-17T13:30:00.001Z" });
+  assert.deepEqual(await request(short, "error"), { kind: "error", code: "invalid", detail: "Block must last at least 30 minutes" });
+  const accepted = { ...short, body: { ...blocked, blockedSince: "2026-12-17T13:30:00.000Z" } };
+  assert.deepEqual((await request(accepted, "entry")).entry.body, accepted.body);
+});
+
+void test("the director reads the operator's answer to its escalation", { timeout }, async context => {
+  const { request, laneRequest, operatorAsk, rotateDirectorCredential } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  const { entry } = await request({ action: "escalate", id: post.id }, "entry", member);
+  assert.ok(entry.askId);
+  const ask = await operatorAsk({ action: "get", id: entry.askId });
+  assert.equal(ask.type, "operator.ask.result");
+  assert.equal(ask.result.kind, "detail");
+  const answered = await operatorAsk({ action: "answer", id: entry.askId, answer: "Ship", updatedAt: ask.result.ask.updatedAt });
+  assert.equal(answered.type, "operator.ask.result");
+  await rotateDirectorCredential();
+  const reply = await laneRequest(member, { type: "operator.ask.request", operation: { action: "get", id: entry.askId } });
+  assert.equal(reply.type, "operator.ask.result", JSON.stringify(reply));
+  assert.equal(reply.result.kind, "detail");
+  assert.equal(reply.result.ask.answer, "Ship");
+});
+
+void test("the designated session keeps inbox access after its pane gains a Cairn ID", { timeout }, async context => {
+  const { request, memberFeed } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  memberFeed.emit(agentList([rawAgent("director", { cairn_agent_id: randomUUID(), cairn_agent_id_status: "bound" }), rawAgent("other")]));
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [post.id]);
+  assert.ok((await request({ action: "escalate", id: post.id }, "entry", member)).entry.askId);
+  assert.equal((await request({ action: "ack", id: post.id }, "entry", member)).entry.acknowledgedAt, now);
+});
+
+void test("an escalation retry restores a missing ask under its original UUID", { timeout }, async context => {
+  const { request, asks, listAsks } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  const escalate = { action: "escalate", id: post.id } as const;
+  const { entry } = await request(escalate, "entry", member);
+  assert.ok(entry.askId);
+  assert.equal(asks.openDatabase()!.prepare("DELETE FROM asks WHERE id = ?").run(entry.askId).changes, 1);
+  assert.deepEqual(await listAsks(), []);
+  assert.equal((await request(escalate, "entry", member)).entry.askId, entry.askId);
+  assert.deepEqual((await listAsks()).map(ask => ask.id), [entry.askId]);
+});
+
+void test("an escalation retry returns the existing ask after the director credential rotates", { timeout }, async context => {
+  const { request, rotateDirectorCredential, listAsks, asks, laneRequest } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  const escalate = { action: "escalate", id: post.id } as const;
+  const saved = await request(escalate, "entry", member);
+  assert.ok(saved.entry.askId);
+  await rotateDirectorCredential();
+  assert.deepEqual(await request(escalate, "entry", member), saved);
+  assert.deepEqual((await listAsks()).map(ask => ask.id), [saved.entry.askId]);
+  asks.openDatabase()!.prepare("DELETE FROM asks WHERE id = ?").run(saved.entry.askId);
+  assert.deepEqual(await request(escalate, "entry", member), saved);
+  const restored = await laneRequest(member, { type: "operator.ask.request", operation: { action: "get", id: saved.entry.askId } });
+  assert.equal(restored.type, "operator.ask.result");
+});
+
+void test("reselecting the same director by Cairn ID preserves entries and status addressed to its session", { timeout }, async context => {
+  const { request, memberFeed, asks, designation } = await fixture(context);
+  const original = report();
+  await request(original, "entry");
+  const status = { ticket: "CAI-6096", timestamp: now, whatChanged: "Build passed" };
+  await request({ action: "status-put", body: status }, "status-saved");
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([rawAgent("director", { cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }), rawAgent("other")]));
+  const selected = { ...designation, ref: { kind: "cairn", node: member, value: cairnId } };
+  asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify(selected));
+  const next = report();
+  assert.deepEqual((await request(next, "entry")).entry.director, selected.ref);
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [original.id, next.id]);
+  assert.deepEqual((await request({ action: "status-read" }, "status", member)).snapshots, [{ sender, body: status }]);
+  assert.ok((await request({ action: "escalate", id: original.id }, "entry", member)).entry.askId);
+  assert.equal((await request({ action: "ack", id: original.id }, "entry", member)).entry.acknowledgedAt, now);
+  asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify(designation));
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [next.id]);
+});
+
+void test("a post retry with a different report conflicts with the saved UUID", { timeout }, async context => {
+  const { request } = await fixture(context);
+  const post = report();
+  const first = await request(post, "entry");
+  const altered = { ...post, body: { ...post.body, need: "Choose a different release" } };
+  assert.deepEqual(await request(altered, "error"), { kind: "error", code: "conflict", detail: "Entry ID already used" });
+  assert.deepEqual(await request(post, "entry"), first);
+});
+
+void test("escalation saves one operator ask across retries and reopening", { timeout }, async context => {
+  const { request, listAsks, reopen, failures, inboxPath } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  assert.deepEqual(await listAsks(), []);
+  const escalate = { action: "escalate", id: post.id } as const;
+  const control = new DatabaseSync(inboxPath);
+  try {
+    control.exec("CREATE TRIGGER fail_link BEFORE UPDATE ON entries BEGIN SELECT raise(ABORT, 'Link write failed'); END");
+    assert.equal((await request(escalate, "error", member)).code, "unavailable");
+    assert.match(String(failures[0]), /Link write failed/u);
+    assert.equal((await request({ action: "read" }, "unread", member)).entries[0]?.askId, null);
+    control.exec("DROP TRIGGER fail_link");
+  } finally {
+    control.close();
+  }
+  const savedAsks = await listAsks();
+  assert.equal(savedAsks.length, 1);
+  assert.deepEqual(savedAsks[0]?.title, "CAI-6096 decision");
+  reopen();
+  const first = await request(escalate, "entry", member);
+  assert.equal(first.entry.askId, savedAsks[0]?.id);
+  reopen();
+  assert.deepEqual(await request(escalate, "entry", member), first);
+  assert.deepEqual(await listAsks(), savedAsks);
+});
+
+void test("unread results page at 20 entries and at 8 KiB of UTF-8 JSON", { timeout }, async context => {
+  const { request } = await fixture(context);
+  const small = { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3053" } as const;
+  for (let index = 0; index < 21; index++) await request(report(small), "entry");
+  const read = () => request({ action: "read" }, "unread", member);
+  const first = await read();
+  assert.equal(first.entries.length, 20);
+  assert.equal(first.hasMore, true);
+  for (const { id } of first.entries) await request({ action: "ack", id }, "entry", member);
+  const tail = await read();
+  assert.equal(tail.entries.length, 1);
+  assert.equal(tail.hasMore, false);
+  await request({ action: "ack", id: tail.entries[0]!.id }, "entry", member);
+  for (let index = 0; index < 20; index++) {
+    await request(report({ ...decision, need: "界".repeat(200), options: ["選".repeat(100)] }), "entry");
+  }
+  const page = await read();
+  assert.ok(page.entries.length > 0 && page.entries.length < 20);
+  assert.ok(Buffer.byteLength(JSON.stringify(page.entries)) <= 8192);
+  assert.equal(page.hasMore, true);
+});
+
+void test("a status replaces the sender's snapshot without adding an unread entry", { timeout }, async context => {
+  const { request, reopen } = await fixture(context);
+  for (const whatChanged of ["Build started", "Build passed"]) {
+    await request({ action: "status-put", body: { ticket: "CAI-6096", whatChanged, timestamp: now } }, "status-saved");
+  }
+  reopen();
+  assert.deepEqual(await request({ action: "status-read" }, "status", member),
+    { kind: "status", snapshots: [{ sender, body: { ticket: "CAI-6096", whatChanged: "Build passed", timestamp: now } }] });
+  assert.deepEqual(await request({ action: "read" }, "unread", member), { kind: "unread", entries: [], hasMore: false });
+});
+
+void test("open and unread caps refuse new posts while leaving existing entries retryable", { timeout }, async context => {
+  const { request } = await fixture(context);
+  const posts = Array.from({ length: 128 }, () => report());
+  for (const post of posts) await request(post, "entry");
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many open entries" });
+  const first = posts[0]!;
+  assert.equal((await request(first, "entry")).entry.id, first.id);
+  for (const { id } of posts) await request({ action: "escalate", id }, "entry", member);
+  for (let index = 0; index < 128; index++) await request(report(), "entry");
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many unread entries" });
+  const open = await request({ action: "read" }, "unread", member);
+  assert.equal(open.entries[0]?.id, first.id);
+  await request({ action: "ack", id: first.id }, "entry", member);
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many open entries" });
+});
+
+const boundDirector = (cairnId: string, session = "session-director") =>
+  rawAgent("director", { cairn_agent_id: cairnId, cairn_agent_id_status: "bound",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: session } });
+const cairnDirector = (cairnId: string) => ({ kind: "cairn", node: member, value: cairnId } as const);
+const designate = (asks: { openDatabase(): DatabaseSync | undefined }, designation: object, ref: object) =>
+  asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?").run(JSON.stringify({ ...designation, ref }));
+
+void test("the director reads, acknowledges and escalates an entry saved under its session after a /clear", { timeout }, async context => {
+  const { request, memberFeed, asks, designation } = await fixture(context);
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
+  const post = report();
+  await request(post, "entry");
+  designate(asks, designation, cairnDirector(cairnId));
+  memberFeed.emit(agentList([boundDirector(cairnId, "session-director-cleared"), rawAgent("other")]));
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [post.id]);
+  assert.ok((await request({ action: "escalate", id: post.id }, "entry", member)).entry.askId);
+  assert.equal((await request({ action: "ack", id: post.id }, "entry", member)).entry.acknowledgedAt, now);
+});
+
+void test("with the director's pane offline the open cap counts entries under every proven key", { timeout }, async context => {
+  const { request, memberFeed, asks, designation } = await fixture(context);
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
+  for (let index = 0; index < 64; index++) await request(report(), "entry");
+  designate(asks, designation, cairnDirector(cairnId));
+  for (let index = 0; index < 64; index++) await request(report(), "entry");
+  memberFeed.emit(agentList([rawAgent("other")]));
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many open entries" });
+});
+
+void test("an alias is saved only when the roster resolves both refs to the director's pane", { timeout }, async context => {
+  const { request, memberFeed, inboxPath } = await fixture(context);
+  const aliases = () => {
+    const control = new DatabaseSync(inboxPath);
+    try {
+      return control.prepare("SELECT director, alias FROM aliases ORDER BY director, alias").all().map(row => [row.director, row.alias]);
+    } finally {
+      control.close();
+    }
+  };
+  await request(report(), "entry");
+  memberFeed.emit(agentList([rawAgent("director"), rawAgent("other", { cairn_agent_id: randomUUID(), cairn_agent_id_status: "bound" })]));
+  await request(report(), "entry");
+  memberFeed.emit(agentList([rawAgent("other")]));
+  await request(report(), "entry");
+  assert.deepEqual(aliases(), []);
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
+  await request(report(), "entry");
+  const sessionKey = fleetParentRefKey(fleetParentRefFromWire(director));
+  const cairnKey = fleetParentRefKey(fleetParentRefFromWire(cairnDirector(cairnId)));
+  assert.deepEqual(aliases(), [[cairnKey, sessionKey], [sessionKey, cairnKey]].sort());
+});
+
+void test("a newly designated director does not inherit the previous director's aliases", { timeout }, async context => {
+  const { request, memberFeed, asks, designation } = await fixture(context);
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
+  const post = report();
+  await request(post, "entry");
+  designate(asks, designation, cairnDirector(cairnId));
+  await request({ action: "read" }, "unread", member);
+  memberFeed.emit(agentList([rawAgent("other")]));
+  designate(asks, designation, { ...director, value: JSON.stringify(["claude", "session-other"]) });
+  assert.deepEqual(await request({ action: "read" }, "unread", member, "other"), { kind: "unread", entries: [], hasMore: false });
+  assert.equal((await request({ action: "ack", id: post.id }, "error", member, "other")).code, "not-found");
+});
+
+void test("an unreadable alias table falls back to the live keys and reports the failure", { timeout }, async context => {
+  const { request, memberFeed, asks, designation, inboxPath, failures } = await fixture(context);
+  const cairnId = randomUUID();
+  memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
+  const post = report();
+  await request(post, "entry");
+  designate(asks, designation, cairnDirector(cairnId));
+  const control = new DatabaseSync(inboxPath);
+  try {
+    control.exec("DROP TABLE aliases; CREATE TABLE aliases (unrelated TEXT)");
+  } finally {
+    control.close();
+  }
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [post.id]);
+  memberFeed.emit(agentList([boundDirector(cairnId, "session-director-cleared"), rawAgent("other")]));
+  assert.deepEqual(await request({ action: "read" }, "unread", member), { kind: "unread", entries: [], hasMore: false });
+  assert.ok(failures.length > 0);
+  assert.match(String(failures.at(-1)), /alias/u);
+});

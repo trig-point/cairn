@@ -1,0 +1,271 @@
+import { missingGatewayBalancer } from "./model-gateway/index.ts";
+import { readFileSync } from "node:fs";
+import type { CairnConfig } from "@cairn/contract/config";
+import { MODEL_BALANCER_IDS, type ConnectorHelloAckFrame, type ModelBalancerId } from "@cairn/contract/fleet";
+import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
+import type { DurableWrite } from "./durable-write.ts";
+import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
+import {
+  gatewayCaFingerprint, inspectGatewayCaFile, validatedGatewayCa, writeGatewayCaFile,
+  type GatewayCaFileProblem, type GatewayCaFileReading, type StoredGatewayCa,
+} from "./gateway-ca.ts";
+
+type ConfiguredRoutes = Partial<Record<ModelBalancerId, Readonly<{ port: number }> | undefined>>;
+type ModelGatewayConfig = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]> & ConfiguredRoutes;
+type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
+type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
+type LaunchRouteFunction = (kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+
+export type FleetGatewayFollowerOptions = Readonly<{
+  /** This machine's configured route, or undefined when its install wrote none. */
+  route: ModelGatewayConfig | undefined;
+  nodeId?: string;
+  /** This machine's fleet mode record, read at every spawn decision; see fleetModeRecordPath. */
+  recordPath: string;
+  onDiagnostic: (message: string) => void;
+  now?: () => number;
+  readRecord?: (path: string) => FleetModeReading;
+  inspectCa?: (path: string, nowMilliseconds: number) => GatewayCaFileReading;
+  readText?: (path: string) => string;
+  writeCa?: (path: string, stored: StoredGatewayCa) => DurableWrite;
+}>;
+
+const NO_ROUTE = "no gateway route on this machine; rerun its install";
+const ROUTE_MISMATCH = "this machine's route does not match its fleet mode; rerun its install";
+
+function missingMemberRoute(kind: ModelBalancerId, routes: ConfiguredRoutes | undefined): string | undefined {
+  return routes?.[kind] === undefined ? `This machine has no ${kind} route; rerun this machine's install.` : undefined;
+}
+
+export function gatewayRouteRequired(kind: "claude" | "codex"): string {
+  return `${kind === "claude" ? "Claude" : "Codex"} requires a configured gateway route.`;
+}
+
+function refusal(problem: string, reason = `model gateway unreachable: ${problem}`): LaunchRouteOutcome {
+  const startCause = problem === NO_ROUTE ? "Gateway route missing."
+    : problem === ROUTE_MISMATCH ? "Gateway route does not match fleet mode." : undefined;
+  return {
+    accepted: false,
+    code: "gateway-unreachable",
+    reason,
+    gatewayFailure: "configuration",
+    ...(startCause === undefined ? {} : { startCause }),
+  };
+}
+
+export class FleetGatewayFollower {
+  readonly #options: FleetGatewayFollowerOptions;
+  readonly #logged = new Set<string>();
+  #acknowledgedGateway: FleetModelGateway | undefined;
+
+  public constructor(options: FleetGatewayFollowerOptions) {
+    this.#options = options;
+  }
+
+  public acknowledged(fleet: FleetModelGateway | undefined): void {
+    try { this.#acknowledge(fleet); }
+    catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
+  }
+
+  /** Wraps a launch route so a gateway fleet never falls back to own logins and never launches Claude on an untrusted CA. */
+  public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
+    return (kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
+      const model = kind === "claude" || kind === "codex";
+      if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
+      if (kind === "gemini" && requireGateway === true && this.#options.route?.gemini === undefined) return refusal(NO_ROUTE);
+      const problem = this.#spawnProblem(kind, requireGateway === true);
+      return problem === undefined
+        ? inner(kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed)
+        : refusal(problem);
+    };
+  }
+
+  /** True only on a machine known to use its own logins; pending, gateway or unread state never is. */
+  public usesOwnSignIn(): boolean {
+    const reading = this.#readRecord();
+    if (this.#options.route !== undefined || reading.kind === "invalid") return false;
+    if (this.#acknowledgedGateway?.mode === "gateway") return false;
+    if (reading.kind === "record") return reading.record.mode === "own-logins";
+    return this.#acknowledgedGateway?.mode === "own-logins";
+  }
+
+  public laneQualification(kind: ModelBalancerId): "allowed" | "unavailable" | "unknown" {
+    if (this.#acknowledgedGateway === undefined) return "unknown";
+    return this.#spawnProblem(kind) === undefined ? "allowed" : "unavailable";
+  }
+
+  public servesGemini(): boolean | undefined {
+    const reading = this.#readRecord();
+    const fleet = this.#acknowledgedGateway;
+    if (fleet === undefined || reading.kind === "invalid" || fleet.mode === "gateway" && fleet.balancersUnavailable) return undefined;
+    if (reading.kind === "record" && (reading.record.mode === "pending" || !recordAgrees(reading.record, fleet))) return undefined;
+    const route = this.#options.route;
+    if (fleet.mode !== "gateway" || fleet.balancers?.includes("gemini") !== true) return false;
+    return reading.kind === "record" && route?.gemini !== undefined && route.relayUrl === fleet.relayUrl ? true : undefined;
+  }
+
+  public healthRoutes(): ModelBalancerId[] {
+    const fleet = this.#acknowledgedGateway;
+    if (fleet?.mode !== "gateway" || this.#options.route === undefined) return [];
+    return MODEL_BALANCER_IDS.filter(kind =>
+      (kind !== "gemini" || fleet.balancers?.includes(kind) === true) && this.#spawnProblem(kind) === undefined);
+  }
+
+  #gatewayRouteMissing(requireGateway = false): boolean {
+    return this.#options.route === undefined && (requireGateway || this.#acknowledgedGateway?.mode === "gateway");
+  }
+
+  #spawnProblem(kind: string, requireGateway = false): string | undefined {
+    const fleet = this.#acknowledgedGateway;
+    if (kind === "gemini" && fleet?.mode === "gateway" && fleet.balancers?.includes(kind)) {
+      const problem = missingMemberRoute(kind, this.#options.route);
+      if (problem !== undefined) return problem;
+    }
+    if ((kind === "claude" || kind === "codex") && this.#gatewayRouteMissing(requireGateway)) return NO_ROUTE;
+    return this.#configuredRouteProblem(kind, this.#options.route);
+  }
+
+  #configuredRouteProblem(kind: string, route: ModelGatewayConfig | undefined): string | undefined {
+    const reading = this.#readRecord();
+    if (reading.kind === "invalid") return `this machine's fleet mode record is ${reading.problem}; rerun its install`;
+    const record = reading.kind === "record" ? reading.record : undefined;
+    const routeProblem = record === undefined ? undefined : routeAgainstRecord(route, record);
+    if (routeProblem !== undefined) return routeProblem;
+    const balancerProblem = this.#balancerProblem(kind, route);
+    if (balancerProblem !== undefined) return balancerProblem;
+    if (route === undefined) return undefined;
+    const expected = record?.mode === "gateway" ? record : this.#acknowledgedGateway;
+    if (expected?.mode !== "gateway") return ROUTE_MISMATCH;
+    const identityProblem = this.#gatewayIdentityProblem(kind, route, expected);
+    if (identityProblem !== undefined) return identityProblem;
+    if (kind !== "claude" || route.claude === undefined) return undefined;
+    const caProblem = this.#claudeCaProblem(route, expected.gatewayNodeId);
+    return caProblem === undefined ? undefined : `gateway certificate ${caProblem}; rerun this machine's install`;
+  }
+
+  #balancerProblem(kind: string, route: ModelGatewayConfig | undefined): string | undefined {
+    if (kind === "claude" || kind === "codex") {
+      const fleet = this.#acknowledgedGateway;
+      if (fleet?.mode === "gateway" && fleet.balancersUnavailable) return "Gateway agent kinds are unreadable; rerun the gateway install.";
+      if (route === undefined) return undefined;
+      if (fleet?.mode === "gateway" && fleet.balancers !== undefined && !fleet.balancers.includes(kind)) return missingGatewayBalancer(kind);
+      return missingMemberRoute(kind, route);
+    }
+    return undefined;
+  }
+
+  #gatewayIdentityProblem(kind: string, route: ModelGatewayConfig, expected: GatewayChoice | Extract<FleetModeRecord, { mode: "gateway" }>): string | undefined {
+    if (route.relayUrl !== expected.relayUrl) return ROUTE_MISMATCH;
+    if (this.#acknowledgedGateway !== undefined && !recordAgrees(expected, this.#acknowledgedGateway)) return ROUTE_MISMATCH;
+    const routeNode = route.mode === "gateway" ? this.#options.nodeId : route.claude === undefined ? expected.gatewayNodeId : this.#inspect(route.claude.caCertPath).gatewayNodeId;
+    if (routeNode !== expected.gatewayNodeId) {
+      if (kind === "claude" && route.mode === "client" && route.claude !== undefined && routeNode === undefined) {
+        const reading = this.#inspect(route.claude.caCertPath);
+        if (reading.kind === "refused") return `gateway certificate ${reading.problem}; rerun this machine's install`;
+      }
+      return ROUTE_MISMATCH;
+    }
+    return undefined;
+  }
+
+  #claudeCaProblem(route: ModelGatewayConfig, recordedNode: string | undefined): GatewayCaFileProblem | "gateway-node-changed" | undefined {
+    if (route.claude === undefined) return undefined;
+    if (route.mode === "gateway") return this.#localCaProblem(route.claude.caCertPath);
+    const reading = this.#inspect(route.claude.caCertPath);
+    if (reading.kind === "refused") return reading.problem;
+    return recordedNode === undefined || recordedNode !== reading.gatewayNodeId ? "gateway-node-changed" : undefined;
+  }
+
+  // The gateway machine trusts its own TeamClaude CA, which carries no node line.
+  #localCaProblem(path: string): GatewayCaFileProblem | undefined {
+    let text: string;
+    try { text = (this.#options.readText ?? ((target: string) => readFileSync(target, "utf8")))(path); }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable"; }
+    const reading = validatedGatewayCa(text, this.#now());
+    return reading.kind === "ok" ? undefined : reading.reason;
+  }
+
+  #acknowledge(fleet: FleetModelGateway | undefined): void {
+    this.#acknowledgedGateway = fleet;
+    if (fleet === undefined) return;
+    const reading = this.#readRecord();
+    this.#logMismatch(fleet, reading);
+    const route = this.#options.route;
+    if (fleet.mode !== "gateway" || fleet.claudeCa === undefined || route?.mode !== "client" || route.claude === undefined || reading.kind === "invalid") return;
+    // A rotation comes only from the gateway machine the record names; with no record, the one the CA file names.
+    if (reading.kind === "record" && (reading.record.mode !== "gateway" || reading.record.gatewayNodeId !== fleet.gatewayNodeId)) return;
+    this.#followCa(route.claude.caCertPath, fleet, fleet.claudeCa);
+  }
+
+  #logMismatch(fleet: FleetModelGateway, reading: FleetModeReading): void {
+    if (reading.kind === "invalid") {
+      this.#logOnce(`record:${reading.problem}`, `model gateway: this machine's fleet mode record is ${reading.problem}; rerun its install`);
+      return;
+    }
+    const said = fleet.mode === "gateway" ? `gateway ${fleet.gatewayNodeId}` : "own logins";
+    const agrees = reading.kind === "record" ? recordAgrees(reading.record, fleet) : this.#routeAgrees(fleet);
+    if (!agrees) this.#logOnce(`said:${said}`, `model gateway: the host says ${said}; rerun this machine's install to follow it`);
+  }
+
+  // A machine installed before the record existed agrees when its route, and the gateway its CA file names, match.
+  #routeAgrees(fleet: FleetModelGateway): boolean {
+    const route = this.#options.route;
+    if (fleet.mode === "own-logins") return route === undefined;
+    if (route?.relayUrl !== fleet.relayUrl) return false;
+    return route.mode === "gateway" || route.claude === undefined || this.#inspect(route.claude.caCertPath).gatewayNodeId === fleet.gatewayNodeId;
+  }
+
+  #followCa(path: string, fleet: GatewayChoice, claudeCa: string): void {
+    const stored = this.#inspect(path);
+    if (stored.gatewayNodeId !== fleet.gatewayNodeId) return;
+    const reading = validatedGatewayCa(claudeCa, this.#now());
+    if (reading.kind === "refused") {
+      this.#logOnce(`refused:${gatewayCaFingerprint(claudeCa)}`, `model gateway: refused the CA from ${fleet.gatewayNodeId} (sha256 ${gatewayCaFingerprint(claudeCa)}, ${reading.reason})`);
+      return;
+    }
+    if (stored.kind === "ok" && stored.bundle === reading.bundle) return;
+    const fingerprint = gatewayCaFingerprint(reading.bundle);
+    const written = (this.#options.writeCa ?? writeGatewayCaFile)(path, { bundle: reading.bundle, gatewayNodeId: fleet.gatewayNodeId });
+    this.#options.onDiagnostic(written.written
+      ? `model gateway: now trusting the CA from ${fleet.gatewayNodeId} (sha256 ${fingerprint})`
+      : `model gateway: the CA from ${fleet.gatewayNodeId} (sha256 ${fingerprint}) could not be saved; the previous one stays (${written.error})`);
+  }
+
+  #readRecord(): FleetModeReading {
+    try { return (this.#options.readRecord ?? readFleetModeRecord)(this.#options.recordPath); }
+    catch { return { kind: "invalid", problem: "unreadable" }; }
+  }
+
+  #inspect(path: string): GatewayCaFileReading {
+    return (this.#options.inspectCa ?? inspectGatewayCaFile)(path, this.#now());
+  }
+
+  #now(): number {
+    return (this.#options.now ?? Date.now)();
+  }
+
+  #logOnce(key: string, message: string): void {
+    if (this.#logged.has(key)) return;
+    this.#logged.add(key);
+    this.#options.onDiagnostic(message);
+  }
+}
+
+function routeAgainstRecord(route: ModelGatewayConfig | undefined, record: FleetModeRecord): string | undefined {
+  if (record.mode === "pending") return NO_ROUTE;
+  if (record.mode === "own-logins") return route === undefined ? undefined : ROUTE_MISMATCH;
+  if (route === undefined) return NO_ROUTE;
+  return route.relayUrl === record.relayUrl ? undefined : ROUTE_MISMATCH;
+}
+
+function recordAgrees(record: FleetModeRecord, fleet: FleetModelGateway): boolean {
+  if (fleet.mode === "own-logins") return record.mode === "own-logins";
+  if (record.mode === "gateway") return record.gatewayNodeId === fleet.gatewayNodeId && record.relayUrl === fleet.relayUrl;
+  return record.mode === "pending" && record.gatewayNodeId === fleet.gatewayNodeId;
+}
+
+export function gatewayHealthBinding(gateway: GatewayChoice): string {
+  return gatewayCaFingerprint(JSON.stringify([
+    gateway.gatewayNodeId, gateway.relayUrl, gateway.claudeCa, gateway.balancers, gateway.balancersUnavailable,
+  ]));
+}

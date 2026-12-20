@@ -1,0 +1,38 @@
+{
+  "name": "@cairn/critic-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./judge-identity-node": {
+      "types": "./dist/judge-identity-node.d.ts",
+      "import": "./dist/judge-identity-node.js"
+    },
+    "./judge-execution": {
+      "types": "./dist/judge-execution.d.ts",
+      "import": "./dist/judge-execution.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "cairn-review-credential-owner": "./dist/credential-owner.mjs",
+    "cairn-decision-benchmark": "./dist/decision-benchmark.mjs"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "tsc --noEmit"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@cairn/contract": "workspace:*",
+    "@cairn/host-service": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "re2js": "2.10.0"
+  }
+}

@@ -1,0 +1,187 @@
+import { open, stat } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+
+import {
+  plausibleModel,
+  readSettingsSource,
+  type SettingsLaunch,
+  type SettingsSourceRead,
+} from "./claude-settings-launch.ts";
+
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const DEFAULT_TAIL_BYTES = 256 * 1024;
+const SOURCE_DEADLINE_MILLISECONDS = 2_000;
+const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|low|medium|high|xhigh|max)\)\s*$/iu;
+const SLUG_EFFORT_PATTERN = /^(.+)-(none|low|medium|high|xhigh|max)$/iu;
+
+export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string }>;
+
+export type GeminiSettingsTarget = Readonly<{
+  cwd: string | undefined;
+  settingsFile: string | undefined;
+}>;
+
+export type GeminiSettingsReadOptions = Readonly<{
+  geminiHome: string;
+  onDiagnostic?: (message: string, error?: unknown) => void;
+  readSource?: (path: string) => Promise<SettingsSourceRead>;
+}>;
+
+function acceptedGeminiEffort(value: unknown): AgentEffortLevel | undefined {
+  if (typeof value !== "string") return undefined;
+  const lowered = value.trim().toLowerCase();
+  return agentKindAcceptsEffort("gemini", lowered) ? lowered as AgentEffortLevel : undefined;
+}
+
+/** Splits `Gemini 4 Neon (XHigh)` or `gemini-4-neon-xhigh` into model slug and effort. */
+export function parseGeminiModelAndEffort(value: unknown): SettingsLaunch {
+  if (typeof value !== "string") return {};
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return {};
+  const labelMatch = LABEL_EFFORT_PATTERN.exec(trimmed);
+  if (labelMatch !== null) {
+    const slug = (labelMatch[1] ?? "").trim().toLowerCase().replace(/\s+/gu, "-");
+    const model = plausibleModel(slug);
+    if (model === undefined) return {};
+    const effort = acceptedGeminiEffort(labelMatch[2]);
+    return effort === undefined ? { model } : { model, effort };
+  }
+  const direct = plausibleModel(trimmed);
+  if (direct === undefined) return {};
+  const slugMatch = SLUG_EFFORT_PATTERN.exec(direct);
+  if (slugMatch !== null) {
+    const base = plausibleModel(slugMatch[1]);
+    if (base !== undefined) {
+      const effort = acceptedGeminiEffort(slugMatch[2]);
+      return effort === undefined ? { model: base } : { model: base, effort };
+    }
+  }
+  return { model: direct };
+}
+
+export function geminiSettingsLaunch(settings: unknown): SettingsLaunch {
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return {};
+  const record = settings as Record<string, unknown>;
+  const fromModel = parseGeminiModelAndEffort(record.model);
+  const effort = acceptedGeminiEffort(record.effort) ?? fromModel.effort;
+  return {
+    ...(fromModel.model === undefined ? {} : { model: fromModel.model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+function sessionFilePath(target: GeminiSessionLaunchTarget, geminiHome: string): string | undefined {
+  if (!SESSION_ID_PATTERN.test(target.sessionId)) return undefined;
+  return join(geminiHome, "brain", target.sessionId, ".system_generated", "logs", "transcript.jsonl");
+}
+
+export async function readGeminiSessionVersion(
+  target: GeminiSessionLaunchTarget,
+  options: Readonly<{ geminiHome: string }>,
+): Promise<string | undefined> {
+  const filePath = sessionFilePath(target, options.geminiHome);
+  if (filePath === undefined) return "no-session-file";
+  try {
+    const fileStats = await stat(filePath);
+    return `${fileStats.size}:${fileStats.mtimeMs}`;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : undefined;
+  }
+}
+
+export async function readGeminiSessionLaunch(
+  target: GeminiSessionLaunchTarget,
+  options: Readonly<{ geminiHome: string; tailBytes?: number }>,
+): Promise<SettingsLaunch> {
+  const filePath = sessionFilePath(target, options.geminiHome);
+  if (filePath === undefined) return {};
+  let fileHandle: Awaited<ReturnType<typeof open>>;
+  try {
+    fileHandle = await open(filePath, "r");
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  try {
+    const { size } = await fileHandle.stat();
+    const length = Math.min(size, options.tailBytes ?? DEFAULT_TAIL_BYTES);
+    const tail = Buffer.alloc(length);
+    await fileHandle.read(tail, 0, length, size - length);
+    return newestGeminiPlannerLaunch(tail.toString("utf8").split("\n"));
+  } finally {
+    await fileHandle.close();
+  }
+}
+
+/** Walks back from the last line for the newest PLANNER_RESPONSE model record. */
+function newestGeminiPlannerLaunch(lines: readonly string[]): SettingsLaunch {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index] ?? "";
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (record.type !== "PLANNER_RESPONSE") continue;
+    const launch = parseGeminiModelAndEffort(record.model);
+    if (launch.model !== undefined) return launch;
+  }
+  return {};
+}
+
+async function readBoundedJson(path: string, required: boolean, options: GeminiSettingsReadOptions): Promise<unknown> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<SettingsSourceRead>((resolveExpiry) => {
+    timer = setTimeout(() => resolveExpiry({ kind: "refused", reason: "timed out" }), SOURCE_DEADLINE_MILLISECONDS);
+    timer.unref();
+  });
+  let read: SettingsSourceRead;
+  try {
+    read = await Promise.race([(options.readSource ?? readSettingsSource)(path), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (read.kind === "absent") {
+    if (required) options.onDiagnostic?.(`settings ${path} unreadable; skipped`);
+    return undefined;
+  }
+  if (read.kind === "refused") {
+    options.onDiagnostic?.(`settings ${path} ${read.reason}; skipped`, read.error);
+    return undefined;
+  }
+  try {
+    return JSON.parse(read.text) as unknown;
+  } catch {
+    options.onDiagnostic?.(`settings ${path} is not JSON; skipped`);
+    return undefined;
+  }
+}
+
+export async function readGeminiSettingsLaunch(
+  target: GeminiSettingsTarget,
+  options: GeminiSettingsReadOptions,
+): Promise<SettingsLaunch> {
+  const sources: Array<Readonly<{ path: string; required: boolean }>> = [];
+  if (target.settingsFile !== undefined) {
+    if (isAbsolute(target.settingsFile)) sources.push({ path: target.settingsFile, required: true });
+    else if (target.cwd !== undefined) sources.push({ path: resolve(target.cwd, target.settingsFile), required: true });
+  }
+  sources.push({ path: join(options.geminiHome, "settings.json"), required: false });
+  let model: string | undefined;
+  let effort: AgentEffortLevel | undefined;
+  for (const source of sources) {
+    const parsed = geminiSettingsLaunch(await readBoundedJson(source.path, source.required, options));
+    model ??= parsed.model;
+    effort ??= parsed.effort;
+    if (model !== undefined && effort !== undefined) break;
+  }
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}

@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS, wireMessageTable, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import WebSocket from "ws";
+import { LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, type UsageSnapshot } from "@cairn/contract/fleet";
+import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/index.ts";
+import type { SidecarConnection } from "../src/sidecar.ts";
+import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+
+const LANE_NODE_ID = "member-a";
+
+class LaneTestSocket extends EventEmitter {
+  public readyState: number = WebSocket.OPEN;
+  public bufferedAmount = 0;
+  public readonly sentFrames: ServerMessage[] = [];
+
+  public send(data: string, callback?: (error?: Error) => void): void {
+    this.sentFrames.push(JSON.parse(data) as ServerMessage);
+    callback?.();
+  }
+
+  public close(): void {
+    this.readyState = WebSocket.CLOSED;
+    this.emit("close", 1000, Buffer.alloc(0));
+  }
+
+  public terminate(): void {
+    this.close();
+  }
+}
+
+async function flushDispatch(): Promise<void> {
+  await Promise.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Every client message type reaches a handler that records it, so a refusal is the router's alone. */
+function recordingTable(handled: ClientMessage[]): RouterDispositionTable {
+  const clientTypes = Object.entries(wireMessageTable)
+    .filter(([, definition]) => definition.direction === "client-to-server")
+    .map(([messageType]) => messageType);
+  return Object.fromEntries(clientTypes.map((messageType) => [messageType, {
+    kind: "handler",
+    handle: (message: ClientMessage) => {
+      handled.push(message);
+    },
+  }])) as unknown as RouterDispositionTable;
+}
+
+function connect(router: MessageRouter, laneNodeId: string | undefined,
+  authority: Pick<SidecarConnection, "operatorAuthenticated" | "operatorAccess" | "accessRequired" | "setupHostCurrent" | "laneCredentialCurrent" | "revoked"> = {}): LaneTestSocket {
+  const socket = new LaneTestSocket();
+  router.onConnection({
+    socket: socket as unknown as WebSocket,
+    version: 33,
+    peerCapabilities: [],
+    ownerId: "lane-owner",
+    inputOrigin: authority.operatorAuthenticated === true ? "operator" : "automation",
+    ...(laneNodeId === undefined ? {} : { laneNodeId }),
+    ...authority,
+  });
+  return socket;
+}
+
+const usageGet = { type: "usage.get", requestId: "usage-probe", version: 1 };
+const usage: UsageSnapshot = { version: 1, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
+  providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
+
+function sendUsage(socket: LaneTestSocket, frame = usageGet): void {
+  socket.emit("message", Buffer.from(JSON.stringify(frame)), false);
+}
+
+void test("usage checks authority and version before returning a strict bounded snapshot", () => {
+  let reads = 0;
+  let connection: RouterHandlerContext | undefined;
+  const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+    onConnectionOpen: (opened) => { if (opened.operatorAuthenticated) connection = opened; },
+    readUsageSnapshot: () => { reads += 1; return { ...usage, email: "private@example.invalid", credential: "private-credential" }; } });
+  const operator = connect(router, undefined, { operatorAuthenticated: true });
+  for (const [socket, frame, code, requestId] of [
+    [connect(router, undefined, { setupHostCurrent: () => true }), { ...usageGet, version: 2 }, "unauthorized", usageGet.requestId],
+    [operator, { ...usageGet, version: 2 }, "unknown-message-type", usageGet.requestId],
+    [operator, { ...usageGet, type: "usage.snapshot", requestId: "x".repeat(65) }, "unknown-message-type", undefined],
+    [operator, usageGet, "internal", usageGet.requestId],
+  ] as const) {
+    sendUsage(socket, frame);
+    const reply = socket.sentFrames.at(-1);
+    assert.deepEqual(reply?.type === "error" && [reply.code, reply.requestId], [code, requestId]);
+  }
+  assert.equal(reads, 1);
+  assert.doesNotMatch(JSON.stringify(operator.sentFrames), /private@example|private-credential/u);
+  const frame = { type: "usage.snapshot" as const, requestId: "x".repeat(64), snapshot: '"'.repeat(MAX_USAGE_SNAPSHOT_BYTES) };
+  assert.equal(Buffer.byteLength(JSON.stringify(frame)), MAX_USAGE_REPLY_BYTES);
+  connection?.send({ ...frame, snapshot: "界" + frame.snapshot.slice(1) });
+  assert.deepEqual(operator.sentFrames.at(-1), { type: "error", requestId: frame.requestId, code: "reply-over-cap", message: "Usage reply too large" });
+});
+
+void test("usage drops expired, backpressured and no longer admitted replies at the send boundary", (context) => {
+  let now = 0;
+  let admitted = true;
+  let afterRead = (): void => undefined;
+  const revoked = new AbortController();
+  const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host", monotonicNow: () => now,
+    readUsageSnapshot: () => { afterRead(); return usage; } });
+  const socket = connect(router, LANE_NODE_ID, { revoked: revoked.signal, laneCredentialCurrent: () => admitted });
+  for (const fence of [() => { socket.bufferedAmount = 1; }, () => { admitted = false; },
+    () => { now += USAGE_REQUEST_DEADLINE_MS; }, () => revoked.abort()]) {
+    afterRead = fence;
+    sendUsage(socket);
+    socket.bufferedAmount = 0;
+    admitted = true;
+  }
+  const wallTime = Date.now();
+  context.mock.timers.enable({ apis: ["Date"], now: wallTime });
+  const operator = connect(router, undefined, { accessRequired: true,
+    operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: wallTime + 1 } });
+  afterRead = () => context.mock.timers.tick(1);
+  sendUsage(operator);
+  assert.deepEqual([socket.sentFrames, operator.sentFrames], [[], []]);
+});
+
+void test("a lane connection is refused every message outside the lane list, before any handler runs", async () => {
+  const handled: ClientMessage[] = [];
+  const router = new MessageRouter({ dispositions: recordingTable(handled), nodeIdDefault: "host-node" });
+  const socket = connect(router, LANE_NODE_ID);
+  const mustRefuse = ["agent.rename", "agent.restart", "agent.forget", "fleet.join.answer", "corpus.approval",
+    "corpus.cancel", "session.input", "session.keys", "occurrence.keys",
+    "pane.attach", "agent.question.answer", "directory.list", "tracked-work.register", "tracked-work.remove"];
+  // hello is refused earlier, as a handshake-only message, whatever the connection.
+  const refused = Object.entries(wireMessageTable)
+    .filter(([messageType, definition]) => definition.direction === "client-to-server" && messageType !== "hello"
+      && !LANE_MESSAGE_TYPES.has(messageType as ClientMessage["type"]))
+    .map(([messageType]) => messageType);
+  assert.deepEqual(mustRefuse.filter((messageType) => !refused.includes(messageType)), [], "every named type is outside the lane list");
+  for (const messageType of refused) {
+    socket.emit("message", Buffer.from(JSON.stringify({ type: messageType, requestId: `refused-${messageType}` })), false);
+  }
+  await flushDispatch();
+  assert.deepEqual(handled, []);
+  const replies = socket.sentFrames.map((frame) => frame.type === "error" ? `${frame.requestId ?? ""} ${frame.code}` : frame.type);
+  assert.deepEqual([...replies].sort(), refused.map((messageType) => `refused-${messageType} unauthorized`).sort());
+});
+
+void test("CAI-5905: a lane's agent.parent.set reaches its handler, while agent.rename stays refused", async () => {
+  const handled: ClientMessage[] = [];
+  const router = new MessageRouter({ dispositions: recordingTable(handled), nodeIdDefault: "host-node" });
+  const socket = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+  const target = { nodeId: LANE_NODE_ID, agentId: "agent-1", occurrenceId: "occurrence-1", epoch: 1 };
+  const parentSet = { type: "agent.parent.set", requestId: "lane-parent", ...target, parentNodeId: null, parentAgentId: null } as const;
+  socket.emit("message", Buffer.from(JSON.stringify(parentSet)), false);
+  socket.emit("message", Buffer.from(JSON.stringify({ type: "agent.rename", requestId: "lane-rename", ...target, name: "renamed" })), false);
+  await flushDispatch();
+  assert.deepEqual(handled, [parentSet]);
+  assert.deepEqual(socket.sentFrames, [{ type: "error", requestId: "lane-rename", code: "unauthorized",
+    message: "A lane connection cannot send agent.rename", fieldPath: "type" }]);
+});
+
+void test("CAI-5803: a lane's valid tracked-work register and remove frames are refused by the router before any handler runs", async () => {
+  const handled: ClientMessage[] = [];
+  const router = new MessageRouter({ dispositions: recordingTable(handled), nodeIdDefault: "host-node" });
+  const socket = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+  const writes = [
+    { type: "tracked-work.register", requestId: "lane-register", version: "1", registration: "{" },
+    { type: "tracked-work.remove", requestId: "lane-remove", version: "1", itemId: "item-1" },
+  ] as const;
+  for (const frame of writes) socket.emit("message", Buffer.from(JSON.stringify(frame)), false);
+  await flushDispatch();
+  assert.deepEqual(handled, []);
+  assert.deepEqual(socket.sentFrames, writes.map(({ type, requestId }) =>
+    ({ type: "error", requestId, code: "unauthorized", message: `A lane connection cannot send ${type}`, fieldPath: "type" })));
+});
+
+void test("CAI-5803: a lane's tracked-work read is answered while current, refused on the wire once stale, and dropped unsent once revoked in the queue", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "router-lane-"));
+  const opened = TrackedWorkStore.open(join(directory, "state.tracked-work"));
+  assert.equal(opened.kind, "opened");
+  context.after(() => { opened.store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const tracked = createTrackedWorkDispositions({ store: () => opened.store, connections: [{ connectionId: "linear" }], policyFor: () => assert.fail("no items"),
+    refreshItem: () => undefined, cancelItem: () => undefined });
+  const reads: string[] = [];
+  const pageRoute = tracked["tracked-work.page.get"];
+  if (pageRoute.kind !== "handler") return assert.fail("no page handler");
+  let releaseQueue = (): void => undefined;
+  const queued = new Promise<void>((resolve) => { releaseQueue = resolve; });
+  const router = new MessageRouter({ nodeIdDefault: "host-node", dispositions: { ...recordingTable([]), ...tracked,
+    "agent.spawn.stuck.list": { kind: "handler", handle: () => queued },
+    "tracked-work.page.get": { kind: "handler", handle: (message, handlerContext) => { reads.push(message.requestId); return pageRoute.handle(message, handlerContext); } } } });
+  let current = true;
+  const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => current, revoked: new AbortController().signal });
+  const readFrame = (requestId: string) => Buffer.from(JSON.stringify({ type: "tracked-work.page.get", requestId, version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) }));
+  lane.emit("message", readFrame("live"), false);
+  await flushDispatch();
+  current = false;
+  lane.emit("message", readFrame("stale"), false);
+  await flushDispatch();
+  assert.deepEqual(lane.sentFrames.map((frame) => [frame.type, "requestId" in frame ? frame.requestId : undefined]),
+    [["tracked-work.page.snapshot", "live"], ["error", "stale"]]);
+  assert.deepEqual(lane.sentFrames[1], { type: "error", requestId: "stale", code: "unauthorized", message: "Tracked work access denied" });
+
+  current = true;
+  const revocation = new AbortController();
+  const revoked = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => current, revoked: revocation.signal });
+  revoked.emit("message", Buffer.from(JSON.stringify({ type: "agent.spawn.stuck.list", requestId: "holds-queue", nodeId: LANE_NODE_ID })), false);
+  revoked.emit("message", readFrame("queued"), false);
+  await flushDispatch();
+  revocation.abort();
+  releaseQueue();
+  await flushDispatch();
+  assert.deepEqual([reads, revoked.sentFrames], [["live", "stale"], []]);
+});

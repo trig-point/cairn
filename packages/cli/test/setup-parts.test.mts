@@ -1,0 +1,197 @@
+import { ABSENT_DOCKER } from "./support/fake-docker.mts";
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { createBootstrapTemplate } from "@cairn/corpus-core";
+import { legacyCorpusHostname } from "../src/corpus-older-install.ts";
+import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import { resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
+import { runSetupCommand } from "../src/setup-command.ts";
+import { setupInvocationSteps, setupPartsPath, type PartStep } from "../src/setup-parts.ts";
+import { runSetupSteps } from "../src/setup-runner.ts";
+import { refusePublication } from "./support/publication-refusal.mts";
+import type { SetupPlaneReport } from "../src/setup-final-types.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { receiptPath } from "@cairn/contract/install-receipt";
+import { createWindowsConfigWriteOperations, takePrivateRunLock } from "@cairn/host-service";
+import { runOutsideCommand } from "../src/outside-command.ts";
+
+const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+const BUILD = "0123456789abcdef0123456789abcdef01234567";
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  testInputs: { uplinkUrl: string; corpusRepository: string }; zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] } };
+const host: SetupAnswers = { version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+  destination: { hostNodeId: "host", ...recorded.testInputs, reviewResearchHost: "host", modelGatewayMachine: null },
+  cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } };
+const finished = { finishedAt: "2026-11-12T04:00:00.000Z", build: BUILD };
+const seeded = (...parts: string[]) => JSON.stringify({ version: 1, parts: Object.fromEntries(parts.map(part => [part, finished])) });
+
+/** `saved` keeps the answers where a finished install leaves them and runs without `--answers`. */
+async function machine(context: TestContext, answers = host, record?: string, saved = false) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "setup-parts-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const path = setupPartsPath(environment);
+  const writePrivate = async (file: string, text: string) => {
+    if (process.platform === "win32") await writeWindowsPrivateFixture(file, text);
+    else { await mkdir(dirname(file), { recursive: true }); await writeFile(file, text, { mode: 0o600 }); }
+  };
+  const answersPath = join(root, "private", "answers.json");
+  await Promise.all([writeFile(join(root, ".nvmrc"), "22.23.4\n"), writeFile(join(root, "SOURCE_SHA.txt"), `${BUILD}\n`),
+    writePrivate(answersPath, JSON.stringify({ answers, confirmed: true }))]);
+  if (record !== undefined) await writePrivate(path, record);
+  if (saved) await writePrivate(resolveSetupAnswersPath(environment), JSON.stringify(answers));
+  if (process.platform === "win32") await mkdir(join(root, "AppData", "Roaming"), { recursive: true });
+  const lock = await takePrivateRunLock(resolveSetupLockPath(environment));
+  assert.equal(lock.kind, "held");
+  lock.lock.release();
+  const ran: string[] = [], lines: string[] = [];
+  const step = (part: PartStep<SetupAnswers>["part"], id: string, action = () => Promise.resolve()): PartStep<SetupAnswers> => ({ part, step: { id, applies: () => true,
+    check: () => Promise.resolve({ state: ran.includes(id) ? "done-and-ours" : "absent" }), action: async () => { await action(); ran.push(id); } } });
+  const run = (argumentsList: readonly string[], partSteps = [step("install", "files"), step("connect", "tunnel"), step("connect-only", "host-connect"), step("agents", "mcp")], signal?: AbortSignal,
+    extra: Partial<Parameters<typeof runSetupCommand>[1]> = {}) =>
+    runSetupCommand([...argumentsList, ...(saved ? [] : ["--answers", answersPath])], { docker: ABSENT_DOCKER, environment, platform: process.platform, repositoryRoot: root,
+      print: line => lines.push(line), partSteps, now: () => Date.UTC(2026, 10, 12, 4), ...(signal === undefined ? {} : { signal }), ...extra });
+  const parts = async () => (JSON.parse(await readFile(path, "utf8")) as { parts: unknown }).parts;
+  const tree = async () => Promise.all((await readdir(root, { recursive: true })).sort().map(async name => [name, await readFile(join(root, name)).catch(() => "dir")]));
+  return { ran, lines, run, parts, tree, step, path, environment, writePrivate };
+}
+
+await test("CAI-3910 install alone records its time and build, plain setup records each part and skips finished steps", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context);
+  assert.equal(await setup.run(["install"]), 0, setup.lines.join("\n"));
+  assert.deepEqual([setup.ran, await setup.parts()], [["files"], { install: finished }]);
+  assert.equal(await setup.run([]), 0);
+  assert.deepEqual([setup.ran, await setup.parts()], [["files", "tunnel", "mcp"], { install: finished, connect: finished, agents: finished }]);
+}));
+
+await test("recording a finished part stops the step on a refused or unconfirmed write", options, async context => withWindowsFixturePowerShell(async () => {
+  for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
+    const { environment, path, parts } = await machine(context, host, seeded("install"));
+    const finish = setupInvocationSteps<SetupAnswers>("connect", [], () => finished).at(-1)!;
+    const result = await runSetupSteps([finish], { answers: host, environment, platform: process.platform, repositoryRoot: environment.HOME,
+      writeOperations: refusePublication(path, outcome, process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined) }, { print: () => undefined });
+    assert.deepEqual([result.exitCode, result.reason?.split(" Log: ")[0]], [1, outcome + ": move at " + path]);
+    assert.deepEqual(await parts(), outcome === "confirmed-refused" ? { install: finished } : { install: finished, connect: finished });
+  }
+}));
+
+await test("CAI-3910 a part that cannot start refuses in one line and changes nothing", options, async context => withWindowsFixturePowerShell(async () => {
+  const member: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: host.destination };
+  for (const [argumentsList, answers, record, line] of [[["agents"], host, undefined, "agents: Run cairn setup install first."], [["check"], host, undefined, "check takes only --machine-only."],
+    [["connect"], member, seeded("install"), "connect: Run this on the host."], [[], host, "{", "Cannot read PATH."],
+    [["install"], host, JSON.stringify({ version: 1, parts: { install: { ...finished, extra: 1 } } }), "Cannot read PATH."]] as const) {
+    const setup = await machine(context, answers, record);
+    const before = await setup.tree();
+    assert.equal(await setup.run(argumentsList), 1);
+    assert.deepEqual([setup.lines, setup.ran, await setup.tree()], [[line.replace("PATH", setup.path)], [], before]);
+  }
+  const savedMember = await machine(context, member, seeded("install"), true);
+  assert.deepEqual([await savedMember.run(["connect"]), savedMember.lines, savedMember.ran], [1, ["connect: Run this on the host."], []]);
+}));
+
+await test("CAI-3910 a failed or cancelled run leaves its parts unrecorded, even parts whose steps passed", options, async context => withWindowsFixturePowerShell(async () => {
+  for (const [argumentsList, cancelled, ran, kept] of [[[], false, ["tunnel"], {}], [[], true, ["tunnel", "host-install"], {}],
+    [["install"], false, [], { connect: finished, agents: finished }]] as const) {
+    const setup = await machine(context, host, seeded("install", "connect", "agents"));
+    const controller = new AbortController();
+    const hostInstall = setup.step("install", "host-install", () => cancelled ? Promise.resolve(controller.abort()) : Promise.reject(new Error("install failed")));
+    assert.equal(await setup.run(argumentsList, [setup.step("connect", "tunnel"), hostInstall, setup.step("connect", "reachability"), setup.step("agents", "mcp")], controller.signal), cancelled ? 130 : 1);
+    assert.deepEqual([setup.ran, await setup.parts()], [ran, kept]);
+  }
+}));
+
+// The probe prints lane-start's own sign-in refusal; check adds no second sign-in test.
+const REFUSAL = "spawn not started on host: Codex is not signed in on host; run codex login", SIGNED_OUT = `host codex start: ${REFUSAL}`;
+function probe(ok: boolean) {
+  let runs = 0;
+  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId: "host", kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
+    results: [{ machine: "host", kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
+  return { runs: () => runs, finalCheck: { runtime: () => ({ plane: () => { runs += 1; return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
+}
+
+async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {
+  const setup = await machine(context, host, seeded("install", "agents"), true);
+  const corpusHome = join(setup.environment.HOME, "snapshots-data");
+  const root = snapshot === "store" ? join(corpusHome, "snapshots", "checkout") : join(setup.environment.HOME, "authoring");
+  const receipt = join(setup.environment.XDG_STATE_HOME, "cairn", "corpus-bootstrap.json");
+  const config = join(setup.environment.XDG_CONFIG_HOME, "cairn", "config.json");
+  const publisher = join(setup.environment.HOME, ".config", "aidb-corpus", "config.json");
+  await mkdir(root, { recursive: true });
+  if (snapshot === "marker") await writeFile(join(root, ".snapshot.json"), "{}");
+  await setup.writePrivate(receipt, JSON.stringify({ version: 1, completed: true, phase: "complete", nodeId: host.nodeId,
+    remote: recorded.testInputs.corpusRepository, root, temporary: join(setup.environment.HOME, "pending"),
+    device: "0", inode: "0", template: createBootstrapTemplate(), commit: "a".repeat(40), tree: "b".repeat(40) }));
+  if (canonical) {
+    await setup.writePrivate(config, JSON.stringify({ daemon: { nodeId: host.nodeId }, corpus: { canonicalNodeId: host.nodeId, authoringRoot: root },
+      sidecar: { fleet: { uplink: { bindHost: "127.0.0.1", port: 8422 } } } }));
+    await setup.writePrivate(publisher, JSON.stringify({ canonical: { host: await legacyCorpusHostname(process.platform), authoringRoot: root },
+      corpusHome, fetchIntervalMinutes: 5, freshnessWindowMinutes: 15 }));
+  }
+  const fake = probe(true);
+  const exit = await setup.run(["check", "--machine-only"], undefined, undefined, { finalCheck: fake.finalCheck });
+  return { exit, runs: fake.runs(), lines: setup.lines, root, receipt };
+}
+
+await test("machine check reaches the probe for the canonical corpus with a stale receipt identity", options, async context => withWindowsFixturePowerShell(async () => {
+  const { exit, runs, lines } = await legacyCheckFixture(context, true);
+  assert.deepEqual([exit, runs], [0, 1], lines.join("\n"));
+}));
+
+await test("machine check refuses a legacy corpus leftover without move advice", options, async context => withWindowsFixturePowerShell(async () => {
+  const { exit, runs, lines, root, receipt } = await legacyCheckFixture(context, false);
+  assert.deepEqual([exit, runs, lines.at(-1)], [1, 0, `CORPUS_OLDER_INSTALL: verify ownership of ${root} (receipt: ${receipt})`]);
+}));
+
+await test("machine check refuses snapshots even when the receipt and host configs match", options, async context => withWindowsFixturePowerShell(async () => {
+  const results = [];
+  for (const snapshot of ["store", "marker"] as const) {
+    const { exit, runs, lines, root, receipt } = await legacyCheckFixture(context, true, snapshot);
+    results.push({ snapshot, actual: [exit, runs, lines.at(-1)], expected: [1, 0, `CORPUS_OLDER_INSTALL: verify ownership of ${root} (receipt: ${receipt})`] });
+  }
+  assert.deepEqual(results.map(({ snapshot, actual }) => [snapshot, actual]), results.map(({ snapshot, expected }) => [snapshot, expected]));
+}));
+
+await test("logged setup closes its receipt and a logged check leaves that receipt unchanged", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install", "connect", "agents"), true);
+  const command = () => runOutsideCommand({ platform: process.platform, environment: setup.environment, signal: new AbortController().signal },
+    { tool: "fixture-probe", arguments: [], kind: "local" }, (_signal, record) => { record({ exitCode: 0, stderr: "" }); return Promise.resolve(); });
+  assert.equal(await setup.run(["agents"], [setup.step("agents", "mcp", async () => { await command(); })], undefined,
+    { isTTY: true, prompt: () => Promise.resolve("yes") }), 0, setup.lines.join("\n"));
+  const path = receiptPath(setup.environment, process.platform)!;
+  const before = await readFile(path, "utf8");
+  assert.equal((JSON.parse(before.trim().split("\n").at(-1)!) as Record<string, unknown>).kind, "end");
+  const fake = probe(true), runtime = fake.finalCheck.runtime();
+  assert.equal(await setup.run(["check", "--machine-only"], undefined, undefined,
+    { finalCheck: { runtime: () => ({ ...runtime, plane: async () => { await command(); return runtime.plane(); } }) } }), 0);
+  assert.equal(await readFile(path, "utf8"), before);
+}));
+
+await test("CAI-3918 only a person's yes on an unchanged setup records check with its time, and the next setup run clears it", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install", "connect", "agents"), true);
+  assert.equal(await setup.run(["check"], undefined, undefined, { finalCheck: probe(true).finalCheck, isTTY: true, prompt: () => Promise.resolve("yes") }), 0, setup.lines.join("\n"));
+  assert.deepEqual([(await setup.parts() as Record<string, unknown>).check, setup.lines.at(-1)], [finished, "check: confirmed"]);
+  assert.equal(await setup.run([], undefined, undefined, { isTTY: true, prompt: () => Promise.resolve("yes") }), 0, setup.lines.join("\n"));
+  assert.deepEqual([await setup.parts(), setup.lines.slice(-5, -3)], [{ install: finished, connect: finished, agents: finished }, ["check: not run", "next: cairn setup check"]]);
+  const rerun = JSON.stringify({ version: 1, parts: { install: { ...finished, finishedAt: "2026-11-12T05:00:00.000Z" }, connect: finished, agents: finished } });
+  assert.equal(await setup.run(["check"], undefined, undefined, { finalCheck: probe(true).finalCheck, isTTY: true, prompt: () => writeFile(setup.path, rerun).then(() => "yes") }), 1);
+  assert.deepEqual([(await setup.parts() as Record<string, unknown>).check, setup.lines.at(-1)], [undefined, "check: Setup ran during the check; run it again."]);
+}));
+
+await test("CAI-3918 a refused, failed, declined or machine-only check starts no agent it cannot finish and changes no file", options, async context => withWindowsFixturePowerShell(async () => {
+  for (const [argumentsList, record, ok, tty, exit, line, runs] of [
+    [["check", "--machine-only"], seeded("install", "agents"), true, false, 0, "Check output: /evidence.json", 1],
+    [["check", "--machine-only"], seeded("install", "agents"), false, false, 1, "Check output: /evidence.json", 1],
+    [["check"], seeded("install", "connect", "agents"), true, true, 1, "check: not confirmed", 1],
+    [["check"], seeded("install", "connect", "agents"), true, false, 1, "check: Run this in a terminal, or add --machine-only.", 0],
+    [["check"], seeded("install", "agents"), true, true, 1, "check: Run cairn setup connect first.", 0],
+    [["check", "--machine-only"], seeded("install"), true, false, 1, "check: Run cairn setup agents first.", 0]] as const) {
+    const setup = await machine(context, host, record, true), before = await setup.tree(), fake = probe(ok);
+    assert.equal(await setup.run(argumentsList, undefined, undefined, { finalCheck: fake.finalCheck, isTTY: tty, prompt: () => Promise.resolve("no") }), exit, setup.lines.join("\n"));
+    assert.deepEqual([setup.lines.at(-1), fake.runs(), await setup.tree()], [line, runs, before]);
+    if (!ok) assert.ok(setup.lines.includes(SIGNED_OUT), setup.lines.join("\n"));
+  }
+}));

@@ -1,0 +1,227 @@
+{
+  "cost": [
+    {
+      "name": "empty",
+      "input": {
+        "seats": []
+      },
+      "expected": "### Cost per finding\n\nGrouped by review mode before ranking; ranks reset within each billing pool.\n\nUnavailable: the selection contains no seats."
+    },
+    {
+      "name": "complete",
+      "input": {
+        "seats": [
+          {"seat":"gemini-4-carbon:priced","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":2.25,"unmeteredCostRounds":0,"costPerFindingUsd":2.25},
+          {"seat":"gemini-4-carbon","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":0,"unmeteredCostRounds":0,"costPerFindingUsd":0},
+          {"seat":"codex-gpt-6.2-sol:high","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":2,"unmeteredCostRounds":0,"costPerFindingUsd":2},
+          {"seat":"sonnet","reviewMode":"diff-only","pool":"dollars","totalRounds":3,"unavailableRounds":0,"knownCostUsd":0.5,"unmeteredCostRounds":0,"costPerFindingUsd":0.5},
+          {"seat":"gemini-4-argon","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":0,"unmeteredCostRounds":0,"costPerFindingUsd":0},
+          {"seat":"deepseek-v4.1-1017-gw","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":0.2,"unmeteredCostRounds":0,"costPerFindingUsd":0.2}
+        ]
+      },
+      "expected": "### Cost per finding\n\nGrouped by review mode before ranking; ranks reset within each billing pool.\n\n**Agentic repo-reading \u2014 codex-cap**\n- #1 \u2014 codex-gpt-6.2-sol:high: $2.00\n\n**Agentic repo-reading \u2014 dollars**\n- #1 \u2014 gemini-4-argon: $0.00\n- #2 \u2014 gemini-4-carbon: $0.00\n- #3 \u2014 gemini-4-carbon:priced: $2.25\n\n**Agentic repo-reading \u2014 gateway-budget**\n- #1 \u2014 deepseek-v4.1-1017-gw: $0.20\n\n**Single-shot diff-only \u2014 dollars**\n- #1 \u2014 sonnet: $0.50"
+    },
+    {
+      "name": "partial",
+      "input": {
+        "seats": [
+          {"seat":"codex","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":1,"unmeteredCostRounds":0,"costPerFindingUsd":1},
+          {"seat":"metadata-unknown","reviewMode":null,"pool":"dollars","totalRounds":3,"unavailableRounds":0,"knownCostUsd":0,"unmeteredCostRounds":0,"costPerFindingUsd":0},
+          {"seat":"pool-unknown","reviewMode":"diff-only","pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":0,"unmeteredCostRounds":0,"costPerFindingUsd":0},
+          {"seat":"sonnet","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":1,"knownCostUsd":0,"unmeteredCostRounds":2,"costPerFindingUsd":null},
+          {"seat":"conventions","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":1.25,"unmeteredCostRounds":2,"costPerFindingUsd":null},
+          {"seat":"gemini-4-argon","reviewMode":null,"pool":null,"totalRounds":3,"unavailableRounds":0,"knownCostUsd":0,"unmeteredCostRounds":0,"costPerFindingUsd":null},
+          {"seat":"gemini-4-carbon","totalRounds":3,"unavailableRounds":0,"knownCostUsd":0.25,"unmeteredCostRounds":0,"costPerFindingUsd":0.25}
+        ]
+      },
+      "expected": "### Cost per finding\n\nGrouped by review mode before ranking; ranks reset within each billing pool.\n\nPartial: some seats cannot produce a complete ratio.\n\n**Agentic repo-reading \u2014 claude-cap**\n- unranked \u2014 conventions: ≥ $1.25 (2 unpriced)\n- unranked \u2014 sonnet: unpriced (2 rounds)\n\n**Agentic repo-reading \u2014 dollars**\n- #1 \u2014 gemini-4-carbon: $0.25\n- unranked \u2014 gemini-4-argon: unavailable (no accepted findings)\n\n**Single-shot diff-only \u2014 billing pool unavailable**\n- unranked \u2014 pool-unknown: $0.00\n\n**Review mode unavailable \u2014 billing pool unavailable**\n- unranked \u2014 codex: $1.00\n\n**Review mode unavailable \u2014 dollars**\n- unranked \u2014 metadata-unknown: $0.00"
+    }
+  ],
+  "drift": [
+    {
+      "name": "empty",
+      "input": {
+        "seats": [],
+        "rounds": [],
+        "interval": {"from":null,"to":null},
+        "driftSeatIds": []
+      },
+      "expected": "### Per-seat rate drift\n\nMeasured interval: all selected rounds (no recorded rounds). Rates compare the earlier and later halves; minimum 3 comparable rounds per seat.\n\nUnavailable: the selection contains no seats."
+    },
+    {
+      "name": "from only",
+      "input": {
+        "seats": [],
+        "rounds": [],
+        "interval": {"from":"2026-01-01","to":null},
+        "driftSeatIds": []
+      },
+      "expected": "### Per-seat rate drift\n\nMeasured interval: from 2026-01-01 through the latest selected round. Rates compare the earlier and later halves; minimum 3 comparable rounds per seat.\n\nUnavailable: the selection contains no seats."
+    },
+    {
+      "name": "to only",
+      "input": {
+        "seats": [],
+        "rounds": [],
+        "interval": {"from":null,"to":"2026-01-09"},
+        "driftSeatIds": []
+      },
+      "expected": "### Per-seat rate drift\n\nMeasured interval: from the earliest selected round through 2026-01-09. Rates compare the earlier and later halves; minimum 3 comparable rounds per seat.\n\nUnavailable: the selection contains no seats."
+    },
+    {
+      "name": "measured",
+      "input": {
+        "seats": [],
+        "rounds": [
+          { "roundKey": "round-4", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":0,"misses":2,"falsePositives":1,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-3", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-5", "recordedAt": "2026-01-04T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":false,"hits":50,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-2", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"rare","comparable":false,"hits":0,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-1", "recordedAt": "2026-01-01T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"rare","comparable":true,"hits":0,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] }
+        ],
+        "interval": {"from":null,"to":"2026-01-09"},
+        "driftSeatIds": [
+          "changed",
+          "flat",
+          "zero",
+          "early-only",
+          "absent",
+          "rare"
+        ]
+      },
+      "expected": "### Per-seat rate drift\n\nMeasured interval: 2026-01-01T00:00:00.000Z through 2026-01-09. Rates compare the earlier and later halves; minimum 3 comparable rounds per seat.\n\nPartial: some seats did not produce enough comparable rounds for a rate.\n\n- changed: changed \u2014 hit rate 40.0% → 0.0%; false-positive rate 25.0% → 100.0%; unique-catch rate 50.0% → \u2014; corroboration rate 50.0% → \u2014\n- flat: no change \u2014 hit rate 66.7% → 66.7%; false-positive rate 0.0% → 0.0%; unique-catch rate 50.0% → 50.0%; corroboration rate 0.0% → 0.0%\n- zero: insufficient (5 rounds)\n- early-only: insufficient (3 rounds)\n- absent: did not run\n- rare: insufficient (1 rounds)"
+    },
+    {
+      "name": "scorecard seats",
+      "input": {
+        "seats": [
+          {"seat":"flat"},
+          {"seat":"changed"}
+        ],
+        "rounds": [
+          { "roundKey": "round-4", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":0,"misses":2,"falsePositives":1,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-3", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-5", "recordedAt": "2026-01-04T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":false,"hits":50,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-2", "recordedAt": "2026-01-02T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"rare","comparable":false,"hits":0,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] },
+          { "roundKey": "round-1", "recordedAt": "2026-01-01T00:00:00.000Z", "seats": [
+            {"seat":"changed","comparable":true,"hits":2,"misses":1,"falsePositives":1,"hallucinations":1,"uniqueCatches":1,"corroboratedCatches":1},
+            {"seat":"flat","comparable":true,"hits":2,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":1,"corroboratedCatches":0},
+            {"seat":"zero","comparable":true,"hits":0,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"early-only","comparable":true,"hits":1,"misses":0,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0},
+            {"seat":"rare","comparable":true,"hits":0,"misses":1,"falsePositives":0,"hallucinations":0,"uniqueCatches":0,"corroboratedCatches":0}
+          ] }
+        ],
+        "interval": {"from":"2025-12-31","to":null},
+        "driftSeatIds": []
+      },
+      "expected": "### Per-seat rate drift\n\nMeasured interval: 2025-12-31 through 2026-01-04T00:00:00.000Z. Rates compare the earlier and later halves; minimum 3 comparable rounds per seat.\n\n- flat: no change \u2014 hit rate 66.7% → 66.7%; false-positive rate 0.0% → 0.0%; unique-catch rate 50.0% → 50.0%; corroboration rate 0.0% → 0.0%\n- changed: changed \u2014 hit rate 40.0% → 0.0%; false-positive rate 25.0% → 100.0%; unique-catch rate 50.0% → \u2014; corroboration rate 50.0% → \u2014"
+    }
+  ],
+  "overlap": [
+    {
+      "name": "empty",
+      "input": {
+        "seats": [],
+        "seatOverlap": {"status":"no-comparable-data","identityBasis":null,"reason":null,"pairs":[],"comparableRounds":0}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: no-comparable-data.\n\nno-comparable-data: the selection has no comparable finding identity basis."
+    },
+    {
+      "name": "no comparable data",
+      "input": {
+        "seats": [],
+        "seatOverlap": {"status":"no-comparable-data","identityBasis":null,"reason":"no selected comparable round has a finding-identity basis","pairs":[],"comparableRounds":0}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: no-comparable-data.\n\nno-comparable-data: no selected comparable round has a finding-identity basis."
+    },
+    {
+      "name": "refused",
+      "input": {
+        "seats": [],
+        "seatOverlap": {"status":"refused","identityBasis":null,"reason":"mixed identity bases","pairs":[],"comparableRounds":0}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: no-comparable-data.\n\nRefused: mixed identity bases. No overlap counts were aggregated."
+    },
+    {
+      "name": "default refusal",
+      "input": {
+        "seats": [],
+        "seatOverlap": {"status":"refused","identityBasis":null,"reason":null,"pairs":[],"comparableRounds":0}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: no-comparable-data.\n\nRefused: the selection mixes identity bases. No overlap counts were aggregated."
+    },
+    {
+      "name": "one seat",
+      "input": {
+        "seats": [
+          {"seat":"alpha"}
+        ],
+        "seatOverlap": {"status":"ok","identityBasis":"per-round-corroboration","comparableRounds":3,"reason":null,"pairs":[]}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: per-round corroboration.\n\nCounts are same-finding reports per seat pair across 3 comparable round(s); higher counts indicate potentially redundant spend.\n\nNo seat pair is present in the selection."
+    },
+    {
+      "name": "perRound",
+      "input": {
+        "seats": [
+          {"seat":"Echo"},
+          {"seat":"alpha"}
+        ],
+        "seatOverlap": {"status":"ok","identityBasis":"per-round-corroboration","comparableRounds":3,"reason":null,"pairs":[{"firstSeat":"Zulu","secondSeat":"alpha","sameFindingCount":2}]}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: per-round corroboration.\n\nCounts are same-finding reports per seat pair across 3 comparable round(s); higher counts indicate potentially redundant spend.\n\n| Seat | alpha | Echo | Zulu |\n| --- | --- | --- | --- |\n| alpha | \u2014 | 0 | 2 |\n| Echo | 0 | \u2014 | 0 |\n| Zulu | 2 | 0 | \u2014 |"
+    },
+    {
+      "name": "clustered",
+      "input": {
+        "seats": [],
+        "seatOverlap": {"status":"ok","identityBasis":"two-layer-finding-clustering","comparableRounds":3,"reason":null,"pairs":[{"firstSeat":"Zulu","secondSeat":"alpha","sameFindingCount":2}]}
+      },
+      "expected": "### Seat overlap matrix\n\nIdentity basis: two-layer finding clustering.\n\nCounts are same-finding reports per seat pair across 3 comparable round(s); higher counts indicate potentially redundant spend.\n\n| Seat | alpha | Zulu |\n| --- | --- | --- |\n| alpha | \u2014 | 2 |\n| Zulu | 2 | \u2014 |"
+    }
+  ]
+}

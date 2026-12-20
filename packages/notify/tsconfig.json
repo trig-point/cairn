@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/notification-event": ["../contract/src/notification-event.ts"],
+      "@cairn/host-service": ["../host-service/src/index.ts"],
+      "@cairn/sidecar": ["../sidecar/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts", "deploy/**/*.mts"],
+  "exclude": ["dist"]
+}

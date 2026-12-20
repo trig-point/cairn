@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+import { writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
+import { fileURLToPath } from "node:url";
+import { loadConfig, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { resolveInstallLockPath } from "@cairn/contract/install-config";
+import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
+import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
+import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
+import { armShutdownDeadline } from "./shutdown.ts";
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** One line per reload, and an apply phase that could not finish says so rather than reading as a success. */
+function describeReloadOutcome(outcome: FleetReloadOutcome): string {
+  if (outcome.kind === "refused") {
+    return `fleet registry reload refused: ${outcome.reason}`;
+  }
+  const counts = `added ${outcome.added.length}, removed ${outcome.removed.length}, rotated ${outcome.rotated.length}`;
+  if (outcome.kind === "applied") {
+    return `fleet registry generation ${outcome.generation} applied (${counts})`;
+  }
+  return `fleet registry generation ${outcome.generation} applied with ${outcome.failures.length} failed effect(s) (${counts}): ${outcome.failures.join("; ")}`;
+}
+
+/** A line for each request that changed something or was refused; quiet when there was nothing to do. */
+function describeRequestedReload(result: RequestedReloadResult): string | undefined {
+  if (result.kind === "no-request" || result.kind === "already-handled") return undefined;
+  if (result.kind === "refused") return `fleet registry reload request refused: ${result.cause}`;
+  return describeReloadOutcome(result.outcome);
+}
+
+async function main(): Promise<void> {
+  let announceStopped!: () => void;
+  const stopped = new Promise<void>((resolve) => { announceStopped = resolve; });
+  let closePromise: Promise<void> | undefined;
+  let closeSidecar: (() => Promise<void>) | undefined;
+  let shutdownRequested = false;
+  let shutdownMessageSent = false;
+  let stopPipe: WindowsStopListener | undefined;
+  const close = (): void => {
+    stopPipe?.close();
+    if (!shutdownRequested) {
+      // Written synchronously: process.exit would drop a line still queued for a piped stderr.
+      armShutdownDeadline((code) => process.exit(code), (line) => { writeSync(2, line); });
+    }
+    shutdownRequested = true;
+    if (closeSidecar === undefined) {
+      return;
+    }
+    closePromise ??= closeSidecar().catch((error: unknown) => {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    });
+    announceStopped();
+    if (!shutdownMessageSent && process.send !== undefined) {
+      shutdownMessageSent = true;
+      setImmediate(() => {
+        process.send?.("cairn-sidecar-shutdown-requested");
+      });
+    }
+  };
+  process.on("SIGINT", close);
+  process.on("SIGTERM", close);
+  // A scheduled task cannot signal its program, so a Windows stop asks through this pipe instead.
+  if (process.platform === "win32") stopPipe = listenForWindowsStop(close);
+  let reloadFleet: (() => Promise<void>) | undefined;
+  // Caught here as well as inside: an unexpected rejection at this boundary has nobody left to
+  // report it, and the process would take the trigger's failure as its own (F4).
+  const runReload = async (): Promise<void> => {
+    await reloadFleet?.().catch((error: unknown) => {
+      process.stdout.write(
+        `cairn-sidecar: fleet registry reload failed unexpectedly: ${describeError(error)}\n`,
+      );
+    });
+  };
+  // A signal handler, so the registry is re-read without a restart: a machine the change does not
+  // touch keeps its legs, while a removed or rotated credential loses its own. A reload arriving
+  // before the sidecar is composed has nothing to re-read yet. Windows has no SIGHUP; see below.
+  process.on("SIGHUP", () => {
+    void runReload();
+  });
+
+  {
+    const config = await loadConfig();
+    if (Object.hasOwn(config.feed, "reconnectAttempts")) {
+      process.stderr.write(
+        'cairn-sidecar: warning: config key "feed.reconnectAttempts" has no effect; remove it because the herdr feed retries for the process lifetime with capped exponential backoff\n',
+      );
+    }
+    const { composeSidecar } = await import("./compose.ts");
+    const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), (message) => {
+      process.stderr.write(`cairn-sidecar: warning: ${message}\n`);
+    });
+    const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
+    let runtimeDigest: string | undefined;
+    try {
+      runtimeDigest = readSidecarRuntimeDigest(releaseRoot);
+    } catch {
+      process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
+    }
+    const { readLocalPushChecks } = await import("@cairn/connector");
+    const lockPath = resolveInstallLockPath();
+    const sidecar = await composeSidecar(config, {
+      releaseBuild,
+      laneTemplatesPath: resolveLaneTemplatesPath(),
+      providerSettingsPaths: { settingsPath: join(dirname(lockPath), "provider-modes.json"), lockPath },
+      readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal),
+    });
+    if (!shutdownRequested && process.connected) {
+      process.send?.({ type: "cairn-sidecar-listening", browserPort: sidecar.address.port, uplinkPort: sidecar.connectorUplink?.address().port }, (error) => {
+        if (error) process.stderr.write(`cairn-sidecar: could not report listening ports: ${error.message}\n`);
+      });
+    }
+    reloadFleet = async (): Promise<void> => {
+      // Re-read from disk, because a registry row edited in the file is the whole point of the
+      // signal; a load that fails keeps the registry that is live.
+      let next: Awaited<ReturnType<typeof readExactReloadConfig>>;
+      try {
+        next = await readExactReloadConfig(process.env);
+      } catch (error: unknown) {
+        sidecar.invalidateLaneAdmissionConfig();
+        const failure = error instanceof ExactReloadConfigError ? error : new ExactReloadConfigError("unavailable");
+        const status = await reportRegistryReload(process.env, failure.configDigest, runtimeDigest, {
+          kind: "refused", reason: failure.message, cause: failure.cause,
+        });
+        process.stdout.write(`cairn-sidecar: fleet registry reload refused: ${failure.message}\n`);
+        if (status.kind === "degraded") {
+          process.stdout.write(`cairn-sidecar: fleet reload reporting degraded: ${status.cause}\n`);
+        }
+        return;
+      }
+      const reporter = await captureRegistryReloadReporter(process.env, next.configDigest, runtimeDigest);
+      const outcome = await sidecar.reloadFleet(next.config, next.configDigest);
+      const status = await reporter(outcome);
+      process.stdout.write(`cairn-sidecar: ${describeReloadOutcome(outcome)}\n`);
+      if (status.kind === "degraded") {
+        process.stdout.write(`cairn-sidecar: fleet reload reporting degraded: ${status.cause}\n`);
+      }
+    };
+    // Windows: the request is the trigger, so the registry is applied only for a checked, matching request.
+    const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: runtimeDigest,
+      onConfigUnavailable: sidecar.invalidateLaneAdmissionConfig, apply: (next, digest) => sidecar.reloadFleet(next, digest) });
+    let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>>;
+    try {
+      reloadTrigger = await startRegistryReloadTrigger(process.env, async () => {
+        const result = await requestedReload();
+        const line = describeRequestedReload(result);
+        if (line !== undefined) process.stdout.write(`cairn-sidecar: ${line}\n`);
+        const status = result.kind === "applied" || result.kind === "refused" ? result.status : undefined;
+        if (status?.kind === "degraded") process.stdout.write(`cairn-sidecar: fleet reload reporting degraded: ${status.cause}\n`);
+      }, {
+        onError: (error) => {
+          process.stdout.write(`cairn-sidecar: fleet reload trigger: ${describeError(error)}\n`);
+        },
+        onStopped: (error) => {
+          process.stderr.write(`cairn-sidecar: fleet reload trigger stopped; restart the sidecar to admit members: ${describeError(error)}\n`);
+        },
+      });
+    } catch (error: unknown) {
+      process.stdout.write(`cairn-sidecar: fleet reload trigger unavailable: ${describeError(error)}\n`);
+    }
+    // Set once the trigger exists, so a shutdown requested while it started still closes it.
+    closeSidecar = async () => {
+      reloadTrigger?.close();
+      await sidecar.close();
+    };
+    if (shutdownRequested) {
+      close();
+    }
+  }
+  await stopped;
+  await closePromise;
+}
+
+void withSharedPowerShell(main).catch((error: unknown) => {
+  // Failed composition can leave handles open; exit after the shared helper closes so supervision restarts us.
+  process.stderr.write(`${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}\n`, () => {
+    process.exit(1);
+  });
+});

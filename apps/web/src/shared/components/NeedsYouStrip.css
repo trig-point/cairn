@@ -1,0 +1,150 @@
+/* The Needs you strip: one tinted line per waiting agent. */
+.needs-you-strip {
+  --needs-you-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
+  --needs-you-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
+
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-4);
+  border-bottom: 1px solid var(--color-border);
+  padding: var(--spacing-1) var(--spacing-4);
+}
+
+.needs-you-strip__eyebrow {
+  flex: none;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.needs-you-strip__items {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  gap: var(--spacing-3);
+  overflow-x: auto;
+}
+
+.needs-you-strip__entry {
+  display: flex;
+  min-width: 12rem;
+  flex: 1;
+  gap: var(--spacing-2);
+}
+
+.needs-you-strip__dismiss {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-3);
+  color: var(--color-ink-3);
+  background: var(--color-surface);
+  font-size: var(--step--1);
+}
+
+.needs-you-strip__item {
+  display: flex;
+  min-width: 0;
+  min-height: 44px;
+  flex: 1;
+  align-items: center;
+  gap: var(--spacing-3);
+  border: 1px solid var(--needs-you-edge);
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-3) 0 var(--spacing-4);
+  color: var(--color-ink);
+  background: var(--needs-you-tint);
+  box-shadow: inset 3px 0 0 var(--color-needs-human);
+  font-size: var(--step-0);
+  text-align: left;
+}
+
+/* A question is yellow wherever it appears; a block and an unknown stay red. */
+.needs-you-strip__item[data-kind="question"] {
+  border-color: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
+  box-shadow: inset 3px 0 0 var(--color-caution);
+}
+
+.needs-you-strip__item[data-kind="question"] .needs-you-strip__kind {
+  color: var(--color-caution);
+}
+
+.needs-you-strip__item[data-selected="true"] {
+  border-color: var(--color-accent);
+}
+
+.needs-you-strip__kind {
+  flex: none;
+  color: var(--color-needs-human);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.needs-you-strip__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--step-1);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.needs-you-strip__age {
+  flex: none;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-you-strip__age--stale {
+  color: var(--color-caution);
+}
+
+.needs-you-strip__chevron {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--color-ink-3);
+}
+
+/* An item may shrink in a crowded strip, but not under a finger's width. */
+@media (pointer: coarse) {
+  .needs-you-strip__item {
+    min-width: 44px;
+  }
+}
+
+/* A phone stacks the label over one full-width line per waiting agent. */
+[data-layout-range="phone"] .needs-you-strip {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-1);
+}
+
+/* A long Needs you list scrolls in its own box, so the fleet list below keeps most of the screen. */
+[data-layout-range="phone"] .needs-you-strip__items {
+  flex-direction: column;
+  max-height: 30dvh;
+  overflow-x: visible;
+  overflow-y: auto;
+}
+
+[data-layout-range="phone"] .needs-you-strip__entry {
+  min-width: 0;
+}
+
+/* A long reason wraps inside the line rather than pushing it past Dismiss. */
+[data-layout-range="phone"] .needs-you-strip__kind {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}

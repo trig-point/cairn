@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PassThrough } from "node:stream";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { composeSidecar } from "@cairn/sidecar";
+import { configSchema, readMachineName } from "@cairn/contract/config";
+import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
+import { runMachineRenameCommand } from "../src/machine-rename.ts";
+import { machineSubprotocols } from "@cairn/contract/fleet";
+import { seedCodexTrust, seedClaudeTrust } from "@cairn/connector";
+import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import type { AgentFeedStatusMessage, TranscriptPageMessage } from "@cairn/contract";
+import { isValidAgentName } from "@cairn/contract";
+import { SteppedClock } from "./support/setup-clock.mts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
+import { checkSetupPlane, runSetupPlaneCli } from "../src/setup-plane-check.ts";
+import { checkPlaneAgent } from "../src/setup-plane-agent.ts";
+import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
+
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  dns: { name: string }; testInputs: { uplinkUrl: string };
+};
+const SOCKET = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+function status(nodeId: string, overrides: Partial<AgentFeedStatusMessage> = {}): AgentFeedStatusMessage {
+  return { type: "agent.feed.status", nodeId, status: "feed-available", agentCliPresence: { claude: "present", codex: "present" }, ...overrides };
+}
+const signal = () => AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS);
+const success: typeof checkPlaneAgent = input => Promise.resolve({ ...input, name: "test", ok: true, stage: "gone", cleanup: "gone", evidence: [{
+  type: "agent.gone", nodeId: input.machine, agentId: "test", paneId: "w1:p1", sessionId: "session", occurrenceId: "occurrence", reason: "pane-closed",
+}] });
+async function hostFixture() {
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "setup-plane-host-")));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const { configPath: path, credentialPath } = resolveHostInstallPaths(environment, REMOTE_NODE);
+  const config = buildHostInstallConfig({ nodeId: REMOTE_NODE, browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: new URL(recorded.testInputs.uplinkUrl).hostname,
+    tunnelName: "test", reviewResearchHostNodeId: REMOTE_NODE, environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const secret = randomBytes(32).toString("base64url");
+  await mkdir(dirname(credentialPath), { recursive: true, mode: 0o700 });
+  await writeFile(credentialPath, JSON.stringify({ nodeId: REMOTE_NODE, secret }), { mode: 0o600 });
+  return { root, environment, path, config, secret };
+}
+
+void test("Host CLI refuses a symlinked credential before connecting", { ...SOCKET, skip: process.platform === "win32" }, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const credentialPath = host.config.sidecar.fleet!.machines[0]!.credentialPath;
+  const movedPath = credentialPath + ".moved";
+  await rename(credentialPath, movedPath);
+  await symlink(movedPath, credentialPath);
+  const plane = await startFakePlane({ statuses: [], onRequest: message => {
+    if (message.type === "fleet.machine.name.set") plane.broadcast({ type: "fleet.machine.name.saved", requestId: message.requestId });
+  } });
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+      port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url"),
+    } }), { mode: 0o600 });
+    assert.equal(await runMachineRenameCommand(["rename", "--node", REMOTE_NODE, "Workshop"], {
+      environment: host.environment, print: () => undefined, warn: () => undefined,
+    }), 1);
+    assert.deepEqual(plane.handshakeHeaders, []);
+  } finally { await plane.close(); }
+});
+
+void test("Host CLI refuses an unsafe config before connecting", { ...SOCKET, skip: process.platform === "win32" }, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [], onRequest: message => {
+    if (message.type === "fleet.machine.name.set") plane.broadcast({ type: "fleet.machine.name.saved", requestId: message.requestId });
+  } });
+  context.after(() => plane.close());
+  const contents = JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+    port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url"),
+  } });
+  for (const unsafe of ["symlink", "group writable"] as const) await context.test(unsafe, async () => {
+    await rm(host.path, { force: true });
+    const movedPath = host.path + ".moved";
+    if (unsafe === "symlink") {
+      await writeFile(movedPath, contents, { mode: 0o600 });
+      await symlink(movedPath, host.path);
+    } else {
+      await writeFile(host.path, contents, { mode: 0o600 });
+      await chmod(host.path, 0o660);
+    }
+    const exitCode = await runMachineRenameCommand(["rename", "--node", REMOTE_NODE, "Workshop"], {
+      environment: host.environment, print: () => undefined, warn: () => undefined,
+    });
+    assert.deepEqual({ exitCode, handshakes: plane.handshakeHeaders.length }, { exitCode: 1, handshakes: 0 });
+  });
+});
+
+void test("Host CLI reports an unconfirmed save when the connection drops after the rename request", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [], onRequest: message => {
+    if (message.type === "fleet.machine.name.set") plane.closePeers();
+  } });
+  context.after(() => plane.close());
+  await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+    port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url"),
+  } }), { mode: 0o600 });
+  const warnings: string[] = [];
+  const exitCode = await runMachineRenameCommand(["rename", "--node", REMOTE_NODE, "Workshop"], {
+    environment: host.environment, print: () => assert.fail("no save acknowledgement"), warn: line => warnings.push(line),
+  });
+  assert.ok(plane.received.some(message => message.type === "fleet.machine.name.set"));
+  assert.equal(exitCode, 1);
+  assert.deepEqual(warnings, ["Rename may have been saved. Check Fleet Settings."]);
+});
+
+void test("Host CLI prints the acknowledged name and saves it in the fleet registry", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const statePath = join(host.root, "fleet.json");
+  const fleet = host.config.sidecar.fleet!;
+  const input = { ...host.config, sidecar: { ...host.config.sidecar, webBuildDirectory: undefined, port: 0, authToken: randomBytes(32).toString("base64url"),
+    fleet: { ...fleet, statePath, uplink: { ...fleet.uplink!, port: 0 } },
+  } };
+  const sidecar = await composeSidecar(configSchema.parse(input));
+  try {
+    await writeFile(host.path, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port: sidecar.address.port } }), { mode: 0o600 });
+    const output: string[] = [];
+    const warnings: string[] = [];
+    const options = { environment: host.environment, print: (line: string) => output.push(line), warn: (line: string) => warnings.push(line) };
+    assert.equal(await runMachineRenameCommand(["rename", "--node", REMOTE_NODE, "Host Mac"], options), 0, warnings.join("\n"));
+    assert.deepEqual(output, ["Host Mac"]);
+    assert.equal(readMachineName(host.environment), undefined);
+    assert.equal(parseRevocationDocument(await readFile(statePath, "utf8")).admitted.find(member => member.nodeId === REMOTE_NODE)?.operatorMachineName, "Host Mac");
+  } finally { await sidecar.close(); }
+});
+
+void test("fresh fleet snapshots cover every reported machine and installed kind after members join", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  await mkdir(join(host.root, ".cairn", "setup-check"), { recursive: true });
+  const statuses = [status("host")];
+  const plane = await startFakePlane({ statuses });
+  const inputs: string[] = [];
+  const runtime = { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: (async (input, environment, ports) => {
+    inputs.push(`${input.machine}/${input.kind}/${input.workingDirectory}`);
+    const outcome = await (input.kind === "codex" ? seedCodexTrust : seedClaudeTrust)({ kind: input.kind,
+      workingDirectory: join(host.root, input.workingDirectory), spawnRoot: host.root, homeDirectory: host.root });
+    assert.ok(["seeded", "already-trusted"].includes(outcome), outcome);
+    return success(input, environment, ports);
+  }) satisfies typeof checkPlaneAgent };
+  try {
+    assert.equal((await checkSetupPlane(["host"], {}, signal(), runtime)).ok, true);
+    statuses.push(status("member", { agentCliPresence: { claude: "missing", codex: "present" } }));
+    inputs.length = 0;
+    const result = await checkSetupPlane(["host", "member"], {}, signal(), runtime);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(inputs, ["host/claude/.cairn/setup-check", "host/codex/.cairn/setup-check", "member/codex/.cairn/setup-check"]);
+    assert.equal(result.results.length, 3);
+  } finally { await plane.close(); }
+});
+
+void test("a single reported agent kind passes inventory and checks only that kind", SOCKET, async () => {
+  for (const kind of ["codex", "claude"] as const) {
+    const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: { [kind]: "present" } })] });
+    const checked: string[] = [];
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint),
+        checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); } });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(result.machines, [{ nodeId: "host", kinds: [kind] }]);
+      assert.deepEqual(checked, [kind]);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("missing, offline, empty and unreported inventory fails before any agent starts", SOCKET, async () => {
+  for (const [statuses, reason] of [
+    [[], "missing"], [[status("host", { status: "feed-unavailable" })], "unavailable"],
+    [[status("host", { agentCliPresence: undefined })], "unreported"],
+    [[status("host", { agentCliPresence: {} })], "No installed"],
+    [[status("host", { agentCliPresence: { claude: "missing", codex: "missing" } })], "No installed"],
+  ] as const) {
+    const plane = await startFakePlane({ statuses });
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
+      assert.equal(result.ok, false);
+      assert.equal(result.failure?.machine, "host");
+      assert.equal(result.failure?.stage, "start");
+      assert.ok(result.failure?.reason.includes(reason), result.failure?.reason);
+    } finally { await plane.close(); }
+  }
+});
+
+for (const paired of [false, true]) void test(`real helper progress names its agent and releases stdin on success (paired=${paired})`, SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const lines: string[] = [];
+  let announced: string | undefined;
+  let spawnedName: string | undefined;
+  const items: TranscriptPageMessage["items"][number][] = [];
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" } })],
+    transcript: { items }, onRequest: message => {
+      if (message.type === "agent.spawn") { assert.equal(message.setupCheck, true); announced = lines[0]; spawnedName = message.name; }
+      if (message.type === "session.prompt" && message.prompt.startsWith("Reply with exactly ")) {
+        items.push({ itemId: "reply", revision: 0, recordedAt: null, kind: "agent",
+          text: message.prompt.slice("Reply with exactly ".length, -". Do not use tools.".length), clip: { clipped: false }, abandoned: false });
+      }
+    } });
+  try {
+    const token = randomBytes(32).toString("base64url");
+    await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+      port: Number(new URL(plane.endpoint.url).port), authToken: token } }), { mode: 0o600 });
+    const input = new PassThrough();
+    assert.equal(await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, ...(paired ? ["--cancel-via-stdin"] : [])], host.environment, line => lines.push(line), { input }), 0);
+    assert.equal(input.listenerCount("end"), 0); assert.equal(input.listenerCount("error"), 0);
+    if (paired) assert.equal(input.readableFlowing, false);
+    const result = JSON.parse(lines.at(-1)!) as { ok: boolean; results: { name: string; evidence: unknown[] }[] };
+    assert.ok(announced, "Progress must name the agent before spawn.");
+    assert.deepEqual(JSON.parse(announced), { version: 1, progress: { machine: REMOTE_NODE, kind: "codex", name: spawnedName } });
+    assert.equal(isValidAgentName(spawnedName!), true, spawnedName);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(JSON.stringify(result).includes(token), false);
+    assert.equal(JSON.stringify(result).includes(Buffer.from(token).toString("base64url")), false);
+    assert.equal(plane.received.filter(message => message.type === "agent.kill").length, 1);
+    assert.equal(result.results[0]?.evidence.length, 6);
+    assert.equal(spawnedName, result.results[0]?.name);
+    assert.ok(plane.handshakeHeaders.length > 0);
+    for (const headers of plane.handshakeHeaders) {
+      assert.equal(headers.origin, host.config.sidecar.allowedOrigins[0]);
+      assert.match(String(headers["sec-websocket-protocol"]), new RegExp(Buffer.from(token).toString("base64url"), "u"));
+      assert.ok(String(headers["sec-websocket-protocol"]).split(",").map(protocol => protocol.trim()).includes(machineSubprotocols(host.secret)[1]!));
+      assert.equal(headers["cf-access-client-secret"], undefined);
+    }
+  } finally { await plane.close(); }
+});
+
+for (const mode of ["ceiling", "eof", "error", "no-flag"] as const) void test(`helper cancellation cleans its actual probe (${mode})`, SOCKET, async context => {
+  assert.equal(SETUP_FINAL_CHECK_TIMEOUT_MS, 540_000);
+  const host = await hostFixture(); context.after(() => rm(host.root, { recursive: true, force: true }));
+  let observed!: () => void; const reading = new Promise<void>(resolve => { observed = resolve; });
+  let checkpoint!: (type: string) => void; const roundTrip = new Promise<string>(resolve => { checkpoint = resolve; });
+  let checking = false;
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" } })],
+    onRequest: message => {
+      if (checking && ["transcript.read", "agent.kill"].includes(message.type)) checkpoint(message.type);
+      if (mode === "eof" && message.type === "agent.kill") {
+        process.emit("SIGINT", "SIGINT"); process.emit("SIGTERM", "SIGTERM");
+      }
+    } });
+  const clock = new SteppedClock(); const lines: string[] = [];
+  const input = new PassThrough();
+  let probeSignal: AbortSignal | undefined;
+  const signals = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+  const pause = (signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    probeSignal = signal;
+    const finish = () => { signal.removeEventListener("abort", cancel); resolve(); };
+    const timer = clock.set(finish, 500);
+    const cancel = () => { clock.clear(timer); reject(new Error("Probe cancelled.", { cause: signal.reason })); };
+    signal.addEventListener("abort", cancel, { once: true }); if (signal.aborted) cancel();
+    observed();
+  });
+  await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+    port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") } }), { mode: 0o600 });
+  const pending = runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, ...(["eof", "error"].includes(mode) ? ["--cancel-via-stdin"] : [])], host.environment, line => lines.push(line), { clock, pause, input });
+  try {
+    await Promise.race([reading, pending.then(code => assert.fail(`Helper exited ${code} before its probe: ${lines.join("")}`))]);
+    assert.equal(clock.callbacks.size, 2);
+    checking = true;
+    if (mode === "no-flag") input.end();
+    clock.advance(539_999);
+    assert.equal(await roundTrip, "transcript.read"); assert.equal(plane.received.some(message => message.type === "agent.kill"), false);
+    if (mode === "eof") {
+      const ended = once(input, "end"); input.resume(); input.end(); await ended;
+      assert.equal(probeSignal?.aborted, true, "End of input must abort the probe.");
+    } else if (mode === "error") {
+      input.emit("error", new Error("Input failed"));
+      assert.equal(probeSignal?.aborted, true, "An input error must abort the probe.");
+    } else clock.advance(1);
+    assert.equal(await pending, 1);
+    const result = parseSetupPlaneReport(JSON.parse(lines.at(-1)!), [REMOTE_NODE]);
+    assert.equal(result.failure?.machine, REMOTE_NODE); assert.equal(result.failure?.kind, "codex"); assert.equal(result.failure?.stage, "reply");
+    assert.equal(result.results[0]?.cleanup, "gone"); assert.equal(clock.callbacks.size, 0);
+    assert.equal(plane.received.filter(message => message.type === "agent.kill").length, 1);
+    assert.equal(input.listenerCount("end"), 0); assert.equal(input.listenerCount("error"), 0);
+    if (["eof", "error"].includes(mode)) assert.equal(input.readableFlowing, false);
+    assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], signals);
+  } finally { process.emit("SIGTERM", "SIGTERM"); await pending; await plane.close(); }
+});
+
+void test("a configured admitted member missing from the feed cannot be silently skipped", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE)] });
+  try {
+    const fleet = host.config.sidecar.fleet!;
+    await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+      port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url"),
+      fleet: { ...fleet, machines: [...fleet.machines, { nodeId: "member", credentialPath: join(host.root, "member.json") }] },
+    } }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot." });
+  } finally { await plane.close(); }
+});

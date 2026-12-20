@@ -1,0 +1,1436 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { inspect } from "node:util";
+import fc from "fast-check";
+import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { HerdrDaemonClientError, type DaemonRequestOptions } from "@cairn/herdr-client";
+
+import {
+  deleteAgentIdentity,
+  readAgentIdentities,
+  recordAgentIdentity,
+  relaunchAgentIdentity,
+  resolveAgentIdentitiesPath,
+  type AgentIdentityRecord,
+} from "../src/agent-identities.ts";
+import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
+import { systemGitRunner } from "../src/corpus/publication-collector.ts";
+import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { ActionExecutor, type ActionControlLink, type AgentIdentityPort } from "../src/actions/executor.ts";
+import { profileDigest } from "../src/agent-profile.ts";
+import { writeClaudeProfileFile } from "../src/claude-profile-selection.ts";
+import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
+import { LaunchRouteTable } from "../src/launch-routes.ts";
+import { requestLocalResume } from "../src/local-resume.ts";
+import { deriveLaneStartKey } from "../src/local-socket.ts";
+import { launchArgsWith } from "../src/model-gateway/index.ts";
+import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
+import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
+import { startSpawnRelayListener } from "../src/spawn-relay.ts";
+import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import { createTrustSeeder } from "../src/bin.ts";
+import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
+import { claudeProjectKey } from "../src/sessions/claude.ts";
+import { createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
+import { fakeObservations } from "./support/fake-observation.mts";
+import { fakeSocket } from "./support/fake-socket.mts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { isolateProbeGit } from "./support/probe-git-isolation.mts";
+import { waitUntil } from "./support/settle.mts";
+
+const NODE_ID = "connector-node";
+const MINTED_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+const SECOND_MINTED_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const KEPT_ID = "5d1c2b3a-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
+const SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
+const THREAD = "01a0edd0-1c70-7811-96b6-2015f4e5bb85";
+const UUID_TOKEN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/u;
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  assert.equal(await waitUntil(condition, CONNECTOR_TEST_HANG_CEILING_MS), true, `waited for ${what}`);
+}
+
+type ListedAgent = Readonly<{ terminal_id: string; pane_id: string; agent: string; agent_session?: Readonly<Record<string, string>> }>;
+
+function listedSession(kind: "claude" | "codex", value: string, terminalId = "term-other", paneId = "w9:p1"): ListedAgent {
+  return { terminal_id: terminalId, pane_id: paneId, agent: kind, agent_session: { agent: kind, source: `herdr:${kind}`, kind: "id", value } };
+}
+
+/** herdr for these tests: each pane's terminal is `term-<pane>`, and every call is logged. */
+class ResumeDaemon {
+  public readonly log: string[];
+  public readonly starts: Readonly<Record<string, unknown>>[] = [];
+  public listed: readonly ListedAgent[] = [];
+  public cwd: string | undefined;
+  public terminalId: string | undefined;
+  public beforeShellSetup: (() => void | Promise<void>) | undefined;
+  public shellSetups = 0;
+  public readonly shellInputs: string[] = [];
+  public runShellSetup?: (text: string) => Promise<void>;
+  public runStart?: () => Promise<void>;
+  public workspaceEnvironment?: unknown;
+  public refuseStartBeforeWrite = false;
+  public startAgentSession?: Readonly<Record<string, unknown>>;
+  public readonly sessionReports: Readonly<Record<string, unknown>>[] = [];
+
+  public constructor(log: string[]) {
+    this.log = log;
+  }
+
+  public async request(
+    _nodeId: string,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    _expected: string,
+    options?: DaemonRequestOptions,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    this.log.push(method);
+    if (method === "agent.list") {
+      options?.onAdmitted?.(0);
+      return Promise.resolve({ type: "agent_list", agents: this.listed });
+    }
+    if (method === "pane.get") {
+      const reported = this.sessionReports.at(-1);
+      return Promise.resolve({
+        type: "pane_info",
+        pane: {
+          pane_id: String(params.pane_id),
+          cwd: this.cwd,
+          terminal_id: this.terminalId ?? `term-${String(params.pane_id)}`,
+          ...(reported === undefined
+            ? {}
+            : { agent_session: { agent: reported.agent, source: reported.source, kind: "id", value: reported.agent_session_id } }),
+        },
+      });
+    }
+    if (method === "pane.report_agent_session") {
+      this.sessionReports.push(params);
+      return Promise.resolve({ type: "ok" });
+    }
+    if (method === "pane.process_info") return { type: "pane_process_info", process_info: {
+      shell_pid: 4242, foreground_process_group_id: 4242, foreground_processes: [{ pid: 4242, name: "bash" }],
+    } };
+    if (method === "workspace.create") {
+      this.workspaceEnvironment = params.env;
+      return { workspace: { workspace_id: "work" }, root_pane: { pane_id: "w1:p1", terminal_id: "term-w1:p1" } };
+    }
+    if (method === "pane.send_input") {
+      await this.beforeShellSetup?.();
+      await options?.beforeWrite?.();
+      this.shellSetups++;
+      this.shellInputs.push(String(params.text));
+      const ready = /'([^']+[\\/]ready)'/u.exec(String(params.text))?.[1] ?? assert.fail("Missing shell setup receipt");
+      if (this.runShellSetup === undefined) await writeFile(ready, "");
+      else await this.runShellSetup(String(params.text));
+      return { type: "ok" };
+    }
+    if (method !== "agent.start") {
+      return Promise.reject(new Error(`unexpected ${method}`));
+    }
+    if (this.refuseStartBeforeWrite) {
+      return Promise.reject(new HerdrDaemonClientError("feed-unavailable", "generation moved before the write"));
+    }
+    await options?.beforeWrite?.();
+    options?.onAdmitted?.(0);
+    await this.runStart?.();
+    this.starts.push(params);
+    // As herdr does: the new agent lists at once, and its session only later.
+    this.listed = [...this.listed, { terminal_id: `term-${String(params.pane_id)}`, pane_id: String(params.pane_id), agent: String(params.kind) }];
+    return Promise.resolve({
+      type: "agent_started",
+      agent: {
+        terminal_id: `term-${String(params.pane_id)}`,
+        pane_id: String(params.pane_id),
+        ...(this.startAgentSession === undefined ? {} : { agent_session: this.startAgentSession }),
+      },
+    });
+  }
+}
+
+type FindAnswer = boolean | SessionListRefusal;
+
+async function world(t: test.TestContext, options: Readonly<{
+  find?: FindAnswer;
+  lister?: "absent";
+  gatewayMember?: "missing" | "configured";
+  geminiGateway?: boolean;
+  gatewayFailureDetail?: string;
+  githubLane?: true;
+  identities?: "absent";
+  relaunch?: typeof relaunchAgentIdentity;
+  forget?: typeof deleteAgentIdentity;
+  allowBypass?: boolean;
+  platform?: NodeJS.Platform;
+  newCodexThread?: string;
+  trustWorkspace?: true | TrustSeedOutcome;
+  seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
+  claudeLister?: true;
+  budgetMs?: number;
+  consumedBeforeStartMs?: number;
+  recordRoster?: boolean;
+  museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
+  geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
+}> = {}) {
+  let nowMs = 0;
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-resume-start-"));
+  t.after(async () => await rm(directory, { recursive: true, force: true }));
+  const rosterPath = join(directory, "dispatch-roster.json");
+  const path = resolveAgentIdentitiesPath(rosterPath);
+  const log: string[] = [];
+  const diagnostics: string[] = [];
+  const daemon = new ResumeDaemon(log);
+  const laneBin = join(directory, "lane-bin");
+  if (options.githubLane === true) await mkdir(laneBin);
+  const finds: Array<Readonly<{ kind: string; sessionId: string; resolvedDirectory: string; aliases: readonly string[] }>> = [];
+  const identities: AgentIdentityPort = {
+    herdrSession: "default",
+    read: async () => await readAgentIdentities(path),
+    record: async (record, listed) => {
+      log.push("record");
+      const outcome = await recordAgentIdentity(path, record, listed);
+      diagnostics.push(`record ${record.launchPaneId}: ${JSON.stringify(outcome)}`);
+      return outcome;
+    },
+    relaunch: async (request) => {
+      log.push("relaunch");
+      const pane = request.launch.launchPaneId;
+      try {
+        const outcome = await (options.relaunch ?? relaunchAgentIdentity)(path, request);
+        diagnostics.push(`relaunch ${pane}: ${JSON.stringify(outcome)}`);
+        return outcome;
+      } catch (error) {
+        diagnostics.push(`relaunch ${pane}: ${inspect(error)}`);
+        throw error;
+      }
+    },
+    forget: async (cairnAgentId, launchId) => {
+      log.push("forget");
+      return await (options.forget ?? deleteAgentIdentity)(path, cairnAgentId, launchId);
+    },
+    newClaudeSessionId: () => {
+      log.push("new-claude-session");
+      return "00000000-0000-4000-8000-000000000001";
+    },
+    archiveCodexThread: () => Promise.resolve(),
+    openMuseSession: async () => {
+      log.push("muse-open");
+      if (options.museOpen === undefined) throw new Error("no muse session in this test");
+      return await options.museOpen();
+    },
+    openGeminiSession: async () => {
+      log.push("gemini-open");
+      if (options.geminiOpen === undefined) throw new Error("no gemini session in this test");
+      return await options.geminiOpen();
+    },
+    openCodexThread: () => {
+      log.push("thread-open");
+      return options.newCodexThread === undefined ? Promise.reject(new Error("a resume never opens a thread"))
+        : Promise.resolve({ threadId: options.newCodexThread, reap: () => Promise.resolve() });
+    },
+  };
+  const claudeHome = join(directory, "claude");
+  const sessionLister: SessionLister = options.claudeLister === true ? createSessionLister({
+    claudeHome, codexServer: { call: () => Promise.reject(new Error("Expected a Claude lookup")) },
+  }) : {
+    list: () => Promise.reject(new Error("not listed in these tests")),
+    find: async (request) => {
+      log.push("find");
+      nowMs += options.consumedBeforeStartMs ?? 0;
+      finds.push({ kind: request.kind, sessionId: request.sessionId, resolvedDirectory: request.resolvedDirectory, aliases: request.aliases });
+      const answer = options.find ?? true;
+      return answer instanceof SessionListRefusal ? Promise.reject(answer) : Promise.resolve(answer);
+    },
+  };
+  const frames: string[] = [];
+  const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  const relayUrl = "wss://localhost";
+  const claudeCaCertPath = join(directory, "gateway-ca.pem");
+  const route = options.gatewayMember === "configured" ? {
+    mode: "client" as const, relayUrl, clientKeyPath: join(directory, "client-key"), codex: { port: 14444 }, claude: { port: 14445, caCertPath: claudeCaCertPath },
+  } : undefined;
+  const follower = new FleetGatewayFollower({ route, recordPath: join(directory, "fleet-mode.json"), onDiagnostic: () => undefined,
+    inspectCa: () => ({ kind: "ok", bundle: "", gatewayNodeId: "gateway-node" }) });
+  if (options.gatewayMember !== undefined) follower.acknowledged({ mode: "gateway", gatewayNodeId: "gateway-node", relayUrl,
+    ...(options.geminiGateway === true ? { balancers: ["gemini"] } : {}) });
+  if (route !== undefined) await writeFile(claudeCaCertPath, "");
+  const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
+    ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
+    clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
+    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+  });
+  const launchTable = new LaunchRouteTable(undefined);
+  const settings = new ClaudeSettingsFiles({ routeDirectory: directory });
+  const executor = new ActionExecutor({
+    agentProfileStateRoot: directory,
+    launchRoute: follower.launchRoute((kind, paneId, wait, cwd, managed) => gateway === undefined ? { accepted: true, flags: [] }
+      : launchArgsWith(launchTable, {
+        route: gateway,
+        probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
+          : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
+      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed)),
+    ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
+    ...(options.platform === undefined ? {} : { platform: options.platform }),
+    currentLaunchConnection: () => ({ link, generation: 0 }),
+    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
+    onDiagnostic: (message, error) => diagnostics.push(error === undefined ? message : `${message}: ${inspect(error)}`),
+    clock: () => nowMs,
+    ...(options.trustWorkspace !== undefined ? { seedTrust: () => {
+      log.push("trust");
+      return Promise.resolve(options.trustWorkspace === true ? ("already-trusted" as const) : options.trustWorkspace!);
+    } } : {}),
+    ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
+    nodeId: NODE_ID,
+    client: daemon,
+    maxBudgetMilliseconds: 600_000,
+    maxOutstandingActions: 8,
+    isCurrentLink: (candidate) => candidate === link,
+    timer: () => () => undefined,
+    ...(options.identities === "absent" ? {} : { identities }),
+    ...(options.recordRoster === true ? { rosterMutation: {
+      setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
+      clearParent: async (entry) => await clearDispatchRosterParent({ rosterPath }, entry),
+      restoreParent: async (entry) => await restoreDispatchRosterParent({ rosterPath }, entry),
+      forgetAgent: async (entry) => await forgetDispatchRosterAgent({ rosterPath }, entry),
+    } } : {}),
+    ...(options.lister === "absent" ? {} : { sessionLister }),
+    ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+  });
+  const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
+    executor.receive({
+      type: "connector.action.request",
+      requestId,
+      nodeId: NODE_ID,
+      budgetMs: options.budgetMs ?? 5_000,
+      fence: 0,
+      daemonGeneration: 0,
+      action,
+      payload: payload as never,
+    }, link);
+  };
+  const reply = (index = 0) => JSON.parse(frames[index] ?? "{}") as {
+    requestId?: string;
+    outcome?: string;
+    reason?: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"];
+    result?: Record<string, unknown>;
+  };
+  const records = async (): Promise<readonly AgentIdentityRecord[]> => {
+    const read = await readAgentIdentities(path);
+    return read.kind === "ok" ? read.records : [];
+  };
+  const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
+  return { directory, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, executor,
+    claudeHome, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
+}
+
+function startPayload(kind: "claude" | "codex" | "muse" | "gemini", extra: Readonly<Record<string, unknown>> = {}) {
+  return {
+    paneId: "w1:p1",
+    name: `resume-${kind}`,
+    kind,
+    args: [],
+    workingDirectory: "/spawn/project",
+    cairnAgentId: MINTED_ID,
+    ...extra,
+  };
+}
+
+function resumePayload(kind: "claude" | "codex" | "muse" | "gemini", extra: Readonly<Record<string, unknown>> = {}) {
+  return startPayload(kind, { resumeSessionId: kind === "codex" ? THREAD : SESSION, ...extra });
+}
+
+function tupleOf(kind: "claude" | "codex", value: string) {
+  return { agent: kind, source: `herdr:${kind}`, kind: "id", value };
+}
+
+const previousPane = { launchPaneId: "w0:p1", launchTerminalId: "term-old" };
+function keptIdentity(kind: "claude" | "codex", launch: Partial<AgentIdentityRecord> = {}): AgentIdentityRecord {
+  return { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: kind,
+    tuple: tupleOf(kind, kind === "claude" ? SESSION : THREAD), ...launch };
+}
+
+function restoreTarget(cwd: string) {
+  return { type: "session.resume", kind: "codex", name: "restore", cwd,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: THREAD } as const;
+}
+
+const laneRepo = "trig-point/cairn";
+const posixLane = { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+async function githubWorld(context: test.TestContext, kind: "claude" | "muse" = "claude", globalConfig = "") {
+  const harness = await world(context, { githubLane: true, gatewayMember: "configured", trustWorkspace: true,
+    ...(kind === "muse" ? { museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }) } : {}) });
+  await isolateProbeGit(context, harness.directory, globalConfig);
+  const checkout = join(harness.directory, "checkout");
+  const cwd = join(harness.directory, "lane");
+  await mkdir(checkout);
+  await writeGitRelayConfig(harness.laneBin, 51927);
+  const git = systemGitRunner(await isolatedGitCredentials(harness.directory));
+  const setOrigin = async (repo: string) => {
+    assert.ok((await git(cwd, ["config", "--local", "remote.origin.url", `https://${GITHUB_HOST}/${repo}.git`], context.signal)).ok);
+  };
+  assert.ok((await git(checkout, ["init", "--quiet", "--initial-branch=fixture-base"], context.signal)).ok);
+  assert.ok((await git(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
+    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"], context.signal)).ok);
+  assert.ok((await git(checkout, ["worktree", "add", "--quiet", "-b", "fixture-lane", cwd], context.signal)).ok);
+  for (const [key, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["core.longpaths", "true"]] as const) {
+    assert.ok((await git(checkout, ["config", "--local", key, value], context.signal)).ok);
+  }
+  await setOrigin(laneRepo);
+  const gitDir = await git(cwd, ["rev-parse", "--absolute-git-dir"], context.signal);
+  assert.ok(gitDir.ok);
+  const worktreeConfig = join(gitDir.stdout.toString().trim(), "config.worktree");
+  const extension = async () => await git(cwd, ["config", "--local", "--get", "extensions.worktreeConfig"], context.signal);
+  const include = async () => await git(cwd, ["config", "--worktree", "--get", "include.path"], context.signal);
+  const start = async (extra: Record<string, unknown> = {}) => {
+    const index = harness.frames.length;
+    harness.receive(startPayload(kind, { workingDirectory: cwd, ...extra }), "github-" + index);
+    await harness.replied(index + 1);
+    harness.daemon.listed = [];
+    return harness.reply(index);
+  };
+  return { ...harness, cwd, checkout, worktreeConfig, extension, git, include, start, setOrigin };
+}
+
+async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: readonly string[], globalConfig = "") {
+  const harness = await githubWorld(context, "claude", globalConfig);
+  for (const key of unset) assert.ok((await harness.git(harness.cwd, ["config", "--local", "--unset", key], context.signal)).ok);
+  return { harness, result: await harness.start() };
+}
+
+void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
+  const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);
+  assert.equal(result.outcome, "refused");
+  assert.equal(result.reason?.code, "launch-precondition-failed");
+  assert.equal(result.reason?.cause,
+    'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".');
+  assert.equal(harness.daemon.shellSetups, 0);
+});
+
+void test("lane launch names both Git commands when no Git identity is set anywhere", posixLane, async context => {
+  const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.name", "user.email"]);
+  assert.equal(result.outcome, "refused");
+  assert.equal(result.reason?.code, "launch-precondition-failed");
+  assert.equal(result.reason?.cause,
+    'Git identity unset. Run git config --global user.name "Your Name" and git config --global user.email "Your Email".');
+  assert.equal(harness.daemon.shellSetups, 0);
+});
+
+void test("lane launch uses the global Git identity when the worktree sets none", posixLane, async context => {
+  const { result } = await launchWithoutWorktreeIdentity(context, ["user.name", "user.email"],
+    "[user]\n\tname = Global\n\temail = global@example.invalid\n");
+  assert.equal(result.outcome, "ok");
+});
+
+void test("a qualifying default fresh start records the repository across resumes, upgrade and rollback", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const fresh = await harness.start();
+  assert.equal(fresh.outcome, "ok");
+  const [started] = await harness.records();
+  assert.ok(started);
+  assert.equal(started.githubRepo, laneRepo);
+  assert.equal((await harness.include()).ok, true);
+  assert.match(harness.daemon.shellInputs[0] ?? "", /GitHub relay on for trig-point\/cairn/u);
+  const sessionId = started.tuple.value;
+  for (const name of ["lane-resumed", "lane-resumed-twice", "permission-restart"]) {
+    assert.equal((await harness.start({ name, resumeSessionId: sessionId })).outcome, "ok");
+    assert.equal((await harness.records())[0]?.githubRepo, laneRepo);
+  }
+  harness.daemon.cwd = harness.cwd;
+  await harness.resume({ ...restoreTarget(harness.cwd), kind: "claude", sessionId, duringUpgrade: true,
+    priorTerminalId: "term-w1:p1" }, 0);
+  harness.daemon.listed = [];
+  const beforeRollback = await harness.records();
+  assert.equal(beforeRollback[0]?.githubRepo, laneRepo);
+  const setupCount = harness.daemon.shellSetups;
+  const outside = await harness.start({ resumeSessionId: sessionId, workingDirectory: harness.directory });
+  assert.equal(outside.outcome, "refused");
+  assert.equal(harness.daemon.shellSetups, setupCount);
+  assert.ok(harness.diagnostics.some(message => message.includes(laneRepo) && message.includes("Git checkout")));
+  assert.deepEqual(await harness.records(), beforeRollback);
+  const includeArgs = ["config", "--worktree", "--unset", "include.path"];
+  assert.ok((await harness.git(harness.cwd, includeArgs, context.signal)).ok);
+  harness.daemon.refuseStartBeforeWrite = true;
+  harness.daemon.beforeShellSetup = async () => {
+    const installed = await harness.include();
+    assert.ok(installed.ok);
+    assert.equal(installed.stdout.toString().trim(), join(harness.laneBin, "gitconfig"));
+  };
+  assert.notEqual((await harness.start({ resumeSessionId: sessionId })).outcome, "ok");
+  assert.equal(harness.daemon.shellSetups, setupCount + 1);
+  assert.equal((await harness.include()).ok, false);
+  assert.deepEqual(await harness.records(), beforeRollback);
+  await harness.setOrigin("trig-point/other");
+  assert.notEqual((await harness.start({ resumeSessionId: sessionId })).outcome, "ok");
+  assert.equal((await harness.include()).ok, false);
+  assert.deepEqual(await harness.records(), beforeRollback);
+});
+
+void test("a qualifying Muse fresh start records the repository", posixLane, async context => {
+  const harness = await githubWorld(context, "muse");
+  assert.equal((await harness.start()).outcome, "ok");
+  assert.equal((await harness.records())[0]?.githubRepo, laneRepo);
+});
+
+void test("a qualifying fresh start with a failed record write leaves Git config untouched", posixLane, async context => {
+  const harness = await githubWorld(context);
+  harness.receive({ label: "fresh", workingDirectory: harness.cwd, profile: null }, "fresh-workspace", "workspace.create");
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok");
+  await mkdir(harness.path + ".lock");
+  assert.notEqual((await harness.start()).outcome, "ok");
+  assert.equal((await harness.extension()).ok, false);
+  assert.equal((await harness.include()).ok, false);
+  await rm(harness.path + ".lock", { recursive: true });
+  harness.daemon.refuseStartBeforeWrite = true;
+  assert.notEqual((await harness.start()).outcome, "ok");
+  assert.equal((await harness.include()).ok, false);
+  assert.equal((await harness.extension()).ok, false);
+  const rawInclude = await harness.git(harness.cwd, ["config", "--file", harness.worktreeConfig, "--get", "include.path"], context.signal);
+  assert.equal(rawInclude.ok, false);
+  assert.deepEqual(await harness.records(), []);
+  assert.ok((await harness.git(harness.cwd, ["config", "--local", "extensions.worktreeConfig", "false"], context.signal)).ok);
+  assert.notEqual((await harness.start()).outcome, "ok");
+  const restored = await harness.extension();
+  assert.equal(restored.ok && restored.stdout.toString().trim(), "false");
+  assert.ok((await harness.git(harness.cwd, ["config", "--local", "extensions.worktreeConfig", "true"], context.signal)).ok);
+  assert.notEqual((await harness.start()).outcome, "ok");
+  const existing = await harness.extension();
+  assert.equal(existing.ok && existing.stdout.toString().trim(), "true");
+  assert.equal((await harness.include()).ok, false);
+});
+
+void test("a blocked worktree include removal still restores the extension flag", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const worktree = await probeGitHubWorktree(harness.cwd, harness.laneBin, context.signal);
+  const finish = await worktree?.install();
+  assert.ok(finish);
+  assert.equal((await harness.include()).ok, true);
+  await writeFile(harness.worktreeConfig + ".lock", "");
+  await assert.rejects(async () => await finish(false), /config.worktree/u);
+  assert.equal((await harness.extension()).ok, false);
+});
+
+void test("a Git setup refusal keeps its type and cause when flag restoration fails", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const env = await isolatedGitCredentials(await mkdtemp(join(harness.directory, "git-env-")));
+  const shell = systemGitRunner(env, "/bin/sh");
+  const git = await shell(harness.cwd, ["-c", "command -v git"], context.signal);
+  assert.ok(git.ok);
+  const realGit = git.stdout.toString().trim();
+  const gitBin = join(harness.directory, "git-bin");
+  await mkdir(gitBin);
+  await writeFile(join(gitBin, "git"), [
+    "#!/bin/sh",
+    `case "$*" in 'config --local extensions.worktreeConfig true')`,
+    `  "${realGit}" "$@" || exit $?`,
+    '  : > "$CAIRN_TEST_COMMON_CONFIG_LOCK"; exit 0 ;;',
+    "esac",
+    `exec "${realGit}" "$@"`,
+  ].join("\n"), { mode: 0o700 });
+  const alternate = `https://${GITHUB_HOST}/trig-point/other.git`;
+  assert.ok((await harness.git(harness.cwd, ["config", "--file", harness.worktreeConfig, "remote.origin.pushurl", alternate], context.signal)).ok);
+  const worktree = await probeGitHubWorktree(harness.cwd, harness.laneBin, context.signal, undefined, {
+    ...env, PATH: `${gitBin}:${env.PATH}`, CAIRN_TEST_COMMON_CONFIG_LOCK: join(harness.checkout, ".git", "config.lock"),
+  });
+  assert.ok(worktree);
+  await assert.rejects(async () => await worktree.install(), (error: unknown) => {
+    assert.ok(error instanceof GitHubWorktreeRefusal);
+    assert.equal(error.message, "Remove the conflicting GitHub URL rewrite.");
+    assert.ok(error.cause instanceof Error);
+    assert.match(error.cause.message, /could not lock config file/u);
+    return true;
+  });
+});
+
+void test("worktree Git restrictions refuse before session identity or trust writes", posixLane, async context => {
+  const harness = await githubWorld(context);
+  assert.ok((await harness.git(harness.cwd, ["config", "--local", "core.worktree", harness.cwd], context.signal)).ok);
+  assert.equal((await harness.start()).outcome, "refused");
+  assert.ok(!harness.log.includes("record"));
+  assert.ok(!harness.log.includes("trust"));
+  assert.equal((await harness.extension()).ok, false);
+  assert.equal((await harness.include()).ok, false);
+});
+
+void test("a Git setup claim rechecks fetch and push URLs before installing an include", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const alternate = `https://${GITHUB_HOST}/trig-point/other.git`;
+  for (const key of ["remote.origin.url", "remote.origin.pushurl"]) {
+    const pending = await probeGitHubWorktree(harness.cwd, harness.laneBin, context.signal);
+    assert.equal(pending?.repo, laneRepo);
+    assert.ok((await harness.git(harness.cwd, ["config", "--local", key, alternate], context.signal)).ok);
+    await assert.rejects(async () => await pending?.install(), /GitHub|repository/u);
+    assert.equal((await harness.include()).ok, false);
+    assert.equal((await harness.extension()).ok, false);
+    await harness.setOrigin(laneRepo);
+  }
+});
+
+void test("adoption and web restart skip GitHub setup in a polluted HTTPS checkout", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const native = join(harness.directory, "native");
+  const customHook = join(native, "custom-env");
+  await mkdir(native);
+  await Promise.all([native, harness.laneBin].map(directory =>
+    writeFile(join(directory, "gh"), `#!/bin/sh\nprintf '%s\\n' "$0"\n`, { mode: 0o700 })));
+  const results: string[] = [];
+  const notices: string[] = [];
+  let paneEnv: NodeJS.ProcessEnv = {};
+  harness.daemon.runShellSetup = async text => {
+    const env = { PATH: `${harness.laneBin}::${native}:${harness.laneBin}:/usr/bin:/bin:`,
+      CAIRN_GITHUB_REPO: "stale/repo", CLAUDE_ENV_FILE: notices.length === 0 ? customHook : join(harness.laneBin, "claude-env") };
+    const snapshot = join(harness.directory, "pane-env.json");
+    const run = await systemGitRunner(env, "/bin/sh")(harness.cwd, ["-c",
+      text + `\n'${process.execPath}' -e 'console.log(JSON.stringify(process.env))' > '${snapshot}'`], context.signal);
+    assert.ok(run.ok);
+    notices.push(run.stdout.toString().trim());
+    paneEnv = JSON.parse(await readFile(snapshot, "utf8")) as NodeJS.ProcessEnv;
+  };
+  harness.daemon.runStart = async () => {
+    const run = await systemGitRunner(paneEnv, "/bin/sh")(harness.cwd,
+      ["-c", 'gh; printf "%s|%s|%s\\n" "$CAIRN_GITHUB_REPO" "$CLAUDE_ENV_FILE" "$PATH"'], context.signal);
+    assert.ok(run.ok);
+    results.push(run.stdout.toString());
+  };
+  await recordAgentIdentity(harness.path, keptIdentity("claude", {
+    tuple: tupleOf("claude", SECOND_MINTED_ID), launchPaneId: "w1:p1", githubRepo: laneRepo,
+  }), []);
+  harness.receive({ label: "adopt", workingDirectory: harness.cwd, profile: null }, "workspace", "workspace.create");
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok");
+  assert.equal(harness.daemon.workspaceEnvironment, undefined);
+  for (const name of ["adopt", "web-restart"]) {
+    assert.equal((await harness.start({ name, resumeSessionId: SESSION })).outcome, "ok");
+    assert.equal((await harness.include()).ok, false);
+    const adopted = (await harness.records()).find(record => record.tuple.value === SESSION);
+    assert.ok(adopted);
+    assert.equal(adopted.githubRepo, undefined);
+  }
+  assert.deepEqual(notices, ["GitHub lane setup skipped", "GitHub lane setup skipped"]);
+  assert.deepEqual(results, [customHook, ""].map(hook => `${native}/gh\n|${hook}|${native}:/usr/bin:/bin\n`));
+});
+
+void test("an unreadable identity store keeps lane GitHub setup on resume", posixLane, async context => {
+  const harness = await githubWorld(context);
+  const record = keptIdentity("claude", { githubRepo: "invalid/repo/value" });
+  const invalid = JSON.stringify({ version: 1, records: { [record.cairnAgentId]: record } });
+  const marker = "bogus-fixt";
+  const setups: string[] = [];
+  harness.daemon.runShellSetup = async text => {
+    setups.push(text);
+    const ready = /'([^']+\/ready)'/u.exec(text)?.[1] ?? assert.fail();
+    await writeFile(ready, "");
+  };
+  for (const store of [marker, invalid]) {
+    await writeFile(harness.path, store);
+    assert.equal((await harness.start({ resumeSessionId: SESSION })).outcome, "ok");
+    assert.equal(await readFile(harness.path, "utf8"), store);
+  }
+  assert.equal(setups.length, 2);
+  assert.ok(setups.every(text => text.includes("export CAIRN_GITHUB_REPO=''")));
+  assert.ok(harness.diagnostics.some(message => message.includes(SESSION) && message.includes("unreadable")));
+  assert.ok(!harness.log.includes("record"));
+  const origin = await harness.git(harness.cwd, ["remote", "get-url", "--push", "origin"], context.signal);
+  assert.ok(origin.ok);
+  assert.deepEqual({
+    relayed: /\/cairn-github\/trig-point\/cairn\.git/u.test(origin.stdout.toString()),
+    leaked: harness.diagnostics.join("\n").includes(marker),
+  }, { relayed: true, leaked: false });
+});
+
+void test("member upgrade resume requests replay the matched Cairn launch settings", async (context) => {
+  for (const [kind, settings] of [
+    ["claude", { model: "opus", effort: "high", permissionMode: "bypass" }],
+    ["codex", { model: "gpt-6.2-sol", effort: "high", permissionMode: "bypass" }],
+    ["claude", { model: "sonnet", effort: "low", permissionMode: "default" }],
+    ["codex", undefined],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", allowBypass: true, newCodexThread: THREAD });
+    const priorTerminalId = "term-before-upgrade";
+    const paneId = "w1:p1";
+    let sessionId = THREAD;
+    if (settings?.permissionMode !== "bypass") {
+      sessionId = kind === "claude" ? SESSION : THREAD;
+      const evidence = settings === undefined ? { permissionMode: "bypass" as const } : { launchSettings: settings };
+      assert.equal((await recordAgentIdentity(harness.path, keptIdentity(kind, {
+        launchPaneId: paneId, launchId: KEPT_ID, launchTerminalId: priorTerminalId, ...evidence,
+      }), [])).kind, "recorded");
+    } else {
+      harness.daemon.terminalId = priorTerminalId;
+      harness.receive(startPayload(kind, { ...settings, workingDirectory: harness.directory }));
+      await harness.replied();
+      assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+      const [record] = await harness.records();
+      assert.ok(record);
+      sessionId = record.tuple.value;
+    }
+    const target = { ...restoreTarget(harness.directory), kind, sessionId, duringUpgrade: true, priorTerminalId } as const;
+    harness.daemon.terminalId = target.terminalId;
+    harness.daemon.cwd = target.cwd;
+    harness.daemon.listed = [];
+
+    const requests: unknown[] = [];
+    context.mock.method(harness.executor, "receive", (...[request, link]: Parameters<ActionExecutor["receive"]>) => {
+      requests.push(request.payload);
+      ActionExecutor.prototype.receive.call(harness.executor, request, link);
+    });
+    await assert.rejects(harness.resume(target, 0), /not-authorized/u);
+    assert.equal(requests.length, 1);
+    const { model, effort, permissionMode } = requests[0] as Record<string, unknown>;
+    assert.deepEqual({ model, effort, permissionMode }, {
+      model: settings?.model, effort: settings?.effort, permissionMode: settings === undefined ? undefined : "default",
+    });
+    if (settings === undefined) assert.ok(harness.diagnostics.some(message => message.includes("Launch settings unavailable")));
+  }
+});
+
+void test("a legacy Claude upgrade restores model and effort with default permissions", async (context) => {
+  for (const [executable, startedInBypass] of [["claude", true], ["/install/claude/versions/2.1.287", false]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", allowBypass: true, trustWorkspace: true });
+    const bypass = "--dangerously-skip-permissions";
+    const flags = ["--model", "opus", "--effort", "high"];
+    const argv = [executable, ...flags, "--settings", "/old", "--session-id", SESSION, ...(startedInBypass ? [bypass] : []), "--", bypass];
+    const processInfo = { pane_id: "w1:p1", shell_pid: 4242, foreground_process_group_id: 5150,
+      foreground_processes: [{ pid: 5150, argv }] };
+    assert.equal(readLegacyLaunchSettings("claude", processInfo, { paneId: "w1:p1", sessionId: THREAD }), undefined);
+    assert.equal(readLegacyLaunchSettings("claude", processInfo, { paneId: "w2:p1", sessionId: SESSION }), undefined);
+    const other = { ...processInfo, foreground_processes: [{ pid: 5150, argv: ["other-agent", ...argv.slice(1)] }] };
+    assert.equal(readLegacyLaunchSettings("claude", other, { paneId: "w1:p1", sessionId: SESSION }), undefined);
+    const legacySettings = readLegacyLaunchSettings("claude", processInfo, { paneId: "w1:p1", sessionId: SESSION });
+    assert.ok(legacySettings);
+    const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION,
+      duringUpgrade: true, priorTerminalId: "previous", legacySettings } as const;
+    harness.daemon.cwd = target.cwd;
+    assert.equal(await harness.resume(target, 0), "permission-defaulted");
+    const args = harness.daemon.starts[0]?.args;
+    assert.ok(Array.isArray(args) && args[0] === "--settings");
+    assert.deepEqual(args.slice(2), [...flags, "--resume", SESSION]);
+  }
+});
+
+function bypassRestoreTarget(directory: string, priorProcess: { pid: number; startedAtMs: number },
+  observed?: "bypass" | "default", mismatch?: "" | "pid" | "start", platform?: "win32") {
+  return { ...restoreTarget(directory), kind: "claude", sessionId: SESSION,
+    duringUpgrade: true, priorTerminalId: "previous",
+    ...(observed === undefined ? {} : { legacySettings: { permissionMode: observed } }),
+    ...(observed === undefined && platform === undefined ? {} : { priorProcess: {
+      pid: mismatch === "pid" ? 8181 : priorProcess.pid, startedAtMs: mismatch === "start" ? 101 : priorProcess.startedAtMs,
+    } }),
+  } as const;
+}
+
+void test("saved bypass needs matching live evidence and current policy", async (context) => {
+  const priorProcess = { pid: 5150, startedAtMs: 100 };
+  for (const [observed, allowBypass, mismatch, platform] of [
+    ["bypass", false], [undefined, true], ["default", true], ["bypass", true, "pid"], ["bypass", true, "start"], ["bypass", true],
+    [undefined, true, "", "win32"], [undefined, true, "pid", "win32"], [undefined, true, "start", "win32"],
+    [undefined, false, "", "win32"], ["default", true, "", "win32"],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", allowBypass, trustWorkspace: true, ...(platform === undefined ? {} : { platform }) });
+    const target = bypassRestoreTarget(harness.directory, priorProcess, observed, mismatch, platform);
+    const launchSettings = { model: "opus", effort: "high", permissionMode: "bypass" } as const;
+    await recordAgentIdentity(harness.path, keptIdentity("claude", { launchPaneId: target.paneId,
+      launchTerminalId: target.priorTerminalId, launchId: KEPT_ID, launchProcess: priorProcess, permissionMode: "bypass", launchSettings }), []);
+    harness.daemon.cwd = target.cwd;
+    const bypass = (observed === "bypass" || platform === "win32" && observed === undefined) && allowBypass && !mismatch;
+    assert.equal(await harness.resume(target, 0), bypass ? undefined : allowBypass ? "permission-defaulted" : "bypass-denied");
+    const args = harness.daemon.starts[0]?.args;
+    assert.ok(Array.isArray(args));
+    assert.deepEqual(args.slice(2), ["--model", "opus", "--effort", "high",
+      ...(bypass ? ["--dangerously-skip-permissions"] : []), "--resume", SESSION]);
+  }
+});
+
+void test("a gemini member upgrade resumes with its saved bypass, model and effort under the production trust seeder", async (context) => {
+  const seedTrust = createTrustSeeder({ connector: { paths: { spawnRoot: tmpdir() }, daemon: { protocolVersion: 20 } } } as unknown as CairnConfig);
+  const harness = await world(context, { gatewayMember: "configured", allowBypass: true, seedTrust, platform: "win32" });
+  const priorProcess = { pid: 5150, startedAtMs: 100 };
+  const flags = ["--model", "gemini-4-neon", "--effort", "high", "--dangerously-skip-permissions"];
+  const processInfo = { pane_id: "w1:p1", shell_pid: 4242, foreground_process_group_id: 5150,
+    foreground_processes: [{ pid: 5150, argv: ["/opt/agy/bin/agy", ...flags, "--conversation", SESSION] }] };
+  const legacySettings = readLegacyLaunchSettings("gemini", processInfo, { paneId: "w1:p1", sessionId: SESSION });
+  assert.deepEqual(legacySettings, { permissionMode: "bypass" });
+  await recordAgentIdentity(harness.path, { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+    launchPaneId: "w1:p1", launchTerminalId: "previous", launchId: KEPT_ID, launchProcess: priorProcess, permissionMode: "bypass",
+    launchSettings: { model: "gemini-4-neon", effort: "high", permissionMode: "bypass" } }, []);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION,
+    duringUpgrade: true, priorTerminalId: "previous", priorProcess } as const;
+  assert.equal(await harness.resume(target, 0), undefined);
+  assert.equal(harness.daemon.starts[0]?.kind, "agy");
+  assert.deepEqual(harness.daemon.starts[0]?.args,
+    ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"),
+      "--conversation", SESSION]);
+});
+
+void test("a Codex or Claude upgrade resume outside the spawn root starts nothing under the production trust seeder", async (context) => {
+  const spawnRoot = await mkdtemp(join(await realpath(tmpdir()), "cairn-spawn-root-"));
+  context.after(async () => await rm(spawnRoot, { recursive: true, force: true }));
+  const productionSeeder = createTrustSeeder({ connector: { paths: { spawnRoot }, daemon: { protocolVersion: 20 } } } as unknown as CairnConfig);
+  for (const kind of ["codex", "claude"] as const) {
+    const outcomes: TrustSeedOutcome[] = [];
+    const seedTrust: typeof productionSeeder = async (request) => {
+      const outcome = await productionSeeder(request);
+      outcomes.push(outcome);
+      return outcome;
+    };
+    const harness = await world(context, { gatewayMember: "configured", seedTrust });
+    harness.daemon.cwd = harness.directory;
+    const target = { ...restoreTarget(harness.directory), kind, sessionId: kind === "claude" ? SESSION : THREAD,
+      duringUpgrade: true, priorTerminalId: "previous" } as const;
+    await assert.rejects(harness.resume(target, 0), /not-authorized/u, kind);
+    assert.deepEqual(outcomes, ["outside-spawn-root"], kind);
+    assert.deepEqual(harness.daemon.starts, [], kind);
+  }
+});
+
+void test("a deploy restore refuses a changed pane before sending shell setup", async (context) => {
+  const shellSetups: number[] = [];
+  for (const changed of ["terminal", "directory"]) {
+    const harness = await world(context, { gatewayMember: "configured", githubLane: true });
+    harness.daemon.cwd = harness.directory;
+    harness.daemon.beforeShellSetup = () => {
+      if (changed === "terminal") harness.daemon.terminalId = "replacement";
+      else harness.daemon.cwd = join(harness.directory, "different");
+    };
+    await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), /not-authorized/u);
+    assert.deepEqual(harness.daemon.starts, []);
+    shellSetups.push(harness.daemon.shellSetups);
+  }
+  assert.deepEqual(shellSetups, [0, 0]);
+});
+
+void test("a member upgrade refuses a resume without workspace trust", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured" });
+  harness.daemon.cwd = harness.directory;
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), duringUpgrade: true }, 0), /not-authorized/u);
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("a local Claude resume launches a conversation moved under its worktree's key from the start folder", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(`${harness.directory}-worktree`));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  harness.receive(resumePayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "session-not-found", "a remote start keeps the direct lookup");
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION }, 0);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args));
+  assert.deepEqual(args.slice(-2), ["--resume", SESSION]);
+});
+
+void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", recordRoster: true });
+  const target = restoreTarget(harness.directory);
+  harness.daemon.cwd = target.cwd;
+  const grouping = { parentName: "parent-orch", parentNode: "mac", parentLabel: "Parent", ticket: "CAI-5123" };
+  await setDispatchRosterParent({ rosterPath: harness.rosterPath }, { ...grouping, agentName: target.name, pane: "w0:p1" });
+  await harness.resume(target, 0);
+  const roster = await readWritableDispatchRoster(harness.rosterPath);
+  assert.partialDeepStrictEqual(roster.agents[target.name], { ...grouping, pane: target.paneId });
+});
+
+void test("a deploy restore distinguishes a gateway outage from missing configuration without exposing credentials", async (context) => {
+  const detail = "proxy http://fixture-user:fixture-key@localhost token=fixture-token";
+  const refusals: string[] = [];
+  for (const gatewayMember of ["configured", "missing"] as const) {
+    const harness = await world(context, { gatewayMember, gatewayFailureDetail: detail });
+    harness.daemon.cwd = harness.directory;
+    await assert.rejects(harness.resume(restoreTarget(harness.directory), 0), (error: Error) => {
+      refusals.push(error.message);
+      return true;
+    });
+    assert.doesNotMatch(harness.diagnostics.join("\n"), /fixture-user|fixture-key|fixture-token/u);
+    assert.deepEqual(harness.daemon.starts, []);
+  }
+  assert.deepEqual(refusals, ["Codex gateway unavailable", "Codex gateway route missing or invalid"]);
+});
+
+void test("a Gemini restore reports missing gateway configuration", async context => {
+  const harness = await world(context, { gatewayMember: "missing", geminiGateway: true });
+  harness.daemon.cwd = harness.directory;
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION }, 0),
+    { message: "Gemini gateway route missing or invalid" });
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+for (const kind of ["claude", "codex"] as const) void test(`a raw ${kind} resume on a gateway member refuses missing gateway settings`, async context => {
+  const harness = await world(context, { gatewayMember: "missing" });
+  harness.receive(resumePayload(kind));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "gateway-unreachable");
+  assert.ok(harness.diagnostics.includes('agent.start refused: {"code":"gateway-unreachable","cause":"Gateway route missing."}'));
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+void test("a deploy restore resumes Codex in its bound pane through the gateway", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true });
+  const cwd = harness.directory;
+  harness.daemon.cwd = cwd;
+  const socketPath = resolveSpawnRelaySocketPath(cwd);
+  const key = deriveLaneStartKey("resume-test-secret");
+  const listener = await startSpawnRelayListener({ socketPath, key, privateWindowsPipe: {},
+    relay: () => assert.fail("restore ran through remote placement"),
+    resumeInPane: target => harness.resume(target, 0),
+  });
+  try {
+    const target = restoreTarget(cwd);
+    const signal = AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
+    await assert.rejects(requestLocalResume(socketPath, key, { ...target, terminalId: "different" }, signal), /not-authorized/u);
+    assert.equal(harness.daemon.starts.length, 0);
+    await requestLocalResume(socketPath, key, target, signal);
+    assert.equal(harness.daemon.shellSetups, 1);
+    const [started] = harness.daemon.starts;
+    assert.equal(harness.daemon.starts.length, 1);
+    assert.equal(started?.pane_id, target.paneId);
+    assert.deepEqual((started?.args as string[]).slice(0, 2), ["resume", THREAD]);
+    assert.ok((started?.args as string[]).includes("model_provider='cairn-gateway'"));
+    assert.equal(harness.daemon.sessionReports.at(-1)?.agent_session_id, THREAD);
+    assert.deepEqual(harness.frames, []);
+  } finally { await listener.close(); }
+});
+
+void test("a Claude resume uses its session and pane with only the requested launch controls", async context => {
+  for (const route of ["own-login", "gateway", "gateway-bypass"] as const) {
+    const gateway = route !== "own-login", bypass = route === "gateway-bypass";
+    const harness = await world(context, { ...(gateway ? { gatewayMember: "configured" } : {}), allowBypass: true });
+    harness.receive(resumePayload("claude", { ...(gateway ? { model: "opus", effort: "high" } : {}), ...(bypass ? { permissionMode: "bypass" } : {}) }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+    assert.deepEqual(harness.log, ["find", "agent.list", "pane.get", "record", "agent.start", "pane.report_agent_session", "pane.get"]);
+    const [{ args, pane_id: paneId } = {}] = harness.daemon.starts;
+    assert.equal(paneId, "w1:p1");
+    assert.ok(Array.isArray(args));
+    if (gateway) assert.ok(args[0] === "--settings" && typeof args[1] === "string");
+    assert.deepEqual(args.slice(gateway ? 2 : 0), [...(gateway ? ["--model", "opus", "--effort", "high"] : []),
+      ...(bypass ? ["--dangerously-skip-permissions"] : []), "--resume", SESSION]);
+    const { result } = harness.reply();
+    assert.deepEqual([result?.identity, result?.cairnAgentId], ["recorded", undefined]);
+    assert.deepEqual(harness.finds, [{ kind: "claude", sessionId: SESSION, resolvedDirectory: "/spawn/project", aliases: harness.finds[0]?.aliases }]);
+    assert.ok(harness.finds[0]?.aliases.includes("/spawn/project"));
+    const [record] = await harness.records();
+    assert.deepEqual([record?.cairnAgentId, record?.tuple, record?.launchPaneId, record?.launchTerminalId, record?.permissionMode],
+      [MINTED_ID, tupleOf("claude", SESSION), "w1:p1", "term-w1:p1", bypass ? "bypass" : undefined]);
+  }
+});
+
+void test("a raw Claude resume refuses a recorded profile before any daemon writes", async context => {
+  const harness = await world(context, { gatewayMember: "configured", allowBypass: true });
+  writeClaudeProfileFile(join(harness.directory, "claude-profile-sessions", profileDigest(NODE_ID), SESSION),
+    JSON.stringify({ hostId: "host", epoch: KEPT_ID, revision: "a".repeat(64) }));
+  harness.receive(resumePayload("claude", { permissionMode: "bypass" }));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "unsupported-action");
+  assert.deepEqual(harness.log, []);
+});
+
+void test("Codex resumes with resume <id> first, opens no thread, and adds yolo mode only in bypass", async (t) => {
+  for (const [mode, expected] of [
+    ["default", ["resume", THREAD, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"]],
+    ["bypass", ["resume", THREAD, "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", "--dangerously-bypass-approvals-and-sandbox"]],
+  ] as const) {
+    const harness = await world(t, { allowBypass: true });
+    harness.receive(resumePayload("codex", { permissionMode: mode }));
+    await harness.replied();
+
+    assert.equal(harness.reply().outcome, "ok", `${mode}: ${JSON.stringify(harness.reply())}`);
+    assert.deepEqual(harness.daemon.starts[0]?.args, expected, mode);
+    assert.equal(harness.log.includes("thread-open"), false, mode);
+    assert.deepEqual((await harness.records())[0]?.tuple, tupleOf("codex", THREAD), mode);
+  }
+});
+
+async function assertResumeReport(context: test.TestContext, kind: "claude" | "codex", sessionId: string) {
+  const harness = await world(context);
+  harness.receive(resumePayload(kind));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  const reports = harness.daemon.sessionReports.map((report) => [report.pane_id, report.source, report.agent, report.agent_session_id]);
+  assert.deepEqual(reports, [["w1:p1", `herdr:${kind}`, kind, sessionId]]);
+  assert.deepEqual(harness.log.slice(-3), ["agent.start", "pane.report_agent_session", "pane.get"]);
+  assert.equal(harness.reply().result?.sessionId, sessionId);
+}
+
+void test("a Codex resume reports the resumed conversation to herdr after the start (CAI-2769)",
+  context => assertResumeReport(context, "codex", THREAD));
+
+void test("a Claude resume reports the resumed conversation to herdr after the start (CAI-3227)",
+  context => assertResumeReport(context, "claude", SESSION));
+
+void test("property: a resume's argv names the chosen session id exactly once and no other session id", async (t) => {
+  await fc.assert(fc.asyncProperty(
+    fc.constantFrom("claude" as const, "codex" as const),
+    fc.constantFrom("default" as const, "bypass" as const),
+    fc.uuid({ version: [4, 7] }),
+    fc.option(fc.constantFrom("sonnet", "gpt-6-luna"), { nil: undefined }),
+    fc.option(fc.constantFrom("low", "high"), { nil: undefined }),
+    async (kind, mode, sessionId, model, effort) => {
+      const harness = await world(t, { allowBypass: true });
+      harness.receive(resumePayload(kind, {
+        permissionMode: mode,
+        resumeSessionId: sessionId,
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+      }));
+      await harness.replied();
+      const args = (harness.daemon.starts[0]?.args ?? []) as readonly string[];
+      assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+      assert.deepEqual(args.filter((arg) => UUID_TOKEN.test(arg)), [sessionId]);
+      assert.equal(args.includes("--session-id"), false);
+      assert.deepEqual(kind === "codex" ? args.slice(0, 2) : args.slice(-2), kind === "codex" ? ["resume", sessionId] : ["--resume", sessionId]);
+    },
+  ), { numRuns: 40 });
+});
+
+void test("a conversation Cairn knew keeps its Cairn agent ID: the record is relaunched in place and the ID is echoed", async (t) => {
+  const harness = await world(t);
+  await recordAgentIdentity(harness.path, keptIdentity("claude", {
+    ...previousPane, launchProcess: { pid: 4_242, startedAtMs: 1_791_300_000_000 }, permissionMode: "bypass",
+  }), []);
+  harness.receive(resumePayload("claude"));
+  await harness.replied();
+
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.reply().result?.identity, "kept");
+  assert.equal(harness.reply().result?.cairnAgentId, KEPT_ID);
+  assert.deepEqual(harness.log, ["find", "agent.list", "pane.get", "relaunch", "agent.start", "pane.report_agent_session", "pane.get"]);
+  const records = await harness.records();
+  assert.deepEqual(records.map((record) => record.cairnAgentId), [KEPT_ID], "the minted ID is never recorded");
+  assert.deepEqual(
+    [records[0]?.launchPaneId, records[0]?.launchTerminalId, records[0]?.permissionMode, records[0]?.launchProcess],
+    ["w1:p1", "term-w1:p1", undefined, undefined],
+  );
+  const parsed = parseConnectorFrame(harness.frames[0] ?? "");
+  assert.equal(parsed.type, "connector.action.reply", "the kept reply parses on the sidecar's side");
+});
+
+void test("a parented resume records the kept conversation ID returned in its reply", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const harness = await world(context, { recordRoster: true });
+  await recordAgentIdentity(harness.path, keptIdentity("claude", previousPane), []);
+  harness.receive(resumePayload("claude", { parentName: "parent-orch", parentNode: "mac" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok");
+  assert.equal(harness.reply().result?.cairnAgentId, KEPT_ID);
+  const roster = await readWritableDispatchRoster(harness.rosterPath);
+  assert.deepEqual(roster.agents["resume-claude"], {
+    parentName: "parent-orch", parentNode: "mac", pane: "w1:p1",
+    parentLabel: "parent-orch", cairnAgentId: KEPT_ID,
+  });
+  assert.equal(roster.agents["resume-claude"]?.cairnAgentId, harness.reply().result?.cairnAgentId);
+});
+
+void test("a kept record whose resume never reached herdr gets its prior launch back, and is never deleted", async (t) => {
+  const harness = await world(t);
+  const prior = keptIdentity("claude", {
+    ...previousPane, launchProcess: { pid: 4_242, startedAtMs: 1_791_300_000_000 }, permissionMode: "bypass",
+  });
+  await recordAgentIdentity(harness.path, prior, []);
+  harness.daemon.refuseStartBeforeWrite = true;
+  harness.receive(resumePayload("claude"));
+  await harness.replied();
+
+  assert.notEqual(harness.reply().outcome, "ok");
+  assert.equal(harness.log.includes("forget"), false);
+  assert.deepEqual(await harness.records(), [prior]);
+});
+
+void test("an unknown conversation whose resume never reached herdr leaves no record", async (t) => {
+  const harness = await world(t);
+  harness.daemon.refuseStartBeforeWrite = true;
+  harness.receive(resumePayload("codex"));
+  await harness.replied();
+
+  assert.notEqual(harness.reply().outcome, "ok");
+  assert.deepEqual(await harness.records(), []);
+});
+
+async function stepResumeCleanup(context: test.TestContext, scenario: "claim" | "refuse" | "launch", known: boolean) {
+  const cleanupStarted = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const cleanupFinished = Promise.withResolvers<void>();
+  const secondCleanup = Promise.withResolvers<void>();
+  let cleanups = 0;
+  async function cleanup<TResult>(write: () => Promise<TResult>): Promise<TResult> {
+    if (++cleanups > 1) {
+      try { return await write(); } finally { secondCleanup.resolve(); }
+    }
+    cleanupStarted.resolve();
+    await releaseCleanup.promise;
+    try { return await write(); } finally { cleanupFinished.resolve(); }
+  }
+  let claims = 0;
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true,
+    relaunch: async (path, request) => {
+      const write = () => relaunchAgentIdentity(path, request);
+      if (request.launch.launchId === undefined) return await cleanup(write);
+      if (++claims === 2 && scenario === "claim") { releaseCleanup.resolve(); await cleanupFinished.promise; }
+      return await write();
+    },
+    forget: (path, id, launchId) => cleanup(() => deleteAgentIdentity(path, id, launchId)),
+  });
+  const target = restoreTarget(harness.directory);
+  const previous = known ? [keptIdentity(target.kind, previousPane)] : [];
+  if (previous[0] !== undefined) await recordAgentIdentity(harness.path, previous[0], []);
+  harness.daemon.cwd = target.cwd;
+  let setups = 0;
+  harness.daemon.beforeShellSetup = async () => {
+    if (++setups > 1) {
+      if (scenario !== "refuse") return;
+      releaseCleanup.resolve();
+      await cleanupFinished.promise;
+    }
+    assert.equal(harness.fenceOutstanding.refuseUnissued(2, "stale-fence"), 1);
+  };
+  const resume = (fence: number) => harness.resume(target, fence).then(() => "launched", (error: Error) => error.message);
+  let firstReply: string | undefined;
+  const first = resume(0).then(reply => { firstReply = reply; return reply; });
+  await cleanupStarted.promise;
+  const refused = await harness.records();
+  let overlap: string;
+  let replyBeforeCleanup: string | undefined;
+  try { overlap = await resume(1); replyBeforeCleanup = firstReply; } finally { releaseCleanup.resolve(); }
+  await cleanupFinished.promise;
+  assert.match(await first, /stale-fence/u);
+  if (scenario === "refuse") {
+    const second = /busy/u.test(overlap) ? await resume(1) : overlap;
+    assert.match(second, /stale-fence/u);
+    await secondCleanup.promise;
+    assert.deepEqual(await harness.records(), previous, "both refusals settled with no unlaunched identity");
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.match(overlap, /busy/u);
+    return;
+  }
+  assert.match(overlap, /busy/u, "the overlapping request cannot read or claim the record");
+  assert.equal(replyBeforeCleanup, undefined, "the refusal was not delivered before cleanup");
+  assert.deepEqual(await harness.records(), previous);
+  assert.equal(await resume(1), "launched");
+  const [saved] = await harness.records();
+  assert.deepEqual(harness.daemon.starts.map(start => start.pane_id), [target.paneId]);
+  assert.equal(saved?.launchTerminalId, target.terminalId);
+  assert.ok(saved?.launchId);
+  const refusedId = refused[0]?.launchId;
+  assert.ok(refusedId);
+  assert.notEqual(saved.launchId, refusedId);
+  if (known) {
+    assert.equal(saved.cairnAgentId, KEPT_ID);
+    const rolledBack = await relaunchAgentIdentity(harness.path, { cairnAgentId: saved.cairnAgentId, tuple: saved.tuple,
+      expectedLaunchTerminalId: saved.launchTerminalId, expectedLaunchId: refusedId, launch: { herdrSession: saved.herdrSession, ...previousPane } });
+    assert.equal(rolledBack.kind, "changed");
+  } else assert.equal(await deleteAgentIdentity(harness.path, saved.cairnAgentId, refusedId), false);
+  assert.deepEqual(await harness.records(), [saved]);
+}
+
+void test("a retry cannot read the identity while a refused resume is rolling it back", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  await stepResumeCleanup(context, "claim", true);
+});
+
+void test("two pre-launch refusals leave no unlaunched identity", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  await stepResumeCleanup(context, "refuse", false);
+});
+
+void test("a successful retry waits for delayed cleanup and keeps its identity", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  for (const known of [true, false]) await stepResumeCleanup(context, "launch", known);
+});
+
+void test("a conversation listed live in any pane is refused session-live before anything is recorded or started", async (t) => {
+  for (const kind of ["claude", "codex"] as const) {
+    const harness = await world(t);
+    harness.daemon.listed = [listedSession(kind, kind === "claude" ? SESSION : THREAD)];
+    harness.receive(resumePayload(kind));
+    await harness.replied();
+
+    assert.equal(harness.reply().outcome, "refused", kind);
+    assert.equal(harness.reply().reason?.code, "session-live", kind);
+    assert.equal(harness.daemon.starts.length, 0, kind);
+    assert.deepEqual(await harness.records(), [], kind);
+  }
+});
+
+void test("two resumes of one conversation at once start exactly one agent; the other is refused session-live", async (t) => {
+  const modes = process.platform === "win32" ? ["new", "known", "held-read"] : ["new", "known"];
+  for (const mode of modes) {
+    const known = mode !== "new";
+    const bothPrepared = Promise.withResolvers<void>();
+    let prepared = 0;
+    let blockedRename: { pane: string | undefined; error: unknown } | undefined;
+    const harness = await world(t, mode !== "held-read" ? {} : {
+      relaunch: async (path, request) => {
+        if (++prepared === 2) bothPrepared.resolve();
+        await bothPrepared.promise;
+        return await relaunchAgentIdentity(path, request, {
+          renameFile: async (source, target) => {
+            if (blockedRename !== undefined) return await rename(source, target);
+            const reader = await open(target, "r");
+            try {
+              await rename(source, target);
+            } catch (error) {
+              blockedRename = { pane: request.launch.launchPaneId, error };
+              throw error;
+            } finally {
+              await reader.close();
+            }
+          },
+          wait: () => Promise.resolve(),
+        });
+      },
+    });
+    if (known) {
+      const seeded = await recordAgentIdentity(harness.path, keptIdentity("claude"), []);
+      assert.deepEqual(seeded, { kind: "recorded" });
+    }
+    harness.receive(resumePayload("claude", { paneId: "w1:p1" }), "resume-a");
+    harness.receive(resumePayload("claude", { paneId: "w2:p1", cairnAgentId: SECOND_MINTED_ID }), "resume-b");
+    await harness.replied(2);
+
+    const replies = harness.frames.map((_, index) => harness.reply(index));
+    const outcomes = replies.map((reply) => reply.outcome === "ok" ? "ok" : reply.reason?.code).sort();
+    const stored = await harness.records();
+    const starts = harness.daemon.starts.map((start) => start.pane_id);
+    const evidence = JSON.stringify({ mode, replies, starts, stored, blockedRename, diagnostics: harness.diagnostics });
+    assert.deepEqual(replies.map((reply) => reply.requestId).sort(), ["resume-a", "resume-b"], evidence);
+    assert.deepEqual(outcomes, ["ok", "session-live"], evidence);
+    assert.equal(starts.length, 1, evidence);
+    const winner = replies.find((reply) => reply.outcome === "ok");
+    const pane = winner?.requestId === "resume-a" ? "w1:p1" : "w2:p1";
+    assert.deepEqual(starts, [pane], evidence);
+    assert.equal(stored.length, 1, evidence);
+    const minted = pane === "w1:p1" ? MINTED_ID : SECOND_MINTED_ID;
+    assert.equal(stored[0]?.cairnAgentId, known ? KEPT_ID : minted, evidence);
+    assert.equal(stored[0]?.launchPaneId, pane, evidence);
+    assert.equal(stored[0]?.launchTerminalId, `term-${pane}`, evidence);
+    if (mode === "held-read") {
+      assert.equal((blockedRename?.error as NodeJS.ErrnoException | undefined)?.syscall, "rename", evidence);
+      assert.equal((blockedRename?.error as NodeJS.ErrnoException | undefined)?.code, "EPERM", evidence);
+      assert.equal(blockedRename?.pane, pane, evidence);
+    }
+    t.diagnostic(`${mode}: one start, one session-live refusal, saved identity matches the start${mode === "held-read" ? " after EPERM at rename" : ""}`);
+  }
+});
+
+void test("a conversation the machine cannot find is refused session-not-found, and an unreadable store reader-unavailable", async (t) => {
+  for (const [find, code] of [
+    [false, "session-not-found"],
+    [new SessionListRefusal("Claude Code conversations could not be read"), "reader-unavailable"],
+  ] as const) {
+    const harness = await world(t, { find });
+    harness.receive(resumePayload("claude"));
+    await harness.replied();
+
+    assert.equal(harness.reply().reason?.code, code);
+    assert.deepEqual(harness.log, ["find"], "nothing reaches herdr or the store");
+  }
+});
+
+void test("a resume id that is not a lowercase UUID is refused at the connector before any argv is built", async (t) => {
+  for (const malformed of ["--resume=x", `${SESSION} --fork-session`, "2186538d 088b 422f 986e e12c20b01aaf", SESSION.toUpperCase()]) {
+    const harness = await world(t);
+    harness.receive(resumePayload("claude", { resumeSessionId: malformed }));
+    await harness.replied();
+
+    assert.equal(harness.reply().reason?.code, "invalid-payload", malformed);
+    assert.deepEqual(harness.log, [], malformed);
+  }
+});
+
+void test("a connector that cannot look sessions up refuses a resume rather than starting a new conversation", async (t) => {
+  const harness = await world(t, { lister: "absent" });
+  harness.receive(resumePayload("claude"));
+  await harness.replied();
+
+  assert.equal(harness.reply().reason?.code, "unsupported-action");
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+function helloResume(sessionLister: SessionLister | undefined): unknown {
+  const socket = fakeSocket();
+  const connector = new FleetConnector({
+    uplinkUrl: "ws://127.0.0.1:1/connector",
+    credential: { nodeId: NODE_ID, secret: "resume-secret-value-here" },
+    daemon: {
+      clientSocketPath: "/unused",
+      protocolVersion: 20,
+      forkCommit: "8504e5cf",
+      helloTimeoutMs: 1_000,
+      maxFrameBytes: 4_194_304,
+    },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 8,
+      maxPendingBytes: 65_536,
+      reobserveBudget: 4,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 1_000,
+    },
+    feedSource: { nodeId: NODE_ID, subscribe: () => () => undefined },
+    reconnectInitialDelayMs: 60_000,
+    reconnectMaxDelayMs: 60_000,
+    socketFactory: () => socket,
+    observationFactory: fakeObservations().factory,
+    daemonClient: { request: async () => await Promise.reject(new Error("no daemon in this test")) },
+    ...(sessionLister === undefined ? {} : { sessionLister }),
+  });
+  try {
+    connector.start();
+    socket.open();
+    const hello = parseConnectorFrame(socket.sent[0] ?? "");
+    assert.ok(hello.type === "connector.hello");
+    return hello.resume;
+  } finally {
+    void connector.stop();
+  }
+}
+
+void test("the hello offers resume exactly when this connector can look sessions up", () => {
+  const lister: SessionLister = { list: () => Promise.reject(new Error("unused")), find: () => Promise.resolve(false) };
+  assert.equal(helloResume(lister), true);
+  assert.equal(helloResume(undefined), undefined);
+});
+
+void test("muse resumes with resume <id> first and records the minted ID under the herdr:muse tuple", async (t) => {
+  const harness = await world(t);
+  harness.receive(resumePayload("muse"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.deepEqual(harness.finds.map((find) => [find.kind, find.sessionId]), [["muse", SESSION]]);
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION]);
+  assert.equal(harness.log.includes("muse-open"), false, "a resume never creates a session");
+  const [record] = await harness.records();
+  assert.deepEqual(
+    [record?.cairnAgentId, record?.tuple, record?.launchPaneId, record?.launchTerminalId],
+    [MINTED_ID, { agent: "muse", source: "herdr:muse", kind: "id", value: SESSION }, "w1:p1", "term-w1:p1"],
+  );
+});
+
+void test("a fresh muse launch at the executor resumes the created session and records no pane terminal", async (t) => {
+  const harness = await world(t, {
+    museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+  });
+  harness.receive(startPayload("muse", { name: "fresh-muse" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION]);
+  const [record] = await harness.records();
+  assert.deepEqual(
+    [record?.tuple, record?.launchPaneId, record?.launchTerminalId, record?.permissionMode],
+    [{ agent: "muse", source: "herdr:muse", kind: "id", value: SESSION }, "w1:p1", undefined, undefined],
+  );
+});
+
+void test("muse fresh and resumed launches pass --trust-workspace only when trustSeeded is seeded", async (context) => {
+  const freshTrusted = await world(context, {
+    trustWorkspace: "seeded",
+    museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+  });
+  freshTrusted.receive(startPayload("muse", { name: "trusted-muse", model: "muse-wonder-full-1.0" }));
+  await freshTrusted.replied();
+  assert.equal(freshTrusted.reply().outcome, "ok", JSON.stringify(freshTrusted.reply()));
+  assert.equal(freshTrusted.reply().result?.trustSeeded, "seeded");
+  assert.deepEqual(freshTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--model", "muse-wonder-full-1.0", "--trust-workspace"]);
+
+  const resumedTrusted = await world(context, { trustWorkspace: "seeded" });
+  resumedTrusted.receive(resumePayload("muse"));
+  await resumedTrusted.replied();
+  assert.equal(resumedTrusted.reply().outcome, "ok", JSON.stringify(resumedTrusted.reply()));
+  assert.equal(resumedTrusted.reply().result?.trustSeeded, "seeded");
+  assert.deepEqual(resumedTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--trust-workspace"]);
+
+  for (const untrustedOutcome of ["outside-spawn-root", "not-applicable", "failed"] as const) {
+    const untrusted = await world(context, {
+      trustWorkspace: untrustedOutcome,
+      museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+    });
+    untrusted.receive(startPayload("muse", { name: `untrusted-${untrustedOutcome}` }));
+    await untrusted.replied();
+    assert.equal(untrusted.reply().outcome, "ok", JSON.stringify(untrusted.reply()));
+    assert.equal(untrusted.reply().result?.trustSeeded, untrustedOutcome);
+    assert.deepEqual(untrusted.daemon.starts[0]?.args, ["resume", SESSION]);
+  }
+});
+
+void test("a fresh gemini bypass launch invokes Herdr kind agy with --conversation and reports herdr:antigravity_cli", async (context) => {
+  const harness = await world(context, {
+    allowBypass: true,
+    geminiOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+  });
+  harness.receive(startPayload("gemini", { name: "fresh-agy", model: "gemini-4-neon", effort: "high", permissionMode: "bypass" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.daemon.starts[0]?.kind, "agy");
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions",
+    "--settings", join(harness.directory, "agy-settings.json"), "--conversation", SESSION]);
+  assert.partialDeepStrictEqual(harness.daemon.sessionReports[0], {
+    pane_id: "w1:p1", agent: "agy", source: "herdr:antigravity_cli", agent_session_id: SESSION,
+  });
+  const [record] = await harness.records();
+  assert.deepEqual(
+    [record?.agentKind, record?.tuple, record?.launchPaneId, record?.launchTerminalId, record?.permissionMode],
+    ["gemini", { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION }, "w1:p1", "term-w1:p1", "bypass"],
+  );
+});
+
+void test("a gemini start whose settings file cannot be written refuses, logs the file, and starts nothing in Herdr", async (context) => {
+  const harness = await world(context, {
+    allowBypass: true,
+    geminiOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+  });
+  // A directory where the file belongs makes the rename fail on every platform.
+  const settingsPath = join(harness.directory, "agy-settings.json");
+  await mkdir(settingsPath);
+  harness.receive(startPayload("gemini", { name: "fresh-agy", model: "gemini-4-neon", effort: "high", permissionMode: "bypass" }));
+  await harness.replied();
+  const reply = harness.reply();
+  assert.equal(reply.outcome, "refused", JSON.stringify(reply));
+  assert.equal(reply.reason?.code, "launch-precondition-failed");
+  assert.ok(harness.diagnostics.some(line => line.includes("fresh-agy refused") && line.includes(settingsPath)), harness.diagnostics.join("\n"));
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("gemini resumes with Herdr kind agy, --conversation <id>, and keeps its Cairn agent ID", async (context) => {
+  const harness = await world(context);
+  await recordAgentIdentity(harness.path, {
+    cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+    launchPaneId: "w9:p1", launchTerminalId: "term-old", launchId: "11111111-1111-4111-8111-111111111111",
+  }, []);
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.reply().result?.cairnAgentId, KEPT_ID);
+  assert.deepEqual(harness.finds.map((find) => [find.kind, find.sessionId]), [["gemini", SESSION]]);
+  assert.equal(harness.daemon.starts[0]?.kind, "agy");
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["--settings", join(harness.directory, "agy-settings.json"), "--conversation", SESSION]);
+  assert.equal(harness.log.includes("gemini-open"), false, "a resume never creates a conversation");
+  assert.partialDeepStrictEqual(harness.daemon.sessionReports[0], {
+    pane_id: "w1:p1", agent: "agy", source: "herdr:antigravity_cli", agent_session_id: SESSION,
+  });
+});
+
+void test("Gemini resumes a conversation with the agy bypass flag", async (context) => {
+  const harness = await world(context, { allowBypass: true });
+  harness.receive(resumePayload("gemini", { permissionMode: "bypass" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal(harness.daemon.starts[0]?.kind, "agy");
+  assert.deepEqual(harness.daemon.starts[0]?.args, [
+    "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"), "--conversation", SESSION,
+  ]);
+});
+
+void test("gemini resume reads a daemon-returned agy antigravity_cli agent_session", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured" });
+  harness.daemon.cwd = harness.directory;
+  harness.daemon.startAgentSession = { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION };
+  await harness.resume({
+    type: "session.resume", kind: "gemini", name: "resume-agy", cwd: harness.directory,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION,
+  }, 0);
+  assert.equal(harness.daemon.sessionReports.length, 0);
+});

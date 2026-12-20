@@ -1,0 +1,1254 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import WebSocket from "ws";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
+  DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
+import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
+import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
+import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { runClientHello } from "../src/handshake/hello.ts";
+import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
+import { askOwner, openTicketAsks, operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
+import { memberReviewRoundPort, sendReviewReceipt } from "../src/operator-review-round.ts";
+import { createRailGroupsDisposition } from "../src/rail-groups.ts";
+import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
+import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
+import { RemoteInputPort } from "../src/input/remote-port.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/router.ts";
+import { serveBrowserSocket, startSidecar, type SidecarConnection } from "../src/sidecar.ts";
+import { recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./helpers.mts";
+import { agentList, rawAgent as agentSnapshot, ScriptedFeedSource, ScriptedPaneReader, RecordingQuestionObserver, CLAUDE_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
+
+const rawAgent = (name: string, overrides?: Parameters<typeof agentSnapshot>[1]) =>
+  agentSnapshot(name, { agent_status: "idle", ...overrides });
+
+async function request(socket: WebSocket, operation: AskOperation) {
+  const requestId = randomUUID();
+  const next = once(socket, "message");
+  socket.send(JSON.stringify({ type: "operator.ask.request", requestId, operation }));
+  const [data] = await next as [WebSocket.RawData];
+  const reply = parseServerMessage(JSON.parse(decodeSocketText(data)));
+  assert.equal("requestId" in reply && reply.requestId, requestId);
+  return reply;
+}
+
+async function result<Kind extends AskResult["kind"]>(socket: WebSocket, operation: AskOperation, kind: Kind) {
+  const reply = await request(socket, operation);
+  if (reply.type !== "operator.ask.result" || reply.result.kind !== kind) assert.fail(JSON.stringify(reply));
+  return reply.result as Extract<AskResult, { kind: Kind }>;
+}
+const detail = (socket: WebSocket, operation: AskOperation) => result(socket, operation, "detail");
+void test("an operator ask link leads to a durable crew answer and withdrawn asks leave the list", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-"));
+  const origin = "http://127.0.0.1:5186";
+  const file = join(directory, "asks.sqlite");
+  const source = new ScriptedFeedSource("member");
+  const directorSource = new ScriptedFeedSource("director-host");
+  const reader = new ScriptedPaneReader();
+  for (const pane of ["pane-poster", "pane-other"]) reader.screens.set(pane, CLAUDE_EMPTY_PROMPT_SCREEN);
+  const feed = new FeedConsumer([source, directorSource], { heartbeatSilenceMs: ceiling,
+    question: { reader, observer: new RecordingQuestionObserver(), paneReadLines: 80 },
+  });
+  source.open(1);
+  directorSource.open(1);
+  source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+  const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
+  const writes: { machine: string; paneId: string; prompt: string }[] = [];
+  let submission = Promise.withResolvers<void>();
+  const working = new Set<(working: boolean, waiting?: boolean) => void>();
+  // Each write occupies a full turn: a pane holds one write until its turn completes.
+  const startWork = () => { for (const listener of working) { listener(true); listener(false, true); } };
+  let afterWrite = startWork;
+  const recordWrite: DaemonInputPort["submitPrompt"] = async (machine, paneId, prompt, admission) => {
+    assert.equal(admission.admit().kind, "ok");
+    admission.beforeDispatch?.();
+    admission.onWriteSent?.();
+    writes.push({ machine, paneId, prompt });
+    await submission.promise;
+    afterWrite();
+  };
+  let submitPrompt = recordWrite;
+  let readRecent = () => Promise.resolve("");
+  const input = new SessionInputHandler({ leases, locator: feed, occurrenceLocator: feed,
+    observer: { readRecent: () => readRecent() }, deliveryTimeoutMs: ceiling, pollIntervalMs: ceiling, observationLines: 40,
+    port: {
+      sendText: () => assert.fail("Expected prompt delivery"), sendKeys: () => assert.fail("Expected prompt delivery"),
+      submitPrompt: (...call) => submitPrompt(...call),
+    },
+    activity: {
+      watchSession: (_nodeId, _sessionId, listener) => { listener(false); working.add(listener); return () => working.delete(listener); },
+      watchAgent: () => () => undefined,
+    },
+  });
+  let ownerCurrent = true;
+  const currentOwner = (nodeId: string) => ownerCurrent
+    ? askOwner(registry.snapshot.admitted.find(row => row.nodeId === nodeId)) : undefined;
+  const sends: Promise<unknown>[] = [];
+  const listedCrews = ["build"];
+  const createAnswerDelivery = () =>
+    askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), directorCopyCrews);
+  let directorCopyCrews: readonly string[] | undefined = listedCrews;
+  let answerDelivery = createAnswerDelivery();
+  let beforeSend = () => {};
+  // The test awaits the promise the disposition awaits, so its settle has run by then.
+  const delivery: AskDelivery = { ...answerDelivery, plan: (...args) => answerDelivery.plan(...args),
+    copiesCrew: crew => answerDelivery.copiesCrew(crew), send: (...args) => {
+    beforeSend();
+    const sent = answerDelivery.send(...args);
+    sends.push(sent);
+    return sent;
+  } };
+  const open = () => operatorAskDisposition(file, origin, true, delivery);
+  let asks = open();
+  const reopen = () => { asks.close(); asks = open(); };
+  // A write that ends in an unknown settlement keeps its pane held, so each subtest starts after that turn ends.
+  context.beforeEach(() => startWork());
+  context.after(async () => {
+    asks.close();
+    feed.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const railGroups = createRailGroupsDisposition(() => asks.openDatabase());
+  const router = new MessageRouter({ nodeIdDefault: "host", onConnectionClose: caller => { railGroups.disconnect(caller); asks.disconnect(caller); }, dispositions: {
+    "fleet.rail-groups.request": railGroups.disposition,
+    "operator.ask.request": { kind: "handler", handle: (frame, caller) => asks.handle(frame, caller) },
+  } as RouterDispositionTable });
+  const sockets: WebSocket[] = [];
+  const token = "synthetic-browser-token";
+  const attach = (connection: SidecarConnection) => router.onConnection(connection);
+  const browser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [`${origin}/`] }, { nodeId: "host", onConnection: attach });
+  const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
+    nodeId: "host", onConnection: connection => attach({ ...connection,
+      operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Date.now() + ceiling },
+    }),
+  });
+  const automationBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
+    nodeId: "host", onConnection: connection => attach({ ...connection, inputOrigin: "automation" }),
+  });
+  const originalSecret = "synthetic-machine-secret";
+  const nextSecret = "synthetic-replacement-secret";
+  const credential = (secret: string, credentialGeneration: number, nodeId = "member") => ({ nodeId, secretHash: machineSecretHash(secret), credentialGeneration });
+  const registry = new RevocableMachineRegistry({ generation: 1, admitted: [credential(originalSecret, 1)], revokedHashes: [] });
+  const uplink = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, helloTimeoutMs: ceiling, verifier: registry,
+    onLane: lane => serveBrowserSocket(lane.socket, { nodeId: "host", helloTimeoutMilliseconds: ceiling, onConnection: attach,
+      inputOrigin: "automation", laneNodeId: lane.nodeId, laneAskOwner: askOwner(registry.snapshot.admitted.find(credential => credential.nodeId === lane.nodeId)), revoked: lane.revoked,
+      laneCredentialCurrent: () => registry.admittedGenerations().get(lane.nodeId) === lane.credentialGeneration }),
+  });
+  context.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    router.close();
+    asks.close();
+    await Promise.all([browser.close(), accessBrowser.close(), automationBrowser.close(), uplink.close()]);
+  });
+  async function connect(port: number, path: string, protocols: readonly string[], wireVersion = PROTOCOL_VERSION_MAX) {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, [...protocols], { origin });
+    sockets.push(socket);
+    await once(socket, "open");
+    await runClientHello(socket, { requestId: "hello", protocolVersions: { min: wireVersion, max: wireVersion }, capabilities: [], timeoutMilliseconds: ceiling });
+    return socket;
+  }
+  const operatorProtocols = [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(token).toString("base64url")];
+  const operator = await connect(browser.address.port, "/ws", operatorProtocols, version);
+  const access = await connect(accessBrowser.address.port, "/ws", operatorProtocols);
+  const automation = await connect(automationBrowser.address.port, "/ws", operatorProtocols);
+  const member = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret), version);
+  const watcher = await connect(browser.address.port, "/ws", operatorProtocols);
+  async function groupRequest(socket: WebSocket, operation: FleetRailGroupsRequestMessage["operation"]) {
+    const next = once(socket, "message");
+    socket.send(JSON.stringify({ type: "fleet.rail-groups.request", requestId: randomUUID(), operation }));
+    const [data] = await next as [WebSocket.RawData];
+    const reply = parseServerMessage(JSON.parse(decodeSocketText(data)));
+    assert.equal(reply.type, "fleet.rail-groups.snapshot");
+    return reply.groups;
+  }
+  assert.deepEqual(await groupRequest(watcher, { action: "read" }), []);
+  const legacy = { id: "legacy", name: "Original", expanded: true, memberIds: [] };
+  const changed = once(watcher, "message");
+  assert.deepEqual(await groupRequest(operator, { action: "import", groups: [legacy] }), [legacy]);
+  const [frame] = await changed as [WebSocket.RawData];
+  assert.deepEqual(fleetRailGroupsSnapshotSchema.parse(JSON.parse(decodeSocketText(frame))).groups, [legacy]);
+  const renamed = { ...legacy, name: "Renamed", expanded: false };
+  const renamePush = once(watcher, "message");
+  assert.deepEqual(await groupRequest(operator, { action: "replace", groups: [renamed] }), [renamed]);
+  await renamePush;
+  asks.close();
+  asks = operatorAskDisposition(file, origin, true, delivery);
+  assert.deepEqual(await groupRequest(watcher, { action: "read" }), [renamed]);
+  const deletePush = once(operator, "message");
+  assert.deepEqual(await groupRequest(watcher, { action: "replace", groups: [] }), []);
+  await deletePush;
+  assert.deepEqual(await groupRequest(operator, { action: "import", groups: [legacy] }), []);
+  await context.test("the host rejects rail group names longer than 40 characters", async () => {
+    for (const action of ["replace", "import"] as const) {
+      const requestId = randomUUID();
+      const next = once(operator, "message");
+      operator.send(JSON.stringify({
+        type: "fleet.rail-groups.request", requestId,
+        operation: { action, groups: [{ ...legacy, id: "too-long", name: "x".repeat(41) }] },
+      }));
+      const [data] = await next as [WebSocket.RawData];
+      const reply = parseServerMessage(JSON.parse(decodeSocketText(data)));
+      assert.equal(reply.type, "error", action);
+      assert.equal(reply.code, "validation-failed");
+      assert.equal(reply.requestId, requestId);
+      assert.deepEqual(await groupRequest(operator, { action: "read" }), []);
+    }
+    const limit = { ...legacy, id: "at-limit", name: "x".repeat(40) };
+    assert.deepEqual(await groupRequest(operator, { action: "replace", groups: [limit] }), [limit]);
+  });
+  const post = { action: "post", id: randomUUID(), title: "Use the new plan?", crew: "build", body: "**Recommendation:** yes", options: ["Yes"] } as const;
+  const first = await detail(member, { ...post, options: ["Yes"] });
+  assert.equal(first.link, `${origin}/operator-asks/${post.id}`);
+  const id = new URL(first.link).pathname.split("/").at(-1)!;
+  assert.deepEqual((await detail(member, { ...post, options: ["Yes"] })).ask, first.ask);
+  assert.equal((await detail(operator, { action: "get", id })).ask.body, post.body);
+  const updated = await detail(member, { action: "update", id, body: "**Recommendation:** wait" });
+  const answer = { action: "answer", id, answer: "Wait for CI", updatedAt: updated.ask.updatedAt } as const;
+  const stale = await request(operator, { ...answer, updatedAt: first.ask.updatedAt });
+  assert.equal(stale.type === "error" && stale.code, "validation-failed");
+  const denied = await request(member, answer);
+  assert.equal(denied.type === "error" && denied.code, "unauthorized");
+  assert.equal((await detail(operator, answer)).ask.status, "answered");
+
+  asks.close();
+  const stopped = await request(member, { ...post, id: randomUUID(), options: [] });
+  assert.equal(stopped.type === "error" && stopped.code, "unauthorized");
+  asks = open();
+  const afterRestart = await detail(member, { action: "get", id });
+  assert.deepEqual([afterRestart.ask.status, afterRestart.ask.answer], ["answered", answer.answer]);
+  const second = await detail(member, { ...post, id: randomUUID(), options: [] });
+  assert.equal((await detail(member, { action: "withdraw", id: second.ask.id })).ask.status, "withdrawn");
+  const list = await request(operator, { action: "list", offset: 0 });
+  assert.equal(list.type, "operator.ask.result");
+  assert.equal(list.result.kind, "list");
+  assert.equal(list.result.openCount, 0);
+  assert.deepEqual(list.result.asks.map(ask => [ask.id, ask.status]), [[second.ask.id, "withdrawn"], [id, "answered"]]);
+  for (let count = 2; count <= 256; count += 1) {
+    const settledId = randomUUID();
+    await detail(member, { ...post, id: settledId, options: [] });
+    await detail(member, { action: "withdraw", id: settledId });
+  }
+  const archive = await request(operator, { action: "list", offset: 250 });
+  assert.equal(archive.type, "operator.ask.result");
+  assert.equal(archive.result.kind, "list");
+  assert.equal(archive.result.nextOffset, null);
+  assert.equal(archive.result.asks.at(-1)?.id, id);
+  assert.equal((await detail(member, { action: "get", id })).ask.answer, answer.answer);
+  const refusal = async (socket: WebSocket, operation: AskOperation) => {
+    const reply = await request(socket, operation);
+    return reply.type === "error" ? [reply.code, reply.message] : reply.type;
+  };
+  async function answerAsk(pane: string, answer = "Use the selected plan") {
+    const posted = await detail(member, { ...post, id: randomUUID(), pane, options: [] });
+    return (await detail(operator, { action: "answer", id: posted.ask.id, answer, updatedAt: posted.ask.updatedAt })).ask;
+  }
+  const delivered = async (askId: string) => (await detail(operator, { action: "get", id: askId })).ask.delivery;
+
+  await context.test("a pane-less ask records why the saved answer was not sent", async () => {
+    const before = sends.length;
+    const posted = await detail(member, { ...post, id: randomUUID(), options: [] });
+    const result = await detail(operator, { action: "answer", id: posted.ask.id, updatedAt: posted.ask.updatedAt, answer: "Seen" });
+    assert.deepEqual([result.ask.status, result.ask.answer, result.ask.delivery, result.ask.deliveryReason, sends.length], ["answered", "Seen", "not-delivered", "No posting agent", before]);
+  });
+
+  const directorMachine = "director-host";
+  const directorId = randomUUID();
+  const designated = rawAgent("other", { name: "cairn-director", cairn_agent_id: directorId, cairn_agent_id_status: "bound" });
+  const directorRef = { kind: "cairn" as const, node: directorMachine, value: directorId };
+  const getDirector = { action: "get-director" } as const;
+  const designation = () => result(access, getDirector, "director");
+  async function setDirector(ref = directorRef) {
+    const expected = (await designation()).designation?.updatedAt ?? null;
+    const occurrenceId = feed.locateSession(ref.node, "session-other")?.occurrenceId ?? "missing";
+    return result(access, { action: "set-director", ref, occurrenceId, expected }, "director");
+  }
+  async function directorAnswer(role: "orchestrator" | "lane", removePoster = false, crew: string = post.crew) {
+    submission.resolve();
+    const before = writes.length;
+    const pending = sends.length;
+    source.emit(agentList([rawAgent("poster", { role })]));
+    const { ask } = await detail(member, { ...post, crew, id: randomUUID(), pane: "pane-poster", options: [] });
+    if (removePoster) source.emit(agentList([]));
+    await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+    await Promise.all(sends.slice(pending));
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    return { ask: (await detail(operator, { action: "get", id: ask.id })).ask, writes: writes.slice(before) };
+  }
+
+  let noDirectorAskId: string;
+  await context.test("a same-name agent receives no copy before designation", async () => {
+    directorSource.emit(agentList([designated]));
+    const outcome = await directorAnswer("orchestrator");
+    noDirectorAskId = outcome.ask.id;
+    assert.equal(outcome.ask.directorDelivery?.deliveryReason, "No director set");
+    assert.equal(outcome.ask.directorDelivery?.retryableDelivery, false);
+    assert.deepEqual(outcome.writes.map(write => write.machine), ["member"]);
+    assert.equal((await designation()).state, "Not set");
+  });
+
+  await context.test("only Access can designate and stale tabs cannot overwrite", async () => {
+    const operation = { action: "set-director", ref: directorRef, expected: null,
+      occurrenceId: feed.locateSession(directorMachine, "session-other")!.occurrenceId } as const;
+    assert.equal((await result(watcher, getDirector, "director")).canSet, false);
+    const modernLane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret));
+    for (const socket of [watcher, modernLane, automation]) {
+      assert.equal((await refusal(socket, operation))[0], "unauthorized");
+    }
+    assert.equal((await refusal(operator, operation))[0], "unauthorized");
+    assert.equal((await designation()).designation, null);
+    const push = once(watcher, "message");
+    assert.equal((await refusal(access, { ...operation, occurrenceId: "older-launch" }))[0], "not-found");
+    const set = await setDirector();
+    assert.equal(set.state, "Live");
+    assert.deepEqual(set.designation?.ref, directorRef);
+    const [frame] = await push as [WebSocket.RawData];
+    assert.deepEqual(parseServerMessage(JSON.parse(decodeSocketText(frame))), {
+      type: "operator.ask.result", result: { ...set, canSet: false, candidates: [] },
+    });
+    assert.deepEqual(await refusal(access, operation), ["validation-failed", "Director changed, reload"]);
+    reopen();
+    assert.deepEqual((await designation()).designation, set.designation);
+    assert.equal((await detail(operator, { action: "get", id: noDirectorAskId })).ask.directorDelivery?.deliveryReason, "No director set");
+    assert.deepEqual(await refusal(operator, { action: "retry", id: noDirectorAskId }), ["validation-failed", "Answer cannot be retried"]);
+  });
+
+  await context.test("only listed crews produce director copies", async () => {
+    const unlisted = await directorAnswer("lane", false, "other-crew");
+    assert.equal(unlisted.ask.directorDelivery, undefined);
+    assert.deepEqual(unlisted.writes.map(write => write.machine), ["member"]);
+    const listed = await directorAnswer("lane");
+    assert.equal(listed.ask.directorDelivery?.delivery, "delivered");
+    assert.deepEqual(listed.writes.map(write => write.machine).sort(), [directorMachine, "member"]);
+  });
+
+  for (const [label, crews] of [["absent", undefined], ["empty", []]] as const) {
+    await context.test(`an ${label} crew list sends no director copy`, async () => {
+      directorCopyCrews = crews;
+      answerDelivery = createAnswerDelivery();
+      try {
+        const outcome = await directorAnswer("lane");
+        assert.equal(outcome.ask.directorDelivery, undefined);
+        assert.deepEqual(outcome.writes.map(write => write.machine), ["member"]);
+      } finally {
+        directorCopyCrews = listedCrews;
+        answerDelivery = createAnswerDelivery();
+      }
+    });
+  }
+
+  await context.test("orchestrator and lane answers reach the director even if the poster is gone", async () => {
+    for (const [role, gone] of [["orchestrator", false], ["lane", false], ["lane", true]] as const) {
+      const outcome = await directorAnswer(role, gone);
+      assert.equal(outcome.ask.directorDelivery?.delivery, "delivered");
+      assert.deepEqual(outcome.writes.map(write => write.machine).sort(), gone ? [directorMachine] : [directorMachine, "member"]);
+    }
+  });
+
+  await context.test("a director copy names the ask crew and machine after the asker resumes", async () => {
+    const identity = { cairn_agent_id: randomUUID(), cairn_agent_id_status: "bound" } as const;
+    const resumed = rawAgent("resumed", identity);
+    reader.screens.set(resumed.pane_id, CLAUDE_EMPTY_PROMPT_SCREEN);
+    const before = writes.length;
+    const pending = sends.length;
+    source.emit(agentList([rawAgent("poster", identity)]));
+    try {
+      const { ask } = await detail(member, { ...post, id: randomUUID(), pane: "pane-poster" });
+      source.emit(agentList([resumed]));
+      await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+      await Promise.all(sends.slice(pending));
+      const deliveredWrites = writes.slice(before);
+      assert.equal(deliveredWrites.find(write => write.machine === "member")?.paneId, resumed.pane_id);
+      const prompt = deliveredWrites.find(write => write.machine === directorMachine)?.prompt;
+      assert.ok(prompt);
+      assert.doesNotMatch(prompt, /agent-resumed|pane-resumed/u);
+      assert.equal(prompt, `Director copy of operator answer to "${ask.title}" (ask ${ask.id}) for crew "${ask.crew}" on ${ask.machine}\n\nProceed`);
+    } finally {
+      source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    }
+  });
+
+  await context.test("a director copy to a mid-turn director is sent at once and omits delivery state", async () => {
+    const before = writes.length;
+    const pending = sends.length;
+    directorSource.emit(agentList([{ ...designated, agent_status: "working" }]));
+    try {
+      const { id } = await answerAsk("pane-poster");
+      await sends[pending];
+      assert.equal(await delivered(id), "delivered");
+      await Promise.all(sends.slice(pending));
+      assert.deepEqual(writes.slice(before).map(write => write.machine).sort(), [directorMachine, "member"].sort());
+    } finally {
+      directorSource.emit(agentList([designated]));
+      await Promise.all(sends.slice(pending));
+    }
+    const prompt = writes.slice(before).find(write => write.machine === directorMachine)?.prompt;
+    assert.ok(prompt);
+    assert.doesNotMatch(prompt, /Asker delivery/u);
+  });
+
+  await context.test("an ask posted by the designated session gets one copy", async () => {
+    const own = rawAgent("other", { cairn_agent_id: directorId, cairn_agent_id_status: "bound" });
+    source.emit(agentList([own]));
+    try {
+      await setDirector({ ...directorRef, node: "member" });
+      const before = writes.length;
+      const { id } = await answerAsk(own.pane_id);
+      await sends.at(-1);
+      const { ask } = await detail(operator, { action: "get", id });
+      assert.equal(ask.directorDelivery, undefined);
+      assert.deepEqual(writes.slice(before).map(write => write.machine), ["member"]);
+    } finally {
+      await setDirector();
+      source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    }
+  });
+
+  await context.test("a refused director copy is retried without replaying the posting delivery", async () => {
+    const { authority } = recordingAuthority({ requestId: "uplink", action: "agent.prompt", outcome: "refused",
+      cause: "reply", reason: { code: "daemon-refused" } });
+    const remote = new RemoteInputPort({ callDeadlineMs: ceiling, capabilitiesFor: () => ["agent.prompt"], authority });
+    submitPrompt = (...call) => call[0] === directorMachine ? remote.submitPrompt(...call) : recordWrite(...call);
+    let outcome: Awaited<ReturnType<typeof directorAnswer>>;
+    try { outcome = await directorAnswer("orchestrator"); }
+    finally { submitPrompt = recordWrite; }
+    assert.equal(outcome.ask.directorDelivery?.delivery, "not-delivered");
+    assert.equal(outcome.ask.delivery, "delivered");
+    assert.deepEqual(outcome.writes.map(write => write.machine), ["member"]);
+    const before = writes.length;
+    directorCopyCrews = [];
+    answerDelivery = createAnswerDelivery();
+    reopen();
+    try {
+      assert.deepEqual(await refusal(operator, { action: "retry", id: outcome.ask.id }), ["validation-failed", "Answer cannot be retried"]);
+      assert.equal(writes.length, before);
+      const { ask } = await detail(operator, { action: "get", id: outcome.ask.id });
+      assert.deepEqual(ask.directorDelivery, { ...outcome.ask.directorDelivery, retryableDelivery: false });
+    } finally {
+      directorCopyCrews = listedCrews;
+      answerDelivery = createAnswerDelivery();
+    }
+    await detail(operator, { action: "retry", id: outcome.ask.id });
+    await sends.at(-1);
+    assert.deepEqual(writes.slice(before).map(write => write.machine), [directorMachine]);
+  });
+
+  await context.test("a replacement needs a click while the same Cairn ID resumes automatically", async () => {
+    directorSource.emit(agentList([]));
+    const restarted = rawAgent("restarted", { name: "cairn-director", cairn_agent_id: directorId, cairn_agent_id_status: "bound" });
+    reader.screens.set(restarted.pane_id, CLAUDE_EMPTY_PROMPT_SCREEN);
+    directorSource.emit(agentList([restarted]));
+    assert.equal((await directorAnswer("lane")).writes.find(write => write.machine === directorMachine)?.paneId, restarted.pane_id);
+    directorSource.emit(agentList([]));
+    const nextId = randomUUID();
+    directorSource.emit(agentList([{ ...designated, cairn_agent_id: nextId }]));
+    const gone = await designation();
+    assert.equal(gone.state, "Gone");
+    const missing = await directorAnswer("lane");
+    assert.equal(missing.ask.directorDelivery?.deliveryReason, "Director is gone");
+    assert.deepEqual(missing.writes.map(write => write.machine), ["member"]);
+    assert.equal((await setDirector({ ...directorRef, value: nextId })).state, "Live");
+    const next = await directorAnswer("lane");
+    assert.deepEqual(next.writes.filter(write => write.machine === directorMachine).map(write => write.paneId), [designated.pane_id]);
+    directorSource.emit(agentList([designated]));
+    await setDirector();
+    directorSource.close("offline");
+    assert.equal((await designation()).state, "Machine unavailable");
+    assert.equal((await directorAnswer("lane")).ask.directorDelivery?.deliveryReason, "Director machine unavailable");
+    directorSource.open(2);
+    directorSource.emit(agentList([designated]));
+  });
+
+  await context.test("a retained handoff row cannot be designated or receive a director copy", async () => {
+    directorSource.emit(agentList([designated]));
+    const occurrenceId = feed.locateSession(directorMachine, "session-other")!.occurrenceId;
+    const expected = (await designation()).designation!.updatedAt;
+    feed.evictSessionlessRecords(directorMachine);
+    directorSource.emit(agentList([]));
+    assert.ok(feed.getRoster().some(({ message }) => message.occurrenceId === occurrenceId));
+    const snapshot = await designation();
+    assert.deepEqual([snapshot.state, snapshot.candidates.some(candidate => candidate.occurrenceId === occurrenceId)], ["Gone", false]);
+    feed.evictSessionlessRecords(directorMachine);
+    assert.equal((await refusal(access, { action: "set-director", ref: directorRef, expected, occurrenceId }))[0], "not-found");
+    assert.equal((await directorAnswer("lane")).ask.directorDelivery?.deliveryReason, "Director is gone");
+    directorSource.emit(agentList([designated]));
+  });
+
+  await context.test("a designated agent without a pane reports pane unavailable", async () => {
+    directorSource.emit(agentList([{ ...designated, agent_session: null }]));
+    try {
+      const modern = await connect(browser.address.port, "/ws", operatorProtocols, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN);
+      assert.equal((await result(modern, getDirector, "director")).state, "Pane unavailable");
+    } finally {
+      directorSource.emit(agentList([designated]));
+    }
+  });
+
+  await context.test("an older browser receives Live for a designated agent without a pane", async () => {
+    directorSource.emit(agentList([{ ...designated, agent_session: null }]));
+    try {
+      const legacy = await connect(browser.address.port, "/ws", operatorProtocols, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN - 1);
+      assert.equal((await result(legacy, getDirector, "director")).state, "Live");
+    } finally {
+      directorSource.emit(agentList([designated]));
+    }
+  });
+
+  await context.test("the director picker omits agents without answer delivery", async () => {
+    const unsupportedId = randomUUID();
+    const unsupported = rawAgent("unsupported", { agent: "opencode",
+      cairn_agent_id: unsupportedId, cairn_agent_id_status: "bound",
+      agent_session: { source: "herdr:opencode", agent: "opencode", kind: "id", value: "session-unsupported" } });
+    directorSource.emit(agentList([designated, unsupported]));
+    try {
+      const snapshot = await designation();
+      const occurrenceId = feed.locateSession(directorMachine, "session-unsupported")!.occurrenceId;
+      const ref = { ...directorRef, value: unsupportedId };
+      const selection = await refusal(access, { action: "set-director", ref, occurrenceId, expected: snapshot.designation!.updatedAt });
+      assert.deepEqual([
+        snapshot.candidates.some(candidate => candidate.occurrenceId === occurrenceId), selection,
+      ], [false, ["not-found", "Director candidate unavailable"]]);
+    } finally {
+      directorSource.emit(agentList([designated]));
+      if ((await designation()).designation?.ref.value !== directorId) await setDirector();
+    }
+  });
+
+  await context.test("the director picker omits ambiguous stable references", async () => {
+    const duplicate = rawAgent("duplicate", { cairn_agent_id: directorId, cairn_agent_id_status: "bound" });
+    directorSource.emit(agentList([designated, duplicate]));
+    assert.equal((await designation()).candidates.some(candidate => candidate.ref.node === directorMachine), false);
+    directorSource.emit(agentList([designated]));
+  });
+
+  await context.test("an ambiguous or missing reference cannot be set or receive a copy", async () => {
+    const duplicate = rawAgent("duplicate", { cairn_agent_id: directorId, cairn_agent_id_status: "bound" });
+    const expected = (await designation()).designation?.updatedAt ?? null;
+    for (const rows of [[designated, duplicate], []]) {
+      directorSource.emit(agentList(rows));
+      assert.equal((await refusal(access, { action: "set-director", ref: directorRef, expected, occurrenceId: "invalid" }))[0], "not-found");
+      assert.equal((await designation()).designation?.updatedAt, expected);
+      assert.equal((await directorAnswer("lane")).ask.directorDelivery?.deliveryReason, "Director is gone");
+    }
+    directorSource.emit(agentList([]));
+  });
+
+  await context.test("first sends and manual retries retain the planned launch", async () => {
+    directorSource.emit(agentList([designated]));
+    const before = writes.length;
+    const pending = sends.length;
+    beforeSend = () => {
+      beforeSend = () => {};
+      source.emit(agentList([]));
+      source.emit(agentList([rawAgent("poster")]));
+      directorSource.emit(agentList([]));
+      directorSource.emit(agentList([designated]));
+    };
+    try {
+      const { id } = await answerAsk("pane-poster");
+      await Promise.all(sends.slice(pending));
+      const { ask } = await detail(operator, { action: "get", id });
+      assert.deepEqual([ask.deliveryReason, ask.directorDelivery?.deliveryReason, writes.length - before],
+        ["Posting agent is gone", "Director is gone", 0]);
+      assert.deepEqual([ask.retryableDelivery, ask.directorDelivery?.retryableDelivery], [false, false]);
+      assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+    } finally {
+      directorSource.emit(agentList([]));
+      source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    }
+  });
+
+  await context.test("an answer reaches its posting pane once after the agent starts on it", async () => {
+    const before = writes.length;
+    submission = Promise.withResolvers<void>();
+    assert.equal((await refusal(member, { ...post, id: randomUUID(), pane: " ", options: [] }))[0], "validation-failed");
+    assert.deepEqual(await refusal(member, { ...post, id: randomUUID(), pane: "missing", options: [] }), ["not-found", "Posting pane unavailable"]);
+    const posted = await detail(member, { ...post, id: randomUUID(), pane: "agent-poster", options: [] });
+    const answer = { action: "answer", id: posted.ask.id, answer: "Use the selected plan", updatedAt: posted.ask.updatedAt } as const;
+    assert.equal((await detail(operator, answer)).ask.delivery, "sending");
+    assert.deepEqual(await refusal(operator, answer), ["validation-failed", "Ask is closed"]);
+    assert.deepEqual(await refusal(operator, { action: "retry", id: answer.id }), ["validation-failed", "Answer cannot be retried"]);
+    assert.equal(await delivered(answer.id), "sending");
+    submission.resolve();
+    await sends.at(-1);
+    assert.equal(await delivered(answer.id), "delivered");
+    assert.deepEqual(await refusal(operator, { action: "retry", id: answer.id }), ["validation-failed", "Answer cannot be retried"]);
+    assert.deepEqual(writes.slice(before), [{ machine: "member", paneId: "pane-poster",
+      prompt: `Operator answer to "${post.title}" (ask ${answer.id}):\n\n${answer.answer}` }]);
+  });
+
+  await context.test("a write receipt marks the answer sent without a fresh working edge", async () => {
+    const before = writes.length;
+    submission = Promise.withResolvers<void>();
+    submission.resolve();
+    // The chat tab taking the pane ends the start watch with the write landed and no start seen.
+    afterWrite = () => { leases.claim({ nodeId: "member", sessionId: "session-poster" }, "chat-tab", "chat", { takeover: true }); };
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    afterWrite = startWork;
+    assert.equal(await delivered(id), "delivered");
+    assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+    assert.equal(writes.length, before + 1);
+  });
+
+  await context.test("the first answer reaches the posting agent after a feed restart", async () => {
+    const { ask } = await detail(member, { ...post, id: randomUUID(), pane: "pane-poster", options: [] });
+    const original = feed.locateSession("member", "session-poster")?.occurrenceId;
+    source.close("restart");
+    source.open(1);
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    assert.ok(original);
+    assert.notEqual(feed.locateSession("member", "session-poster")?.occurrenceId, original);
+    await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+    await sends.at(-1);
+    assert.equal(await delivered(ask.id), "delivered");
+  });
+
+  await context.test("the first answer reaches the posting agent of a legacy ask", async () => {
+    const { ask } = await detail(member, { ...post, id: randomUUID(), pane: "pane-poster", options: [] });
+    const legacy = new DatabaseSync(file);
+    try {
+      legacy.prepare("UPDATE asks SET record = json_remove(record, '$.target.occurrenceId') WHERE id = ?").run(ask.id);
+    } finally {
+      legacy.close();
+    }
+    await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+    await sends.at(-1);
+    assert.equal(await delivered(ask.id), "delivered");
+  });
+
+  await context.test("a reused name cannot receive an answer for the original agent", async () => {
+    const before = writes.length;
+    const pending = sends.length;
+    source.emit(agentList([rawAgent("poster", { role: "orchestrator" }), rawAgent("other")]));
+    reader.screens.set("pane-moved", CLAUDE_EMPTY_PROMPT_SCREEN);
+    const { ask } = await detail(member, { ...post, id: randomUUID(), pane: "pane-poster", options: [] });
+    source.emit(agentList([rawAgent("moved", { name: "agent-poster", role: "orchestrator" }), rawAgent("other")]));
+    await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+    await Promise.all(sends.slice(pending));
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    const failed = (await detail(operator, { action: "get", id: ask.id })).ask;
+    assert.deepEqual([failed.delivery, failed.deliveryReason], ["not-delivered", "No posting agent identity"]);
+    assert.equal(writes.length, before);
+  });
+
+  await context.test("a mid-turn pane receives the answer at once", async () => {
+    const before = writes.length;
+    source.emit(agentList([rawAgent("poster", { agent_status: "working" }), rawAgent("other")]));
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    assert.equal(await delivered(id), "delivered");
+    assert.equal(writes.length, before + 1);
+  });
+
+  await context.test("an unacknowledged connector fence settles by the connector call deadline", async () => {
+    let expire: (() => void) | undefined;
+    let now = 0;
+    let due = Infinity;
+    const stepClockTo = (next: number) => { now = next; if (now >= due) expire?.(); };
+    const pendingFence = Promise.withResolvers<number>();
+    const fenceEntered = Promise.withResolvers<void>();
+    const { authority, calls } = recordingAuthority({ outcome: "ok", result: { accepted: true } });
+    let fenceCancelled = false;
+    authority.waitForCurrentFenceAcknowledgement = () => {
+      fenceEntered.resolve();
+      return { acknowledged: pendingFence.promise, currentFence: () => 1, cancel: () => { fenceCancelled = true; } };
+    };
+    const remote = new RemoteInputPort({ callDeadlineMs: 120_000, clock: () => now,
+      timer: (callback, delay) => { due = now + delay; expire = callback; return () => { expire = undefined; }; },
+      capabilitiesFor: () => ["agent.prompt"], authority });
+    submitPrompt = (...args) => remote.submitPrompt(...args);
+    const { id } = await answerAsk("pane-poster");
+    await fenceEntered.promise;
+    stepClockTo(119_999);
+    const beforeLimit = await delivered(id);
+    stepClockTo(120_000);
+    await sends.at(-1);
+    const afterLimit = await delivered(id);
+    const cancelledAtLimit = fenceCancelled;
+    pendingFence.resolve(1);
+    submitPrompt = recordWrite;
+    assert.equal(beforeLimit, "sending");
+    assert.equal(afterLimit, "not-delivered");
+    assert.equal(cancelledAtLimit, true);
+    assert.equal(calls.length, 0);
+    await detail(operator, { action: "retry", id });
+    await sends.at(-1);
+    assert.equal(await delivered(id), "delivered");
+  });
+
+  await context.test("a late write receipt updates an unconfirmed answer", async () => {
+    let lateReceipt: (() => void) | undefined;
+    submitPrompt = (_machine, _paneId, _prompt, admission, receipt) => {
+      admission.beforeDispatch?.();
+      lateReceipt = receipt;
+      return Promise.reject(new Error("reply deadline passed"));
+    };
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    assert.equal(await delivered(id), "unconfirmed");
+    assert.ok(lateReceipt);
+    lateReceipt();
+    assert.equal(await delivered(id), "delivered");
+    submitPrompt = recordWrite;
+  });
+
+  await context.test("a late no-write refusal makes the original answer retryable", async clock => {
+    clock.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { authority } = recordingAuthority({});
+    const dispatched = Promise.withResolvers<void>();
+    const refusal = Promise.withResolvers<void>();
+    authority.dispatch = (_node, _caller, action) => {
+      dispatched.resolve();
+      return { kind: "dispatched", settled: refusal.promise.then(() => ({
+        provenance: "bound", settlement: { requestId: "uplink", action, outcome: "refused", cause: "reply",
+          reason: { code: "prompt-menu-open" } },
+      })) };
+    };
+    const remote = new RemoteInputPort({ callDeadlineMs: ceiling, capabilitiesFor: () => ["agent.prompt"], authority });
+    submitPrompt = (...args) => remote.submitPrompt(...args);
+    const { id } = await answerAsk("pane-poster");
+    await dispatched.promise;
+    reopen();
+    await sends.at(-1);
+    submitPrompt = recordWrite;
+    assert.equal(await delivered(id), "unconfirmed");
+    clock.mock.timers.tick(20_000);
+    refusal.resolve();
+    assert.equal(await delivered(id), "not-delivered");
+    await detail(operator, { action: "retry", id });
+    await sends.at(-1);
+    assert.equal(await delivered(id), "delivered");
+  });
+
+  await context.test("an answer whose write fails after it was issued stays unconfirmed", async () => {
+    const before = writes.length;
+    submitPrompt = (machine, paneId, prompt, admission) => {
+      admission.beforeDispatch?.();
+      writes.push({ machine, paneId, prompt });
+      return Promise.reject(new Error("connection dropped"));
+    };
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    submitPrompt = recordWrite;
+    assert.equal(await delivered(id), "unconfirmed");
+    assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+    assert.equal(writes.length, before + 1);
+  });
+
+  await context.test("an answer the machine refused before typing can be retried, and an unknown settlement cannot", async () => {
+    const refusedBeforeTyping = [
+      { outcome: "refused", cause: "reply", reason: { code: "daemon-refused" } },
+      { outcome: "refused", cause: "local", reason: { code: "pending-set-full" } },
+      { outcome: "refused", cause: "local", reason: { code: "deadline" } },
+      { outcome: "refused", cause: "reply", reason: { code: "budget-expired" } },
+      { outcome: "refused", cause: "reply", reason: { code: "a-code-this-host-has-never-seen" } },
+      { outcome: "unsupported", cause: "local", reason: { code: "unsupported" } },
+      { outcome: "ok", result: { accepted: false } },
+    ];
+    for (const settlement of [...refusedBeforeTyping, { outcome: "unknown", cause: "the action deadline passed" }]) {
+      const before = writes.length;
+      const { authority, calls } = recordingAuthority({ requestId: "uplink", action: "agent.prompt", ...settlement });
+      const machine = new RemoteInputPort({ callDeadlineMs: ceiling, clock: () => 0, capabilitiesFor: () => ["agent.prompt"], authority });
+      submitPrompt = (...call) => {
+        if (settlement.outcome === "unknown") call[3].onWriteSent?.();
+        return machine.submitPrompt(...call);
+      };
+      const { id } = await answerAsk("pane-poster");
+      await sends.at(-1);
+      submitPrompt = recordWrite;
+      assert.equal(calls.length, 1);
+      if (settlement.outcome === "unknown") {
+        assert.equal(await delivered(id), "unconfirmed");
+        assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+        assert.equal(writes.length, before);
+        continue;
+      }
+      assert.equal(await delivered(id), "not-delivered", JSON.stringify(settlement));
+      submission = Promise.withResolvers<void>();
+      submission.resolve();
+      assert.equal((await detail(operator, { action: "retry", id })).ask.delivery, "sending");
+      await sends.at(-1);
+      assert.equal(await delivered(id), "delivered");
+      assert.equal(writes.length, before + 1);
+    }
+  });
+
+  await context.test("an answer for a revoked owner is not written", async () => {
+    const before = writes.length;
+    ownerCurrent = false;
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    ownerCurrent = true;
+    assert.equal(await delivered(id), "not-delivered");
+    assert.equal(writes.length, before);
+  });
+
+  await context.test("a failed answer stays in history and a retry preserves its launch", async () => {
+    const before = writes.length;
+    const other = rawAgent("other", { cairn_agent_id: randomUUID(), cairn_agent_id_status: "bound" });
+    source.emit(agentList([rawAgent("poster"), other]));
+    const posted = await detail(member, { ...post, id: randomUUID(), pane: "pane-other", options: [] });
+    const id = posted.ask.id;
+    source.emit(agentList([rawAgent("poster")]));
+    await detail(operator, { action: "answer", id, updatedAt: posted.ask.updatedAt, answer: "Wait for CI" });
+    await sends.at(-1);
+    const failed = await detail(operator, { action: "get", id });
+    assert.deepEqual([failed.ask.status, failed.ask.delivery, failed.ask.answer], ["answered", "not-delivered", "Wait for CI"]);
+    assert.equal(failed.ask.deliveryReason, "Posting agent is gone");
+    assert.equal(writes.length, before);
+    reopen();
+    assert.equal(await delivered(id), "not-delivered");
+    source.emit(agentList([rawAgent("poster"), other]));
+    submission = Promise.withResolvers<void>();
+    assert.equal((await detail(operator, { action: "retry", id })).ask.delivery, "sending");
+    submission.resolve();
+    await sends.at(-1);
+    assert.equal(await delivered(id), "not-delivered");
+    assert.equal(writes.length, before);
+    const settled = await detail(operator, { action: "get", id });
+    assert.equal(settled.ask.retryableDelivery, false);
+    assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+    const history = await request(operator, { action: "list", offset: 0 });
+    assert.equal(history.type, "operator.ask.result");
+    assert.equal(history.result.kind, "list");
+    assert.equal(history.result.asks.filter(ask => ask.id === id).length, 1);
+    assert.equal(failed.ask.directorDelivery?.deliveryReason, "Director is gone");
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+  });
+
+  await context.test("a retry reports the asking agent is gone after its pane changes sessions", async () => {
+    const before = writes.length;
+    const posted = await detail(member, { ...post, id: randomUUID(), pane: "pane-other", options: [] });
+    source.emit(agentList([rawAgent("poster")]));
+    await detail(operator, { action: "answer", id: posted.ask.id, updatedAt: posted.ask.updatedAt, answer: "Wait for CI" });
+    await sends.at(-1);
+    const restarted = rawAgent("other");
+    source.emit(agentList([rawAgent("poster"), { ...restarted, agent_session: { ...restarted.agent_session!, value: "session-restarted" } }]));
+    await detail(operator, { action: "retry", id: posted.ask.id });
+    await sends.at(-1);
+    const { ask } = await detail(operator, { action: "get", id: posted.ask.id });
+    assert.equal(ask.deliveryReason, "Posting agent is gone");
+    assert.equal(writes.length, before);
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+  });
+
+  await context.test("a post from an agent with no session yet says to post again", async () => {
+    source.emit(agentList([rawAgent("poster"), rawAgent("other"), rawAgent("fresh", { agent_session: undefined })]));
+    assert.deepEqual(await refusal(member, { ...post, id: randomUUID(), pane: "pane-fresh", options: [] }),
+      ["not-found", "Agent not started yet. Post again once it starts."]);
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+  });
+
+  await context.test("an unconfirmed write is never replayed after restart", async () => {
+    const before = writes.length;
+    submission = Promise.withResolvers<void>();
+    const { id } = await answerAsk("pane-poster", "Proceed");
+    assert.equal(await delivered(id), "sending");
+    assert.equal(writes.length, before + 1);
+    asks.close();
+    submission.reject(new Error("connection dropped after write"));
+    await sends.at(-1);
+    asks = open();
+    assert.equal(await delivered(id), "unconfirmed");
+    assert.deepEqual(await refusal(operator, { action: "retry", id }), ["validation-failed", "Answer cannot be retried"]);
+    assert.equal(writes.length, before + 1);
+  });
+
+  await context.test("an answer still queued at shutdown is saved as not delivered", async () => {
+    const before = writes.length;
+    submission = Promise.withResolvers<void>();
+    await answerAsk("pane-poster", "First");
+    const queued = await answerAsk("pane-poster", "Second");
+    const queuedSend = sends.at(-1);
+    asks.close();
+    submission.resolve();
+    await queuedSend;
+    asks = open();
+    assert.equal(await delivered(queued.id), "not-delivered");
+    assert.equal(writes.length, before + 1);
+  });
+
+  await context.test("an answer whose pane read is cut off by shutdown is not written", async () => {
+    const before = writes.length;
+    const reading = Promise.withResolvers<void>();
+    const paneText = Promise.withResolvers<string>();
+    readRecent = () => { reading.resolve(); return paneText.promise; };
+    const { id } = await answerAsk("pane-poster", "Hold");
+    await reading.promise;
+    asks.close();
+    paneText.resolve("");
+    await sends.at(-1);
+    readRecent = () => Promise.resolve("");
+    asks = open();
+    assert.equal(await delivered(id), "not-delivered");
+    assert.equal(writes.length, before);
+  });
+  const lane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret), version), answerId = randomUUID();
+  await context.test("an operator answer reads back, stays unread until opened, and a second answer to its question keeps both, newest first", async () => {
+    const desk = await connect(browser.address.port, "/ws", operatorProtocols, version);
+    const unread = async () => (await result(desk, { action: "list", offset: 0 }, "list")).unreadAnswers;
+    const question = "Where is the test diet?";
+    const status = { action: "post-answer", crew: "build", title: "Test diet status", question } as const;
+    const first = await result(lane, { ...status, id: answerId, body: "Two packages left" }, "answer");
+    assert.equal(first.link, `${origin}/operator-answers/${first.answer.id}`);
+    assert.deepEqual(await result(lane, { action: "get-answer", id: first.answer.id }, "answer"), first);
+    const second = await result(lane, { ...status, id: randomUUID(), body: "One package left" }, "answer");
+    assert.equal(await unread(), 2);
+    const listed = await result(desk, { action: "list-answers", offset: 0 }, "answers");
+    assert.deepEqual(listed.answers.map(answer => [answer.id, answer.question, answer.readAt]),
+      [[second.answer.id, question, null], [first.answer.id, question, null]]);
+    const opened = await result(desk, { action: "open-answer", id: second.answer.id }, "answer");
+    assert.deepEqual([opened.answer.body, typeof opened.answer.readAt], ["One package left", "string"]);
+    reopen();
+    assert.equal(await unread(), 1);
+    assert.deepEqual((await result(desk, { action: "list-answers", offset: 0 }, "answers")).answers.map(answer => [answer.id, answer.readAt]),
+      [[second.answer.id, opened.answer.readAt], [first.answer.id, null]]);
+    assert.deepEqual(await refusal(lane, { action: "open-answer", id: first.answer.id }), ["unauthorized", "Answer access denied"]);
+  });
+  const forRead = await detail(member, { ...post, id: randomUUID() });
+  const forDelivery = await detail(member, { ...post, id: randomUUID(), pane: "pane-poster" });
+  const otherSecret = "synthetic-other-machine";
+  const revokedHashes = [machineSecretHash(originalSecret)];
+  registry.applySnapshot({ generation: 2, admitted: [], revokedHashes });
+  const staleMember = await request(member, { action: "get", id });
+  assert.equal(staleMember.type === "error" && staleMember.code, "unauthorized");
+  assert.deepEqual(await refusal(lane, { action: "get-answer", id: answerId }), ["unauthorized", "Answer access denied"]);
+  registry.applySnapshot({ generation: 3, admitted: [credential(nextSecret, 2), credential(otherSecret, 1, "other")], revokedHashes });
+  const replacement = await connect(uplink.address().port, "/lane", machineSubprotocols(nextSecret));
+  const otherMachine = await connect(uplink.address().port, "/lane", machineSubprotocols(otherSecret));
+  const storedOwner = (table: "asks" | "answers", id: string) => asks.openDatabase()!
+    .prepare(`SELECT json_extract(record, '$.owner') AS owner FROM ${table} WHERE id = ?`).get(id)?.owner;
+  const replacementOwner = askOwner(credential(nextSecret, 2));
+  await context.test("a read rebinds an ask after the machine is readmitted", async () => {
+    const id = forRead.ask.id;
+    assert.deepEqual(await refusal(otherMachine, { action: "get", id }), ["not-found", "Ask not found"]);
+    assert.deepEqual(await detail(replacement, { action: "get", id }), forRead);
+    assert.equal(storedOwner("asks", id), replacementOwner);
+    assert.deepEqual(await refusal(member, { action: "get", id }), ["unauthorized", "Ask access denied"]);
+    await detail(operator, { action: "answer", id, updatedAt: forRead.ask.updatedAt, answer: "Proceed" });
+    assert.equal((await detail(replacement, { action: "get", id })).ask.answer, "Proceed");
+  });
+  await context.test("reading a stored answer rebinds its owner after rotation", async () => {
+    assert.deepEqual(await refusal(otherMachine, { action: "get-answer", id: answerId }), ["not-found", "Answer not found"]);
+    const read = await result(replacement, { action: "get-answer", id: answerId }, "answer");
+    assert.deepEqual([read.answer.body, read.answer.readAt], ["Two packages left", null]);
+    assert.equal(storedOwner("answers", answerId), replacementOwner);
+  });
+  await context.test("answer delivery rebinds an ask before the lane reads it", async () => {
+    const id = forDelivery.ask.id;
+    const before = writes.length;
+    submission.resolve();
+    await detail(operator, { action: "answer", id, updatedAt: forDelivery.ask.updatedAt, answer: "Proceed" });
+    await sends.at(-1);
+    assert.equal(await delivered(id), "delivered");
+    assert.equal(writes.length, before + 1);
+    assert.deepEqual([writes.at(-1)?.machine, writes.at(-1)?.paneId], ["member", "pane-poster"]);
+    assert.equal(storedOwner("asks", id), replacementOwner);
+  });
+});
+
+void test("ask links preserve the accepted HTTPS origin port", () => {
+  assert.equal(configuredPublicBrowserOrigin(["http://127.0.0.1", "https://localhost:8443/"], "localhost"), "https://localhost:8443");
+  assert.equal(configuredPublicBrowserOrigin(["https://localhost:443/"], "localhost"), "https://localhost");
+  assert.equal(configuredPublicBrowserOrigin(["https://127.0.0.1:8443"], "localhost"), undefined);
+});
+
+void test("review asks pin a checkpoint and only option approval queues one durable receipt", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-"));
+  const path = join(directory, "asks.sqlite");
+  const scope = { repository: "example/repo", pr: 17, round: 4, checkpoint: Date.now() - 60_000 };
+  const target = { nodeId: "member", destinationDigest: "a".repeat(64) };
+  let pending = Promise.withResolvers<ReviewRoundWrite>();
+  const firstDispatch = Promise.withResolvers<"pending">();
+  let writeState: "saved" | "unavailable" | "queued" = "saved";
+  let memberOnline = true;
+  let writes = 0;
+  const checkpointOwners: string[] = [];
+  const receiptOwners: string[] = [];
+  const markers: unknown[] = [];
+  let inspected = Promise.withResolvers<void>();
+  const { authority } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const memberQuery = memberReviewRoundPort(authority, () => ({ owner: "owner", generation: 1 }), (nodeId, caller, request) => {
+    assert.equal(caller.sessionKey.nodeId, nodeId);
+    assert.equal(caller.ownerId, "owner");
+    if (request.receipt !== undefined) {
+      inspected.resolve();
+      if (memberOnline) return Promise.resolve({ ...target, ...scope, scope, receiptState: "saved" });
+    }
+    if (nodeId === "second-member") return Promise.resolve({ ...target, nodeId, scope: request, round: scope.round, checkpoint: scope.checkpoint + 1 });
+    if (!memberOnline || nodeId !== target.nodeId) return Promise.resolve({ refused: "not-review-member", detail: "No review member" });
+    if (request.pr === 18 || request.repository === "example/other") {
+      return Promise.resolve({ ...target, round: scope.round, checkpoint: scope.checkpoint, scope });
+    }
+    return Promise.resolve({ ...target, scope: request, ...((request.pr === scope.pr || request.pr === 19) && request.repository === scope.repository
+      ? { checkpoint: scope.checkpoint, round: scope.round }
+      : { checkpoint: 0, round: 1 }) });
+  }, ceiling, () => undefined);
+  const open = () => operatorAskDisposition(path, "https://127.0.0.1", true, undefined, {
+    ...memberQuery,
+    checkpoint(member, request) {
+      checkpointOwners.push(member.owner);
+      return memberQuery.checkpoint(member, request);
+    },
+    write: async (member, payload) => {
+      const { owner, ...destination } = member;
+      assert.deepEqual(destination, target);
+      receiptOwners.push(owner);
+      const observer = new DatabaseSync(path, { readOnly: true });
+      try {
+        markers.push(observer.prepare("SELECT json_extract(record, '$.reviewWriteStarted') AS started FROM asks WHERE id = ?").get(payload.receipt.askId)?.started);
+      } finally { observer.close(); }
+      pending.resolve(payload);
+      return ++writes === 1 ? firstDispatch.promise : writeState;
+    },
+  });
+  let asks = open();
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation, nodeId = "member", laneOwner?: string) => {
+    const reply = Promise.withResolvers<ServerMessage>();
+    const lane = { laneNodeId: nodeId, laneAskOwner: laneOwner ?? "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+    const caller: RouterHandlerContext = {
+      ownerId: "owner", nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+      ...(operation.action === "post" || laneOwner !== undefined ? lane : { operatorAuthenticated: true }),
+      send: reply.resolve, sendWithCompletion: message => Promise.resolve(reply.resolve(message)), terminate: () => assert.fail("Unexpected termination"),
+    };
+    await asks.handle({ type: "operator.ask.request", requestId: randomUUID(), operation }, caller);
+    return parseServerMessage(JSON.parse(JSON.stringify(await reply.promise)));
+  };
+  const reviewAnswers = ["No", "Different causes", "Ran the current head"];
+  const post = (reviewRound = scope, nodeId?: string, id = randomUUID()) => send({
+    action: "post", id, crew: "review", title: "Review round", body: "Review notes", options: ["Defer"], reviewRound, reviewAnswers,
+  }, nodeId);
+  const accepted = (reply: ServerMessage) => {
+    assert.ok(reply.type === "operator.ask.result" && reply.result.kind === "detail");
+    return reply.result.ask;
+  };
+  const refuse = (reply: ServerMessage, message: string) => {
+    assert.equal(reply.type, "error");
+    assert.equal(reply.message, message);
+  };
+  refuse(await post({ ...scope, pr: 18 }), "Review member scope changed");
+  refuse(await post({ ...scope, repository: "example/other" }), "Review member scope changed");
+  refuse(await post({ ...scope, round: 3 }), "Review round or checkpoint changed");
+  refuse(await post({ ...scope, checkpoint: scope.checkpoint - 1 }), "Review round or checkpoint changed");
+  refuse(await post(scope, "unknown-member"), "Review member unavailable");
+  const [decline, freeText, approve, compete, defer] = await Promise.all(Array.from({ length: 5 }, async () => accepted(await post())));
+  assert.deepEqual(approve?.reviewRound, scope);
+  assert.deepEqual(approve?.reviewAnswers, reviewAnswers);
+  assert.deepEqual(approve?.options, [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, "Defer"]);
+  memberOnline = false;
+  assert.deepEqual(accepted(await post(scope, target.nodeId, approve.id)), approve);
+  memberOnline = true;
+  const answer = (ask: NonNullable<typeof approve>, answer: string, option?: string) => send({
+    action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer, ...(option === undefined ? {} : { option }),
+  });
+  assert.equal(accepted(await answer(decline!, DECLINE_REVIEW_ROUND, DECLINE_REVIEW_ROUND)).reviewReceipt, undefined);
+  assert.equal(accepted(await answer(freeText!, APPROVE_REVIEW_ROUND)).reviewReceipt, undefined);
+  assert.equal(accepted(await answer(defer!, "Defer", "Defer")).reviewReceipt, undefined);
+  assert.equal(writes, 0);
+
+  const rebound = accepted(await send({ action: "get", id: approve.id }, target.nodeId, "replacement"));
+  assert.deepEqual(rebound, approve);
+  const approved = accepted(await answer(rebound, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND));
+  assert.equal(approved.reviewReceipt, "pending");
+  assert.equal(checkpointOwners.at(-1), "owner");
+  const receipt = await pending.promise;
+  assert.deepEqual(receiptOwners, ["owner"]);
+  assert.deepEqual(markers, [1]);
+  assert.deepEqual(receipt, { destination: target.destinationDigest,
+    receipt: { ...scope, version: 1, askId: approved.id, answeredAt: Date.parse(approved.updatedAt) } });
+  assert.equal(accepted(await answer(compete!, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
+  const secondMember = accepted(await post({ ...scope, checkpoint: scope.checkpoint + 1 }, "second-member"));
+  assert.equal(accepted(await answer(secondMember, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
+  refuse(await answer(approve, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND), "Ask is closed");
+  assert.equal(writes, 1);
+  asks.close();
+  firstDispatch.resolve("pending");
+  memberOnline = false;
+  asks = open();
+  await inspected.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(accepted(await send({ action: "get", id: approve.id })).reviewReceipt, "pending");
+  asks.close();
+  memberOnline = true;
+  inspected = Promise.withResolvers<void>();
+  asks = open();
+  await inspected.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(accepted(await send({ action: "get", id: approve.id })).reviewReceipt, "saved");
+  assert.equal(writes, 1);
+
+  const retryScope = { ...scope, pr: 19 };
+  const failed = accepted(await post(retryScope));
+  const retry = accepted(await post(retryScope));
+  writeState = "queued";
+  pending = Promise.withResolvers<ReviewRoundWrite>();
+  await answer(failed, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND);
+  await pending.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(accepted(await send({ action: "get", id: failed.id })).reviewReceipt, "pending");
+  assert.equal(asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewWriteStarted') AS started FROM asks WHERE id = ?").get(failed.id)?.started, 0);
+  asks.close();
+  writeState = "unavailable";
+  pending = Promise.withResolvers<ReviewRoundWrite>();
+  asks = open();
+  assert.equal((await pending.promise).receipt.askId, failed.id);
+  assert.deepEqual(markers, [1, 1, 1]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(accepted(await send({ action: "get", id: failed.id })).reviewReceipt, "unavailable");
+  asks.close();
+  const legacy = new DatabaseSync(path);
+  legacy.exec("DROP INDEX review_round_claims");
+  legacy.prepare("UPDATE asks SET record = json_set(record, '$.reviewReceipt', 'pending', '$.reviewRound.repository', 'EXAMPLE/Repo') WHERE id = ?")
+    .run(secondMember.id);
+  legacy.exec("CREATE UNIQUE INDEX IF NOT EXISTS review_approvals ON asks (" +
+    "json_extract(record, '$.reviewRound.repository'), json_extract(record, '$.reviewRound.pr'), " +
+    "json_extract(record, '$.reviewRound.round'), json_extract(record, '$.reviewRound.checkpoint')) " +
+    "WHERE json_extract(record, '$.reviewReceipt') IN ('pending','saved','unavailable')");
+  legacy.close();
+  asks = open();
+  assert.equal(asks.openDatabase()?.prepare("SELECT count(*) AS conflicts FROM asks WHERE json_extract(record, '$.reviewClaimConflict') IS NOT NULL").get()?.conflicts, 2);
+  writeState = "saved";
+  assert.equal(accepted(await answer(retry, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "pending");
+});
+
+void test("a definitive writer refusal releases the claim", async () => {
+  const member = { owner: "owner", nodeId: "member", destinationDigest: "ab".repeat(32) };
+  for (const [settlement, expected] of [
+    [{ outcome: "unsupported", cause: "unsupported" }, "unavailable"],
+    [{ outcome: "refused", reason: { code: "not-authorized" } }, "unavailable"],
+    [{ outcome: "refused", reason: "pending-set-full" }, "queued"],
+    [{ outcome: "unknown", cause: "leg-closed" }, "pending"],
+  ] as const) {
+    const { authority } = recordingAuthority(settlement);
+    const port = memberReviewRoundPort(authority, () => ({ owner: member.owner, generation: 1 }), undefined, ceiling, error => assert.fail(String(error)));
+    assert.equal(await port.write(member, { destination: member.destinationDigest, receipt: {
+      version: 1, askId: "approval", repository: "example/repo", pr: 17, round: 2, checkpoint: 1, answeredAt: 2,
+    } }), expected, JSON.stringify(settlement));
+  }
+});
+
+void test("an uncertain receipt keeps its claim offline and reconciles without another write", async () => {
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const member = { owner: "owner", nodeId: "member", destinationDigest: "ab".repeat(32) };
+  const scope = { repository: "example/repo", pr: 17, round: 4, checkpoint: 1 };
+  const ask = { id: "approval", reviewRound: scope };
+  const outcomes = [];
+  for (const receiptState of ["offline", "saved", "absent"] as const) {
+    const port = memberReviewRoundPort(authority, () => ({ owner: member.owner, generation: 1 }), (_nodeId, _caller, request) => Promise.resolve(
+      receiptState === "offline" ? { refused: "not-review-member", detail: "Disconnected" }
+        : { ...member, ...scope, scope, ...(request.receipt === undefined ? {} : { receiptState }) },
+    ), ceiling, () => undefined);
+    outcomes.push(await sendReviewReceipt(port, member, ask, Date.now(), new AbortController().signal, true, () => undefined));
+  }
+  assert.deepEqual(outcomes, ["pending", "saved", "unavailable"]);
+  assert.equal(calls.length, 0);
+});
+
+void test("a missing review member settles an undispatched receipt", async () => {
+  const { authority } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const member = { owner: "owner", nodeId: "member", destinationDigest: "ab".repeat(32) };
+  const port = memberReviewRoundPort(authority, () => ({ owner: member.owner, generation: 1 }), () => Promise.resolve({
+    refused: "gate-missing", detail: "No gate",
+  }), ceiling, error => assert.fail(String(error)));
+  assert.equal(await sendReviewReceipt(port, member, {
+    id: randomUUID(), reviewRound: { repository: "example/repo", pr: 17, round: 1, checkpoint: 0 },
+  }, Date.now(), new AbortController().signal, false, () => assert.fail("Unexpected write")), "unavailable");
+});
+
+void test("a review claim distinguishes credential removal from unavailable evidence", async () => {
+  const { authority } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const member = { owner: "owner", nodeId: "member", destinationDigest: "ab".repeat(32) };
+  const scope = { repository: "example/repo", pr: 17, round: 4, checkpoint: 1 };
+  let admission: { owner: string; generation: number } | null | undefined = { owner: member.owner, generation: 1 };
+  let lookups = 0;
+  const reasons: string[] = [];
+  const port = memberReviewRoundPort(authority, () => admission, (_nodeId, _caller, request) => {
+    lookups++;
+    admission = { owner: "replacement", generation: 2 };
+    return Promise.resolve({ ...member, ...scope, scope, ...(request.receipt === undefined ? {} : { receiptState: "saved" }) });
+  }, ceiling, error => reasons.push(String(error)));
+  const settle = (started: boolean) => sendReviewReceipt(port, member, { id: "original", reviewRound: scope }, Date.now(),
+    new AbortController().signal, started, () => assert.fail("Unexpected send"));
+  const rotationDuringLookup = await settle(true);
+  const replacement = await settle(true);
+  admission = null;
+  const removed = await settle(false);
+  admission = undefined;
+  const registryUnavailable = await settle(false);
+  assert.deepEqual({ rotationDuringLookup, replacement, removed, registryUnavailable, lookups },
+    { rotationDuringLookup: "pending", replacement: "pending", removed: "unavailable", registryUnavailable: "pending", lookups: 1 });
+  assert.ok(reasons.length >= 2);
+});
+
+void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a pane, and lists only while open", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-ticket-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const lane = (protocol: number) => ({ version: protocol, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  const send = async (operation: AskOperation, connection: object) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation }, { ...connection, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent;
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask.ticket ?? "untagged" : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const post = (id: string, extra: object = {}) => ({ action: "post" as const, id, crew: "build", title: "Plan?", body: "Which plan?", options: [], ...extra });
+  const [tagged, untagged] = [randomUUID(), randomUUID()];
+  const steps: readonly [string, AskOperation, object, string][] = [
+    ["an untagged post works", post(untagged), lane(version), "untagged"],
+    ["a tagged post stores the ticket", post(tagged, { ticket: "CAI-7" }), lane(version), "CAI-7"],
+    ["the same post replays", post(tagged, { ticket: "CAI-7" }), lane(version), "CAI-7"],
+    ["the ticket as a pane is another post", post(tagged, { pane: "CAI-7" }), lane(version), "Ask ID already used"],
+  ];
+  const outcomes = [];
+  for (const [name, operation, connection, expected] of steps) outcomes.push([name, await send(operation, connection), expected]);
+  assert.deepEqual(outcomes.map(([name, actual]) => [name, actual]), outcomes.map(([name, , expected]) => [name, expected]));
+  const database = disposition.openDatabase()!;
+  const hashOf = (id: string) => (JSON.parse(String(database.prepare("SELECT record FROM asks WHERE id = ?").get(id)?.record)) as { postHash: string }).postHash;
+  assert.equal(hashOf(untagged), createHash("sha256").update(JSON.stringify(["build", "Plan?", "Which plan?", []])).digest("hex"), "an untagged post hashes as before");
+  assert.deepEqual(openTicketAsks(database).map(({ id, ticket }) => [id, ticket]), [[tagged, "CAI-7"]], "a stored ask without a ticket is skipped");
+  assert.equal(await send({ action: "withdraw", id: tagged }, lane(version)), "CAI-7");
+  assert.deepEqual(openTicketAsks(database), [], "a withdrawn ask is not open");
+});
+
+void test("CAI-5886: a member reads an ask posted on the host, but not another member's ask, and cannot change a host ask", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-host-read-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const lane = (nodeId: string) => ({ nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`,
+    revoked: { aborted: false }, laneCredentialCurrent: () => true });
+  const send = async (operation: AskOperation, nodeId: string) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { ...lane(nodeId), send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const post = (id: string) => ({ action: "post" as const, id, crew: "build", title: "Plan?", body: "Which plan?", options: [] });
+  const [hostAsk, memberAsk] = [randomUUID(), randomUUID()];
+  const posted = await send(post(hostAsk), "host");
+  assert.equal(typeof posted === "object" && posted.machine, "host");
+  assert.equal(typeof await send(post(memberAsk), "m5"), "object");
+  const storedOwner = () => disposition.openDatabase()!.prepare("SELECT json_extract(record, '$.owner') AS owner FROM asks WHERE id = ?").get(hostAsk)?.owner;
+
+  assert.deepEqual(await send({ action: "get", id: hostAsk }, "m1"), posted, "a member reads the host ask");
+  assert.equal(storedOwner(), "host-owner", "a member read leaves the host ask's owner alone");
+  const refusals: readonly [string, AskOperation, string][] = [
+    ["another member's ask stays private", { action: "get", id: memberAsk }, "Ask not found"],
+    ["an unknown id is not found", { action: "get", id: randomUUID() }, "Ask not found"],
+    ["a member cannot withdraw a host ask", { action: "withdraw", id: hostAsk }, "Ask not found"],
+  ];
+  const outcomes = [];
+  for (const [name, operation] of refusals) outcomes.push([name, await send(operation, "m1")]);
+  assert.deepEqual(outcomes, refusals.map(([name, , expected]) => [name, expected]));
+  assert.equal((await send({ action: "get", id: hostAsk }, "host") as { status: string }).status, "open", "the host ask stays open");
+});

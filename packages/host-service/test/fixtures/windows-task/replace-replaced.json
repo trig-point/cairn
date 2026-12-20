@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts fix-2 run, call 55-replace-install",
+  "capturedAt": "2026-09-28T14:54:03.902Z",
+  "operation": "replace-install",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"replaced\",\"task\":{\"triggerLimits\":[\"\"],\"restartCount\":999,\"actions\":[\"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \\\"C:\\\\fixture\\\\mavis\\\\winlanes\\\\cai-2041\\\\smoke-local-fix2b\\\\launchers\\\\cairn-lane-smoke-cai-2041.ps1\\\"\"],\"restartInterval\":\"PT1M\",\"name\":\"cairn-lane-smoke-cai-2041\",\"timeLimit\":\"PT0S\",\"state\":\"Running\",\"taskPath\":\"\\\\\"},\"enabled\":true}\r\n",
+  "stderr": ""
+}

@@ -1,0 +1,26 @@
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE tracked_items (
+    item_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, external_id TEXT NOT NULL,
+    words TEXT NOT NULL, tier TEXT NOT NULL, done_check TEXT NOT NULL, abandoned_at TEXT,
+    registered_at TEXT NOT NULL, version INTEGER NOT NULL,
+    UNIQUE (connection_id, external_id)
+  ) STRICT;
+INSERT INTO tracked_items VALUES('item-1','linear-work','project-1','Project project-1','now','{"kind":"merged-prs"}',NULL,'2026-12-05T09:00:00.000Z',1);
+INSERT INTO tracked_items VALUES('item-2','linear-work','project-2','Project project-2','later','{"kind":"merged-prs"}','2026-12-05T09:00:00.000Z','2026-12-05T09:00:00.000Z',2);
+CREATE TABLE refresh_counter (id INTEGER PRIMARY KEY CHECK (id = 1), next INTEGER NOT NULL) STRICT;
+INSERT INTO refresh_counter VALUES(1,5);
+CREATE TABLE observations (
+    role TEXT NOT NULL, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, scope_key TEXT NOT NULL, scope TEXT NOT NULL,
+    sequence INTEGER NOT NULL, outcome TEXT NOT NULL, failure TEXT,
+    started_at TEXT NOT NULL, read_at TEXT NOT NULL, source_changed_at TEXT,
+    confirmed_sequence INTEGER, confirmed_outcome TEXT, confirmed_started_at TEXT, confirmed_read_at TEXT,
+    confirmed_source_changed_at TEXT, confirmed_snapshot TEXT,
+    good_sequence INTEGER, good_started_at TEXT, good_read_at TEXT, good_source_changed_at TEXT, good_snapshot TEXT,
+    PRIMARY KEY (role, connection_id, external_id, scope_key)
+  ) STRICT;
+INSERT INTO observations VALUES('project','linear-work','project-1','{"role":"project"}','{"role":"project"}',1,'read',NULL,'2026-12-05T10:05:00.000Z','2026-12-05T10:05:00.000Z','2026-12-05T10:04:00.000Z',1,'read','2026-12-05T10:05:00.000Z','2026-12-05T10:05:00.000Z','2026-12-05T10:04:00.000Z','{"name":"Tracked work board","url":"https://localhost/project/tracked-work"}',1,'2026-12-05T10:05:00.000Z','2026-12-05T10:05:00.000Z','2026-12-05T10:04:00.000Z','{"name":"Tracked work board","url":"https://localhost/project/tracked-work"}');
+INSERT INTO observations VALUES('membership','linear-work','project-1','{"role":"membership"}','{"role":"membership"}',2,'read',NULL,'2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z',2,'read','2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z','{"members":[{"issueRef":{"connectionId":"linear-work","externalId":"ISSUE-1"},"presence":"present","identifier":"CAI-1","title":"Read the board","url":"https://localhost/issue/CAI-1","teamId":"team","workflowStateId":"done","workflowStateName":"Done","category":"completed","priorityRank":1,"transitions":[],"blockedBy":[],"sourceChangedAt":"2026-12-05T10:00:00.000Z","completedAt":"2026-12-05T10:00:00.000Z","completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":2,"startedAt":"2026-12-05T10:06:00.000Z"}}]}',2,'2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z','2026-12-05T10:06:00.000Z','{"members":[{"issueRef":{"connectionId":"linear-work","externalId":"ISSUE-1"},"presence":"present","identifier":"CAI-1","title":"Read the board","url":"https://localhost/issue/CAI-1","teamId":"team","workflowStateId":"done","workflowStateName":"Done","category":"completed","priorityRank":1,"transitions":[],"blockedBy":[],"sourceChangedAt":"2026-12-05T10:00:00.000Z","completedAt":"2026-12-05T10:00:00.000Z","completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":2,"startedAt":"2026-12-05T10:06:00.000Z"}}]}');
+INSERT INTO observations VALUES('links','linear-work','project-1','{"role":"links","completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":3,"startedAt":"2026-12-05T10:06:00.000Z"}}','{"role":"links","completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":3,"startedAt":"2026-12-05T10:06:00.000Z"}}',3,'read',NULL,'2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z',3,'read','2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z','{"links":[{"prRef":{"connectionId":"github","externalId":"7"},"linkGeneration":3}]}',3,'2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z','2026-12-05T10:07:00.000Z','{"links":[{"prRef":{"connectionId":"github","externalId":"7"},"linkGeneration":3}]}');
+INSERT INTO observations VALUES('merge','github','7','{"role":"merge","memberRef":{"connectionId":"linear-work","externalId":"ISSUE-1"},"completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":3,"startedAt":"2026-12-05T10:06:00.000Z"},"linkGeneration":4}','{"role":"merge","memberRef":{"connectionId":"linear-work","externalId":"ISSUE-1"},"completion":{"sourceChangedAt":"2026-12-05T10:00:00.000Z","sequence":3,"startedAt":"2026-12-05T10:06:00.000Z"},"linkGeneration":4}',5,'failed','Source timed out','2026-12-05T10:09:00.000Z','2026-12-05T10:09:00.000Z',NULL,4,'read','2026-12-05T10:08:00.000Z','2026-12-05T10:08:00.000Z','2026-12-05T10:08:00.000Z','{"repositoryRef":{"connectionId":"github","externalId":"cairn"},"state":"merged","deliveredRevision":"6a11155"}',4,'2026-12-05T10:08:00.000Z','2026-12-05T10:08:00.000Z','2026-12-05T10:08:00.000Z','{"repositoryRef":{"connectionId":"github","externalId":"cairn"},"state":"merged","deliveredRevision":"6a11155"}');
+COMMIT;

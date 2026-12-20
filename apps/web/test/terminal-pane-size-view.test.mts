@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { PaneSnapshotMessage, ServerMessage } from "@cairn/contract";
+import {
+  createPaneMachineState,
+  reducePaneMachine,
+  resizeReplyMatches,
+  type PaneConnectionConfig,
+  type PaneMachineCommand,
+  type PaneMachineEvent,
+  type PaneMachineState,
+} from "../src/features/terminal/state-machine.ts";
+
+const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
+const ownFit = { width: 150, height: 44 } as const;
+const watchedGrid = { width: 90, height: 30 } as const;
+
+type Step = Readonly<{ state: PaneMachineState; commands: readonly PaneMachineCommand[] }>;
+
+function run(state: PaneMachineState, ...events: readonly PaneMachineEvent[]): Step {
+  const commands: PaneMachineCommand[] = [];
+  let current = state;
+  for (const event of events) {
+    const transition = reducePaneMachine(current, event);
+    commands.push(...transition.commands);
+    current = transition.state;
+  }
+  return { state: current, commands };
+}
+
+function resizes(step: Step): Readonly<{ requestId: string; epoch: number; width: number; height: number }>[] {
+  return step.commands.flatMap((command) => command.type === "resize"
+    ? [{
+        requestId: command.message.requestId,
+        epoch: command.message.epoch,
+        width: command.message.geometry.width,
+        height: command.message.geometry.height,
+      }]
+    : []);
+}
+
+function snapshot(state: PaneMachineState, geometry: PaneSnapshotMessage["geometry"] = watchedGrid): PaneMachineEvent {
+  const message: PaneSnapshotMessage = {
+    type: "pane.snapshot",
+    full: true,
+    geometry,
+    epochReason: "resubscribe",
+    requestId: state.activeAttachRequestId ?? "none",
+    paneId: state.paneId,
+    epoch: 1,
+    sequence: 0,
+    truncated: false,
+    data: "",
+  };
+  return { type: "server-message", message };
+}
+
+/** A page watching the pane: its grid is the pane's, and its own fit is what it would size it to. */
+function attachedPage(leaseKind: string | undefined, config: PaneConnectionConfig = paneConfig): PaneMachineState {
+  let state = run(
+    createPaneMachineState(config),
+    { type: "browser-resized", geometry: watchedGrid, resizeTarget: watchedGrid, ownFit },
+    { type: "socket-status", status: "authenticated" },
+  ).state;
+  state = run(state, snapshot(state)).state;
+  if (leaseKind !== undefined) {
+    state = run(state, { type: "lease-changed", authority: { kind: leaseKind, epoch: 1 } }).state;
+  }
+  return state;
+}
+
+type PaneResizedReply = Extract<
+  ServerMessage,
+  { type: "pane.resized" }
+>;
+
+function resized(requestId: string, overrides: Partial<PaneResizedReply> = {}): ServerMessage {
+  return {
+    type: "pane.resized",
+    requestId,
+    nodeId: "node-1",
+    paneId: "pane-1",
+    geometry: ownFit,
+    outcome: "applied",
+    requested: ownFit,
+    confirmed: "rows",
+    ...overrides,
+  };
+}
+
+void test("a page with no holder sends its own fit once it has viewed the attached pane", () => {
+  const page = attachedPage("unclaimed");
+  assert.deepEqual(resizes(run(page)), []);
+  const viewed = run(page, { type: "viewed" });
+  assert.deepEqual(resizes(viewed).map(({ width, height, epoch }) => ({ width, height, epoch })), [
+    { ...ownFit, epoch: 1 },
+  ]);
+  assert.equal(viewed.state.latestResizeSend?.kind, "view");
+  assert.deepEqual(resizes(run(viewed.state, { type: "viewed" })).length, 1, "each view is sent again");
+});
+
+void test("a view before the pane is attached waits for the attach and then sends once", () => {
+  let state = run(
+    createPaneMachineState(paneConfig),
+    { type: "browser-resized", geometry: watchedGrid, resizeTarget: watchedGrid, ownFit },
+    { type: "lease-changed", authority: { kind: "lease-unknown", epoch: 1 } },
+    { type: "viewed" },
+    { type: "socket-status", status: "authenticated" },
+  ).state;
+  const attached = run(state, snapshot(state));
+  assert.deepEqual(resizes(attached).map(({ width, height }) => ({ width, height })), [ownFit]);
+  state = attached.state;
+  assert.equal(state.viewPending, false);
+});
+
+void test("a view during another page's hold is kept, and sent once the hold is released", () => {
+  const held = run(attachedPage("held-by-someone-else"), { type: "viewed" });
+  assert.deepEqual(resizes(held), [], "nothing the sidecar would refuse is sent");
+  const released = run(held.state, { type: "lease-changed", authority: { kind: "unclaimed", epoch: 1 } });
+  assert.deepEqual(resizes(released).map(({ width, height }) => ({ width, height })), [ownFit]);
+});
+
+void test("a non-holder's fit change is sent while the page is visible and focused, and not otherwise", () => {
+  const page = attachedPage("unclaimed");
+  const narrower = { width: 120, height: 44 } as const;
+  const unfocused = run(page, { type: "browser-resized", geometry: watchedGrid, resizeTarget: watchedGrid, ownFit: narrower });
+  assert.deepEqual(resizes(unfocused), []);
+  const focused = run(page, { type: "view-focus-changed", focused: true });
+  assert.equal(resizes(focused).length, 1, "becoming visible and focused is a view");
+  const fitChange = run(focused.state, {
+    type: "browser-resized",
+    geometry: watchedGrid,
+    resizeTarget: watchedGrid,
+    ownFit: narrower,
+  });
+  assert.deepEqual(resizes(fitChange).map(({ width, height }) => ({ width, height })), [narrower]);
+  const sameFit = run(fitChange.state, { type: "browser-resized", geometry: watchedGrid, resizeTarget: watchedGrid, ownFit: narrower });
+  assert.deepEqual(resizes(sameFit), [], "an unchanged fit is not a fit change");
+});
+
+void test("a differing-row revert answering the latest send marks the pane reverted", () => {
+  const sent = run(attachedPage("unclaimed"), { type: "viewed" });
+  const requestId = sent.state.latestResizeSend!.requestId;
+  const revert = resized(requestId, { geometry: { width: ownFit.width, height: 30 }, outcome: "reverted" });
+  assert.equal(resizeReplyMatches(sent.state, revert), true, "a revert is matched by its request, not its rows");
+  const reverted = run(sent.state, { type: "server-message", message: revert }).state;
+  assert.equal(reverted.resizeReverted, true);
+});
+
+void test("a viewer repaints at each applied grid and recovers the latest grid after a stall", () => {
+  const clipped = { width: 62, height: 62 };
+  const wide = { width: 225, height: 62 };
+  const resizedWindow = { width: 180, height: 48 };
+  let state = run(attachedPage("lease-unknown"), {
+    type: "browser-resized", geometry: clipped, resizeTarget: wide, ownFit: wide,
+  }).state;
+  state = run(state, snapshot(state, clipped)).state;
+  for (const grid of [wide, resizedWindow]) {
+    const sent = run(state, {
+      type: "browser-resized", geometry: state.geometry, resizeTarget: grid, ownFit: grid,
+    }, { type: "viewed" });
+    const requestId = resizes(sent).at(-1)?.requestId;
+    assert.ok(requestId);
+    const settled = run(sent.state, {
+      type: "server-message", message: resized(requestId, { geometry: grid, requested: grid }),
+    });
+    const attach = settled.commands.find((command) => command.type === "attach");
+    assert.deepEqual(attach?.message.geometry, grid, `applied ${grid.width} columns after ${state.geometry?.width}`);
+    const painted = reducePaneMachine(settled.state, snapshot(settled.state, grid));
+    assert.deepEqual(painted.frame?.geometry, grid);
+    state = painted.state;
+  }
+  const recovered = run(state, { type: "stream-stalled", requestId: undefined });
+  const attach = recovered.commands.find((command) => command.type === "attach");
+  assert.deepEqual(attach?.message.geometry, resizedWindow);
+  const repainted = reducePaneMachine(recovered.state, snapshot(recovered.state, resizedWindow));
+  assert.deepEqual(repainted.frame?.geometry, resizedWindow);
+});
+
+void test("a reply from a previous occurrence with a coincidentally equal geometry is ignored", () => {
+  const before = run(attachedPage("unclaimed", { ...paneConfig, occurrenceId: "occ-1" }), { type: "viewed" });
+  const earlierId = before.state.latestResizeSend!.requestId;
+  let moved = run(before.state, {
+    type: "config-changed",
+    config: { ...paneConfig, occurrenceId: "occ-2" },
+  }).state;
+  moved = run(moved, snapshot(moved), { type: "lease-changed", authority: { kind: "unclaimed", epoch: 1 } }).state;
+  const reply = resized(earlierId, { outcome: "reverted", geometry: ownFit });
+  assert.equal(resizeReplyMatches(moved, reply), false);
+  assert.notEqual(run(moved, { type: "server-message", message: reply }).state.resizeReverted, true);
+});

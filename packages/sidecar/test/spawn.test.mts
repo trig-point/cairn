@@ -1,0 +1,1075 @@
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import fc from "fast-check";
+import type { AgentSpawnManagedMessage, AgentSpawnMessage } from "@cairn/contract";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { LaneReservations } from "../src/spawn/reservations.ts";
+import {
+  SpawnHandler,
+  SpawnAdapterFailure,
+  type CreatedPane,
+  type DaemonSpawnPort,
+  type MachineDirectory,
+  type PaneOccupancy,
+  type SpawnClock,
+  type SpawnDelay,
+  type SpawnRequester,
+  type SpawnTimer,
+  type StartAgentOptions,
+  type StartedAgent,
+  type SpawnDirectoryResolver,
+} from "../src/spawn/index.ts";
+
+const SPAWN_MESSAGE: AgentSpawnMessage = {
+  type: "agent.spawn",
+  requestId: "request-1384",
+  nodeId: "machine-a",
+  name: "named-agent",
+  kind: "codex",
+  workingDirectory: "/workspace/project",
+  parentAgentId: null,
+};
+
+void test("managed candidates match the launch prerequisites on each node", async () => {
+  const paths = { mac: "/workspace/project", windows: "C:\\workspace\\project" }, nodes = ["mac", "windows"] as const;
+  const state = fc.record({ runtime: fc.boolean(), route: fc.boolean(), workspace: fc.boolean(), clear: fc.boolean() });
+  const available = { runtime: true, route: true, workspace: true, clear: true };
+  const placement = { version: "1", mode: "automatic", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const { name, kind } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", { mode: "configured", ceilings: { mac: 1, windows: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    await fc.assert(fc.asyncProperty(state, state, fc.constantFrom("valid", "resume", "parent", "drive", "blank", "root", "gemini"), async (mac, windows, variant) => {
+      const states = { mac, windows };
+      const probes: [node: string, path: string][] = [];
+      const handler = new SpawnHandler({ machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool,
+        startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+        placement: { nodes: () => nodes, read: node => {
+          const reading = states[node as keyof typeof states];
+          return reading.runtime && reading.route && reading.clear
+            ? { leg: reading, daemonGeneration: 1, runtime: "1.0.0", route: { label: "Own login", revision: "a".repeat(64) } } : "Machine unavailable";
+        } },
+        directoryResolver: { resolve: (node, path) => {
+          probes.push([node, path]);
+          const target = node as keyof typeof paths;
+          return Promise.resolve(states[target].workspace ? { absolutePath: paths[target] } : { reason: "not_found" });
+        } },
+      });
+      const request: AgentSpawnManagedMessage = { name, kind: variant === "gemini" ? "gemini" : kind, type: "agent.spawn.managed", requestId: variant, parentAgentId: null, placement,
+        workingDirectory: variant === "drive" ? "./C:project" : variant === "blank" ? " " : variant === "root" ? "." : "./project/.",
+        ...(variant === "resume" ? { resumeSessionId: placement.startId } : {}), ...(variant === "parent" ? { parentAgentId: "unqualified" } : {}) };
+      const response = await handler.handleManagedMessage(request, { ownerId: "operator", admissionOwner: "operator" });
+      const eligible = (variant === "valid" || variant === "root") ? nodes.filter(node => Object.values(states[node]).every(Boolean)) : [];
+      assert.equal(response.type, "agent.spawn.placement");
+      assert.equal(response.offer?.nodeId, eligible.at(-1));
+      // Test contract corrected because: CAI-5662 enables unmanaged gemini relay starts, so managed placement refuses gemini with gemini-unqualified like muse.
+      if (variant === "gemini") assert.equal(response.message, "gemini-unqualified");
+      assert.deepEqual(probes, variant === "valid" || variant === "root"
+        ? nodes.filter(node => states[node].runtime && states[node].route && states[node].clear)
+          .map(node => [node, variant === "root" ? "." : "project"]) : []);
+    }), { examples: [[available, available, "valid"], [available, available, "gemini"]] });
+  } finally { pool.close(); }
+});
+
+void test("a paused managed preview leaves confirmation free to claim the attempt", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const release = Promise.withResolvers<{ absolutePath: string }>();
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route };
+  const creating = Promise.withResolvers<void>();
+  const resumeCreate = Promise.withResolvers<void>();
+  const port = new class extends FakeSpawnPort {
+    public override async createPane(...args: Parameters<FakeSpawnPort["createPane"]>): Promise<CreatedPane> {
+      const pane = await super.createPane(...args);
+      creating.resolve();
+      await resumeCreate.promise;
+      return pane;
+    }
+  }();
+  let probes = 0;
+  const handler = new SpawnHandler({ machines: { isConnected: () => true }, port, reservations: pool,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: async () => ++probes === 1 ? await release.promise : { absolutePath: "/workspace/project" } },
+  });
+  const placement = { mode: "automatic", version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const request: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement };
+  const requester = { ownerId: "operator", admissionOwner: "operator" };
+  const preview = handler.handleManagedMessage(request, requester, undefined, undefined, true);
+  let starting: ReturnType<SpawnHandler["handleManagedMessage"]> | undefined;
+  try {
+    assert.equal(probes, 1);
+    const confirmation = { nodeId, startId: placement.startId, kind: request.kind, route: { ...route, revision: "b".repeat(64) } };
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...request, placement: { ...placement, confirmation } }, requester),
+      { type: "agent.spawn.placement", status: "confirm" });
+    starting = handler.handleManagedMessage({ ...request, requestId: "confirmed", placement: { ...placement,
+      confirmation: { ...confirmation, route } } }, { ...requester, ownerId: "second-connection" });
+    await Promise.race([creating.promise, starting.then(result => assert.fail(JSON.stringify(result)))]);
+    release.resolve({ absolutePath: "/workspace/project" });
+    assert.deepEqual(await preview, { type: "agent.spawn.placement", requestId: request.requestId,
+      status: "replay", nodeId });
+    assert.deepEqual(port.calls, ["create:machine-a:/workspace/project"]);
+  } finally {
+    release.resolve({ absolutePath: "/workspace/project" });
+    resumeCreate.resolve();
+    try { await Promise.all([preview, starting]); } finally { pool.close(); }
+  }
+});
+
+void test("without lane policy a managed start needs a named machine and can replay its result", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  const port = new FakeSpawnPort();
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route: { label: "Own login", revision: "a".repeat(64) } };
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  const requester = { ownerId: "operator", admissionOwner: "operator" };
+  const placement = { version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const send = (intent: AgentSpawnManagedMessage["placement"]) =>
+    handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".", placement: intent }, requester);
+  try {
+    const explicit = { ...placement, mode: "explicit", nodeId } as const;
+    const preview = await send(explicit);
+    assert.partialDeepStrictEqual(preview, { type: "agent.spawn.placement", status: "confirm", offer: { nodeId } });
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer);
+    const confirmed = { ...explicit, confirmation: preview.offer };
+    const started = await send(confirmed);
+    assert.partialDeepStrictEqual(started, { type: "agent.spawned", nodeId, paneId: port.createdPane.paneId });
+    assert.partialDeepStrictEqual(await send(confirmed), { type: "agent.spawn.placement", status: "replay",
+      result: { nodeId, paneId: port.createdPane.paneId } });
+    assert.partialDeepStrictEqual(await send({ ...placement, mode: "automatic", startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" }),
+      { type: "agent.spawn.placement", status: "reusable", message: "Automatic placement is off" });
+    assert.deepEqual(port.calls, ["create:machine-a:/workspace/project", "start:machine-a:created-pane:named-agent:codex"]);
+  } finally { pool.close(); }
+});
+
+void test("a browser keeps an observed start when its final write fails", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const root = await mkdtemp(join(tmpdir(), "spawn-finalize-"));
+  const path = join(root, "attempts.sqlite");
+  const pool = LaneReservations.open(path, undefined, () => assert.fail("No capacity reading is needed"));
+  const database = new DatabaseSync(path);
+  try {
+    database.exec(`CREATE TRIGGER reject_reply BEFORE UPDATE ON lane_attempts
+      WHEN json_type(NEW.state, '$.reply') = 'object' BEGIN SELECT RAISE(FAIL, 'fixture write fault'); END`);
+    const port = new FakeSpawnPort();
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+    const request: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { version: "1", mode: "explicit", nodeId, startId, confirmation: { nodeId, startId, kind: fields.kind, route } } };
+    const requester = { ownerId: "operator", admissionOwner: "browser:operator" };
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(request, requester, undefined, undefined, true),
+      { type: "agent.spawned", nodeId, paneId: port.createdPane.paneId });
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...request, requestId: "retry" }, requester, undefined, undefined, true),
+      { type: "agent.spawn.placement", status: "replay" });
+    assert.equal(port.calls.filter(call => call.startsWith("start:")).length, 1);
+  } finally { database.close(); pool.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("Forget before final settlement prevents a late success from changing replay", async context => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  context.after(() => pool.close());
+  const launched = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const clock = new FakeSpawnClock();
+  const port = new class extends FakeSpawnPort {
+    public override async startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>): Promise<StartedAgent> {
+      const started = await super.startAgent(...args);
+      launched.resolve();
+      await finish.promise;
+      return { ...started, sessionId: null };
+    }
+  }();
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, clock: clock.clock, timer: clock.timer,
+    placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+  });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const request: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+    placement: { version: "1", mode: "explicit", nodeId, startId, confirmation: { nodeId, startId, kind: fields.kind, route } } };
+  const requester = { ownerId: "operator", admissionOwner: "operator" };
+  const starting = handler.handleManagedMessage(request, requester);
+  try {
+    await Promise.race([launched.promise, starting.then(result => assert.fail(JSON.stringify(result)))]);
+    const { paneId, terminalId } = port.createdPane;
+    const clear = pool.prepareForget({ type: "agent.forget", requestId: "forget", nodeId, paneId,
+      agentId: terminalId, occurrenceId: STARTED_OCCURRENCE_ID }, requester.ownerId);
+    assert.ok(clear);
+    clear();
+  } finally {
+    finish.resolve();
+  }
+  const response = await starting;
+  assert.partialDeepStrictEqual(response, { type: "agent.spawn.placement", status: "replay",
+    message: "Reservation released by operator" });
+  assert.deepEqual(await handler.handleManagedMessage({ ...request, requestId: "retry" }, requester),
+    { type: "agent.spawn.placement", requestId: "retry", status: "replay", nodeId, message: "Reservation released by operator" });
+  assert.partialDeepStrictEqual(await handler.handleManagedMessage({ ...request, requestId: "web-retry" }, requester, undefined, undefined, true),
+    { type: "error", code: "spawn-failed", message: "Reservation released by operator" });
+});
+
+void test("a relay replay stays consumed when storage faults during its connector read", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const root = await mkdtemp(join(tmpdir(), "relay-replay-fault-"));
+  const path = join(root, "attempts.sqlite");
+  const pool = LaneReservations.open(path, undefined, () => assert.fail("No capacity reading is needed"));
+  const database = new DatabaseSync(path);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  try {
+    const port = new FakeSpawnPort();
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+    const placement = { version: "1", mode: "explicit", startId, nodeId } as const;
+    const launch = { ...fields, type: "agent.spawn.managed", workingDirectory: "." } as const;
+    const requester = { ownerId: "relay", admissionOwner: "relay", admissionPayload: launch };
+    const unrelatedId = "8962ac36-9c4c-4955-8c6a-f9f2ff49fa19";
+    const unrelated = pool.claim({ ...SPAWN_MESSAGE, requestId: unrelatedId }, requester, true);
+    assert.ok("reserve" in unrelated);
+    const other = unrelated.reserve(nodeId, route);
+    const claim = pool.claim({ requestId: startId, name: fields.name, kind: fields.kind },
+      { ...requester, admissionPayload: [placement, launch] }, true);
+    assert.ok("reserve" in claim);
+    const start = claim.reserve(nodeId, route);
+    start.beforeCreate();
+    start.bind(port.createdPane);
+    start.beforeStart({});
+    start.finish();
+    const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      readStartAttempt: async (_nodeId, id, revoke) => {
+        assert.equal(id, start.id);
+        assert.equal(revoke, false);
+        entered.resolve();
+        await resume.promise;
+        return { isCurrent: () => true, outcome: { kind: "bound", pane: port.createdPane, start: "consumed",
+          receipt: { result: { paneId: port.createdPane.paneId, agentId: port.createdPane.terminalId, sessionId: "original" } } } };
+      },
+    });
+    const reply = handler.handleManagedMessage({ ...launch, placement, requestId: "retry" }, requester);
+    await Promise.race([entered.promise, reply.then(result => assert.fail(JSON.stringify(result)))]);
+    try {
+      database.exec(`CREATE TRIGGER reject_unrelated BEFORE UPDATE ON lane_attempts WHEN NEW.request_id = '${other.id}'
+        BEGIN SELECT RAISE(FAIL, 'fixture write fault'); END`);
+      assert.throws(() => other.beforeCreate(), /Lane reservation storage unavailable/u);
+    } finally { resume.resolve(); }
+    const result = await reply;
+    assert.deepEqual(result, { type: "agent.spawn.placement", requestId: "retry", status: "replay", nodeId });
+    assert.deepEqual(port.calls, []);
+  } finally { database.close(); pool.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("a source hold after busy leaves a reserved pane open even when sampled empty", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  const port = new FakeSpawnPort();
+  port.startFailure = new SpawnAdapterFailure("agent.start refused: source-held", { agentPresent: false });
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route };
+  const recoveryReads: string[] = [];
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    readStartAttempt: (_node, id) => {
+      recoveryReads.push(id);
+      return Promise.resolve({ isCurrent: () => true, outcome: {
+        kind: "bound", pane: port.createdPane, start: "revoked", refusal: "source-held", settlement: { kind: "no-write", attemptId: id },
+      } });
+    },
+  });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  try {
+    const result = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { mode: "explicit", version: "1", nodeId, startId, confirmation: { nodeId, startId, kind: fields.kind, route } },
+    }, { ownerId: "operator", admissionOwner: "operator" });
+    assert.equal(port.startOptions.length, 1);
+    assert.equal(recoveryReads.length, 1);
+    assert.partialDeepStrictEqual(result, { type: "agent.spawn.placement", status: "consumed" });
+    assert.ok(result.type === "agent.spawn.placement");
+    assert.match(result.message ?? "", /was left open/u);
+    assert.deepEqual(port.closeAttempts, [], "a sampled empty pane can acquire a command before close");
+    assert.deepEqual(port.occupancyChecks, []);
+  } finally { pool.close(); }
+});
+
+void test("a late reservation proof cannot trigger a pane close", async () => {
+  const { nodeId, ...fields } = SPAWN_MESSAGE;
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  const port = new FakeSpawnPort();
+  port.startFailure = new SpawnAdapterFailure("agent.start refused", { agentPresent: false });
+  const clock = new FakeSpawnClock();
+  const proofRequested = Promise.withResolvers<string>();
+  const releaseProof = Promise.withResolvers<void>();
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const reading = { leg: {}, daemonGeneration: 1, runtime: "1.0.0", route };
+  const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port, reservations: pool,
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, clock: clock.clock, timer: clock.timer,
+    placement: { nodes: () => [nodeId], read: () => reading },
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    readStartAttempt: async (_node, id) => {
+      proofRequested.resolve(id);
+      await releaseProof.promise;
+      return { isCurrent: () => true, outcome: { kind: "bound", pane: port.createdPane, start: "revoked",
+        settlement: { kind: "no-write", attemptId: id } } };
+    },
+  });
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  try {
+    const pending = handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { mode: "explicit", version: "1", nodeId, startId, confirmation: { nodeId, startId, kind: fields.kind, route } },
+    }, { ownerId: "operator", admissionOwner: "operator" });
+    await proofRequested.promise;
+    clock.advance(1000);
+    const result = await pending;
+    assert.ok(result.type === "agent.spawn.placement");
+    assert.match(result.message ?? "", /close timed out/u);
+    releaseProof.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(port.closeAttempts, []);
+  } finally { pool.close(); }
+});
+
+class FixedMachineDirectory implements MachineDirectory {
+  private readonly connected: boolean;
+
+  public constructor(connected: boolean) {
+    this.connected = connected;
+  }
+
+  public isConnected(nodeId: string): boolean {
+    assert.equal(nodeId, SPAWN_MESSAGE.nodeId);
+    return this.connected;
+  }
+}
+
+type FakeForegroundProcess = Readonly<{
+  pid: number;
+  name: string;
+}>;
+
+type FakePaneProcessInfo = Readonly<{
+  shellPid: number | undefined;
+  foregroundProcessGroupId: number | undefined;
+  foregroundProcesses: readonly FakeForegroundProcess[];
+}>;
+
+const READY_SHELL_PROCESS_INFO: FakePaneProcessInfo = {
+  shellPid: 42,
+  foregroundProcessGroupId: 42,
+  foregroundProcesses: [{ pid: 42, name: "zsh" }],
+};
+
+const INITIALIZING_SHELL_PROCESS_INFO: FakePaneProcessInfo = {
+  shellPid: 42,
+  foregroundProcessGroupId: 42,
+  foregroundProcesses: [
+    { pid: 43, name: "bash" },
+    { pid: 42, name: "zsh" },
+  ],
+};
+
+function isAvailableShellProcessInfo(processInfo: FakePaneProcessInfo): boolean {
+  if (
+    processInfo.shellPid === undefined
+    || processInfo.foregroundProcessGroupId !== processInfo.shellPid
+    || processInfo.foregroundProcesses.length !== 1
+  ) {
+    return false;
+  }
+  const foregroundProcess = processInfo.foregroundProcesses[0];
+  return foregroundProcess !== undefined
+    && foregroundProcess.pid === processInfo.shellPid
+    && [
+      "sh",
+      "bash",
+      "dash",
+      "zsh",
+      "fish",
+      "ksh",
+      "mksh",
+      "csh",
+      "tcsh",
+      "elvish",
+      "xonsh",
+      "nu",
+      "pwsh",
+      "powershell",
+      "cmd",
+    ].includes(
+      foregroundProcess.name
+        .split(/[\\/]/u)
+        .at(-1)
+        ?.replace(/^-+/u, "")
+        .toLowerCase() ?? "",
+    );
+}
+
+const STARTED_OCCURRENCE_ID = "occurrence-started";
+
+class FakeSpawnPort implements DaemonSpawnPort {
+  public readonly calls: string[] = [];
+  public readonly closeAttempts: string[] = [];
+  public readonly closedPaneIds: string[] = [];
+  public readonly readinessChecks: string[] = [];
+  public readonly occupancyChecks: string[] = [];
+  public createFailure: unknown;
+  public startFailure: unknown;
+  public startFailureSequence: unknown[] = [];
+  public rawStartFailure: unknown;
+  public synchronousStartFailureSequence: unknown[] = [];
+  public closeFailure: unknown;
+  public neverSettlesOnClose = false;
+  public resolveLateClose: (() => void) | undefined;
+  public lateCloseSettled = false;
+  public occupancyFailure: unknown;
+  public neverSettlesOnOccupancy = false;
+  public paneOccupancy: PaneOccupancy = { status: "empty" };
+  public synchronousStartFailure: unknown;
+  public rejectRawStartFailure = false;
+  public readinessFailure: unknown;
+  public readinessFailureAfterFirst: unknown;
+  public neverSettlesOnStart = false;
+  public neverSettlesOnStartAfterFirst = false;
+  public resolveLateStart: (() => void) | undefined;
+  public rejectLateStart: (() => void) | undefined;
+  public lateStartSettled = false;
+  public lateStartRejected = false;
+  public deferNextStart = false;
+  public resolveDeferredStart: ((agent: StartedAgent) => void) | undefined;
+  public neverSettlesOnReadiness = false;
+  public deferReadiness = false;
+  public resolveDeferredReadiness: (() => void) | undefined;
+  public paneProcessInfo: FakePaneProcessInfo = READY_SHELL_PROCESS_INFO;
+  public paneProcessInfoSequence: FakePaneProcessInfo[] = [];
+  /** When set, decides readiness in place of the process-info fixtures. */
+  public readyWhen: (() => boolean) | undefined;
+  public lastPaneReady = true;
+  public startCalledBeforePaneReady = false;
+  public readonly createdPane = {
+    paneId: "created-pane",
+    terminalId: "created-terminal",
+    workspaceId: "created-workspace",
+    ownership: "created-ownership",
+  };
+  public expectedAgentArgs: readonly string[] = [];
+  public readonly startOptions: StartAgentOptions[] = [];
+  public startedAgent: unknown = {
+    agentId: "agent-a",
+    startedState: "interactive_ready",
+    sessionId: "session-a",
+    paneId: "created-pane",
+    occurrenceId: STARTED_OCCURRENCE_ID,
+  };
+
+  public createPane(nodeId: string, workingDirectory: string, requester?: SpawnRequester): Promise<CreatedPane> {
+    this.calls.push(`create:${nodeId}:${workingDirectory}`);
+    if (this.createFailure !== undefined) {
+      return Promise.reject(asDaemonError(this.createFailure));
+    }
+    requester?.reservation?.beforeCreate(requester.replyFields);
+    requester?.reservation?.bind(this.createdPane);
+    return Promise.resolve(this.createdPane);
+  }
+
+  public isPaneReady(nodeId: string, pane: CreatedPane): ReturnType<DaemonSpawnPort["isPaneReady"]> {
+    assert.equal(nodeId, SPAWN_MESSAGE.nodeId);
+    const paneId = pane.paneId;
+    this.readinessChecks.push(paneId);
+    const nextProcessInfo = this.paneProcessInfoSequence.shift();
+    if (nextProcessInfo !== undefined) {
+      this.paneProcessInfo = nextProcessInfo;
+    }
+    this.lastPaneReady = this.readyWhen?.() ?? isAvailableShellProcessInfo(this.paneProcessInfo);
+    const readinessFailure = this.readinessFailure
+      ?? (this.readinessChecks.length > 1 ? this.readinessFailureAfterFirst : undefined);
+    if (readinessFailure !== undefined) {
+      return Promise.reject(asDaemonError(readinessFailure));
+    }
+    if (this.neverSettlesOnReadiness) {
+      return new Promise<Awaited<ReturnType<DaemonSpawnPort["isPaneReady"]>>>(() => undefined);
+    }
+    if (this.deferReadiness) {
+      return new Promise<Awaited<ReturnType<DaemonSpawnPort["isPaneReady"]>>>((resolveReadiness) => {
+        this.resolveDeferredReadiness = () => resolveReadiness({ kind: this.lastPaneReady ? "ready" : "waiting" });
+      });
+    }
+    return Promise.resolve({ kind: this.lastPaneReady ? "ready" : "waiting" });
+  }
+
+  public getPaneOccupancy(nodeId: string, pane: CreatedPane): Promise<PaneOccupancy> {
+    assert.equal(nodeId, SPAWN_MESSAGE.nodeId);
+    const paneId = pane.paneId;
+    this.occupancyChecks.push(paneId);
+    if (this.occupancyFailure !== undefined) {
+      return Promise.reject(asDaemonError(this.occupancyFailure));
+    }
+    if (this.neverSettlesOnOccupancy) {
+      return new Promise<PaneOccupancy>(() => undefined);
+    }
+    return Promise.resolve(this.paneOccupancy);
+  }
+
+  public startAgent(
+    nodeId: string,
+    pane: CreatedPane,
+    options: StartAgentOptions,
+    requester?: SpawnRequester,
+  ): Promise<StartedAgent> {
+    requester?.reservation?.beforeStart(options);
+    this.calls.push(`start:${nodeId}:${pane.paneId}:${options.name}:${options.kind}`);
+    this.startOptions.push(options);
+    if (!this.lastPaneReady) {
+      this.startCalledBeforePaneReady = true;
+    }
+    assert.deepEqual(options.args, this.expectedAgentArgs);
+    const nextStartFailure = this.startFailureSequence.shift();
+    if (nextStartFailure !== undefined) {
+      return Promise.reject(asDaemonError(nextStartFailure));
+    }
+    if (this.deferNextStart) {
+      this.deferNextStart = false;
+      return new Promise<StartedAgent>((resolveStart) => {
+        this.resolveDeferredStart = resolveStart;
+      });
+    }
+    const startAttemptCount = this.calls.filter((call) => call.startsWith("start:")).length;
+    if (this.neverSettlesOnStart || (this.neverSettlesOnStartAfterFirst && startAttemptCount > 1)) {
+      return new Promise<StartedAgent>((resolveStart, rejectStart) => {
+        this.resolveLateStart = () => {
+          this.lateStartSettled = true;
+          resolveStart(this.startedAgent as StartedAgent);
+        };
+        this.rejectLateStart = () => {
+          this.lateStartRejected = true;
+          rejectStart(new Error("late start rejection"));
+        };
+      });
+    }
+    if (this.synchronousStartFailure !== undefined) {
+      throw asDaemonError(this.synchronousStartFailure);
+    }
+    const nextSynchronousStartFailure = this.synchronousStartFailureSequence.shift();
+    if (nextSynchronousStartFailure !== undefined) {
+      throw asDaemonError(nextSynchronousStartFailure);
+    }
+    if (this.rejectRawStartFailure) {
+      return Promise.resolve().then(() => {
+        throw this.rawStartFailure;
+      });
+    }
+    if (this.startFailure !== undefined) {
+      return Promise.reject(asDaemonError(this.startFailure));
+    }
+    return Promise.resolve(this.startedAgent as StartedAgent);
+  }
+
+  public closePane(nodeId: string, pane: CreatedPane): Promise<void> {
+    const paneId = pane.paneId;
+    this.calls.push(`close:${nodeId}:${paneId}`);
+    this.closeAttempts.push(paneId);
+    if (this.closeFailure !== undefined) {
+      return Promise.reject(asDaemonError(this.closeFailure));
+    }
+    if (this.neverSettlesOnClose) {
+      return new Promise<void>((resolveClose) => {
+        this.resolveLateClose = () => {
+          this.lateCloseSettled = true;
+          resolveClose();
+        };
+      });
+    }
+    this.closedPaneIds.push(paneId);
+    return Promise.resolve();
+  }
+}
+
+type ScheduledFakeTimer = {
+  dueMs: number;
+  callback: () => void;
+  cancelled: boolean;
+};
+
+class FakeSpawnClock {
+  public nowMs = 0;
+  public timerScheduleCount = 0;
+  public timerCancelCount = 0;
+  public readonly delayCalls: number[] = [];
+  public readonly clock: SpawnClock = () => this.nowMs;
+  public readonly delay: SpawnDelay = async (delayMs) => {
+    this.delayCalls.push(delayMs);
+    this.advance(delayMs);
+    await Promise.resolve();
+  };
+  public readonly timer: SpawnTimer = (callback, delayMs) => {
+    this.timerScheduleCount += 1;
+    const scheduledTimer: ScheduledFakeTimer = {
+      dueMs: this.nowMs + delayMs,
+      callback,
+      cancelled: false,
+    };
+    this.scheduledTimers.push(scheduledTimer);
+    this.runDueTimers();
+    return () => {
+      scheduledTimer.cancelled = true;
+      this.timerCancelCount += 1;
+    };
+  };
+  private readonly scheduledTimers: ScheduledFakeTimer[] = [];
+
+  public get activeTimerCount(): number {
+    return this.scheduledTimers.filter((scheduledTimer) => !scheduledTimer.cancelled).length;
+  }
+
+  public advance(delayMs: number): void {
+    this.nowMs += delayMs;
+    this.runDueTimers();
+  }
+
+  private runDueTimers(): void {
+    while (true) {
+      const dueTimer = this.scheduledTimers.find(
+        (scheduledTimer) => !scheduledTimer.cancelled && scheduledTimer.dueMs <= this.nowMs,
+      );
+      if (dueTimer === undefined) {
+        return;
+      }
+      dueTimer.cancelled = true;
+      dueTimer.callback();
+    }
+  }
+}
+
+type TestSpawnHandler = SpawnHandler & Readonly<{
+  fakeClock: FakeSpawnClock;
+  resolverCalls: Array<Readonly<{ nodeId: string; path: string }>>;
+  diagnostics: string[];
+}>;
+
+// Written out by hand so a change to the handler's wording cannot pass by changing both sides.
+const READINESS_TIMEOUT_MESSAGE = "The shell on machine-a took too long to start.";
+
+function handlerFor(
+  port: FakeSpawnPort,
+  connected = true,
+  startTimeoutMs = 1000,
+  allowedKinds: readonly string[] | undefined = ["codex"],
+  agentArgs: readonly string[] = [],
+  readinessTimeoutMs = startTimeoutMs,
+  daemonCallTimeoutMs = 1000,
+  runtime: Readonly<{
+    clock?: SpawnClock;
+    delay?: SpawnDelay;
+    timer?: SpawnTimer;
+    busyRetryBackoffMs?: number;
+    bypassFor?: (nodeId: string) => "allowed" | "not-allowed" | undefined;
+  }> = {},
+): TestSpawnHandler {
+  const fakeClock = new FakeSpawnClock();
+  const resolverCalls: Array<Readonly<{ nodeId: string; path: string }>> = [];
+  const diagnostics: string[] = [];
+  const handler = new SpawnHandler({
+    machines: new FixedMachineDirectory(connected),
+    port,
+    directoryResolver: {
+      resolve: (nodeId, path) => {
+        resolverCalls.push({ nodeId, path });
+        return Promise.resolve({ absolutePath: path });
+      },
+    },
+    allowedKinds,
+    startTimeoutMs,
+    readinessTimeoutMs,
+    daemonCallTimeoutMs,
+    agentArgs,
+    ...(runtime.busyRetryBackoffMs === undefined
+      ? {}
+      : { busyRetryBackoffMs: runtime.busyRetryBackoffMs }),
+    ...(runtime.bypassFor === undefined ? {} : { bypassFor: runtime.bypassFor }),
+    clock: runtime.clock ?? fakeClock.clock,
+    delay: runtime.delay ?? fakeClock.delay,
+    timer: runtime.timer ?? fakeClock.timer,
+    onDiagnostic: (diagnostic) => {
+      diagnostics.push(diagnostic);
+    },
+  });
+  return Object.assign(handler, { fakeClock, resolverCalls, diagnostics });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let pass = 0; pass < 100; pass += 1) {
+    await Promise.resolve();
+  }
+}
+
+function daemonFailure(
+  message: string,
+  details: Readonly<Record<string, unknown>> = {},
+): Error & Readonly<Record<string, unknown>> {
+  return Object.assign(new Error(message), details);
+}
+
+function asDaemonError(failure: unknown): Error {
+  if (failure instanceof Error) {
+    return failure;
+  }
+  if (typeof failure === "object" && failure !== null && !Array.isArray(failure)) {
+    return Object.assign(new Error("fake daemon failure"), failure);
+  }
+  return new Error(String(failure));
+}
+
+void test("disconnected machine returns a specific error before touching the daemon", async () => {
+  const port = new FakeSpawnPort();
+  const response = await handlerFor(port, false).handleClientMessage(SPAWN_MESSAGE);
+
+  assert.deepEqual(response, {
+    type: "error",
+    requestId: SPAWN_MESSAGE.requestId,
+    code: "machine-not-connected",
+    message: "Machine machine-a is not connected",
+    dispatch: "not dispatched",
+  });
+  assert.deepEqual(port.calls, []);
+});
+
+void test("herdr v0.9.1 agent-name vectors are checked before directory resolution or pane creation", async () => {
+  const vectors = [
+    { valid: true, names: ["a", "reviewer-one", "reviewer_2", "a".repeat(32)] },
+    { valid: false, names: ["", " reviewer", "reviewer ", "reviewer one", "Reviewer", "1reviewer", "reviewer.one", "a".repeat(33)] },
+  ];
+  for (const vector of vectors) {
+    for (const name of vector.names) {
+      const port = new FakeSpawnPort();
+      const handler = handlerFor(port);
+      const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, name });
+      if (vector.valid) {
+        assert.equal(response.type, "agent.spawned", JSON.stringify(name));
+        assert.ok(port.calls[0]?.startsWith("create:"));
+        assert.equal(handler.resolverCalls.length, 1);
+      } else {
+        assert.equal(response.type, "error", JSON.stringify(name));
+        assert.equal(response.code, "validation-failed");
+        assert.equal(response.fieldPath, "name");
+        assert.deepEqual(port.calls, []);
+        assert.deepEqual(handler.resolverCalls, []);
+      }
+    }
+  }
+});
+
+void test("out-of-root working directories are refused before workspace creation", async () => {
+  const port = new FakeSpawnPort();
+  const resolver: SpawnDirectoryResolver = {
+    resolve: () => Promise.resolve({ reason: "outside_root" }),
+  };
+  const fakeClock = new FakeSpawnClock();
+  const handler = new SpawnHandler({
+    machines: new FixedMachineDirectory(true),
+    port,
+    directoryResolver: resolver,
+    startTimeoutMs: 50,
+    readinessTimeoutMs: 50,
+    daemonCallTimeoutMs: 50,
+    clock: fakeClock.clock,
+    delay: fakeClock.delay,
+    timer: fakeClock.timer,
+  });
+  const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, workingDirectory: "/outside" });
+  assert.deepEqual(response, {
+    type: "error",
+    requestId: SPAWN_MESSAGE.requestId,
+    code: "validation-failed",
+    message: "The working directory is invalid: outside_root. Nothing was created.",
+    dispatch: "not dispatched",
+    fieldPath: "workingDirectory",
+  });
+  assert.deepEqual(port.calls, []);
+});
+
+void test("agent_name_taken with unknown presence closes only after an empty occupancy read", async () => {
+  const port = new FakeSpawnPort();
+  port.startFailure = daemonFailure("agent name is already in use", {
+    code: "agent_name_taken",
+  });
+  port.paneOccupancy = { status: "empty" };
+
+  const response = await handlerFor(port).handleClientMessage(SPAWN_MESSAGE);
+
+  assert.equal(response.type, "error");
+  assert.equal(response.code, "agent-name-taken");
+  assert.deepEqual(port.occupancyChecks, ["created-pane"]);
+  assert.deepEqual(port.closeAttempts, ["created-pane"]);
+  assert.deepEqual(port.closedPaneIds, ["created-pane"]);
+  assert.match(response.message, /Pane created-pane was closed\./u);
+});
+
+void test("red condition: agent_pane_busy is retried until the next start succeeds", async () => {
+  for (const failureStyle of ["rejected", "thrown"] as const) {
+    const port = new FakeSpawnPort();
+    const failures = failureStyle === "rejected"
+      ? port.startFailureSequence
+      : port.synchronousStartFailureSequence;
+    failures.push({
+      error: {
+        code: "agent_pane_busy",
+        message: "pane is busy while the shell settles",
+      },
+    });
+    const handler = handlerFor(port, true, 20, ["codex"], [], 5, 7, { busyRetryBackoffMs: 1 });
+    const response = await handler.handleClientMessage(SPAWN_MESSAGE);
+
+    assert.equal(response.type, "agent.spawned", failureStyle);
+    assert.equal(port.calls.filter((call) => call.startsWith("start:")).length, 2, failureStyle);
+    assert.deepEqual(port.occupancyChecks, [], failureStyle);
+    assert.deepEqual(port.closeAttempts, [], failureStyle);
+    assert.deepEqual(handler.fakeClock.delayCalls, [1], failureStyle);
+  }
+});
+
+void test("red condition: non-busy start failures are not retried", async () => {
+  for (const agentPresent of [false, true]) {
+    const port = new FakeSpawnPort();
+    port.startFailure = {
+      error: {
+        code: "daemon-start-failed",
+        message: "ordinary start failure",
+        agentPresent,
+      },
+    };
+    const response = await handlerFor(port).handleClientMessage(SPAWN_MESSAGE);
+    const expectedClosedPanes = agentPresent ? [] : ["created-pane"];
+
+    assert.equal(response.type, "error");
+    assert.equal(response.code, "spawn-failed");
+    assert.match(response.message, /ordinary start failure/u);
+    assert.equal(port.calls.filter((call) => call.startsWith("start:")).length, 1);
+    assert.deepEqual(port.occupancyChecks, []);
+    assert.deepEqual(port.closeAttempts, expectedClosedPanes);
+    assert.deepEqual(port.closedPaneIds, expectedClosedPanes);
+  }
+});
+
+void test("create-pane failure returns one spawn failure and never starts an agent", async () => {
+  const port = new FakeSpawnPort();
+  port.createFailure = { error: { message: "pane split failed" } };
+
+  const response = await handlerFor(port).handleClientMessage(SPAWN_MESSAGE);
+
+  assert.deepEqual(response, {
+    type: "error",
+    requestId: SPAWN_MESSAGE.requestId,
+    code: "spawn-failed",
+    message: "Could not create a pane for agent named-agent on machine machine-a: pane split failed",
+    dispatch: "dispatch unconfirmed",
+  });
+  assert.deepEqual(port.calls, ["create:machine-a:/workspace/project"]);
+});
+
+void test("agent arguments pass through to the daemon port", async () => {
+  const port = new FakeSpawnPort();
+  const agentArgs = ["--sandbox", "read-only", "-a", "never"] as const;
+  port.expectedAgentArgs = agentArgs;
+
+  const response = await handlerFor(port, true, 50, ["codex"], agentArgs)
+    .handleClientMessage(SPAWN_MESSAGE);
+
+  assert.equal(response.type, "agent.spawned");
+});
+
+void test("agent arguments off the launch allowlist refuse the spawn before any workspace is created", async () => {
+  for (const agentArgs of [["--json"], ["--"], ["--sandbox"], ["resume"], ["-c", "model_provider=\"openai\""]]) {
+    const port = new FakeSpawnPort();
+
+    const response = await handlerFor(port, true, 50, ["codex"], agentArgs).handleClientMessage(SPAWN_MESSAGE);
+
+    assert.equal(response.type, "error", agentArgs.join(" "));
+    assert.equal(response.type === "error" ? response.code : undefined, "validation-failed");
+    assert.deepEqual(port.calls, [], agentArgs.join(" "));
+  }
+});
+
+void test("pane cleanup settlement reports confirmed and unconfirmed outcomes", async () => {
+  const cleanupCases = [
+    {
+      name: "confirmed close",
+      closeFailure: undefined,
+      neverSettlesOnClose: false,
+      expectedMessage: /Pane created-pane was closed\./u,
+    },
+    {
+      name: "rejected close",
+      closeFailure: { error: { message: "pane close failed" } },
+      neverSettlesOnClose: false,
+      expectedMessage: /close unconfirmed, pane created-pane is possibly live: pane close failed/u,
+    },
+    {
+      name: "timed-out close",
+      closeFailure: undefined,
+      neverSettlesOnClose: true,
+      expectedMessage: /close unconfirmed, pane created-pane is possibly live \(close timed out after 7ms\)/u,
+    },
+  ] as const;
+
+  for (const cleanupCase of cleanupCases) {
+    const fakeClock = cleanupCase.neverSettlesOnClose ? new FakeSpawnClock() : undefined;
+    const port = new FakeSpawnPort();
+    port.startFailure = daemonFailure("agent start failed", { agentPresent: false });
+    port.closeFailure = cleanupCase.closeFailure;
+    port.neverSettlesOnClose = cleanupCase.neverSettlesOnClose;
+    const handler = fakeClock === undefined
+      ? handlerFor(port)
+      : handlerFor(port, true, 20, ["codex"], [], 20, 7, fakeClock);
+    const responsePromise = handler.handleClientMessage(SPAWN_MESSAGE);
+    if (fakeClock !== undefined) {
+      await flushMicrotasks();
+      fakeClock.advance(7);
+    }
+    const response = await responsePromise;
+    port.resolveLateClose?.();
+    await flushMicrotasks();
+
+    assert.equal(response.type, "error", cleanupCase.name);
+    assert.equal(response.code, "spawn-failed", cleanupCase.name);
+    assert.match(response.message, cleanupCase.expectedMessage, cleanupCase.name);
+    assert.match(response.message, /agent start failed/u, cleanupCase.name);
+    assert.deepEqual(port.calls, [
+      "create:machine-a:/workspace/project",
+      "start:machine-a:created-pane:named-agent:codex",
+      "close:machine-a:created-pane",
+    ], cleanupCase.name);
+    if (cleanupCase.neverSettlesOnClose) {
+      assert.doesNotMatch(response.message, /was closed/u, cleanupCase.name);
+      assert.deepEqual(port.closedPaneIds, [], cleanupCase.name);
+      assert.equal(port.lateCloseSettled, true, cleanupCase.name);
+    } else if (cleanupCase.closeFailure === undefined) {
+      assert.deepEqual(port.closedPaneIds, ["created-pane"], cleanupCase.name);
+    } else {
+      assert.deepEqual(port.closedPaneIds, [], cleanupCase.name);
+    }
+  }
+});
+
+void test("a pane the daemon reports as agent-occupied at the readiness timeout is retained, not closed; red: readiness timeout asserts emptiness", async () => {
+  const fakeClock = new FakeSpawnClock();
+  const port = new FakeSpawnPort();
+  port.paneProcessInfo = INITIALIZING_SHELL_PROCESS_INFO;
+  port.paneOccupancy = {
+    status: "occupied",
+    detail: "daemon reported an agent record for pane created-pane",
+    agentRecord: "present",
+  };
+  const neverSettlingDelay: SpawnDelay = () => new Promise<void>(() => undefined);
+  const handler = handlerFor(
+    port,
+    true,
+    20,
+    ["codex"],
+    [],
+    5,
+    7,
+    { clock: fakeClock.clock, delay: neverSettlingDelay, timer: fakeClock.timer },
+  );
+  const responsePromise = handler.handleClientMessage(SPAWN_MESSAGE);
+
+  await flushMicrotasks();
+  fakeClock.advance(5);
+  await flushMicrotasks();
+  const response = await responsePromise;
+
+  assert.equal(response.type, "error");
+  assert.equal(response.message, READINESS_TIMEOUT_MESSAGE);
+  assert.match(handler.diagnostics.join("\n"), /occupancy is occupied: daemon reported an agent record.*left open/u);
+  assert.deepEqual(port.closeAttempts, [], "an occupied pane is never closed");
+  assert.deepEqual(port.occupancyChecks, ["created-pane"]);
+});
+
+function installedSpawnLimits(): Readonly<{ startTimeoutMs: number; readinessTimeoutMs: number }> {
+  const installed = buildInstallConfig({
+    role: "member",
+    nodeId: SPAWN_MESSAGE.nodeId,
+    uplinkUrl: "wss://localhost/ws",
+    environment: { HOME: tmpdir() },
+  });
+  return {
+    startTimeoutMs: installed.spawn.startTimeoutMilliseconds,
+    readinessTimeoutMs: installed.spawn.readinessTimeoutMilliseconds,
+  };
+}
+
+function installedLimitHandler(port: FakeSpawnPort): TestSpawnHandler {
+  const limits = installedSpawnLimits();
+  return handlerFor(
+    port,
+    true,
+    limits.startTimeoutMs,
+    ["codex"],
+    [],
+    limits.readinessTimeoutMs,
+    1000,
+    { busyRetryBackoffMs: 1000 },
+  );
+}
+
+void test("a shell that becomes ready after 30 s but within the installed limits spawns; red: readiness gave up at 30 s", async () => {
+  const port = new FakeSpawnPort();
+  const handler = installedLimitHandler(port);
+  // The brochuregenie shell measured 81 s to start at load 68 (CAI-2425).
+  port.readyWhen = () => handler.fakeClock.nowMs >= 81_000;
+
+  const response = await handler.handleClientMessage(SPAWN_MESSAGE);
+
+  assert.equal(response.type, "agent.spawned");
+  assert.equal(port.calls.filter((call) => call.startsWith("start:")).length, 1);
+  assert.deepEqual(port.closeAttempts, []);
+  assert.deepEqual(handler.diagnostics, []);
+});
+
+function bypassHandler(port: FakeSpawnPort, bypass: "allowed" | "not-allowed" | undefined): TestSpawnHandler {
+  return handlerFor(port, true, 1000, ["codex"], [], 1000, 1000, { bypassFor: () => bypass });
+}
+
+void test("a bypass spawn on a machine that does not allow it is refused before any pane exists", async () => {
+  for (const [bypass, message] of [
+    ["not-allowed", "Bypass is not allowed on machine-a."],
+    [undefined, "Update Cairn on machine-a to use bypass."],
+  ] as const) {
+    const port = new FakeSpawnPort();
+    const response = await bypassHandler(port, bypass).handleClientMessage({ ...SPAWN_MESSAGE, permissionMode: "bypass" });
+    assert.deepEqual(response, {
+      type: "error",
+      requestId: SPAWN_MESSAGE.requestId,
+      code: "validation-failed",
+      message,
+      dispatch: "not dispatched",
+      fieldPath: "permissionMode",
+    });
+    assert.deepEqual(port.calls, []);
+  }
+});
+
+void test("a bypass spawn on a machine that allows it asks the connector for bypass and reports it", async () => {
+  const port = new FakeSpawnPort();
+  const response = await bypassHandler(port, "allowed").handleClientMessage({ ...SPAWN_MESSAGE, permissionMode: "bypass" });
+  assert.equal(response.type, "agent.spawned");
+  assert.equal(response.type === "agent.spawned" ? response.permissionMode : undefined, "bypass");
+  assert.equal(port.startOptions[0]?.permissionMode, "bypass");
+});

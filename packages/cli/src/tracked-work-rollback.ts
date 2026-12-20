@@ -1,0 +1,323 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
+import { resolveFleetStateLockPath } from "@cairn/contract/config";
+import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "@cairn/sidecar";
+import { tryTakeRunLock } from "./backup/run-lock.ts";
+
+type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
+type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings"; livePath: string }>;
+type Seen = Readonly<{ version: number; sha256: string }>;
+type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
+/** The sidecar's rename, which retries on Windows when a scanner briefly holds a file. */
+type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
+type Hold =Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy" }> | Readonly<{ kind: "failed"; message: string }>;
+
+/** The sidecar opens its asks database at this path (compose.ts); the database carries no schema version. */
+const operatorAsksPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-asks`;
+const operatorRulingsPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-rulings`;
+/** SQLite's side files; a leftover one would be replayed onto a restored file on its next open. */
+const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
+const stagedPath = (store: Store): string => `${store.livePath}.restore`;
+const ORIGINAL_SUFFIX = ".original";
+const RESTORE_CHANGED_EXIT_CODE = 2;
+
+export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  observations: "Refresh rewrites evidence at tracked-work-refresh.ts:784 and tracked-work-store.ts:516. The cache reset at tracked-work-command.ts:25,67 and tracked-work-store.ts:260-264 clears re-fetchable merge evidence until the next read.",
+  refresh_counter: "Refresh advances its sequence at tracked-work-refresh.ts:778 and tracked-work-store.ts:456.",
+  "tracked_items.canonical_project_id": "The project read fills the cached Linear ID at tracked-work-refresh.ts:524 and tracked-work-store.ts:518.",
+});
+
+function storesFor(fleetStatePath: string, includesRulings: boolean): readonly Store[] {
+  return [
+    { name: "tracked-work", livePath: trackedWorkStorePath(fleetStatePath) },
+    { name: "operator-asks", livePath: operatorAsksPath(fleetStatePath) },
+    ...(includesRulings ? [{ name: "operator-rulings", livePath: operatorRulingsPath(fleetStatePath) } as const] : []),
+  ];
+}
+
+/** Reads a store without opening it through the store code, which would migrate a version 1 file. */
+function inspect(path: string): Seen {
+  const database = new DatabaseSync(path, { readOnly: true });
+  try { return { version: checkedVersion(database, path), sha256: "" }; }
+  finally { database.close(); }
+}
+
+function checkedVersion(database: DatabaseSync, path: string): number {
+  if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw new Error(`${path} failed its integrity check.`);
+  return Number(database.prepare("PRAGMA user_version").get()?.user_version);
+}
+
+/**
+ * `mode=rw` opens the file read-write but won't create it if missing. Built by hand because
+ * pathToFileURL puts a UNC server in the URI authority, which SQLite rejects.
+ */
+function existingDatabaseUri(path: string, mode: "ro" | "rw"): string {
+  const slashed = process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+  const encoded = slashed.split("/").map(encodeURIComponent).join("/");
+  return `file://${encoded.startsWith("/") ? "" : "/"}${encoded}?mode=${mode}`;
+}
+
+function seen(path: string): Seen {
+  return { ...inspect(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") };
+}
+
+/** The sidecar's own lock code: it holds this path as a text file, which SQLite cannot open. */
+async function takeFleetStateLock(fleetStatePath: string, output: Output): Promise<Hold> {
+  const sidecarLock = new DurableRevocationStore({ statePath: fleetStatePath, lockPath: resolveFleetStateLockPath(fleetStatePath), onDiagnostic: output.warn });
+  try {
+    await sidecarLock.open();
+  } catch (error) {
+    return error instanceof RevocationStateLockedError ? { kind: "busy" } : { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+  }
+  return { kind: "held", release: () => sidecarLock.close() };
+}
+
+/** The sidecar takes the tracked work hold as a run lock, so the same call applies here. */
+async function takeTrackedWorkHold(fleetStatePath: string): Promise<Hold> {
+  const attempt = await tryTakeRunLock(trackedWorkHoldPath(trackedWorkStorePath(fleetStatePath)));
+  if (attempt.kind === "held") return { kind: "held", release: () => attempt.lock.release() };
+  return attempt.kind === "busy" ? { kind: "busy" } : { kind: "failed", message: attempt.kind === "failed" ? attempt.message : "sqlite is unavailable" };
+}
+
+/** The fleet state lock protects asks and rulings, and the run lock protects tracked work. */
+async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
+  const held: Extract<Hold, { kind: "held" }>[] = [];
+  try {
+    for (const take of [() => takeFleetStateLock(fleetStatePath, output), () => takeTrackedWorkHold(fleetStatePath)]) {
+      const attempt = await take();
+      if (attempt.kind !== "held") {
+        output.warn(attempt.kind === "busy" ? "A sidecar holds the stores. Stop it first." : `Cannot check the stores: ${attempt.message}`);
+        return 1;
+      }
+      held.push(attempt);
+    }
+    return await action();
+  } finally { for (const lock of held.reverse()) await lock.release(); }
+}
+
+export async function backupStores(fleetStatePath: string, folder: string, output: Output): Promise<number> {
+  if (!isAbsolute(folder) || existsSync(folder)) {
+    output.warn("The backup folder must be a new absolute path.");
+    return 1;
+  }
+  return whileSidecarStopped(fleetStatePath, output, async () => {
+    const stores = storesFor(fleetStatePath, existsSync(operatorRulingsPath(fleetStatePath)));
+    const missing = stores.find((store) => !existsSync(store.livePath));
+    if (missing !== undefined) {
+      output.warn(`No ${missing.name} store at ${missing.livePath}.`);
+      return 1;
+    }
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const receipts: string[] = [];
+    try {
+      for (const store of stores) {
+        // A read-only open fails on the hot journal a stopped sidecar can leave; holding both locks, the backup can roll it back.
+        const source = new DatabaseSync(existingDatabaseUri(store.livePath, "rw"));
+        try { await backup(source, join(folder, store.name)); } finally { source.close(); }
+        const saved = seen(join(folder, store.name));
+        receipts.push(`Backed up ${store.name}: version ${saved.version}, sha256 ${saved.sha256}`);
+      }
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+    // Receipts are printed only after every copy is saved.
+    for (const receipt of receipts) output.print(receipt);
+    return 0;
+  });
+}
+
+function removeLeftover(path: string, output: Output): void {
+  try { rmSync(path, { force: true }); } catch (error) { output.warn(`Could not remove ${path}: ${error instanceof Error ? error.message : String(error)}`); }
+}
+
+/** Moves each live file aside, then the staged copy in; any failure puts every move back. Returns the originals to delete. */
+async function swapStagedIn(stores: readonly Store[], renamer: Renamer): Promise<readonly string[]> {
+  const moves: { from: string; to: string }[] = [];
+  const originals: string[] = [];
+  const move = async (from: string, to: string): Promise<void> => { await renamer.renameTemporaryDocument(from, to); moves.push({ from, to }); };
+  try {
+    for (const store of stores) {
+      for (const path of [store.livePath, ...SIDE_SUFFIXES.map((suffix) => `${store.livePath}${suffix}`)]) {
+        if (!existsSync(path)) continue;
+        await move(path, `${path}${ORIGINAL_SUFFIX}`);
+        originals.push(`${path}${ORIGINAL_SUFFIX}`);
+      }
+      await move(stagedPath(store), store.livePath);
+    }
+  } catch (error) {
+    const stuck: string[] = [];
+    for (const { from, to } of moves.reverse()) {
+      try { await renamer.renameTemporaryDocument(to, from); } catch { stuck.push(`${to} -> ${from}`); }
+    }
+    if (stuck.length > 0) throw new Error(`Restore failed; move each file back by hand (from -> to): ${stuck.join(", ")}`, { cause: error });
+    throw error;
+  }
+  return originals;
+}
+
+function copyLiveDatabase(from: string, to: string): void {
+  copyFileSync(from, to);
+  for (const suffix of SIDE_SUFFIXES) {
+    try { copyFileSync(`${from}${suffix}`, `${to}${suffix}`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+}
+
+function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
+  const rows = database.prepare(`SELECT name, sql FROM ${schema}.sqlite_schema WHERE type = 'table' ORDER BY name`).all();
+  return new Map(rows.map(({ name, sql }) => [String(name), String(sql)]));
+}
+
+function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Record<string, string>>): boolean {
+  const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const columns = database.prepare("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid").all(table).map(({ name }) => String(name));
+  // Group with binary text comparison and storage types so both row order and duplicates are handled.
+  const values = columns.filter((name) => !Object.hasOwn(exclusions, `${table}.${name}`)).flatMap((name) => {
+    const column = identifier(name);
+    return [`${column} COLLATE BINARY`, `typeof(${column})`];
+  }).join(", ");
+  const groups = (schema: "main" | "saved") => `SELECT ${values}, count(*) FROM ${schema}.${identifier(table)} GROUP BY ${values}`;
+  const changed = database.prepare(`WITH live_rows AS (${groups("main")}), saved_rows AS (${groups("saved")})
+    SELECT 1 WHERE EXISTS (SELECT * FROM live_rows EXCEPT SELECT * FROM saved_rows)
+                OR EXISTS (SELECT * FROM saved_rows EXCEPT SELECT * FROM live_rows)`).get();
+  return changed === undefined;
+}
+
+function changedTable(database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined {
+  const live = tableDefinitions(database, "main");
+  const saved = tableDefinitions(database, "saved");
+  return [...new Set([...live.keys(), ...saved.keys()])].sort()
+    .find((table) => live.get(table) !== saved.get(table)
+      || (!Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions)));
+}
+
+function migrateBackup(store: Store, savedPath: string, scratchState: string, backupVersion: number, liveVersion: number): void {
+  switch (store.name) {
+    case "operator-asks": openAsks(savedPath).close(); return;
+    case "operator-rulings": openOperatorRulings(scratchState).close(); return;
+    case "tracked-work": {
+      if (backupVersion >= liveVersion) return;
+      const migrated = TrackedWorkStore.open(savedPath);
+      if (migrated.kind !== "opened") throw new Error("The backup migration is busy.");
+      migrated.store.close();
+    }
+  }
+}
+
+function liveStoreExists(path: string): boolean {
+  try { statSync(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function oneLine(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replaceAll(/[\r\n]+/gu, " ");
+}
+
+function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>): string | undefined {
+  live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, "ro"));
+  try {
+    if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
+    return changedTable(live, exclusions);
+  } finally { live.exec("DETACH DATABASE saved"); }
+}
+
+function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): string | undefined {
+  const source = join(folder, store.name);
+  if (!liveStoreExists(store.livePath)) {
+    if (backedUp) copies.set(store.name, { backup: seen(source) });
+    return undefined;
+  }
+  const livePath = join(scratch, `${store.name}.live`);
+  copyLiveDatabase(store.livePath, livePath);
+  const live = new DatabaseSync(livePath, { readOnly: true });
+  try {
+    const liveVersion = checkedVersion(live, livePath);
+    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
+    const scratchState = join(scratch, "saved");
+    const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
+    // Compare the standalone backup file that the restore will install.
+    copyFileSync(source, savedPath);
+    const original = seen(savedPath);
+    copies.set(store.name, { backup: original, liveVersion });
+    // The sidecar may have stopped before opening its unversioned operator stores.
+    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
+    migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
+    return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? TRACKED_WORK_REFRESH_EXCLUSIONS : undefined);
+  } finally { live.close(); }
+}
+
+function checkUnchanged(stores: readonly Store[], folder: string, includesRulings: boolean, output: Output, copies: Map<string, RestoreCopy>): number {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-restore-"));
+  try {
+    for (const store of stores) {
+      const backedUp = store.name !== "operator-rulings" || includesRulings;
+      let table: string | undefined;
+      try { table = compareStore(store, folder, scratch, copies, backedUp); }
+      catch (error) {
+        output.warn(`Cannot compare the ${store.name} store: ${oneLine(error)}`);
+        return 1;
+      }
+      if (table !== undefined) {
+        output.warn(`Restore blocked by changes in ${store.name}.${table.replaceAll(/[\r\n]/gu, " ")}.`);
+        return RESTORE_CHANGED_EXIT_CODE;
+      }
+    }
+    return 0;
+  } finally {
+    try { rmSync(scratch, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }); }
+    catch (error) { process.emitWarning(`Cannot remove restore scratch folder: ${oneLine(error)}`); }
+  }
+}
+
+export async function restoreStores(
+  fleetStatePath: string, folder: string, output: Output, renamer: Renamer = nodeRevocationStateFilesystem,
+  { ifUnchanged = false }: Readonly<{ ifUnchanged?: boolean }> = {},
+): Promise<number> {
+  const includesRulings = existsSync(join(folder, "operator-rulings"));
+  const stores = storesFor(fleetStatePath, includesRulings);
+  const absent = stores.find((store) => !existsSync(join(folder, store.name)));
+  if (!isAbsolute(folder) || absent !== undefined) {
+    output.warn(isAbsolute(folder) ? `The backup folder has no ${absent?.name} file.` : "The backup folder must be an absolute path.");
+    return 1;
+  }
+  const saved = new Map<string, RestoreCopy>();
+  if (!ifUnchanged) for (const store of stores) saved.set(store.name, { backup: seen(join(folder, store.name)) });
+  return whileSidecarStopped(fleetStatePath, output, async () => {
+    if (ifUnchanged) {
+      const checked = checkUnchanged(storesFor(fleetStatePath, true), folder, includesRulings, output, saved);
+      if (checked !== 0) return checked;
+    }
+    const receipts: string[] = [];
+    let originals: readonly string[];
+    try {
+      // Stage and verify every copy before any live file is touched.
+      for (const store of stores) {
+        const { backup: backupSeen, liveVersion } = saved.get(store.name)!;
+        const replaced = liveVersion !== undefined ? `version ${liveVersion}` : existsSync(store.livePath)
+          ? (() => { try { return `version ${inspect(store.livePath).version}`; } catch { return "an unreadable file"; } })() : "no file";
+        mkdirSync(dirname(store.livePath), { recursive: true, mode: 0o700 });
+        copyFileSync(join(folder, store.name), stagedPath(store));
+        const staged = seen(stagedPath(store));
+        if (staged.sha256 !== backupSeen.sha256) throw new Error(`The staged ${store.name} copy does not match its backup.`);
+        receipts.push(`Restored ${store.name}: ${replaced} replaced by version ${staged.version}, sha256 ${staged.sha256}`);
+      }
+      originals = await swapStagedIn(stores, renamer);
+    } finally {
+      for (const store of stores) removeLeftover(stagedPath(store), output);
+    }
+    for (const receipt of receipts) output.print(receipt);
+    if (!includesRulings && existsSync(operatorRulingsPath(fleetStatePath))) {
+      output.print("Kept current operator-rulings: not in backup.");
+    }
+    // Cleanup can fail after the restore has committed.
+    for (const original of originals) removeLeftover(original, output);
+    return 0;
+  });
+}

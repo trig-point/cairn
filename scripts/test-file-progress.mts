@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
+import type { TestEvent } from "node:test/reporters";
+import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import { isMainModule } from "./main-module.mts";
+
+export const TEST_FILE_PROGRESS_DIRECTORY = "test-file-progress";
+export const TEST_FILE_DURATIONS_DIRECTORY = "test-file-durations";
+export const TOUCHED_NIGHTLY_PROGRESS_SCOPE = "touched-nightly";
+
+function progressDirectory(runnerTemp: string, touchedNightly: boolean): string {
+  const directory = join(runnerTemp, TEST_FILE_PROGRESS_DIRECTORY);
+  return touchedNightly ? join(directory, TOUCHED_NIGHTLY_PROGRESS_SCOPE) : directory;
+}
+
+/**
+ * Appends a finished file-level event for the end-of-job Grafana send (scripts/test-file-telemetry.mts).
+ * Never throws, since timing must not change a test result; returns a line for the caller to print
+ * when the row could not be written, because the send step cannot know a row is missing.
+ */
+export function recordTestFileEvent(runnerTemp: string | undefined, event: TestEvent): string | undefined {
+  if (runnerTemp === undefined || event.type !== "test:complete" || event.data.file === undefined) return undefined;
+  try {
+    const directory = join(runnerTemp, TEST_FILE_DURATIONS_DIRECTORY);
+    mkdirSync(directory, { recursive: true });
+    const { passed, duration_ms: durationMilliseconds } = event.data.details;
+    const row = { file: resolve(event.data.file), durationMs: Math.round(durationMilliseconds), outcome: passed ? "passed" : "failed" };
+    appendFileSync(join(directory, `node-test-${String(process.pid)}.jsonl`), `${JSON.stringify(row)}\n`);
+    return undefined;
+  } catch (error) {
+    return `TEST_FILE_DURATION_UNRECORDED ${relative(process.cwd(), event.data.file)} ${errorCode(error)}\n`;
+  }
+}
+
+export type TestFileProgress = Readonly<{
+  package: string;
+  complete: boolean;
+  started: number;
+  unfinishedOrFailed: readonly string[];
+}>;
+
+export type TestFileProgressSummary = Readonly<{
+  exitCode: 0 | 1;
+  text: string;
+}>;
+
+/**
+ * Node test reporter for CI. Turbo prints a package's log only when its task ends, so a hung
+ * file used to leave no trace; this prints each file as it starts and finishes and keeps the
+ * files that have not passed on disk under RUNNER_TEMP for the report step. A file killed by a
+ * timeout's signal completes as failed, so failed files stay listed. A no-op without RUNNER_TEMP.
+ * Its own I/O failures never change a test result: it says so once and stops recording.
+ */
+export default async function* reportTestFileProgress(source: AsyncIterable<TestEvent>): AsyncGenerator<string> {
+  const runnerTemp = process.env.RUNNER_TEMP;
+  const progress = runnerTemp === undefined ? undefined : new ProgressRecord(runnerTemp, process.env.npm_package_name ?? basename(process.cwd()));
+  let failuresFile = process.env.CAIRN_NIGHTLY_FAILURES_FILE;
+  const collectionErrors = new Map<string, string>();
+  const opened = progress?.takeUnavailableLine();
+  if (opened !== undefined) yield opened;
+  for await (const event of source) {
+    if (failuresFile !== undefined) {
+      try { recordNightlyFailure(event, failuresFile, collectionErrors); }
+      catch (error) { yield `TEST_FAILURE_REPORT_UNAVAILABLE ${errorCode(error)}\n`; failuresFile = undefined; }
+    }
+    if (progress === undefined) continue;
+    const line = progress.observe(event);
+    if (line !== undefined) yield line;
+    const unavailable = progress.takeUnavailableLine();
+    if (unavailable !== undefined) yield unavailable;
+  }
+  progress?.finish();
+  const finished = progress?.takeUnavailableLine();
+  if (finished !== undefined) yield finished;
+}
+
+function recordNightlyFailure(event: TestEvent, output: string, collectionErrors: Map<string, string>): void {
+  if (event.type !== "test:stderr" && event.type !== "test:fail") return;
+  if (event.data.file === undefined) return;
+  const absolute = resolve(event.data.file);
+  if (event.type === "test:stderr") {
+    if (collectionErrors.has(absolute)) return;
+    const error = stripVTControlCharacters(event.data.message).split(/\r?\n/u)
+      .find(line => /^(?:\w*Error|\w*Exception)(?: \[\w+\])?: .+/u.test(line));
+    if (error !== undefined) collectionErrors.set(absolute, error);
+    return;
+  }
+  const { name, details } = event.data;
+  const error = details.error as Error & { failureType?: string };
+  if (event.data.todo || event.data.skip || error.failureType === "subtestsFailed") return;
+  const synthetic = resolve(name) === absolute;
+  const collection = synthetic && error.failureType !== "hookFailed";
+  const cause = error.cause;
+  const testError = cause instanceof Error ? cause.message || cause.name : typeof cause === "string" ? cause : error.message;
+  const message = collection ? collectionErrors.get(absolute) : testError;
+  if (!message?.trim()) return;
+  const file = relative(fileURLToPath(new URL("..", import.meta.url)), absolute).replaceAll("\\", "/");
+  appendFileSync(output, JSON.stringify({ file, test: collection ? undefined : synthetic ? "hook" : name, error: message }) + "\n");
+}
+
+class ProgressRecord {
+  private readonly notPassed = new Set<string>();
+  private started = 0;
+  private complete = false;
+  private progressFile: string | undefined;
+  private unavailableLine: string | undefined;
+  private readonly packageName: string;
+
+  constructor(runnerTemp: string, packageName: string) {
+    this.packageName = packageName;
+    const directory = progressDirectory(runnerTemp, process.env.CAIRN_TEST_FILE_PROGRESS_SCOPE === TOUCHED_NIGHTLY_PROGRESS_SCOPE);
+    try {
+      mkdirSync(directory, { recursive: true });
+    } catch (error) {
+      this.unavailableLine = `TEST_FILE_PROGRESS_UNAVAILABLE ${errorCode(error)}\n`;
+      return;
+    }
+    this.progressFile = join(directory, `${packageName.replace(/[^A-Za-z0-9._-]/gu, "_")}-${String(process.pid)}.json`);
+    this.write();
+  }
+
+  observe(event: TestEvent): string | undefined {
+    if (event.type !== "test:dequeue" && event.type !== "test:complete") return undefined;
+    const { file, name } = event.data;
+    // Only the file-level entry carries the file path as its name; individual tests do not.
+    if (file === undefined || resolve(name) !== resolve(file)) return undefined;
+    const displayPath = relative(process.cwd(), file);
+    if (event.type === "test:dequeue") {
+      this.started += 1;
+      this.notPassed.add(displayPath);
+      this.write();
+      return `TEST_FILE_STARTED ${displayPath}\n`;
+    }
+    const { passed, duration_ms: durationMilliseconds } = event.data.details;
+    if (passed) this.notPassed.delete(displayPath);
+    const unrecorded = recordTestFileEvent(process.env.RUNNER_TEMP, event) ?? "";
+    this.write();
+    return `TEST_FILE_FINISHED ${displayPath} ${passed ? "passed" : "failed"} ms=${String(Math.round(durationMilliseconds))}\n${unrecorded}`;
+  }
+
+  // A record left incomplete (killed run, failed write) reads as not checked, never as passed.
+  finish(): void {
+    this.complete = true;
+    this.write();
+  }
+
+  takeUnavailableLine(): string | undefined {
+    const line = this.unavailableLine;
+    this.unavailableLine = undefined;
+    return line;
+  }
+
+  private write(): void {
+    if (this.progressFile === undefined) return;
+    const progress: TestFileProgress = {
+      package: this.packageName, complete: this.complete, started: this.started, unfinishedOrFailed: [...this.notPassed].sort(),
+    };
+    try {
+      writeFileSync(this.progressFile, `${JSON.stringify(progress)}\n`);
+    } catch (error) {
+      this.progressFile = undefined;
+      this.unavailableLine = `TEST_FILE_PROGRESS_UNAVAILABLE ${errorCode(error)}\n`;
+    }
+  }
+}
+
+function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" ? code : "UNKNOWN";
+}
+
+function readRecord(path: string): TestFileProgress | string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return `unreadable progress record ${basename(path)}`;
+  }
+  const candidate = parsed as Partial<TestFileProgress> | null;
+  if (typeof candidate?.package !== "string" || typeof candidate.complete !== "boolean"
+    || typeof candidate.started !== "number"
+    || !Array.isArray(candidate.unfinishedOrFailed)
+    || !candidate.unfinishedOrFailed.every((entry) => typeof entry === "string")) {
+    return `malformed progress record ${basename(path)}`;
+  }
+  return candidate as TestFileProgress;
+}
+
+/** Packages whose selected test task attaches this reporter, read from turbo's --dry=json selection. */
+export function expectedPackagesFromSelection(selectionFile: string, excluded: ReadonlySet<string> = new Set()): readonly string[] {
+  const selection = JSON.parse(readFileSync(selectionFile, "utf8")) as { tasks?: unknown };
+  if (!Array.isArray(selection.tasks)) throw new Error(`${selectionFile} has no tasks list`);
+  const packages = new Set<string>();
+  for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown }[]) {
+    if (typeof task.task !== "string" || typeof task.package !== "string" || typeof task.command !== "string") {
+      throw new Error(`${selectionFile} has a task without task, package and command strings`);
+    }
+    if (task.task === "test" && task.command.includes("scripts/test-file-progress.mts") && !excluded.has(task.package)) packages.add(task.package);
+  }
+  return [...packages].sort();
+}
+
+export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: readonly string[], touchedNightly = false): TestFileProgressSummary {
+  const directory = progressDirectory(runnerTemp, touchedNightly);
+  let progressFiles: string[] = [];
+  try {
+    // Windows reports ENOENT for a child of a file, which would otherwise look like an empty run.
+    if (!statSync(runnerTemp).isDirectory()) {
+      return { exitCode: 1, text: `Test file progress could not be read: ENOTDIR on ${directory}\n` };
+    }
+    progressFiles = readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort();
+  } catch (error) {
+    const code = errorCode(error);
+    if (code !== "ENOENT") return { exitCode: 1, text: `Test file progress could not be read: ${code} on ${directory}\n` };
+  }
+  const problems: string[] = [];
+  const unfinishedLines: string[] = [];
+  const recordedPackages = new Set<string>();
+  for (const entry of progressFiles) {
+    const progress = readRecord(join(directory, entry));
+    if (typeof progress === "string") {
+      problems.push(progress);
+      continue;
+    }
+    recordedPackages.add(progress.package);
+    unfinishedLines.push(...progress.unfinishedOrFailed.map((file) => `${progress.package}: ${file}`));
+    if (!progress.complete) {
+      problems.push(`${progress.package} progress record stopped before its run ended (${entry})`);
+    } else if (progress.started === 0) {
+      problems.push(`${progress.package} ran the progress reporter but started no test files (${entry})`);
+    }
+  }
+  // A package whose reporter never wrote a record would otherwise vanish from the summary.
+  for (const packageName of expectedPackages) {
+    if (!recordedPackages.has(packageName)) {
+      unfinishedLines.push(`${packageName}: no progress record`);
+      problems.push(`${packageName} was selected but wrote no progress record`);
+    }
+  }
+  // An affected run can select no package; no record at all is that case, not a failure.
+  if (progressFiles.length === 0 && problems.length === 0) return { exitCode: 0, text: "No package test files started.\n" };
+  const sections: string[] = [];
+  if (unfinishedLines.length > 0) sections.push(`Package test files that did not finish or failed:\n${unfinishedLines.join("\n")}\n`);
+  if (problems.length > 0) sections.push(`Test file progress is incomplete:\n${problems.join("\n")}\n`);
+  if (sections.length === 0) {
+    return { exitCode: 0, text: `Every started package test file passed (${String(progressFiles.length)} test runs).\n` };
+  }
+  return { exitCode: problems.length > 0 ? 1 : 0, text: sections.join("") };
+}
+
+async function main(): Promise<number> {
+  const runnerTemp = process.env.RUNNER_TEMP;
+  const argumentsList = process.argv.slice(2);
+  let selectionFile: string | undefined;
+  const excluded = new Set<string>();
+  let validArguments = true;
+  for (let index = 0; index < argumentsList.length; index += 2) {
+    const flag = argumentsList[index];
+    const value = argumentsList[index + 1];
+    if (value === undefined || value.startsWith("--")) {
+      validArguments = false;
+      break;
+    }
+    if (flag === "--selection" && selectionFile === undefined) selectionFile = value;
+    else if (flag === "--exclude") excluded.add(value);
+    else validArguments = false;
+  }
+  if (runnerTemp === undefined) {
+    process.stderr.write("RUNNER_TEMP is not set; there is no test file progress to report.\n");
+    return 1;
+  }
+  if (!validArguments || selectionFile === undefined) {
+    process.stderr.write("Usage: test-file-progress.mts --selection <turbo --dry=json file> [--exclude <package>]...\n");
+    return 64;
+  }
+  let expectedPackages: readonly string[] = [];
+  let selectionFailed = false;
+  try {
+    expectedPackages = expectedPackagesFromSelection(selectionFile, excluded);
+  } catch (error) {
+    process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
+    selectionFailed = true;
+  }
+  const summary = summarizeTestFileProgress(runnerTemp, expectedPackages);
+  process.stdout.write(summary.text);
+  let touchedFailed = false;
+  const touched = process.env.CAIRN_TOUCHED_NIGHTLY_TESTS;
+  if (touched) {
+    const { touchedNightlyPackageLaunches } = await import("./ci-nightly-selection.mts");
+    const packages = [...touchedNightlyPackageLaunches(touched).keys()];
+    if (packages.length > 0) {
+      const nightly = summarizeTestFileProgress(runnerTemp, packages, true);
+      process.stdout.write(`Touched nightly-only test files:\n${nightly.text}`);
+      touchedFailed = nightly.exitCode !== 0;
+    }
+  }
+  return selectionFailed || touchedFailed ? 1 : summary.exitCode;
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
+  const started = process.hrtime.bigint();
+  try { process.exitCode = await main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
+  const { emitHelperRun } = await import("../packages/cli/src/command-telemetry.ts");
+  await emitHelperRun("test-file-progress.mts", started, Number(process.exitCode), process.env);
+}

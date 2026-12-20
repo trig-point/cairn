@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 6",
+  "call": [
+    "systemctl",
+    "--user",
+    "enable",
+    "--now",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "",
+  "stderr": "Created symlink '/home/cairn-agent/.config/systemd/user/default.target.wants/cairn-lane-smoke-cai-2058.service' -> '/home/cairn-agent/.config/systemd/user/cairn-lane-smoke-cai-2058.service'.\n"
+}

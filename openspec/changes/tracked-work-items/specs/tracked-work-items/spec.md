@@ -1,0 +1,358 @@
+## ADDED Requirements
+
+### Requirement: One tracked item per project
+
+Cairn SHALL persist one stable item ID per tracked project ref, the operator's words, the configured importance tier, the typed done check, the explicit operator abandonment input, and stored observations. External refs SHALL be opaque pairs of `connectionId` and `externalId`. Cairn SHALL accept the project ref produced by keel for registration and expand membership through the configured tracker.
+
+V1 SHALL accept only the typed done check that every PR linked to a completed member is merged or closed at step 5, with at least one merged. Cairn SHALL validate it on registration and update before writing.
+
+Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
+
+#### Scenario: Registration is retried or concurrent
+
+- **WHEN** orchestrators register the same keel project ref concurrently or retry registration
+- **THEN** Cairn returns the same item ID and stores no duplicate item
+
+#### Scenario: IDs repeat across connections
+
+- **WHEN** two connections return the same external project ID
+- **THEN** their tracked items and observations remain distinct
+
+### Requirement: Registered sources supply stored observations
+
+Cairn SHALL select a startup-registered tracker driver by connection without a wire enum of tracker vendors. Linear SHALL support full V1 tracker function. The driver SHALL collect project issues, their team IDs, workflow state IDs, categories, issue priority, workflow transition history, and blocked-by relations with each blocking issue's identifier and workflow category, using batched, paginated reads. PR links SHALL have their own read and stored outcome, separate from membership and issue state. GitHub merge observations SHALL be supplied by a server-side reader. Cairn SHALL preserve source change times, record fetch outcomes separately, and retain the last complete snapshot across restart and source failures.
+
+The host SHALL refresh on registration and on a recurring, configured interval. Failed and confirmed-absent reads SHALL retry on the next interval. Each source refresh SHALL read through its server-side reader.
+
+For each source and refresh scope, Cairn SHALL apply results only when their refresh sequence is newer than the stored sequence. It SHALL atomically commit the accepted snapshot and matching fetch outcome, retaining the last complete snapshot on failure.
+
+#### Scenario: A project changes after registration
+
+- **WHEN** a tracked project changes in Linear without an explicit refresh request
+- **THEN** the next scheduled refresh records the change, or records a failed read and retries on the next interval
+
+#### Scenario: A refresh is interrupted during persistence
+
+- **WHEN** the host stops during a refresh commit
+- **THEN** restart exposes either the previous snapshot and outcome or the newly committed pair
+
+#### Scenario: A page fails during refresh
+
+- **WHEN** a project membership refresh fails after the first page
+- **THEN** the read is recorded as failed and the last complete snapshot stays available
+- **AND** members missing from the partial result remain in that snapshot
+
+#### Scenario: The source confirms a missing member
+
+- **WHEN** an authoritative read confirms a required ref is missing
+- **THEN** Cairn stores Missing evidence distinct from a failed read
+
+#### Scenario: An older response arrives late
+
+- **WHEN** an earlier refresh finishes after a newer snapshot was accepted
+- **THEN** its result cannot replace the newer snapshot or fetch outcome, even when the older attempt failed
+
+### Requirement: Cairn derives state from observations
+
+Cairn SHALL derive item state from stored inputs and observations using the reference model in design.md. Linear SHALL determine member completion. The user-owned Linear connection config SHALL map team IDs to review workflow state IDs, and Cairn SHALL match open issues by team and workflow state ID.
+
+The evaluator SHALL apply the following ordered requirements and stop at the first returned state.
+
+| Step | Evidence | Observation | Result |
+| --- | --- | --- | --- |
+| 1 | Operator input | Explicit abandonment | Abandoned. |
+| 1 | Operator input | Abandonment unset | Continue to step 2. |
+| 2 | Linear project, then membership with each issue's team, workflow state, workflow transition history, and issue priority | A required read is confirmed absent | Missing. A member still listed but confirmed absent gives Missing. An issue removed from an authoritative complete list leaves membership. |
+| 2 | Linear project and membership | A required read has no confirmed result | Not read yet. |
+| 2 | Linear members | Complete read with no members | Not started. |
+| 2 | Linear members | Complete read with members | Continue to step 3. |
+| 3 | Linear member states | At least one open member is in mapped review | In review. |
+| 3 | Linear member states | Open members exist, none is in mapped review, and a member has recorded progress | In progress. |
+| 3 | Linear member states | Open members exist, none is in mapped review, and no member has recorded progress | Not started. |
+| 3 | Linear member states | Every member is canceled | Abandoned. |
+| 3 | Linear member states | Every member is completed or canceled, with at least one completed | Continue to step 4 using completed members only. |
+| 4 | PR links for completed members | A required read is confirmed absent | Missing. |
+| 4 | PR links for completed members | A required read has no confirmed result | In review. |
+| 4 | PR links for completed members | Every read is confirmed | Done if no links exist. Otherwise continue to step 5. A successfully read empty collection is valid. |
+| 5 | Merge state of each linked PR | A required read is confirmed absent | Missing. A dangling link shows “Linked PR missing” with its ref until a new authoritative link read removes it or the PR becomes readable. |
+| 5 | Merge state of each linked PR | A required read has no confirmed result, the linking members' results disagree, or a PR is open | In review. |
+| 5 | Merge state of each linked PR | Every linked PR is confirmed closed unmerged or superseded unmerged | In progress. |
+| 5 | Merge state of each linked PR | Every linked PR is confirmed merged, closed unmerged, or superseded unmerged, and at least one is merged | Done. A merged PR read without a delivered revision is a failed read. |
+
+Each required read is decided by the latest confirmed result for its current scope: a read, or a confirmed absence. A confirmed absence takes precedence over an older retained snapshot and over later failed attempts. A latest attempt that is unread, stale, or failed returns a refresh request for that read and leaves the state to the latest confirmed result. Unread means no result exists for the required scope. Stale means the stored results belong to an earlier evidence scope, or a project or membership result is past its refresh interval. Each source's status, not the item state, shows failed and stale reads. Mirrored project status and project updates are excluded from evaluation.
+
+Use the latest accepted refresh sequence for each source scope. Project evidence must match the registered ref. Membership must match that project and its current membership scope and be complete. A project or membership result past its configured refresh interval still decides state and returns a refresh request. Evaluating time and freshness takes explicit inputs.
+
+Record the observed completion transition with each link read and the completion transition and current link with each merge read. A link read must begin after that transition was observed. A merge read must begin after both that transition and the current link were observed. A newly discovered or re-added link starts a new link scope. A shared PR result must satisfy those conditions for each completed member that links to it. Confirmed-absent PRs remain eligible for scheduled refresh.
+
+The evaluator returns refresh requests as data. The host loop executes them through the existing refresh and retry path.
+
+Canceled members contribute no PRs to the done check. Pre-cancellation PR reads need no freshness rule because canceled members contribute no PRs.
+
+For Linear progress, use the current workflow category and workflow transition history. Starting, completing, or reopening counts as progress even when a reopened member moves to an unstarted state. A recorded move out of a started or completed state counts too, so a history that begins with that move still shows progress. Canceling an unstarted issue alone adds no progress. An open member whose team has no configured review mapping counts as in review when its current workflow state is named In Review, ignoring case and surrounding spaces; a configured mapping for the team wins over the name.
+
+#### Scenario: Work begins before review
+
+- **WHEN** a project has only unstarted members with no recorded progress
+- **THEN** the item is Not started
+- **WHEN** a member starts work before any member enters review
+- **THEN** the item is In progress
+
+#### Scenario: Review and merge are distinct
+
+- **WHEN** an open member issue enters a review state mapped for its team
+- **THEN** the item is In review
+- **WHEN** all members are completed or canceled, with at least one completed member, current link and merge reads are confirmed, and a PR linked to a completed member is open
+- **THEN** the item is In review
+- **WHEN** every linked PR is confirmed merged
+- **THEN** the item is Done
+
+#### Scenario: A merged PR does not complete an open member
+
+- **WHEN** one member is completed with a merged PR and a second member is still open with no linked PR
+- **THEN** the item is In review if the open member is in a mapped review state and In progress otherwise
+
+#### Scenario: All required members are complete without linked PRs
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and current successful link reads find no PRs for completed members
+- **THEN** the item is Done
+
+#### Scenario: The project has no members
+
+- **WHEN** a complete Linear project read reports no members and the operator has not marked the item abandoned
+- **THEN** the item is Not started
+
+#### Scenario: A PR opens before its issue enters review
+
+- **WHEN** a linked PR opens and its only member issue stays In progress in Linear
+- **THEN** the item stays In progress
+
+#### Scenario: Required evidence cannot be refreshed
+
+- **WHEN** the current evaluation step needs a read whose latest attempt fails
+- **THEN** the item keeps the state its latest confirmed result gives and the read is requested again
+- **WHEN** a read confirms required evidence is absent
+- **THEN** the item is Missing
+
+#### Scenario: A confirmed absence outlasts a later failure
+
+- **WHEN** a project or PR was read, then confirmed absent, and a later read of it fails
+- **THEN** the item stays Missing
+
+#### Scenario: A new item has not been read
+
+- **WHEN** an item is registered and no project or membership read has been confirmed
+- **THEN** the item is Not read yet
+
+#### Scenario: Linear reports all members canceled
+
+- **WHEN** a project has at least one member and Linear reports every member canceled
+- **THEN** Cairn reports Abandoned without reading PR links
+
+#### Scenario: A completed issue links only to a closed unmerged PR
+
+- **WHEN** the only issue is completed and current link and merge reads show its only linked PR is closed unmerged
+- **THEN** the item is In progress
+
+#### Scenario: A reopened issue returns the item to Linear progress
+
+- **WHEN** a member reopens into a started state outside its mapped review states
+- **THEN** the item is In progress even if its PR merged
+
+#### Scenario: A PR link read fails while work is open
+
+- **WHEN** a PR link read fails and at least one member remains open
+- **THEN** the item stays in its Linear progress state and the link failure remains visible in evidence
+
+#### Scenario: A PR link read fails after member completion
+
+- **WHEN** all members are completed or canceled, with at least one completed member, and a completed member’s first link read fails
+- **THEN** the item is In review at the PR link step and the link read is requested again
+
+#### Scenario: A merged PR replaces a superseded unmerged PR
+
+- **WHEN** all members are completed or canceled, with at least one completed member and a completed member links to a superseded unmerged PR and its merged replacement
+- **THEN** the item is Done
+
+#### Scenario: The operator abandons work in review
+
+- **WHEN** the item is In review and the operator marks it abandoned through the item update path
+- **THEN** Cairn reports Abandoned
+
+#### Scenario: The operator abandons an item with a missing project
+
+- **WHEN** an authoritative Linear read confirms the project is absent and the operator marks the item abandoned
+- **THEN** the item is Abandoned and the missing project remains visible in the evidence
+
+#### Scenario: The operator abandons an item during a failed merge read
+
+- **WHEN** all members are completed or canceled, a completed member links to a PR, the merge read fails, and the operator marks the item abandoned
+- **THEN** the item is Abandoned
+
+#### Scenario: A merge read fails while work is open
+
+- **WHEN** an open member is In progress in Linear, no member is in a mapped review state, and a merge read fails
+- **THEN** the item stays In progress
+
+#### Scenario: A team has no review mapping
+
+- **WHEN** the only open member is in a started workflow state not named In Review and its team has no configured review mapping
+- **THEN** the item is In progress and its evidence shows no “Review state not set”
+
+#### Scenario: Required evidence has yet to be read
+
+- **WHEN** a required project or membership read has no confirmed result
+- **THEN** the item is Not read yet and that read is scheduled
+- **WHEN** a previously read item needs a link or merge read that has no confirmed result for its current scope
+- **THEN** the item is In review and that read is scheduled
+
+#### Scenario: An old empty link list predates recompletion
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and a member reopens and completes again after its empty link list was read
+- **THEN** the item is In review until the current links are read
+
+#### Scenario: An old unmerged result predates recompletion
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and a member recompletes and current links still point to a PR last read as unmerged before recompletion
+- **THEN** the item is In review until merge evidence is refreshed
+
+#### Scenario: A completed issue links to an open PR that later merges
+
+- **WHEN** all members are completed or canceled, with at least one completed member and current evidence first shows only an open PR, then its merge
+- **THEN** the item goes from In review to Done
+
+#### Scenario: A dangling PR link is corrected
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and a required merge read confirms a linked PR is absent
+- **THEN** the item is Missing with “Linked PR missing” and its ref until the link is removed from a current authoritative read or the PR becomes readable
+
+#### Scenario: A merge read fails alongside a dangling link
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and one required merge read fails and another confirms a PR is absent
+- **THEN** the item is Missing and the failed read is requested again
+
+#### Scenario: A merged PR has no delivered revision in its read result
+
+- **WHEN** the project has at least one completed member, all other members are completed or canceled, and a required PR read confirms a merge but cannot supply its delivered revision
+- **THEN** the merge read is failed, the item is not Done, and the read is requested again
+
+#### Scenario: A member leaves the Linear project
+
+- **WHEN** an authoritative complete membership read omits a previously listed issue
+- **THEN** the issue leaves membership, while a listed issue confirmed absent gives Missing
+
+#### Scenario: Reopening participates in Linear progress
+
+- **WHEN** a previously completed member reopens into mapped review, then moves to an unstarted state with its reopen transition recorded
+- **THEN** the item first shows In review, then In progress if there is no other open review member
+
+#### Scenario: An unstarted cancellation adds no progress
+
+- **WHEN** an unstarted issue is canceled while another unstarted issue remains open
+- **THEN** the item is Not started
+
+#### Scenario: A missing review mapping falls back to the In Review name
+
+- **WHEN** an open member's team has no configured review mapping and its current workflow state is named In Review
+- **THEN** the item is In review and its evidence shows no “Review state not set”
+
+#### Scenario: A new link is found after Done
+
+- **WHEN** an item with at least one completed member was Done and a current link read finds a new PR for a completed member
+- **THEN** the item is In review until a merge read applies to the new link
+
+#### Scenario: A shared PR has evidence for only one member
+
+- **WHEN** two completed members link to the same PR and its merge read is current for only one member
+- **THEN** the item is In review until the read is current for both members
+
+#### Scenario: A missing PR is read again
+
+- **WHEN** a required PR was confirmed absent and its link remains
+- **THEN** the scheduled refresh reads it again and evaluation uses the new outcome
+
+### Requirement: Cairn derives staleness, owner, and next step
+
+Cairn SHALL compute staleness from the source change time of the last observed progress, explicit evaluation time, and the configured neglect window for the importance tier. Before the first progress event, count the neglect window from registration. After that, use the source change time of the latest start, move into review, completion, reopening, or merge. Cancellation, description edits, and repeated reads leave the window unchanged. Retrieval time and edits unrelated to progress, such as a description change, SHALL leave the progress time unchanged. It SHALL derive ownership from current lane or orchestrator assignment evidence and select the first open member by issue priority with a deterministic tie-break. It SHALL mark an open member blocked while a blocked-by relation in the current membership read names an issue that is neither completed nor canceled, and show each blocking issue. Blocked members do not change the item state. The same inputs SHALL produce the same outputs.
+
+#### Scenario: Fetching unchanged work leaves it stale
+
+- **WHEN** a refresh returns unchanged progress after the item's configured neglect window, even if a description edit advanced the source record's general update time
+- **THEN** the stale indication remains even though the fetch succeeded
+
+#### Scenario: A member is blocked by another issue
+
+- **WHEN** an open member has a blocked-by relation to an issue that is still open
+- **THEN** the item shows that member as blocked with the blocking issue's identifier
+- **AND** the member stops showing as blocked once a current read shows the blocking issue completed or canceled, or the relation removed
+
+#### Scenario: Priorities and assignments change
+
+- **WHEN** the highest-priority open member closes and the current owner assignment disappears
+- **THEN** the next open member by priority becomes the next step and the item shows Unowned
+- **AND** an item with no open members has no next step
+
+### Requirement: Linear receives the project mirror
+
+Ticket status SHALL remain authoritative in Linear. Cairn SHALL own the derived tracked-item state and mirror it one way to the Linear project through its status and a project update. Incoming mirror fields SHALL NOT drive evaluation. The Linear driver MUST confirm both writes before reporting synchronization and reconcile partial or uncertain results on retry.
+
+Each mirror write SHALL carry the derived result version. The driver SHALL serialize writes per project, skip queued stale versions, and confirm that the current version owns both writes before reporting synchronization.
+
+#### Scenario: A newer result arrives during an older mirror write
+
+- **WHEN** a newer result is queued while the older result is being written
+- **THEN** the driver finishes the in-flight write before applying the newer result
+- **AND** the older result cannot be reported synchronized as the current result
+
+#### Scenario: Only the status change succeeds
+
+- **WHEN** Linear confirms the status change but the project update response is lost
+- **THEN** the mirror is pending until the update is confirmed
+- **AND** a retry reconciles the existing update before writing another one
+
+#### Scenario: The Linear project status is changed by hand
+
+- **WHEN** the mirrored project status changes in Linear without a change in the underlying evidence
+- **THEN** Cairn's derived state stays the same and the driver reconciles the project mirror
+
+### Requirement: Operator and orchestrators share a tracked-work view
+
+The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI and API SHALL expose the same reads and let an orchestrator register a project and update item inputs without a director. The item update path SHALL accept an explicit operator abandonment input. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
+
+The project ref SHALL be immutable after registration. Cairn SHALL refuse an update that changes the ref before writing. Tracking a different project requires registering a new item.
+
+Item input updates SHALL compare the caller's item version with the stored version in the same write. A stale update SHALL return a conflict so the caller can reread and retry without overwriting the accepted change.
+
+#### Scenario: Two orchestrators update the same item
+
+- **WHEN** two orchestrators submit updates based on the same item version
+- **THEN** one update is accepted and the other receives a conflict without changing the stored inputs
+
+#### Scenario: An orchestrator tries to change the project ref
+
+- **WHEN** an orchestrator submits an update with the current item version and a different project ref
+- **THEN** Cairn refuses the update and the stored item is unchanged
+
+#### Scenario: The project has no director
+
+- **WHEN** an orchestrator registers the project and changes its importance through the CLI
+- **THEN** the page and API show the same item with the updated importance and recomputed staleness
+
+#### Scenario: An orchestrator supplies a state override
+
+- **WHEN** an update attempts to set Done without evidence or supplies an invalid done check
+- **THEN** the update is rejected and the stored item is unchanged
+
+### Requirement: Agent delivery uses the store-first channel
+
+The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, next-step notices, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path.
+
+#### Scenario: The recipient reads later
+
+- **WHEN** the report or an alert is sent while the recipient is busy
+- **THEN** the channel stores the message and the recipient can read it later with confirmable delivery
+
+#### Scenario: Delivery is unavailable
+
+- **WHEN** the channel cannot accept a message
+- **THEN** delivery is unconfirmed and no alternate delivery path is used

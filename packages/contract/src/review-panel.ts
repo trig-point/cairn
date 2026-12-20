@@ -1,0 +1,77 @@
+export const previousReviewEnvelopeVersion = 10;
+export const currentEnvelopeVersion = 11;
+export const museReviewSeatId = "musewonder-1.0";
+export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;
+export type MuseRefusalStatus = (typeof museRefusalStatuses)[number];
+
+export function isMuseRefusal(status: unknown): status is MuseRefusalStatus {
+  return museRefusalStatuses.some(candidate => candidate === status);
+}
+export type ReviewPool = "dollars" | "claude-cap" | "codex-cap" | "grok-subscription" | "gateway-budget" | "muse-cap";
+export type ReviewDurationSource = "reported" | "measured";
+
+interface ModelEvidence {
+  readonly observedModel?: string | undefined;
+  readonly contributorMode?: boolean | undefined;
+  readonly toolFailureCount?: number | undefined;
+  /** Calls the seat made, per tool name; present for seats that were offered tools. */
+  readonly toolCalls?: Readonly<Record<string, number>> | undefined;
+}
+interface ProviderTermination {
+  readonly providerFinishReason?: string | null | undefined;
+}
+interface MeteredOutcome {
+  readonly usage: SeatUsage | null;
+  readonly usageError?: string | undefined;
+}
+export type SeatOutcome = (
+  | ({ status: "reviewed"; text: string } & MeteredOutcome & ModelEvidence)
+  | ({ status: "under_delivered"; text: string; reason: string; announcedCount: number; deliveredCount: number } & MeteredOutcome & ModelEvidence)
+  | ({ status: "no_output" | "truncated" | "eval_void" | "config_error"; reason: string } & MeteredOutcome)
+  | { status: "unavailable"; reason: string }
+  | { status: MuseRefusalStatus; reason: string }
+  | { status: "harness_error"; reason: string; text?: string | undefined; usageError?: string | undefined }
+) & ProviderTermination;
+export interface SeatUsage {
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly reasoningTokens: number | null;
+  readonly apiCalls: number | null;
+  readonly pool: ReviewPool | null;
+  readonly costUsd: number | null;
+  readonly rateCardId: string | null;
+  readonly costUnavailable: string | null;
+}
+export interface ScoreSemantics {
+  readonly chargesModelQuality: boolean;
+  readonly inModelHitRate: boolean;
+  readonly excludedFromIntegrity: boolean;
+  readonly chargesHarness: boolean;
+}
+const SCORE_SEMANTICS: Record<SeatOutcome["status"], ScoreSemantics> = {
+  reviewed: { chargesModelQuality: true, inModelHitRate: true, excludedFromIntegrity: false, chargesHarness: false },
+  unavailable: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: true, chargesHarness: false },
+  signed_out: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: true, chargesHarness: false },
+  quota_exhausted: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: true, chargesHarness: false },
+  no_output: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: false },
+  truncated: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: false },
+  eval_void: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: true },
+  under_delivered: { chargesModelQuality: true, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: false },
+  config_error: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: false },
+  harness_error: { chargesModelQuality: false, inModelHitRate: false, excludedFromIntegrity: false, chargesHarness: true },
+};
+export function scoreBucket(outcome: SeatOutcome): ScoreSemantics {
+  return SCORE_SEMANTICS[outcome.status];
+}
+
+export { extractMachineVerdict } from "./review-verdict.ts";
+
+const zonedDateTime = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
+
+export function isISO8601DateTime(value: unknown): value is string {
+  if (typeof value !== "string" || !zonedDateTime.test(value)) return false;
+  const date = value.slice(0, 10);
+  const midnight = new Date(date + "T00:00:00Z");
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(date);
+}

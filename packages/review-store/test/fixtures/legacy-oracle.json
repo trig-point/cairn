@@ -1,0 +1,9 @@
+{ "oracle": "0.4.0+9d0c45b3", "cases": [
+  {"args":{"list":true},"isError":false,"sha256":"5844c5dbb7efbfb599f342e311e4f096340d5931aa4e721a96e8a8095c43dfcd"},
+  {"args":{"list":true,"batchId":2},"isError":false,"sha256":"a603815d83ab7d475af095502e9a75528a7c970ce6caec156d431ef362479a64"},
+  {"args":{"list":true,"batchId":2,"limit":1,"offset":1},"isError":false,"sha256":"a7a5cece5b699c01398b117e48f9807ca04718be345b53b07652b8b1e76add68"},
+  {"args":{"list":true,"batchId":9},"isError":true,"sha256":"9094f274dc7fd871de52956bc46d3af0d1c607438cdfdf8b5913ac5f584fce9f"},
+  {"args":{"apply":true,"reactivate":1},"isError":false,"sha256":"4315de5ceee58e19ab309dc2b19fa471a676628cfb221fc62498915f5310b48a"},
+  {"args":{"apply":true,"reactivate":2},"isError":true,"sha256":"df67349e6ae20102069d1693912705b359121a2b36d84744afabe57ab9431d66"},
+  {"args":{"apply":true,"reactivate":9},"isError":true,"sha256":"9094f274dc7fd871de52956bc46d3af0d1c607438cdfdf8b5913ac5f584fce9f"}
+] }

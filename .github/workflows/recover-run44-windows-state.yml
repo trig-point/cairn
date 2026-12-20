@@ -1,0 +1,47 @@
+name: Recover Run 44 Windows state
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Merged CAI-4307 commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/main' && github.actor_id == vars.GUARDRAIL_OPERATOR_ID && github.triggering_actor == github.actor && github.run_attempt == 1
+    runs-on: ${{ fromJSON(vars.CAIRN_CLOUD_WINDOWS_HOST_LABELS) }}
+    timeout-minutes: 5
+    concurrency:
+      group: replica-windows
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Require a pinned commit
+        env:
+          RECOVERY_REVISION: ${{ inputs.revision }}
+        run: |
+          if ($env:RECOVERY_REVISION -cnotmatch '^[0-9a-f]{40}$') { throw 'Revision check failed' }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Archive the released attempt on its owning runner
+        env:
+          RECOVERY_REVISION: ${{ inputs.revision }}
+        run: |
+          git merge-base --is-ancestor $env:RECOVERY_REVISION $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Revision is not on main' }
+          git checkout --quiet --detach $env:RECOVERY_REVISION
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $env:RECOVERY_REVISION) { throw 'Revision check failed' }
+          node packages/journeys/support/recover-run44-windows-state.mts

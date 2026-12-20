@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
+      "@cairn/contract/fleet-revocation": ["../contract/src/fleet-revocation.ts"],
+      "@cairn/contract/install-config": ["../contract/src/install-config.ts"],
+      "@cairn/contract/protocol": ["../contract/src/protocol.ts"],
+      "@cairn/host-service": ["../host-service/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"],
+  "exclude": ["dist"]
+}

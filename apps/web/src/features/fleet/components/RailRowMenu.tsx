@@ -1,0 +1,126 @@
+import { useRef } from "react";
+
+import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuPortal,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from "../../../shared/components/ContextMenu.tsx";
+import "./RailRowMenu.css";
+
+export interface RailRowMenuItem {
+  /** Tells apart items that share a label, such as two groups with one name. */
+  readonly id?: string;
+  readonly label: string;
+  readonly onSelect: () => void;
+  readonly disabled?: boolean;
+  /** Why the item is disabled, shown on hover. */
+  readonly title?: string;
+}
+
+export interface RailRowMenuProps {
+  readonly items: readonly RailRowMenuItem[];
+  readonly submenu?: Readonly<{ label: string; item: RailRowMenuItem }>;
+  /** The rail row itself; it must accept a ref and event handlers, as the row button does. */
+  readonly children: React.JSX.Element;
+}
+
+/**
+ * The context menu opens only from a contextmenu event with coordinates, so the button dispatches
+ * one to the row using its own corner.
+ */
+function openRowMenuFrom(menuButton: HTMLButtonElement): void {
+  const row = menuButton.previousElementSibling;
+  if (row === null) {
+    return;
+  }
+  const buttonBox = menuButton.getBoundingClientRect();
+  row.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: buttonBox.right,
+    clientY: buttonBox.bottom,
+  }));
+}
+
+/**
+ * The right-click menu on a fleet rail row. Rename is one item; other row actions join the list.
+ * On a touch screen a long-press opens it, and a menu button beside the row opens it on tap.
+ */
+export function RailRowMenu({ items, submenu, children }: RailRowMenuProps): React.JSX.Element {
+  const itemChosen = useRef(false);
+  const openedFromButton = useRef<HTMLButtonElement | null>(null);
+  const coarsePointer = useCoarsePointer();
+  const trigger = <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>;
+  const renderItem = (item: RailRowMenuItem): React.JSX.Element => (
+    <ContextMenuItem
+      key={item.id ?? item.label}
+      className="rail-row-menu__item"
+      disabled={item.disabled === true}
+      title={item.title}
+      onSelect={() => {
+        itemChosen.current = true;
+        item.onSelect();
+      }}
+    >
+      {item.label}
+    </ContextMenuItem>
+  );
+  return (
+    <ContextMenu onOpenChange={(open) => { if (open) itemChosen.current = false; }}>
+      {coarsePointer ? (
+        <div className="rail-row-menu__anchor">
+          {trigger}
+          <button
+            aria-haspopup="menu"
+            aria-label="Row menu"
+            className="rail-row-menu__button"
+            data-rail-row-menu-button=""
+            type="button"
+            onClick={(clickEvent) => {
+              openedFromButton.current = clickEvent.currentTarget;
+              openRowMenuFrom(clickEvent.currentTarget);
+            }}
+          >
+            <span aria-hidden="true">⋯</span>
+          </button>
+        </div>
+      ) : trigger}
+      <ContextMenuContent
+        className="rail-row-menu"
+        data-rail-row-menu=""
+        // A chosen item may put a field where the row was; returning focus to the row would take it.
+        // If dismissed without a choice, focus returns to whichever control opened the menu.
+        onCloseAutoFocus={(event) => {
+          const menuButton = openedFromButton.current;
+          openedFromButton.current = null;
+          if (itemChosen.current) {
+            event.preventDefault();
+          } else if (menuButton !== null) {
+            event.preventDefault();
+            menuButton.focus();
+          }
+        }}
+      >
+        {items.map(renderItem)}
+        {submenu === undefined ? null : (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger className="rail-row-menu__item">
+              {submenu.label} <span aria-hidden="true">›</span>
+            </ContextMenuSubTrigger>
+            <ContextMenuPortal>
+              <ContextMenuSubContent className="rail-row-menu">
+                {renderItem(submenu.item)}
+              </ContextMenuSubContent>
+            </ContextMenuPortal>
+          </ContextMenuSub>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}

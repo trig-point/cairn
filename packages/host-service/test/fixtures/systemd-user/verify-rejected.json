@@ -1,0 +1,12 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, capture-extra-agent: a unit with a relative ExecStart and a bad Restart",
+  "call": [
+    "systemd-analyze",
+    "--user",
+    "verify",
+    "/tmp/cairn-systemd-POdnlH/cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "/tmp/cairn-systemd-POdnlH/cairn-lane-smoke-cai-2058.service:5: Neither a valid executable name nor an absolute path: relative/node\ncairn-lane-smoke-cai-2058.service: Unit configuration has fatal error, unit will not be started.\nUnit cairn-lane-smoke-cai-2058.service has a bad unit file setting.\n"
+}

@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test, { before } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
+import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+
+import { chooseView, mapKeel, mapViews, type MapInput } from "../src/shared/keel-map/keelMap.ts";
+import type { MapView as MapViewComponent, viewKey as ViewKey } from "../src/features/tracked-work/map/MapView.tsx";
+import type { mapInputOf as MapInputOf, mapUnavailable as MapUnavailable } from "../src/features/tracked-work/map/mapInput.ts";
+import type { ProjectView as ProjectViewComponent, shownView as ShownView } from "../src/features/tracked-work/ProjectView.tsx";
+import { mapFixture } from "./support/keel-map-sample.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+let mapInputOf: typeof MapInputOf;
+let mapUnavailable: typeof MapUnavailable;
+let MapView: typeof MapViewComponent;
+let viewKey: typeof ViewKey;
+let ProjectView: typeof ProjectViewComponent;
+let shownView: typeof ShownView;
+before(async () => {
+  const [input, view, project] = await loadWebSsrModules([
+    "/src/features/tracked-work/map/mapInput.ts", "/src/features/tracked-work/map/MapView.tsx", "/src/features/tracked-work/ProjectView.tsx",
+  ]) as [{ mapInputOf: typeof MapInputOf; mapUnavailable: typeof MapUnavailable }, { MapView: typeof MapViewComponent; viewKey: typeof ViewKey }, { ProjectView: typeof ProjectViewComponent; shownView: typeof ShownView }];
+  ({ mapInputOf, mapUnavailable } = input);
+  ({ MapView, viewKey } = view);
+  ({ ProjectView, shownView } = project);
+});
+
+const detail: ProjectDetail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("the Web V1 sample selects a project");
+const tasksOf = (shown: ProjectDetail) => mapInputOf(shown)?.tasks ?? assert.fail("the detail has a keel");
+const visibleText = (markup: string) => markup.replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ").trim();
+
+void test("a task shows a ticket key only where the page maps it and holds the ticket, and its section reads as number and title", () => {
+  const tasks = tasksOf(detail);
+  const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
+  const member = detail.members?.find((entry) => entry.issueRef.externalId === mapping.issueRef.externalId) ?? assert.fail("the mapped ticket is a member");
+  assert.equal(tasks.find((task) => task.task === mapping.task)?.ticket, member.identifier);
+  assert.equal(tasks.filter((task) => task.ticket !== null).length, detail.taskMapping.filter((entry) => detail.members?.some((held) => held.issueRef.externalId === entry.issueRef.externalId)).length);
+  assert.equal(tasks.find((task) => task.task === "1.0")?.section.label, "1. Foundations: contract, config, web scaffold");
+  assert.deepEqual(tasksOf({ ...detail, members: null }).filter((task) => task.ticket !== null), []);
+  assert.equal(tasksOf({ ...detail, keel: { ...detail.keel!, sections: [] } })[0]?.section.label, "Section 1");
+  assert.equal(mapInputOf({ ...detail, keel: null }), null);
+});
+
+void test("Map is disabled with its reason: no keel, or the Keel section not set up", () => {
+  const none = { ...detail, keel: null };
+  assert.deepEqual([mapUnavailable(detail, new Set()), mapUnavailable(none, new Set()), mapUnavailable(none, new Set(["keel"]))], [null, "No keel", "Keel not set up"]);
+  assert.deepEqual([shownView("map", null), shownView("map", "No keel"), shownView("issues", null)], ["map", "issues", "issues"]);
+});
+
+void test("each Map view gets its own diagram key, so a view change remounts the diagram and fits it again", () => {
+  const views = mapViews(mapFixture).map((choice) => viewKey(choice.view));
+  assert.ok(views.length > 2, "the sample offers folded, section and wave views");
+  assert.equal(new Set(views).size, views.length);
+  assert.equal(viewKey({ kind: "folded" }), viewKey({ kind: "folded" }));
+});
+
+void test("the project view keeps the task panel outside both tabs, and the Map tab shows only its own view", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const markup = renderToStaticMarkup(createElement(ProjectView, {
+    entry, mapUnavailable: null, issues: createElement("i", { "data-issues": "" }), map: createElement("i", { "data-map": "" }), taskPanel: createElement("i", { "data-panel": "" }),
+  }));
+  assert.match(markup, /data-issues=""/u);
+  assert.match(markup, /data-panel=""/u);
+  assert.doesNotMatch(markup, /data-map=""/u);
+  assert.match(markup, /<\/div><i data-panel=""><\/i><\/div>$/u, "the panel follows the tab content as its sibling");
+});
+
+const mapMarkup = (input: Parameters<typeof MapViewComponent>[0]["input"], notInKeel = 0) =>
+  renderToStaticMarkup(createElement(MapView, { input, notInKeel, onOpenTask: () => undefined }));
+
+void test("the map offers every view, shows the not-in-keel count, and lists unlinked tasks with only a ticketed one openable", () => {
+  const markup = mapMarkup({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.3" ? { ...task, ticket: "CAI-9" } : task)) }, 2);
+  assert.match(markup, /data-keel-line="">2 tickets not in the keel</u);
+  assert.deepEqual([...markup.matchAll(/<option[^>]*>([^<]*)<\/option>/gu)].map((option) => option[1]), ["All sections and waves", "Alpha", "Beta", "Wave 1", "Wave 2", "Wave 3"]);
+  assert.match(visibleText(markup), /Not linked to other tasks 1 2\.3 CAI-9 Waiting/u);
+  assert.match(markup, /<button type="button"><code>2\.3<\/code> CAI-9<\/button>/u);
+  assert.doesNotMatch(mapMarkup(mapFixture), /data-keel-line|<button type="button"><code>/u);
+  assert.match(mapMarkup(mapFixture), /<li class="tracked-map__tray-task" data-state="waiting"><code>2\.3<\/code>/u);
+});
+
+void test("CAI-6114: the Not linked tray starts collapsed behind a pill that shows its count", () => {
+  const markup = mapMarkup(mapFixture);
+  assert.match(markup, /<button type="button" class="tracked-map__tray-toggle" aria-expanded="false" aria-controls="([^"]+)">Not linked \(1\)<\/button><section id="\1" aria-label="Not linked" class="tracked-map__tray" hidden="">/u);
+});
+
+void test("CAI-6114: a keel with every task linked shows no Not linked pill", () => {
+  const markup = mapMarkup({ ...mapFixture, tasks: mapFixture.tasks.filter((task) => task.task !== "2.3") });
+  assert.match(markup, /tracked-map__canvas/u);
+  assert.doesNotMatch(markup, /Not linked/u);
+});
+
+void test("a keel with no links says there is nothing to draw and still lists its tasks", () => {
+  const markup = mapMarkup({ criticalPath: [], tasks: mapFixture.tasks.map((task) => ({ ...task, dependsOn: [] })) });
+  assert.match(markup, /Nothing linked to draw/u);
+  assert.doesNotMatch(markup, /tracked-map__canvas/u);
+  assert.match(visibleText(markup), /Not linked to other tasks 6 /u);
+});
+
+void test("CAI-5729: a Keel link that does not parse gives Map its reason, and a project with a keel gives none", () => {
+  const none = { ...detail, keel: null };
+  assert.deepEqual([mapUnavailable({ ...none, keelLinkUnreadable: true }, new Set()), mapUnavailable({ ...none, keelLinkUnreadable: true }, new Set(["keel"])), mapUnavailable({ ...detail, keelLinkUnreadable: true }, new Set())],
+    ["Keel link is not an OpenSpec change on GitHub", "Keel link is not an OpenSpec change on GitHub", null]);
+});
+
+const parted = (letters: readonly string[]): MapInput => ({
+  ...mapFixture,
+  tasks: [...mapFixture.tasks, ...letters.map((part, index) => ({ ...mapFixture.tasks[3]!, task: `4.${index + 1}`, ticket: null, dependsOn: ["2.1"], wave: 3, part }))],
+});
+
+void test("CAI-5779: the Map tab says how many lanes are free, and an absent reading is unknown", () => {
+  const line = (freeLanes?: Parameters<typeof MapViewComponent>[0]["freeLanes"]) =>
+    /<p class="tracked-map__lanes" role="status"[^>]*>([^<]*)<\/p>/u.exec(renderToStaticMarkup(createElement(MapView, { input: mapFixture, notInKeel: 0, onOpenTask: () => undefined, freeLanes })))?.[1];
+  assert.deepEqual([line(), line({ kind: "unknown" }), line({ kind: "known", count: 0 }), line({ kind: "known", count: 1 }), line({ kind: "known", count: 12 })],
+    ["Free lanes unknown", "Free lanes unknown", "No lanes free", "1 lane free", "12 lanes free"]);
+});
+
+void test("CAI-5779: parts show only for a known count above 0, each wave lists its parts by length then letter, and a vanished part falls back to its wave, then to folded", () => {
+  const withPart = { ...detail, keel: { ...detail.keel!, tasks: detail.keel!.tasks.map((task, index) => (index === 0 ? { ...task, part: "A" } : task)) } };
+  assert.deepEqual([undefined, { kind: "unknown" }, { kind: "known", count: 0 }, { kind: "known", count: 2 }].map((freeLanes) =>
+    mapInputOf(withPart, freeLanes as Parameters<typeof mapInputOf>[1])?.tasks[0]?.part), [undefined, undefined, undefined, "A"]);
+  const choices = mapViews(parted(["AA", "B", "A", "Z"]));
+  assert.deepEqual(choices.filter((choice) => choice.view.kind === "wave").map((choice) => choice.label), ["Wave 1", "Wave 2", "Wave 3", "Wave 3A", "Wave 3B", "Wave 3Z", "Wave 3AA"]);
+  const partView = { kind: "wave", wave: 3, part: "AA" } as const;
+  assert.equal(choices[chooseView(choices, partView)]?.label, "Wave 3AA");
+  const fewer = mapViews(parted(["A"]));
+  assert.equal(fewer[chooseView(fewer, partView)]?.label, "Wave 3");
+  assert.equal(fewer[chooseView(fewer, { kind: "wave", wave: 9, part: "A" })]?.label, "All sections and waves");
+});
+
+void test("CAI-5779: a part view draws its own tasks with muted neighbors, and an unlinked task of that part joins its tray with the part shown", () => {
+  const input = parted(["A", "B"]);
+  const unlinked = { ...input, tasks: [...input.tasks, { ...mapFixture.tasks[5]!, task: "4.9", dependsOn: [], part: "B" }] };
+  const map = mapKeel(unlinked, { kind: "wave", wave: 3, part: "B" });
+  assert.deepEqual(map.nodes.map((node) => [node.id, node.muted === true]), [["task:2.1", true], ["task:4.2", false]]);
+  assert.deepEqual(map.tray.map((task) => task.task), ["4.9"]);
+  const markup = renderToStaticMarkup(createElement(MapView, { input: unlinked, notInKeel: 0, onOpenTask: () => undefined, freeLanes: { kind: "known", count: 1 } }));
+  assert.match(visibleText(markup), /4\.9 Waiting Wave 3B/u);
+});

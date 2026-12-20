@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { joinArtifactReady, memberCleanup, memberCommandEnvironment, memberKeyPaths, memberLifecycle, memberUninstallReceipt, memberVerify, requireWindowsMemberHandoff, runWindowsMemberBootstrap, verifyWindowsMemberReinstall,
+  waitForJoinArtifact, WINDOWS_MEMBER_FINISH_CEILING_MS, windowsMemberFailure, workerFailureText, writeWindowsMemberHandoff } from "../support/install-windows-member.mts";
+
+import { openMemberAdmitLine } from "../support/install-member.mts";
+
+void test("join wait: only an unexpired join artifact counts, and an unreadable listing fails instead of waiting", () => {
+  assert.equal(joinArtifactReady({ artifacts: [{ name: "macos-guest-join-2", expired: false }] }, "2"), true);
+  for (const listing of [{ artifacts: [] }, { artifacts: [{ name: "macos-guest-join-2", expired: true }] }, { artifacts: [{ name: "macos-guest-join-1", expired: false }] }]) {
+    assert.equal(joinArtifactReady(listing, "2"), false);
+  }
+  for (const listing of [null, {}, { message: "Not Found" }, { artifacts: [{}] }]) assert.throws(() => joinArtifactReady(listing, "2"), /Unreadable artifact listing/u);
+});
+
+function joinWait(readJobs: () => Promise<unknown>, artifactAt = Infinity) {
+  let elapsed = 0;
+  const warnings: string[] = [];
+  const options = {
+    attempt: "2", deadline: 30_000, readJobs, now: () => elapsed,
+    pause: (milliseconds: number) => { elapsed += milliseconds; return Promise.resolve(); },
+    warn: (message: string) => { warnings.push(message); },
+    readArtifacts: () => Promise.resolve({ artifacts: elapsed >= artifactAt ? [{ name: "macos-guest-join-2", expired: false }] : [] }),
+  };
+  return { options, warnings };
+}
+
+const macHostJob = (status: string, conclusion: string | null, attempt = 2) => ({
+  name: "Mac host guest install", run_attempt: attempt, status, conclusion,
+});
+
+void test("join wait stops on the Mac host result when no join line was published", async () => {
+  for (const result of ["failure", "cancelled", "skipped", "success"]) {
+    const { options } = joinWait(() => Promise.resolve({ jobs: [macHostJob("completed", result)] }));
+    await assert.rejects(waitForJoinArtifact(options), { message: `Mac host guest install finished with result ${result} without publishing a join line` });
+    assert.equal(options.now(), 0);
+  }
+});
+
+void test("join wait keeps polling while the Mac host is running", async () => {
+  let reads = 0;
+  const { options, warnings } = joinWait(() => {
+    reads++;
+    return Promise.resolve({ jobs: [...(reads === 1 ? [macHostJob("completed", "failure", 1)] : []), macHostJob("in_progress", null)] });
+  }, 30_000);
+  await waitForJoinArtifact(options);
+  assert.equal(options.now(), 30_000);
+  assert.equal(reads, 2);
+  assert.deepEqual(warnings, []);
+});
+
+void test("join wait logs unreadable Mac host status once and keeps polling", async () => {
+  let reads = 0;
+  const { options, warnings } = joinWait(() => {
+    if (++reads === 1) return Promise.reject(new Error("gh exited 1"));
+    return Promise.resolve({ jobs: [macHostJob("completed", null)] });
+  }, 30_000);
+  await waitForJoinArtifact(options);
+  assert.equal(reads, 2);
+  assert.equal(options.now(), 30_000);
+  assert.deepEqual(warnings, ["Still waiting for the join line (Mac host job status unavailable)."]);
+});
+
+void test("member keys: find the admission credential when the Windows runner has no HOME", () => {
+  const environment: NodeJS.ProcessEnv = { USERPROFILE: "/member-home" };
+  assert.ok(memberKeyPaths("member-node", environment, "/member-home").includes(join("/member-home", ".local", "state", "cairn", "credentials", "member-node.json")));
+  assert.equal(environment.HOME, undefined);
+});
+
+void test("member commands: only gh receives GitHub tokens and the runner environment stays unchanged", () => {
+  const environment = { PATH: "member-bin", GH_TOKEN: "github", github_token: "github-lower", GH_ENTERPRISE_TOKEN: "enterprise", github_enterprise_token: "enterprise-lower", CAIRN_BOOTSTRAP_TOKEN: "bootstrap" };
+  assert.deepEqual(memberCommandEnvironment("gh", environment), environment);
+  for (const program of ["powershell.exe", "cmd.exe", process.execPath]) {
+    assert.deepEqual(memberCommandEnvironment(program, environment), { PATH: "member-bin" });
+  }
+  assert.equal(environment.GH_TOKEN, "github");
+});
+
+void test("Windows member reports a failed bootstrap with its exit code and redacted output", async () => {
+  const text = `Install these prerequisites, then rerun:\r\n  - Codex fixture-value ${"f".repeat(40)}\r\n\r\n`;
+  await assert.rejects(runWindowsMemberBootstrap(() => Promise.resolve({ code: 1, text }), "build", () => Promise.resolve(["fixture-value"])),
+    { message: "Windows member installer exited 1:\nInstall these prerequisites, then rerun:\n- Codex [redacted] [REDACTED]" });
+});
+void test("Windows member still requires a commit line after a zero exit", async () => {
+  await assert.rejects(runWindowsMemberBootstrap(() => Promise.resolve({ code: 0, text: "Setup finished" }), "build"), { message: "Windows member installer did not confirm the published commit" });
+});
+
+void test("Windows member writes a sealed admit line bound to its machine and run attempt", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-windows-handoff-"));
+  try {
+    const handoff = join(folder, "member.enc"), admitFile = join(folder, "admit-line.txt");
+    const key = Buffer.alloc(32, 17), run = "77-2", launcher = join(folder, "cairn.cmd");
+    const line = "cairn admit --review-research-host 'mac-host' -- 'windows-member' 'join-credential'\r\n";
+    assert.equal(await writeWindowsMemberHandoff({ launcher, admitFile, handoff, key, run }, async args => {
+      assert.deepEqual(args, [launcher, "setup", "--print-admit-line", "--save-admit-line"]);
+      await writeFile(admitFile, line);
+      return 0;
+    }), true);
+    const sealed = await readFile(handoff);
+    assert.deepEqual(openMemberAdmitLine(sealed, key, run, "windows-member"), { reviewResearchHost: "mac-host", nodeId: "windows-member", secret: "join-credential" });
+    assert.throws(() => openMemberAdmitLine(sealed, key, run, "other-member"), /Invalid member approval handoff/u);
+    assert.throws(() => openMemberAdmitLine(sealed, key, "77-1", "windows-member"), /Invalid member approval handoff/u);
+    await assert.rejects(readFile(admitFile), { code: "ENOENT" });
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+void test("Windows member logs the redacted worker summary when the admit line is missing", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-windows-worker-"));
+  try {
+    const handoff = join(folder, "member.enc"), summary = join(folder, "summary.md");
+    const messages: string[] = [];
+    const requireHandoff = () => requireWindowsMemberHandoff(handoff, summary, message => messages.push(message));
+    const missingHandoff = { message: "The Windows member finished without publishing an admit line" };
+    const failure = "Codex config already names a model or the stand-in provider";
+    await writeFile(summary, `${failure}\nKey: ${"f".repeat(32)}\n`);
+    await assert.rejects(requireHandoff(), missingHandoff);
+    assert.deepEqual(messages.splice(0), [`Windows member: ${failure}\nWindows member: Key: [REDACTED]`]);
+    await writeFile(summary, "Codex error: rotated-fixture");
+    await assert.rejects(requireWindowsMemberHandoff(handoff, summary, message => messages.push(message),
+      () => Promise.resolve(["initial-fixture", "rotated-fixture"])), /ACCESS_OUTPUT_REFUSED/u);
+    assert.deepEqual(messages, []);
+    for (const emptySummary of ["", undefined]) {
+      if (emptySummary === undefined) await rm(summary);
+      else await writeFile(summary, emptySummary);
+      await assert.rejects(requireHandoff(), missingHandoff);
+      assert.deepEqual(messages, []);
+    }
+    await writeFile(handoff, "sealed");
+    await requireHandoff();
+    assert.deepEqual(messages, []);
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+void test("a paired Windows member reinstall keeps its config and credential with no duplicate scheduled task", () => {
+  const before = { config: Buffer.from("{}"), credential: Buffer.from(JSON.stringify({ nodeId: "member", secret: "x".repeat(64) })), tasks: ["\\Cairn\\cairn-connector", "\\Cairn\\cairn-herdr"] };
+  verifyWindowsMemberReinstall(before, { ...before, config: Buffer.from("{}") }, "member");
+  const empty = { ...before, tasks: [] }, twoFolders = { ...before, tasks: ["\\Cairn\\cairn-connector", "\\cairn-connector"] };
+  for (const [previous, after] of [[before, { ...before, tasks: before.tasks.slice(1) }], [empty, empty], [twoFolders, twoFolders]] as const) {
+    assert.throws(() => verifyWindowsMemberReinstall(previous, { ...after, tasks: [...after.tasks] }, "member"), /scheduled tasks/u);
+  }
+});
+
+void test("member lifecycle: run-owned cleanup runs after a partial install, and the worker text keeps every cause of a triple failure", async () => {
+  const runs: string[] = [];
+  const step = (name: string, failure: string | undefined) => () => { runs.push(name); return failure ? Promise.reject(new Error(failure)) : Promise.resolve(); };
+  const lifecycle = (failure: string | undefined, leftInstall: boolean) => memberLifecycle(step("work", failure), () => Promise.resolve(leftInstall), step("cleanup", undefined));
+  for (const [failure, leftInstall, expected] of [[undefined, false, ["work", "cleanup"]], ["partial install", true, ["work", "cleanup"]], ["install never started", false, ["work"]]] as const) {
+    runs.length = 0;
+    if (failure) await assert.rejects(lifecycle(failure, leftInstall), new RegExp(failure, "u")); else await lifecycle(failure, leftInstall);
+    assert.deepEqual(runs, expected, failure ?? "success");
+  }
+  const triple = memberLifecycle(step("install", "install"), () => Promise.resolve(true), () => memberCleanup(step("uninstall", "uninstall"), step("verify", "verify")));
+  await assert.rejects(triple, (error: unknown) => workerFailureText(error) === "Windows member install and cleanup failed\ninstall\nWindows member uninstall and verify failed\nuninstall\nverify");
+  const build = "a".repeat(40), detail = "Uninstall did not confirm completion";
+  const env = { GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1", CAIRN_INSTALL_BUILD: build };
+  const removal = () => memberCleanup(step("uninstall", detail), step("verify", "later cleanup"));
+  await assert.rejects(removal(), (error: unknown) => {
+    assert.deepEqual(windowsMemberFailure(error, env), { run: "42", attempt: "1", build, detail });
+    assert.equal(windowsMemberFailure(new AggregateError([new Error("earlier private failure"), error]), env), undefined);
+    return true;
+  });
+});
+
+void test("member cleanup: an unadmitted member needs no host revoke, verify runs after a failed uninstall, and the leftover checks run after a failed removal wait", async () => {
+  for (const [admitted, failures] of [[false, 0], [true, 1]] as const) {
+    let verified = false;
+    const cleanup = memberCleanup(() => { memberUninstallReceipt("Cairn uninstalled.\n", "member", admitted); return Promise.resolve(); }, () => { verified = true; return Promise.resolve(); });
+    if (failures) await assert.rejects(cleanup, /did not confirm host revocation/u); else await cleanup;
+    assert.equal(verified, true, `admitted ${admitted}`);
+  }
+  await assert.rejects(memberVerify(() => Promise.reject(new Error("removal")), () => Promise.reject(new Error("checks"))),
+    (error: unknown) => error instanceof AggregateError && error.errors.map(cause => (cause as Error).message).join() === "removal,checks");
+});
+
+void test("member finish waits out the worker's install, reinstall, uninstall and six hang-bounded steps", () => {
+  assert.equal(WINDOWS_MEMBER_FINISH_CEILING_MS, 107 * 60_000);
+});

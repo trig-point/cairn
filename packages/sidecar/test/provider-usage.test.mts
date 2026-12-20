@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import fc from "fast-check";
+import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEcho, type UsageProvider } from "@cairn/contract/fleet";
+import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
+
+const observedAt = "2026-11-22T09:20:00.000Z";
+const owner = { id: "first", nodeId: "owner", credentialGeneration: 1 };
+const other = { ...owner, id: "other", nodeId: "other" };
+const empty = (provider: UsageProvider) => ({ version: 1, provider, status: "available", observedAt, accounts: [] });
+
+function fixture() {
+  const clock = { wallMs: Date.parse(observedAt), monotonicMs: 0 };
+  const settings = { nodeId: owner.nodeId, generation: 1, codex: false };
+  const usage = new ProviderUsageReadings({ clock: () => clock, admittedGeneration: () => settings.generation,
+    sourceFor: provider => provider === "claude" || settings.codex ? { nodeId: settings.nodeId, mode: "explicit" } : undefined });
+  usage.controlOpened(owner);
+  const echo = (pollNonce: string, leg = owner, sent = true) => {
+    let result: ProviderUsageEcho | undefined;
+    usage.heartbeat(leg, pollNonce, { version: 1, ports: { claude: 1234, codex: 2345 } }, reply => { result = reply; return sent; });
+    return result?.grants;
+  };
+  const receive = (provider: UsageProvider, generation: number, revision: number, pollNonce: string, body: unknown, leg = owner) => {
+    const envelope = parseProviderUsageEnvelope(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider, generation, revision, pollNonce, body }));
+    if (envelope !== undefined) usage.receive(leg, envelope);
+  };
+  return { usage, clock, settings, echo, receive, read: () => usage.read().providers };
+}
+
+void test("only the live provider grant can replace or withdraw its reading", () => {
+  const { usage, settings, echo, receive, read } = fixture();
+  assert.deepEqual(read().codex, { status: "unconfigured" });
+  settings.codex = true;
+  usage.controlOpened(other);
+  const { claude, codex } = echo("1")!;
+  receive("claude", claude!.generation, 1, "1", JSON.stringify(empty("claude")));
+  receive("codex", codex!.generation, 1, "1", JSON.stringify(empty("codex")));
+  assert.deepEqual(read().claude, { status: "fresh", observedAt, accounts: [] });
+  echo("2");
+  receive("claude", claude!.generation, 2, "2", "", other);
+  receive("claude", claude!.generation, 1, "2", "");
+  assert.equal(read().claude.status, "fresh");
+  receive("claude", claude!.generation, 2, "2", "");
+  assert.deepEqual(read().claude, { status: "unavailable", reason: "invalid-update", lastObservedAt: observedAt });
+  assert.equal(read().codex.status, "fresh");
+  assert.equal(echo("3")!.claude?.receivedRevision, 1);
+  receive("codex", codex!.generation, 2, "3", JSON.stringify({
+    version: 1, provider: "codex", status: "unavailable", reason: "read-failed",
+  }));
+  assert.deepEqual(read().codex, { status: "unavailable", reason: "read-failed", lastObservedAt: observedAt });
+  const replacement = { ...owner, id: "replacement" };
+  usage.controlOpened(replacement);
+  const next = echo("1", replacement)!.codex!;
+  receive("codex", codex!.generation, 1, "1", JSON.stringify(empty("codex")), replacement);
+  assert.deepEqual(read().codex, { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: observedAt });
+  receive("codex", next.generation, 1, "1", JSON.stringify(empty("codex")), replacement);
+  settings.generation = 2;
+  assert.deepEqual(read().codex, { status: "unavailable", reason: "revoked", lastObservedAt: observedAt });
+  settings.nodeId = "different-owner";
+  assert.deepEqual(read().codex, { status: "unavailable", reason: "disconnected", lastObservedAt: null });
+});
+
+void test("only a retained unused nonce from a sent echo authorizes an update", () => {
+  const { echo, receive, read } = fixture();
+  const grant = echo("1", owner, false)!.claude!.generation;
+  const update = JSON.stringify(empty("claude"));
+  receive("claude", grant, 1, "1", update);
+  assert.equal(read().claude.status, "unavailable");
+  for (const nonce of ["2", "3", "4", "5", "9007199254740992", "9007199254740993"]) echo(nonce);
+  receive("claude", grant, 2, "2", update);
+  assert.equal(read().claude.status, "unavailable");
+  receive("claude", grant, 3, "9007199254740992", update);
+  assert.equal(read().claude.status, "fresh");
+  receive("claude", grant, 4, "9007199254740992", update);
+  assert.equal(read().claude.status, "unavailable");
+  receive("claude", grant, 5, "9007199254740993", update);
+  assert.equal(read().claude.status, "fresh");
+  receive("claude", grant, 6, "0", update);
+  assert.equal(read().claude.status, "unavailable");
+});
+
+void test("provider deadlines stay bound to their echo while each window expires at its cutoff", () => {
+  fc.assert(fc.property(fc.integer({ min: 0, max: 360_000 }), delay => {
+    const { clock, echo, receive, read } = fixture();
+    const grant = echo("1")!.claude!.generation;
+    const iso = (offset: number) => new Date(Date.parse(observedAt) + offset).toISOString();
+    const window = { status: "available", percentUsed: 10, measuredAt: null, resetAt: iso(10) };
+    const account = { displayLabel: null, provider: "claude", observedAt, fiveHour: window,
+      weekly: { ...window, resetAt: null, measuredAt: iso(20 - 900_000) } };
+    const body = JSON.stringify({ ...empty("claude"), accounts: [account] });
+    clock.monotonicMs = delay;
+    clock.wallMs += delay;
+    receive("claude", grant, 1, "1", body);
+    clock.wallMs -= 10_000;
+    const view = read().claude;
+    if (delay < 180_000) {
+      assert.equal(view.status, "fresh");
+      assert.equal(view.accounts[0]?.fiveHour.status === "available" && view.accounts[0].fiveHour.stale, delay >= 10);
+      assert.equal(view.accounts[0]?.weekly.status === "available" && view.accounts[0].weekly.stale, delay >= 20);
+    }
+    clock.monotonicMs = Math.max(delay, 180_000);
+    assert.deepEqual(read().claude, { status: "unavailable", reason: "stale", lastObservedAt: delay < 180_000 ? observedAt : null });
+    clock.wallMs = Date.parse(observedAt);
+    echo("2");
+    receive("claude", grant, 2, "2", body);
+    const corrected = read().claude;
+    assert.deepEqual(corrected.status === "fresh" && corrected.accounts[0]?.fiveHour, { ...window, stale: false });
+  }), { examples: [[0], [9], [10], [19], [20], [179_999], [180_000]] });
+});

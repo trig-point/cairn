@@ -1,0 +1,23 @@
+  Muse Code 1.4.25
+
+  Skills: 112 loaded · 1 warning · 2 details hidden (ctrl+o to expand)
+
+❯ Run the shell command: rm notes.txt
+
+◆ Running it now.
+
+◇ Calling tools (3s · esc to interrupt)
+
+── Voice input (⌥ + v to start) ────────────────────────────────────────────────────────────────────────────────────────
+Approval request · keys active in a moment
+
+  $ rm notes.txt
+  Stage 1/1
+  Current argv: ["rm","notes.txt"]
+
+⟩ 1. Allow this stage once (y)
+  2. Always allow in this workspace: rm ... (p)
+  3. Abort the entire command (esc)
+Change approval defaults in /permissions
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+  muse-wonder-1.0 · high · /tmp/project · Launch overrides

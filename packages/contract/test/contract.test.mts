@@ -1,0 +1,969 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ZodError } from "zod";
+import {
+  agentGoneSchema,
+  agentFeedStatusSchema,
+  agentKillAckSchema,
+  agentKillSchema,
+  agentKillStalledSchema,
+  agentSpawnedSchema,
+  agentStateSchema,
+  isLoopbackBind,
+  paneOutputSchema,
+  paneResyncRequiredSchema,
+  parseClientMessage,
+  parseServerMessage,
+  parseWireMessage,
+  PROTOCOL_VERSION_MAX,
+  PROTOCOL_VERSION_MIN,
+  questionAnswerAcceptedSchema,
+  wireMessageTable,
+  type FieldDefinition,
+  type MessageDefinition,
+  type RefinementCondition,
+} from "../src/index.ts";
+
+function captureParseError(parseMessage: () => unknown): ZodError {
+  try {
+    parseMessage();
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error("expected message parsing to fail");
+}
+
+void test("loopback binds require literal loopback IP addresses", () => {
+  assert.equal(isLoopbackBind("127.0.0.1"), true);
+  assert.equal(isLoopbackBind("::1"), true);
+  assert.equal(isLoopbackBind("0.0.0.0"), false);
+  assert.equal(isLoopbackBind("::"), false);
+  assert.equal(
+    isLoopbackBind("localhost"),
+    false,
+    "localhost must fail closed because hostname resolution can change after validation",
+  );
+});
+
+const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
+  "hello",
+  "agent.feed.subscribe",
+  "agent.feed.unsubscribe",
+  // Answered by the one sidecar the canonical connector reports to, whichever node asks (CAI-2069).
+  "corpus.publication",
+  "fleet.join.answer", // Answered from the pending-join store, never routed to a node (CAI-3576).
+  "profile.read",
+  "profile.propose",
+  "agent.spawn.managed",
+  "usage.get",
+  "fleet.health.get",
+  "operator.ask.request",
+  "operator.ruling.request",
+  "director.inbox.request",
+  "fleet.rail-groups.request",
+  "agent.roles.request",
+  "tracked-work.page.get",
+  "tracked-work.summary.get",
+  "tracked-work.slice.get",
+  "tracked-work.register",
+  "tracked-work.remove",
+  "glossary.define",
+]);
+
+function validValueForField(fieldDefinition: FieldDefinition): unknown {
+  if (fieldDefinition.nullable === true) {
+    return null;
+  }
+  switch (fieldDefinition.kind) {
+    case "string":
+      return fieldDefinition.pattern === undefined ? "value" : "a0000000-0000-4000-8000-000000000000";
+    case "base64":
+      return "AQ==";
+    case "number":
+    case "integer":
+      return fieldDefinition.min ?? 1;
+    case "boolean":
+      return true;
+    case "literal":
+      return fieldDefinition.value;
+    case "schema":
+      throw new Error(`No fixture for schema ${fieldDefinition.schema}`);
+    case "enum":
+      return fieldDefinition.values[0];
+    case "array":
+      return Array.from(
+        { length: Math.max(fieldDefinition.minItems ?? 0, 1) },
+        () => validValueForField(fieldDefinition.items),
+      );
+    case "object":
+      return Object.fromEntries(
+        Object.entries(fieldDefinition.fields)
+          .filter(([, nestedFieldDefinition]) => nestedFieldDefinition.optional !== true)
+          .map(([fieldName, nestedFieldDefinition]) => [
+            fieldName,
+            validValueForField(nestedFieldDefinition),
+          ]),
+      );
+    case "union": {
+      const [discriminatorValue, variantFields] = Object.entries(fieldDefinition.variants)[0] ?? [];
+      if (discriminatorValue === undefined || variantFields === undefined) {
+        throw new Error("A union field has no variants");
+      }
+      return {
+        [fieldDefinition.discriminator]: discriminatorValue,
+        ...(validValueForField({ kind: "object", fields: variantFields }) as Record<string, unknown>),
+      };
+    }
+    default: {
+      const unsupportedFieldDefinition: never = fieldDefinition;
+      throw new Error(`Unsupported field definition: ${JSON.stringify(unsupportedFieldDefinition)}`);
+    }
+  }
+}
+
+function refinementConditionHolds(
+  message: Record<string, unknown>,
+  condition: RefinementCondition,
+): boolean {
+  return condition.operator === "equals"
+    ? message[condition.field] === condition.value
+    : message[condition.field] !== condition.value;
+}
+
+// A row whose validity turns on a refinement cannot be built from its field definitions alone:
+// a nullable field reads as null, which a non-null refinement forbids. Applying the row's own
+// refinements keeps this builder total without requiring a list of exceptions.
+function validMessageForDefinition(messageDefinition: MessageDefinition): Record<string, unknown> {
+  const firstVariant = messageDefinition.variants?.[0] ?? {};
+  const message: Record<string, unknown> = Object.fromEntries(
+    Object.entries({ ...messageDefinition.fields, ...firstVariant })
+      .filter(([, fieldDefinition]) => fieldDefinition.optional !== true)
+    .map(([fieldName, fieldDefinition]) => [fieldName, validValueForField(fieldDefinition)]),
+  );
+  for (const refinement of messageDefinition.refinements ?? []) {
+    if (refinement.kind !== "field-nullability" || refinement.requirement !== "non-null") {
+      continue;
+    }
+    const fieldDefinition = messageDefinition.fields[refinement.field];
+    if (fieldDefinition === undefined || !refinementConditionHolds(message, refinement.when)) {
+      continue;
+    }
+    message[refinement.field] = validValueForField({ ...fieldDefinition, nullable: false });
+  }
+  return message;
+}
+
+void test("the client parser rejects an unknown message type", () => {
+  const parseError = captureParseError(() =>
+    parseClientMessage({ type: "session.unknown", requestId: 7 }),
+  );
+  assert.deepEqual(parseError.issues[0]?.path, ["type"]);
+  assert.equal(parseError.issues[0]?.code, "invalid_union");
+});
+
+void test("all non-fleet-wide client commands require a non-empty node identity", () => {
+  const routedClientMessageEntries = Object.entries(wireMessageTable).filter(
+    ([messageType, messageDefinition]) =>
+      messageDefinition.direction === "client-to-server" &&
+      !fleetWideClientMessageTypes.has(messageType),
+  );
+  const missingNodeIdMessageTypes = routedClientMessageEntries
+    .filter(
+      ([, messageDefinition]) => !Object.hasOwn(messageDefinition.fields, "nodeId"),
+    )
+    .map(([messageType]) => messageType)
+    .sort();
+
+  assert.deepEqual(missingNodeIdMessageTypes, [], "every routed client command must carry nodeId");
+
+  for (const [messageType, messageDefinition] of routedClientMessageEntries) {
+    const validMessage = validMessageForDefinition(messageDefinition);
+    const missingNodeIdMessage = { ...validMessage };
+    delete missingNodeIdMessage.nodeId;
+    const missingNodeIdError = captureParseError(() => parseClientMessage(missingNodeIdMessage));
+    assert.deepEqual(missingNodeIdError.issues[0]?.path, ["nodeId"], `${messageType} missing nodeId`);
+
+    const emptyNodeIdError = captureParseError(() =>
+      parseClientMessage({ ...validMessage, nodeId: "" }),
+    );
+    assert.deepEqual(emptyNodeIdError.issues[0]?.path, ["nodeId"], `${messageType} empty nodeId`);
+
+    const parsedMessage = parseClientMessage({ ...validMessage, nodeId: "node-1" });
+    assert.equal(parsedMessage.type, messageType);
+  }
+});
+
+void test("wire validators ignore unknown fields on known message types", () => {
+  const parsedMessage = parseWireMessage({
+    type: "hello",
+    requestId: "request-1",
+    protocolVersions: { min: 1, max: 1, futureRangeField: true },
+    capabilities: [],
+    future: 1,
+  });
+  assert.deepEqual(parsedMessage, {
+    type: "hello",
+    requestId: "request-1",
+    protocolVersions: { min: 1, max: 1 },
+    capabilities: [],
+  });
+  const refusal = { type: "error", requestId: "read-1", code: "file-refused", message: "refused" } as const;
+  for (const fileRefusal of ["outside-roots", "not-markdown", "not-found", "file-unreadable", "too-large", "file-changed", "no-working-directory", "cursor-stale", null, 7, {}]) {
+    assert.deepEqual(parseServerMessage({ ...refusal, fileRefusal }), refusal);
+  }
+});
+
+void test("a lease transfer names the key it leaves, the key it lands on and the owner", () => {
+  const occurrenceTransfer = parseServerMessage({
+    type: "lease.transferred",
+    nodeId: "node-transfer",
+    sessionId: "session-transfer",
+    replacedOccurrenceId: "occurrence-transfer",
+    ownerId: "owner-transfer",
+    epoch: 2,
+    expiresAt: "2026-09-18T12:00:03.000Z",
+    expiresInMilliseconds: 3_000,
+  });
+  assert.equal(occurrenceTransfer.type, "lease.transferred");
+  if (occurrenceTransfer.type !== "lease.transferred" || !("replacedOccurrenceId" in occurrenceTransfer)) {
+    throw new Error("expected a transfer that replaces an occurrence key");
+  }
+  assert.equal(occurrenceTransfer.replacedOccurrenceId, "occurrence-transfer");
+  assert.equal(occurrenceTransfer.sessionId, "session-transfer");
+  assert.equal(occurrenceTransfer.ownerId, "owner-transfer");
+  assert.equal(occurrenceTransfer.epoch, 2);
+
+  const sessionTransfer = parseServerMessage({
+    type: "lease.transferred",
+    nodeId: "node-transfer",
+    sessionId: "session-second",
+    replacedSessionId: "session-first",
+    ownerId: "owner-transfer",
+    epoch: 1,
+    expiresAt: "2026-09-18T12:00:03.000Z",
+  });
+  assert.equal(sessionTransfer.type, "lease.transferred");
+  if (sessionTransfer.type !== "lease.transferred" || !("replacedSessionId" in sessionTransfer)) {
+    throw new Error("expected a transfer that replaces a session key");
+  }
+  assert.equal(sessionTransfer.replacedSessionId, "session-first");
+
+  const transferWithoutReplacedKey = {
+    type: "lease.transferred",
+    nodeId: "node-transfer",
+    sessionId: "session-transfer",
+    ownerId: "owner-transfer",
+    epoch: 1,
+    expiresAt: "2026-09-18T12:00:03.000Z",
+  };
+  assert.throws(() => parseServerMessage(transferWithoutReplacedKey), ZodError);
+  assert.throws(() => parseServerMessage({
+    ...transferWithoutReplacedKey,
+    replacedOccurrenceId: "occurrence-transfer",
+    replacedSessionId: "session-first",
+  }), ZodError);
+});
+
+void test("the hello acknowledgement states this connection's owner id", () => {
+  const acknowledgement = {
+    type: "hello.ack",
+    requestId: "request-identity",
+    protocolVersion: PROTOCOL_VERSION_MAX,
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    ownerId: "owner-connection",
+  };
+  const parsed = parseServerMessage(acknowledgement);
+  assert.equal(parsed.type, "hello.ack");
+  if (parsed.type !== "hello.ack") {
+    throw new Error("expected a hello acknowledgement");
+  }
+  assert.equal(parsed.ownerId, "owner-connection");
+
+  const { ownerId: ignoredOwnerId, ...withoutOwner } = acknowledgement;
+  void ignoredOwnerId;
+  assert.throws(() => parseServerMessage(withoutOwner), ZodError);
+  assert.throws(() => parseServerMessage({ ...acknowledgement, ownerId: "" }), ZodError);
+});
+
+void test("question answer accepted distinguishes written from partial delivery", () => {
+  for (const outcome of ["written", "partial-delivery"] as const) {
+    const message = {
+      type: "question.answer.accepted",
+      requestId: "request-1",
+      agentId: "agent-1",
+      questionId: "question-1",
+      outcome,
+    };
+    assert.deepEqual(questionAnswerAcceptedSchema.parse(message), message);
+  }
+
+  const missingOutcome = questionAnswerAcceptedSchema.safeParse({
+    type: "question.answer.accepted",
+    requestId: "request-1",
+    agentId: "agent-1",
+    questionId: "question-1",
+  });
+  assert.equal(missingOutcome.success, false);
+  if (missingOutcome.success) {
+    throw new Error("expected an outcome-less answer acknowledgement to fail validation");
+  }
+  assert.deepEqual(missingOutcome.error.issues[0]?.path, ["outcome"]);
+});
+
+void test("hello rejects an inverted protocol version range", () => {
+  const parseError = captureParseError(() =>
+    parseClientMessage({
+      type: "hello",
+      requestId: "request-1",
+      protocolVersions: { min: 2, max: 1 },
+      capabilities: [],
+    }),
+  );
+  assert.deepEqual(parseError.issues[0]?.path, ["protocolVersions", "max"]);
+});
+
+void test("state validators enforce question identity conditionally", () => {
+  const stateCases = [
+    { state: "question", questionId: "question-1", valid: true },
+    { state: "question", questionId: null, valid: false },
+    { state: "blocked", questionId: null, valid: true },
+    { state: "blocked", questionId: "question-1", valid: false },
+    { state: "running", questionId: null, valid: true },
+    { state: "running", questionId: "question-1", valid: false },
+  ] as const;
+
+  for (const stateCase of stateCases) {
+    const result = agentStateSchema.safeParse({
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: stateCase.questionId,
+      occurrenceId: "occurrence-1",
+      state: stateCase.state,
+    });
+
+    assert.equal(result.success, stateCase.valid, `${stateCase.state}/${stateCase.questionId}`);
+    if (stateCase.valid) {
+      if (!result.success) {
+        throw new Error("expected legal state and question identity to validate");
+      }
+      continue;
+    }
+    if (result.success) {
+      throw new Error("expected mismatched state and question identity to fail validation");
+    }
+    assert.deepEqual(result.error.issues[0]?.path, ["questionId"]);
+  }
+});
+
+void test("state validators bind the session identity to the starting state in both directions", () => {
+  const sessionCases = [
+    { state: "starting", sessionId: null, valid: true },
+    { state: "starting", sessionId: "session-1", valid: false },
+    { state: "running", sessionId: "session-1", valid: true },
+    { state: "running", sessionId: null, valid: false },
+    { state: "waiting", sessionId: null, valid: false },
+    { state: "question", sessionId: null, valid: false },
+  ] as const;
+
+  for (const sessionCase of sessionCases) {
+    const result = agentStateSchema.safeParse({
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: sessionCase.sessionId,
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: sessionCase.state === "question" ? "question-1" : null,
+      occurrenceId: "occurrence-1",
+      state: sessionCase.state,
+    });
+
+    assert.equal(result.success, sessionCase.valid, `${sessionCase.state}/${sessionCase.sessionId}`);
+    if (result.success) {
+      continue;
+    }
+    assert.deepEqual(result.error.issues[0]?.path, ["sessionId"]);
+  }
+});
+
+void test("state validators accept input readiness only on a starting agent", () => {
+  const readinessCases = [
+    { state: "starting", sessionId: null, inputReady: true, valid: true },
+    { state: "starting", sessionId: null, inputReady: false, valid: true },
+    { state: "running", sessionId: "session-1", inputReady: true, valid: false },
+    { state: "waiting", sessionId: "session-1", inputReady: false, valid: false },
+    { state: "waiting", sessionId: "session-1", inputReady: undefined, valid: true },
+  ] as const;
+
+  for (const readinessCase of readinessCases) {
+    const result = agentStateSchema.safeParse({
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: readinessCase.sessionId,
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: null,
+      occurrenceId: "occurrence-1",
+      state: readinessCase.state,
+      ...(readinessCase.inputReady === undefined ? {} : { inputReady: readinessCase.inputReady }),
+    });
+
+    assert.equal(result.success, readinessCase.valid, `${readinessCase.state}/${readinessCase.inputReady}`);
+    if (result.success) {
+      continue;
+    }
+    assert.deepEqual(result.error.issues[0]?.path, ["inputReady"]);
+  }
+});
+
+void test("an unknown input state carries exactly one reason, a session and no question id", () => {
+  const unknownCases = [
+    { state: "unknown", sessionId: "session-1", unknownReason: "screen-pending", questionId: null, valid: true, path: undefined },
+    { state: "unknown", sessionId: "session-1", unknownReason: "screen-unreadable", questionId: null, valid: true, path: undefined },
+    { state: "unknown", sessionId: "session-1", unknownReason: "screen-unparsed", questionId: null, valid: true, path: undefined },
+    { state: "unknown", sessionId: "session-1", unknownReason: "prompt-unrecognized", questionId: null, valid: true, path: undefined },
+    { state: "unknown", sessionId: "session-1", unknownReason: "not-observed", questionId: null, valid: true, path: undefined },
+    { state: "unknown", sessionId: "session-1", unknownReason: undefined, questionId: null, valid: false, path: "unknownReason" },
+    { state: "unknown", sessionId: "session-1", unknownReason: "guessed", questionId: null, valid: false, path: "unknownReason" },
+    { state: "unknown", sessionId: null, unknownReason: "screen-pending", questionId: null, valid: false, path: "sessionId" },
+    { state: "unknown", sessionId: "session-1", unknownReason: "screen-pending", questionId: "question-1", valid: false, path: "questionId" },
+    { state: "waiting", sessionId: "session-1", unknownReason: "screen-pending", questionId: null, valid: false, path: "unknownReason" },
+    { state: "blocked", sessionId: "session-1", unknownReason: "screen-unparsed", questionId: null, valid: false, path: "unknownReason" },
+    { state: "blocked", sessionId: "session-1", unknownReason: undefined, questionId: null, valid: true, path: undefined },
+  ] as const;
+
+  for (const unknownCase of unknownCases) {
+    const result = agentStateSchema.safeParse({
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: unknownCase.sessionId,
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: unknownCase.questionId,
+      occurrenceId: "occurrence-1",
+      state: unknownCase.state,
+      ...(unknownCase.unknownReason === undefined ? {} : { unknownReason: unknownCase.unknownReason }),
+    });
+
+    const label = `${unknownCase.state}/${String(unknownCase.unknownReason)}/${String(unknownCase.sessionId)}`;
+    assert.equal(result.success, unknownCase.valid, label);
+    if (result.success) {
+      assert.equal(result.data.unknownReason, unknownCase.unknownReason, label);
+      continue;
+    }
+    assert.ok(
+      result.error.issues.some((issue) => issue.path[0] === unknownCase.path),
+      `${label}: ${JSON.stringify(result.error.issues)}`,
+    );
+  }
+});
+
+void test("state validators accept the worked mark only on a starting agent", () => {
+  const workedCases = [
+    { state: "starting", sessionId: null, hasWorked: true, valid: true },
+    { state: "starting", sessionId: null, hasWorked: false, valid: true },
+    { state: "starting", sessionId: null, hasWorked: undefined, valid: true },
+    { state: "running", sessionId: "session-1", hasWorked: true, valid: false },
+    { state: "waiting", sessionId: "session-1", hasWorked: false, valid: false },
+    { state: "waiting", sessionId: "session-1", hasWorked: undefined, valid: true },
+  ] as const;
+
+  for (const workedCase of workedCases) {
+    const result = agentStateSchema.safeParse({
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: workedCase.sessionId,
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: null,
+      occurrenceId: "occurrence-1",
+      state: workedCase.state,
+      ...(workedCase.hasWorked === undefined ? {} : { hasWorked: workedCase.hasWorked }),
+    });
+
+    assert.equal(result.success, workedCase.valid, `${workedCase.state}/${workedCase.hasWorked}`);
+    if (result.success) {
+      continue;
+    }
+    assert.deepEqual(result.error.issues[0]?.path, ["hasWorked"]);
+  }
+});
+
+void test("departure and spawn replies carry a null session with no state to bind it to", () => {
+  const goneResult = agentGoneSchema.safeParse({
+    type: "agent.gone",
+    agentId: "agent-1",
+    sessionId: null,
+    paneId: "pane-1",
+    occurrenceId: "occurrence-1",
+    reason: "pane-closed",
+  });
+  assert.equal(goneResult.success, true);
+
+  const spawnedMessage = parseServerMessage({
+    type: "agent.spawned",
+    requestId: "request-1",
+    nodeId: "node-1",
+    agentId: "agent-1",
+    name: "agent",
+    sessionId: null,
+    paneId: "pane-1",
+    parentAgentId: null,
+    groupingStatus: "ungrouped",
+    groupingReason: "dispatch roster is locked",
+    occurrenceId: "occurrence-1",
+  });
+  assert.equal(spawnedMessage.type, "agent.spawned");
+  assert.equal(spawnedMessage.sessionId, null);
+  assert.equal(spawnedMessage.groupingStatus, "ungrouped");
+  assert.equal(spawnedMessage.groupingReason, "dispatch roster is locked");
+
+  const blockedSpawnedResult = agentSpawnedSchema.safeParse({
+    type: "agent.spawned",
+    requestId: "request-1",
+    nodeId: "node-1",
+    agentId: "agent-1",
+    name: "agent",
+    startedState: "blocked",
+    sessionId: null,
+    paneId: "pane-1",
+    parentAgentId: null,
+    occurrenceId: "occurrence-1",
+  });
+  assert.equal(blockedSpawnedResult.success, true);
+  if (blockedSpawnedResult.success) {
+    assert.equal(blockedSpawnedResult.data.startedState, "blocked");
+  }
+});
+
+void test("feed-unavailable preserves its typed state and rejects malformed values", () => {
+  for (const unavailable of ["never-connected", "offline", "revoked"]) {
+    const parsedMessage = parseServerMessage({
+      type: "agent.feed.status",
+      nodeId: "node-1",
+      status: "feed-unavailable",
+      reason: "feed has not opened",
+      unavailable,
+    });
+    assert.equal(parsedMessage.type, "agent.feed.status");
+    if (parsedMessage.type !== "agent.feed.status") {
+      throw new Error("expected an agent.feed.status message");
+    }
+    assert.equal("unavailable" in parsedMessage ? parsedMessage.unavailable : undefined, unavailable);
+    assert.equal(parsedMessage.reason, "feed has not opened");
+  }
+
+  const invalidResult = agentFeedStatusSchema.safeParse({
+    type: "agent.feed.status",
+    status: "feed-unavailable",
+    unavailable: "unknown",
+  });
+  assert.equal(invalidResult.success, false);
+  if (invalidResult.success) {
+    throw new Error("expected an unknown unavailable state to fail validation");
+  }
+  assert.deepEqual(invalidResult.error.issues[0]?.path, ["unavailable"]);
+
+  const availableResult = agentFeedStatusSchema.safeParse({
+    type: "agent.feed.status",
+    status: "feed-available",
+    unavailable: "offline",
+  });
+  assert.equal(availableResult.success, false);
+  if (availableResult.success) {
+    throw new Error("expected feed-available to reject an unavailable state");
+  }
+  assert.deepEqual(availableResult.error.issues[0]?.path, ["unavailable"]);
+});
+
+void test("feed-unavailable remains readable when the typed state is missing", () => {
+  const parsedMessage = parseServerMessage({
+    type: "agent.feed.status",
+    nodeId: "node-1",
+    status: "feed-unavailable",
+    reason: "legacy sidecar status",
+  });
+  assert.equal(parsedMessage.type, "agent.feed.status");
+  if (parsedMessage.type !== "agent.feed.status") {
+    throw new Error("expected an agent.feed.status message");
+  }
+  assert.equal(parsedMessage.reason, "legacy sidecar status");
+  assert.equal("unavailable" in parsedMessage, false);
+});
+
+void test("feed status carries only known optional action capabilities", () => {
+  const parsedMessage = parseServerMessage({
+    type: "agent.feed.status",
+    status: "feed-available",
+    nodeId: "node-1",
+    actionCapabilities: ["pane.readiness", "pane.input", "pane.read"],
+  });
+  assert.equal(parsedMessage.type, "agent.feed.status");
+  if (parsedMessage.type !== "agent.feed.status") {
+    throw new Error("expected an agent.feed.status message");
+  }
+  assert.deepEqual(parsedMessage.actionCapabilities, ["pane.readiness", "pane.input", "pane.read"]);
+
+  const invalidResult = agentFeedStatusSchema.safeParse({
+    type: "agent.feed.status",
+    status: "feed-available",
+    actionCapabilities: ["pane.teleport"],
+  });
+  assert.equal(invalidResult.success, false);
+  if (invalidResult.success) {
+    throw new Error("expected an unknown action capability to fail validation");
+  }
+  assert.deepEqual(invalidResult.error.issues[0]?.path, ["actionCapabilities", 0]);
+});
+
+// Written out by hand instead of derived from the table: Stryker generates no mutants inside an
+// as-const literal, so a wrong or missing row here is invisible to the mutation score (CAI-1611).
+void test("the action capability list is exactly the connector actions the sidecar reads", () => {
+  const expectedActionCapabilities = [
+    "workspace.create",
+    "agent.start",
+    "pane.occupancy",
+    "pane.readiness",
+    "pane.input",
+    "agent.prompt",
+    "pane.keys",
+    "pane.close",
+    "directory.list",
+    "directory.resolve",
+    "cancel",
+    "pane.read",
+    "corpus.write",
+    "pane.resize",
+    "agent.forget",
+    "corpus.inbox",
+    "corpus.promote",
+    "corpus.discard",
+    "pane.processes",
+    "process.status",
+    "transcript.read",
+    "transcript.item.read",
+    "agent.rename",
+    "agent.parent.set",
+    "agent.sessions.list",
+    "gateway.key.issue",
+    "gateway.key.store",
+    "gateway.keys.reconcile",
+  ];
+  const actionCapabilitiesField =
+    wireMessageTable["agent.feed.status"].fields.actionCapabilities;
+  assert.equal(actionCapabilitiesField?.kind, "array");
+  if (actionCapabilitiesField?.kind !== "array") {
+    throw new Error("expected action capabilities to be an array field");
+  }
+  const capabilityItems = actionCapabilitiesField.items;
+  assert.equal(capabilityItems.kind, "enum");
+  if (capabilityItems.kind !== "enum") {
+    throw new Error("expected action capabilities to hold an enum");
+  }
+  assert.deepEqual([...capabilityItems.values].sort(), [...expectedActionCapabilities].sort());
+  assert.equal(new Set(capabilityItems.values).size, expectedActionCapabilities.length);
+});
+
+void test("expiry release does not require request correlation", () => {
+  const result = parseServerMessage({
+    type: "lease.released",
+    sessionId: "session-1",
+    epoch: 2,
+    reason: "expired",
+  });
+
+  assert.deepEqual(result, {
+    type: "lease.released",
+    sessionId: "session-1",
+    epoch: 2,
+    reason: "expired",
+  });
+});
+
+void test("lineage validators preserve an explicit unparented value", () => {
+  const result = agentStateSchema.safeParse({
+    type: "agent.state",
+    agentId: "agent-1",
+    name: "agent",
+    sessionId: "session-1",
+    paneId: "pane-1",
+    parentAgentId: null,
+    questionId: null,
+    occurrenceId: "occurrence-1",
+    state: "waiting",
+  });
+
+  assert.equal(result.success, true);
+  if (!result.success) {
+    throw new Error("expected explicit unparented lineage to validate");
+  }
+  assert.equal(result.data.parentAgentId, null);
+});
+
+void test("pane output carries the frame flag, the observer geometry and the epoch reason", () => {
+  const frame = {
+    type: "pane.output",
+    paneId: "pane-1",
+    epoch: 1,
+    sequence: 3,
+    full: false,
+    geometry: { width: 120, height: 40 },
+    epochReason: "overflow",
+    data: "",
+  };
+
+  assert.deepEqual(paneOutputSchema.parse(frame), frame);
+});
+
+void test("resync-required carries the epoch reason beside why the client must resync", () => {
+  const hardFailure = {
+    type: "pane.resync-required",
+    paneId: "pane-1",
+    epoch: 2,
+    sequence: 7,
+    epochReason: "frame-too-large",
+    reason: "frame-too-large",
+  };
+  const expiredWait = { ...hardFailure, epochReason: "resubscribe", reason: "history-overflow" };
+
+  assert.deepEqual(paneResyncRequiredSchema.parse(hardFailure), hardFailure);
+  assert.deepEqual(paneResyncRequiredSchema.parse(expiredWait), expiredWait);
+  assert.equal(
+    paneResyncRequiredSchema.safeParse({ ...hardFailure, epochReason: undefined }).success,
+    false,
+  );
+});
+
+void test("the three launch-bearing messages each reject a payload without an occurrence id", () => {
+  // Red: make occurrenceId optional in the message table and every case below validates.
+  const launchBearingPayloads = [
+    ["agent.state", agentStateSchema, {
+      type: "agent.state",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      parentAgentId: null,
+      questionId: null,
+      state: "waiting",
+    }],
+    ["agent.gone", agentGoneSchema, {
+      type: "agent.gone",
+      agentId: "agent-1",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      reason: "pane-closed",
+    }],
+    ["agent.spawned", agentSpawnedSchema, {
+      type: "agent.spawned",
+      requestId: "request-1",
+      nodeId: "node-1",
+      agentId: "agent-1",
+      name: "agent",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      parentAgentId: null,
+    }],
+  ] as const;
+
+  for (const [messageType, schema, payloadWithoutOccurrence] of launchBearingPayloads) {
+    const missingResult = schema.safeParse(payloadWithoutOccurrence);
+    assert.equal(missingResult.success, false, messageType);
+    if (missingResult.success) {
+      throw new Error(`expected ${messageType} to require an occurrence id`);
+    }
+    assert.deepEqual(missingResult.error.issues[0]?.path, ["occurrenceId"], messageType);
+
+    const emptyResult = schema.safeParse({ ...payloadWithoutOccurrence, occurrenceId: "" });
+    assert.equal(emptyResult.success, false, messageType);
+
+    const presentResult = schema.safeParse({
+      ...payloadWithoutOccurrence,
+      occurrenceId: "occurrence-1",
+    });
+    assert.equal(presentResult.success, true, messageType);
+  }
+});
+
+void test("every kill message requires each of its identity fields", () => {
+  const killPayloads = [
+    ["agent.kill", agentKillSchema, {
+      type: "agent.kill",
+      requestId: "request-1",
+      nodeId: "node-1",
+      sessionId: "session-1",
+      agentId: "agent-1",
+      occurrenceId: "occurrence-1",
+      paneId: "pane-1",
+      epoch: 1,
+    }],
+    ["agent.kill.ack", agentKillAckSchema, {
+      type: "agent.kill.ack",
+      requestId: "request-1",
+      nodeId: "node-1",
+      agentId: "agent-1",
+      occurrenceId: "occurrence-1",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      daemonResult: "accepted",
+    }],
+    ["agent.kill.stalled", agentKillStalledSchema, {
+      type: "agent.kill.stalled",
+      requestId: "request-1",
+      nodeId: "node-1",
+      agentId: "agent-1",
+      occurrenceId: "occurrence-1",
+      sessionId: "session-1",
+      paneId: "pane-1",
+      waitedMs: 10_000,
+      evidence: "departure-timeout",
+    }],
+  ] as const;
+
+  for (const [messageType, schema, completePayload] of killPayloads) {
+    assert.equal(schema.safeParse(completePayload).success, true, messageType);
+    for (const fieldName of Object.keys(completePayload)) {
+      if (fieldName === "type") {
+        continue;
+      }
+      const withoutField = Object.assign(
+        Object.create(null) as Record<string, unknown>,
+        completePayload,
+      );
+      delete withoutField[fieldName];
+      assert.equal(
+        schema.safeParse(withoutField).success,
+        false,
+        `${messageType} accepted a payload with no ${fieldName}`,
+      );
+    }
+  }
+});
+
+void test("a hello round trips with and without the resume token", () => {
+  const withoutToken = parseClientMessage({
+    type: "hello",
+    requestId: "request-token-absent",
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+  });
+  assert.deepEqual(withoutToken, {
+    type: "hello",
+    requestId: "request-token-absent",
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+  });
+
+  const presentedResumeToken = Buffer.alloc(32, "r").toString("base64url");
+  const withToken = parseClientMessage({
+    type: "hello",
+    requestId: "request-token-present",
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    resumeToken: presentedResumeToken,
+  });
+  assert.deepEqual(withToken, {
+    type: "hello",
+    requestId: "request-token-present",
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    resumeToken: presentedResumeToken,
+  });
+});
+
+void test("a hello cannot carry an owner id at all, and an empty resume token is refused", () => {
+  // The owner id is public, so a hello that presented one would be presenting nothing. The field
+  // is not optional here, it is absent, and the validator drops it like any unknown key.
+  const withOwnerId = parseClientMessage({
+    type: "hello",
+    requestId: "request-owner-id",
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    ownerId: "3f1d2c0e-6a48-4a1b-9c37-2b6f0b9a1d55",
+  });
+  assert.equal("ownerId" in withOwnerId, false);
+
+  assert.throws(
+    () =>
+      parseClientMessage({
+        type: "hello",
+        requestId: "request-token-empty",
+        protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+        capabilities: [],
+        resumeToken: "",
+      }),
+    ZodError,
+  );
+});
+
+void test("the hello acknowledgement carries the public owner id and the private resume token", () => {
+  const acknowledgedResumeToken = Buffer.alloc(32, "r").toString("base64url");
+  const acknowledged = parseServerMessage({
+    type: "hello.ack",
+    requestId: "request-ack",
+    protocolVersion: PROTOCOL_VERSION_MAX,
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    ownerId: "3f1d2c0e-6a48-4a1b-9c37-2b6f0b9a1d55",
+    resumeToken: acknowledgedResumeToken,
+  });
+  assert.equal(acknowledged.type, "hello.ack");
+  if (acknowledged.type !== "hello.ack") {
+    throw new Error("expected a hello acknowledgement");
+  }
+  assert.equal(acknowledged.ownerId, "3f1d2c0e-6a48-4a1b-9c37-2b6f0b9a1d55");
+  assert.equal(acknowledged.resumeToken, acknowledgedResumeToken);
+
+  // A sidecar that issues no token leaves a client unable to resume, not unable to connect.
+  const withoutToken = parseServerMessage({
+    type: "hello.ack",
+    requestId: "request-ack-no-token",
+    protocolVersion: PROTOCOL_VERSION_MAX,
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    ownerId: "3f1d2c0e-6a48-4a1b-9c37-2b6f0b9a1d55",
+  });
+  assert.equal(withoutToken.type, "hello.ack");
+  if (withoutToken.type === "hello.ack") {
+    assert.equal(withoutToken.resumeToken, undefined);
+  }
+});
+
+void test("pane.resized accepts its optional settlement fields and refuses illegal values", () => {
+  const base = {
+    type: "pane.resized",
+    requestId: "resize-1",
+    nodeId: "jetliner",
+    paneId: "w1K:p1",
+    geometry: { width: 100, height: 44 },
+  };
+  assert.deepEqual(parseServerMessage(base), base, "an older sidecar's message with none of them");
+  const full = {
+    ...base,
+    outcome: "reverted",
+    requested: { width: 100, height: 30 },
+    confirmed: "rows",
+  };
+  assert.deepEqual(parseServerMessage(full), full);
+  assert.deepEqual(captureParseError(() => parseServerMessage({ ...full, outcome: "partial" })).issues[0]?.path, [
+    "outcome",
+  ]);
+  assert.deepEqual(captureParseError(() => parseServerMessage({ ...full, confirmed: "columns" })).issues[0]?.path, [
+    "confirmed",
+  ]);
+  assert.deepEqual(
+    captureParseError(() => parseServerMessage({ ...full, requested: { width: 100, height: 0 } })).issues[0]?.path,
+    ["requested", "height"],
+  );
+});

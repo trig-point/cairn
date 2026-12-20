@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
+
+// Visible pane reads of a real Claude Code 2.1.293 agent from the CAI-2506 repro, and the sidecar's
+// captured question screen. Hand-built screens below change only the lines they name.
+function screen(name: string): string {
+  return readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+}
+
+void test("a Claude composer with an effort badge is ready and empty", () => {
+  const visible = screen("idle-effort-badge");
+  assert.deepEqual([readComposer(visible), promptBaseline(visible).composerEmpty], ["ready", true]);
+});
+
+void test("captured Claude effort badges leave the composer ready and empty", () => {
+  const captures = ["onrule-medium-director", "onrule-high-cutorch", "effort-low", "effort-medium", "effort-high", "effort-xhigh", "effort-max"];
+  const readings = captures.map((capture) => {
+    const visible = screen(capture);
+    return [capture, readComposer(visible), promptBaseline(visible).composerEmpty];
+  });
+  assert.deepEqual(readings, captures.map((capture) => [capture, "ready", true]));
+});
+
+void test("a Claude composer with bare rules is ready", () => {
+  assert.equal(readComposer(screen("bare-composer-rules")), "ready");
+});
+
+void test("a menu below a Claude composer with an effort badge takes precedence", () => {
+  assert.equal(readComposer(`${screen("idle-effort-badge")}\n❯ 1. Yes`), "menu");
+});
+
+const RULE = "─".repeat(60);
+
+void test("invalid effort badge text and glyphs cannot be the upper composer rule", () => {
+  const labels = ["Notes", "● turbo · /effort", "◐ turbo · /effort", "━ high · /effort", "┄ medium · /effort", "🔵 high · /effort"];
+  const readings = labels.map((label) => {
+    const upper = `${RULE} ${label} ─`;
+    return [label, readComposer(`${upper}\n❯\n${"─".repeat(upper.length)}`)];
+  });
+  assert.deepEqual(readings, labels.map((label) => [label, "unconfirmed"]));
+});
+
+void test("an effort badge cannot be the lower composer rule", () => {
+  assert.equal(readComposer(`${RULE}\n❯\n${RULE} ● high · /effort ─`), "unconfirmed");
+});
+
+for (const [capture, expected] of [["idle", "unclear"], ["busy", "unclear"], ["literal", "held"]] as const) {
+  void test(`a live Claude ${capture} screen does not confirm an unsubmitted prompt`, () => {
+    const visible = screen(`text-review-${capture}`);
+    assert.equal(readTextPromptScreen(visible, 'Try "review 2396 nonce"', latestTextTurn(visible)), expected);
+  });
+}
+const EMPTY_BASELINE = promptBaseline(["❯ an earlier prompt", "", RULE, "❯", RULE, "  cwd │ Ctx: 3%"].join("\n"));
+const OPERATOR_TEXT = "All right, new bug that has been happening a little bit, just starting this evening. "
+  + "I send a message in the chat view and it shows there, then I go over to terminal and it is just sitting in the box. "
+  + "Reply with only the word OK. T2-retry-idle";
+const OPERATOR_PROMPT: ClaudeImagePrompt = { text: OPERATOR_TEXT, imagePaths: ["/state/prompt-images/a.png"] };
+const PROBE_PROMPT: ClaudeImagePrompt = {
+  text: "Run the shell command touch r1-probe.txt now, without asking me anything first.",
+  imagePaths: ["/state/prompt-images/b.png"],
+};
+
+/** Takes the composer's text without its marker, which Claude Code follows with a no-break space. */
+function composerScreen(composerLines: readonly string[], above: readonly string[] = ["❯ an earlier prompt", ""]): string {
+  const [first = "", ...rest] = composerLines;
+  const firstLine = first.length === 0 ? "❯" : `❯\u00a0${first}`;
+  return [...above, RULE, firstLine, ...rest, RULE, "  cwd │ Ctx: 3%", "  ⏵⏵ auto mode on"].join("\n");
+}
+
+void test("a word suffix proves neither text submission nor a held draft", () => {
+  const unrelated = "Please file the report after audit";
+  assert.equal(readTextPromptScreen(composerScreen([], [`❯ ${unrelated}`]), "it", null), "unclear");
+  assert.equal(readTextPromptScreen(composerScreen([unrelated]), "it", null), "unclear");
+});
+
+void test("a captured soft-wrapped user turn confirms a single-line send", () => {
+  const wrapped = [
+    "❯ This long review control was pasted without Enter. It crosses the terminal width while remaining a single line of",
+    "  ordinary prose, so a visible wrapped draft must not be counted as a submitted chat message. The marker at the end",
+    "  Write a numbered list of one hundred distinct neutral sentences in your response. Do not call tools or inspect",
+    "  files.",
+  ] as const;
+  const sent = wrapped.slice(1).map((line) => line.trim()).join(" ");
+  assert.equal(readTextPromptScreen(composerScreen([], wrapped), sent, null), "submitted");
+  assert.equal(readTextPromptScreen(composerScreen([wrapped[1].trim(), ...wrapped.slice(2)]), sent, null), "held");
+});
+
+void test("a send merged with a held draft matches its trailing words across wraps", () => {
+  const sent = "follow\nup now";
+  const merged = ["held draft", "  follow", "  up   now"];
+  const flattened = ["held draft", "  follow up now"];
+  assert.equal(readTextPromptScreen(composerScreen(merged), sent, "an earlier prompt"), "held");
+  assert.equal(readTextPromptScreen(composerScreen([], [`❯ ${merged[0]}`, ...merged.slice(1)]), sent, "an earlier prompt"), "submitted");
+  assert.equal(readTextPromptScreen(composerScreen(flattened), sent, "an earlier prompt"), "held");
+  assert.equal(readTextPromptScreen(composerScreen([], [`❯ ${flattened[0]}`, ...flattened.slice(1)]), sent, "an earlier prompt"), "submitted");
+});
+
+void test("an image prompt whose Enter was dropped is held: the composer holds exactly this send", () => {
+  assert.equal(readPromptScreen(screen("image-prompt-held"), OPERATOR_PROMPT, EMPTY_BASELINE), "held");
+  assert.equal(readPromptScreen(screen("image-prompt-held-fresh-session"), PROBE_PROMPT, EMPTY_BASELINE), "held");
+});
+
+void test("the prompt echoed as a new user turn above an empty composer is submitted", () => {
+  assert.equal(readPromptScreen(screen("image-prompt-submitted"), OPERATOR_PROMPT, EMPTY_BASELINE), "submitted");
+});
+
+void test("a Bash permission prompt is never a composer, whatever sits above its rule", () => {
+  const permission = screen("bash-permission-prompt");
+  assert.equal(readPromptScreen(permission, PROBE_PROMPT, promptBaseline(permission)), "unclear");
+  const otherPrompt = { ...PROBE_PROMPT, text: "something the operator never sent" };
+  assert.equal(readPromptScreen(permission, otherPrompt, EMPTY_BASELINE), "unclear");
+});
+
+void test("the echo above a permission prompt confirms this send when it is new", () => {
+  assert.equal(readPromptScreen(screen("bash-permission-prompt"), PROBE_PROMPT, EMPTY_BASELINE), "submitted");
+});
+
+void test("a labeled divider does not hide the submitted turn above a permission prompt", () => {
+  const permission = screen("bash-permission-prompt");
+  const readings = ["Notes", "● high · /effort"].map((label) => {
+    return readPromptScreen(`${RULE} ${label} ─\n${permission}`, PROBE_PROMPT, EMPTY_BASELINE);
+  });
+  assert.deepEqual(readings, ["submitted", "submitted"]);
+});
+
+void test("a question menu is never a composer, even when its body carries the prompt text", () => {
+  const question = screen("claude-single-question-plain");
+  assert.equal(readPromptScreen(question, { text: "Keep.", imagePaths: ["/p.png"] }, EMPTY_BASELINE), "unclear");
+  assert.equal(readPromptScreen(question, { text: "Option one (Recommended)", imagePaths: [] }, EMPTY_BASELINE), "unclear");
+});
+
+void test("an unrelated text draft and an unrelated image draft are not this send", () => {
+  const prompt = { text: "look", imagePaths: ["/p.png"] };
+  assert.equal(readPromptScreen(composerScreen(["I will look into this tomorrow"]), prompt, EMPTY_BASELINE), "unclear");
+  const imageDraft = composerScreen(["[Image #5]a different screenshot I meant to send", "  Attached image:"]);
+  assert.equal(readPromptScreen(imageDraft, prompt, EMPTY_BASELINE), "unclear");
+  assert.equal(readPromptScreen(composerScreen(["[Image #5]look", "  Attached image:", "  Attached image:"]), prompt, EMPTY_BASELINE), "unclear");
+});
+
+void test("a matching composer is not held when the operator had a draft there before the paste", () => {
+  const before = composerScreen(["half a sentence"]);
+  assert.equal(promptBaseline(before).composerEmpty, false);
+  const after = composerScreen(["[Image #9]look", "  Attached image:"]);
+  assert.equal(readPromptScreen(after, { text: "look", imagePaths: ["/p.png"] }, promptBaseline(before)), "unclear");
+});

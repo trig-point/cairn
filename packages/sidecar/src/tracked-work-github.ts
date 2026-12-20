@@ -1,0 +1,556 @@
+import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import { readKeel as parseKeel } from "@cairn/contract/keel";
+import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
+import type { OwnerAccess } from "./github-access.ts";
+import { REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, type GatedRead } from "./tracked-work-limits.ts";
+import { GITHUB_NO_ACCESS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
+import { refKey } from "./tracked-work-state.ts";
+
+/** Every bound not derived from a reply or the caller. One call costs one point at 10 and at 50 aliases, measured Dec 7 2026. */
+export const MERGE_READ_CAPS = {
+  aliasesPerCall: 50,
+  /** The share of a token's own hourly GraphQL limit, as each reply reports it, that this reader may spend. */
+  pointsSharePercent: 10,
+  /** A send that leaves fewer points than this share of that limit starts the cooldown. */
+  reservePercent: 20,
+} as const;
+export type MergeReadCaps = { -readonly [Name in keyof typeof MERGE_READ_CAPS]: number };
+
+const UNREADABLE = "repository-unreadable";
+const MISMATCH = "repository-mismatch";
+/** A limit GitHub answered; the gate's own refusal is plain "rate-limited", so only this one counts as an attempt on the PR. */
+const RATE_LIMITED_SENT = "rate-limited-sent";
+/** The documented minimum cost of one call, used to guess a send's cost until a reply measures it. */
+const MINIMUM_CALL_POINTS = 1;
+/** The largest value of GraphQL's 32-bit signed `Int`, the type of `pullRequest(number:)`. */
+const GRAPHQL_INT_MAX = 2 ** 31 - 1;
+const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const GITHUB_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
+
+export type SendReport = Readonly<{ owner: string; aliases: number; cost: number | null; remaining: number | null; limit: number | null; resetsAt: number | null }>;
+/**
+ * `terminal` is true for a PR observed in any state but open: it needs no read while its evidence stays current.
+ * `sent` is false when no GitHub call carried the PR, so a failure with it unset says nothing about GitHub.
+ */
+type MergeRead = Readonly<{ result: RefreshResult<"merge">; terminal: boolean; sent: boolean }>;
+/** `reads` has one entry per asked PR, keyed by `refKey`; a PR that was not sent comes back failed, never missing. */
+export type MergeReads = Readonly<{ reads: ReadonlyMap<string, MergeRead>; sends: readonly SendReport[] }>;
+
+/**
+ * A read sends at most as many calls as the request timeout fits into `refreshIntervalMs`, the poll interval one read must
+ * stay inside. A getter is asked at each read, so the bound follows connections added or removed while the reader runs.
+ */
+export type GitHubMergeReaderOptions = Readonly<{
+  access: (owner: string) => Promise<OwnerAccess>;
+  /** Owners whose tokens are ready, tried when a URL owner's token cannot see a repository; otherwise, a moved repository stays unreadable. */
+  readyOwners?: () => Promise<readonly string[]>;
+  refreshIntervalMs: number | (() => number);
+  fetchRequest?: typeof fetch;
+  now?: () => Date;
+  caps?: Partial<MergeReadCaps>;
+}>;
+
+/** `record` is false when the failure says nothing about the file: a deferred credential, the budget, a cooldown or an abort. */
+export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boolean }>;
+
+/** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
+type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number }>;
+/** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
+type Spend = { points: number; resetsAt: number | null };
+/** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
+type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
+export type AccessDecision = Readonly<{ kind: "allowed" }> | Exclude<Resolved, { kind: "ready" }>;
+type Fields = Record<string, unknown>;
+type OwnerState = Readonly<{ gated: GatedRead; access: Resolved }>;
+/** Vault answers for one read: each owner's access and the ready owners are queried once, since each query can launch a Keychain process. */
+type Lookup = Readonly<{ access: (owner: string) => Promise<Resolved>; readyOwners: () => Promise<readonly string[]> }>;
+type Failure = Extract<RefreshResult<"merge">, { outcome: "failed" }>;
+
+/**
+ * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
+ * Reads queue behind each other, so one call is in flight at a time. Every failure comes back as a `failed`
+ * result for each PR it touched, and a PR is only `absent` when GitHub names it missing inside a visible repository.
+ */
+export class GitHubMergeReader {
+  readonly #access: GitHubMergeReaderOptions["access"];
+  readonly #readyOwners: () => Promise<readonly string[]>;
+  readonly #fetch: typeof fetch;
+  readonly #now: () => Date;
+  readonly #caps: MergeReadCaps;
+  readonly #refreshIntervalMs: () => number;
+  readonly #gates = new Map<string, SendGate>();
+  readonly #deniedGeneration = new Map<string, string>();
+  readonly #readableRepositories = new Map<string, Readonly<{ generation: string; repositories: Set<string> }>>();
+  /** `origin/repository` to the owner whose token read it, for that token's credential generation. */
+  readonly #moves = new Map<string, Readonly<{ owner: string; generation: string }>>();
+  readonly #spent = new Map<string, Spend[]>();
+  readonly #hourlyPoints = new Map<string, Readonly<{ limit: number; resetsAt: number }>>();
+  #tail: Promise<unknown> = Promise.resolve();
+
+  constructor(options: GitHubMergeReaderOptions) {
+    this.#access = options.access;
+    this.#readyOwners = options.readyOwners ?? (() => Promise.resolve([]));
+    this.#fetch = options.fetchRequest ?? fetch;
+    this.#now = options.now ?? (() => new Date());
+    this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
+    const interval = options.refreshIntervalMs;
+    this.#refreshIntervalMs = typeof interval === "number" ? () => interval : interval;
+    const first = this.#refreshIntervalMs();
+    if (!Number.isFinite(first) || first <= 0) throw new RangeError("The poll interval must be a positive number");
+  }
+
+  /**
+   * `refs` are in priority order, highest first: the points share goes to the earlier PRs and the later ones fail as over budget.
+   * A `knownWindowOnly` read never sends the call that learns an owner's points window, checked when each chunk is about to go.
+   */
+  readMerges(refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly = false): Promise<MergeReads> {
+    const run = this.#tail.then(() => this.#run(refs, signal, knownWindowOnly));
+    this.#tail = run.catch(() => undefined);
+    return settledOnAbort(run, signal, () => ({ reads: new Map(refs.map((ref) => [refKey(ref), { result: failed("aborted", this.#now()), terminal: false, sent: false }])), sends: [] }));
+  }
+
+  /** The only place that decides an owner's access, from its Settings vault row and any credential generation GitHub rejected. */
+  async accessDecision(owner: string): Promise<AccessDecision> {
+    const access = await this.#resolveAccess(owner);
+    return access.kind === "ready" ? { kind: "allowed" } : access;
+  }
+
+  /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
+  readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
+    const run = this.#tail.then(() => this.#readKeelFile(source, signal));
+    this.#tail = run.catch(() => undefined);
+    return settledOnAbort(run, signal, () => ({ result: failed("aborted", this.#now()), record: false }));
+  }
+
+  /**
+   * The keel read has its own gated read, so a refusal of this repository is a failed result and never latches the
+   * owner's merge reads. A rate limit or a rejected credential still reaches the owner's shared gate.
+   */
+  async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
+    const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
+    const unsent = (reason: string, record = false): KeelFileRead => ({ result: failed(reason, this.#now()), record });
+    const access = await this.#resolveAccess(owner);
+    if (access.kind !== "ready") return unsent(access.reason, access.kind === "refused");
+    const gated: GatedRead = { refusal: null };
+    const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : this.#overBudget(owner, 0, 0));
+    if (refusal !== null) return unsent(refusal);
+    const request = { query: KEEL_QUERY, variables: { owner, name, expression: `${source.ref ?? "HEAD"}:${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md` }, aliases: 1 };
+    const posted = await this.#metered(owner, async () => {
+      const reply = await this.#post(owner, access, gated, request, signal);
+      return { reply, report: "failure" in reply ? null : reply.report };
+    });
+    if ("failure" in posted.reply) return unsent(posted.reply.failure, true);
+    const { data, errors, readAt } = posted.reply;
+    return { result: interpretKeel(source, data.repository, errors, readAt), record: true };
+  }
+
+  async #run(refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<MergeReads> {
+    const reads = new Map<string, MergeRead>();
+    const sends: SendReport[] = [];
+    const fail = (ref: ExternalRef, reason: string): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent: false });
+    const lookup = this.#lookup();
+    const queues = await this.#queueTargets(refs, fail, lookup, signal);
+    const owners = new Map<string, OwnerState>();
+    const sentToOwner = new Map<string, number>();
+    let sent = 0;
+    for (let next = takeChunk(queues, this.#caps.aliasesPerCall); next !== undefined; next = takeChunk(queues, this.#caps.aliasesPerCall)) {
+      const { owner, chunk } = next;
+      const state = owners.get(owner) ?? await this.#ownerState(owner, lookup, signal);
+      if (state === null) {
+        for (const target of chunk) fail(target.ref, "aborted");
+        continue;
+      }
+      owners.set(owner, state);
+      const { gated, access } = state;
+      const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0));
+      if (refusal !== null || access.kind !== "ready") {
+        // A retry that could not proceed leaves the first read's failure.
+        for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal ?? GITHUB_NO_ACCESS);
+        await this.#queueRetries(queues, chunk, reads, lookup, signal, refusal);
+        continue;
+      }
+      sent++;
+      sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
+      const report = await this.#sendChunk(owner, access, gated, chunk, signal, reads);
+      if (report !== null) sends.push(report);
+      await this.#queueRetries(queues, chunk, reads, lookup, signal, null);
+    }
+    return { reads, sends };
+  }
+
+  #lookup(): Lookup {
+    const accesses = new Map<string, Promise<Resolved>>();
+    let ready: Promise<readonly string[]> | undefined;
+    return {
+      access: (owner) => accesses.get(owner) ?? (accesses.set(owner, this.#resolveAccess(owner)), accesses.get(owner)!),
+      readyOwners: () => ready ??= this.#readyOwners(),
+    };
+  }
+
+  /** Each parsed ref waiting under the owner whose token reads it first; a ref that does not parse fails at once. */
+  async #queueTargets(refs: readonly ExternalRef[], fail: (ref: ExternalRef, reason: string) => void, lookup: Lookup, signal: AbortSignal): Promise<Map<string, Target[]>> {
+    const queues = new Map<string, Target[]>();
+    for (const [priority, ref] of refs.entries()) {
+      const parsed = parseTarget(ref, priority);
+      if (parsed === null) fail(ref, "ref-unreadable");
+      else enqueue(queues, await this.#withLearnedMove(parsed, lookup, signal));
+    }
+    return queues;
+  }
+
+  /** The owner's access and gate state for one read, or null if the read is aborted before the owner is asked. */
+  async #ownerState(owner: string, lookup: Lookup, signal: AbortSignal): Promise<OwnerState | null> {
+    if (signal.aborted) return null;
+    const access = await lookup.access(owner);
+    return { gated: { refusal: access.kind === "ready" ? null : access.reason }, access };
+  }
+
+  /** Sends one chunk, records its points, and stores each PR's outcome in `reads`. */
+  async #sendChunk(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, reads: Map<string, MergeRead>): Promise<SendReport | null> {
+    const outcome = await this.#metered(owner, () => this.#send(owner, access, gated, chunk, signal));
+    for (const target of chunk) {
+      const result = outcome.results.get(refKey(target.ref)) ?? failed("no-outcome", this.#now());
+      this.#learnMove(target, result, access.generation);
+      if (reads.has(refKey(target.ref)) && !supersedes(result)) continue;
+      reads.set(refKey(target.ref), { result, terminal: isTerminal(result), sent: true });
+    }
+    return outcome.report;
+  }
+
+  /** A target whose repository moved reads under the owner that last saw it, as long as that owner still uses the credential that saw it. */
+  async #withLearnedMove(target: Target, lookup: Lookup, signal: AbortSignal): Promise<Target> {
+    const key = `${target.origin}/${target.repository}`;
+    const move = this.#moves.get(key);
+    if (move === undefined || signal.aborted) return target;
+    const access = await lookup.access(move.owner);
+    if (access.kind === "ready" && access.generation === move.generation) return { ...target, owner: move.owner, tried: [move.owner] };
+    this.#moves.delete(key);
+    return target;
+  }
+
+  #learnMove(target: Target, result: RefreshResult<"merge">, generation: string): void {
+    const key = `${target.origin}/${target.repository}`;
+    if (target.owner !== target.origin && (result.outcome === "read" || result.outcome === "absent")) this.#moves.set(key, { owner: target.owner, generation });
+    // Only a failure under the learned owner means the move is gone; the move already accounts for the URL owner failing.
+    else if (result.outcome === "failed" && (result.failure === UNREADABLE || result.failure === MISMATCH) && this.#moves.get(key)?.owner === target.owner) this.#moves.delete(key);
+  }
+
+  /** A refusal stops only its owner; retries continue to the next ready owner unless the whole read is stopped. */
+  async #queueRetries(queues: Map<string, Target[]>, chunk: readonly Target[], reads: ReadonlyMap<string, MergeRead>, lookup: Lookup, signal: AbortSignal, refusal: string | null): Promise<void> {
+    if (refusal === "aborted" || refusal === "request-budget") return;
+    for (const retry of await this.#retries(chunk, reads, lookup, signal)) enqueue(queues, retry);
+  }
+
+  /** For each PR whose repository its owner's token could not see, the same PR aimed at the next ready owner not yet asked. */
+  async #retries(chunk: readonly Target[], reads: ReadonlyMap<string, MergeRead>, lookup: Lookup, signal: AbortSignal): Promise<Target[]> {
+    const retries: Target[] = [];
+    if (signal.aborted) return retries;
+    for (const target of chunk) {
+      const result = reads.get(refKey(target.ref))?.result;
+      if (result?.outcome !== "failed" || result.failure !== UNREADABLE) continue;
+      for (const candidate of await lookup.readyOwners()) {
+        const owner = candidate.toLowerCase();
+        if (target.tried.includes(owner) || (await lookup.access(owner)).kind !== "ready") continue;
+        retries.push({ ...target, owner, tried: [...target.tried, owner] });
+        break;
+      }
+    }
+    return retries;
+  }
+
+  /** Runs one send and books its points against the owner's budget: the estimate while it runs, the measured cost after. */
+  async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>): Promise<Outcome> {
+    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null };
+    this.#spent.set(owner, [...this.#spent.get(owner) ?? [], spend]);
+    const outcome = await send();
+    if (outcome.report !== null) {
+      const { cost, limit, resetsAt } = outcome.report;
+      spend.points = cost ?? spend.points;
+      spend.resetsAt = resetsAt ?? spend.resetsAt;
+      if (limit !== null && resetsAt !== null) this.#hourlyPoints.set(owner, { limit, resetsAt });
+    }
+    return outcome;
+  }
+
+  /** The credential and its vault generation, or why this owner is refused with no GitHub call. */
+  async #resolveAccess(owner: string): Promise<Resolved> {
+    const access = await this.#access(owner);
+    if (access.kind === "unreadable") return { kind: "deferred", reason: "access-unreadable" };
+    if (access.kind === "unchecked") return { kind: "deferred", reason: "access-unchecked" };
+    if (access.kind !== "ready") return { kind: "refused", reason: GITHUB_NO_ACCESS };
+    const denied = this.#deniedGeneration.get(owner);
+    if (denied === access.generation) return { kind: "refused", reason: GITHUB_NO_ACCESS };
+    if (denied !== undefined) this.#deniedGeneration.delete(owner);
+    return { kind: "ready", token: access.token, generation: access.generation };
+  }
+
+  /** The costliest call this owner's token has measured in the last hour, or the documented minimum. */
+  #estimate(owner: string): number {
+    return Math.max(MINIMUM_CALL_POINTS, ...this.#recent(owner).map((spend) => spend.points));
+  }
+
+  /** What this owner's token spent in the window the latest reply named, until that window's reset passes. */
+  #recent(owner: string): Spend[] {
+    const window = this.#hourlyPoints.get(owner);
+    const current = window !== undefined && this.#now().getTime() < window.resetsAt ? window.resetsAt : null;
+    const recent = current === null ? [] : (this.#spent.get(owner) ?? []).filter((spend) => spend.resetsAt === current);
+    this.#spent.set(owner, recent);
+    return recent;
+  }
+
+  #gateFor(owner: string): SendGate {
+    const gate = this.#gates.get(owner) ?? new SendGate(this.#now);
+    this.#gates.set(owner, gate);
+    return gate;
+  }
+
+  /** The PR repositories this owner's credential generation has been seen to read, which absence needs first. */
+  #readable(owner: string, generation: string): Set<string> {
+    const known = this.#readableRepositories.get(owner);
+    if (known?.generation === generation) return known.repositories;
+    const repositories = new Set<string>();
+    this.#readableRepositories.set(owner, { generation, repositories });
+    return repositories;
+  }
+
+  /** True while a reply has reported this owner's hourly window and it has not reset. */
+  #windowKnown(owner: string): boolean {
+    const window = this.#hourlyPoints.get(owner);
+    return window !== undefined && this.#now().getTime() < window.resetsAt;
+  }
+
+  #overBudget(owner: string, sent: number, sentToOwner: number): string | null {
+    if (sent >= Math.max(1, Math.floor(this.#refreshIntervalMs() / REQUEST_TIMEOUT_MS))) return "request-budget";
+    const window = this.#hourlyPoints.get(owner);
+    // A token's limit is known only from a reply, so a read sends one call per owner to learn it before it spends a share.
+    if (window === undefined || this.#now().getTime() >= window.resetsAt) return sentToOwner === 0 ? null : "points-budget";
+    const share = window.limit * this.#caps.pointsSharePercent / 100;
+    const spent = this.#recent(owner).reduce((total, spend) => total + spend.points, 0);
+    return spent + this.#estimate(owner) > share ? "points-budget" : null;
+  }
+
+  async #send(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<"merge">>; report: SendReport | null }>> {
+    const posted = await this.#post(owner, access, gated, { query: queryFor(chunk.length), variables: variablesFor(chunk[0]!.origin, chunk), aliases: chunk.length }, signal);
+    if ("failure" in posted) return { results: new Map(chunk.map((target) => [refKey(target.ref), failed(posted.failure, this.#now())])), report: null };
+    const { data, errors, report, readAt } = posted;
+    const answered = chunk.map((target, index) => [target, interpret(target, data[`pr${index}`], errors.filter((error) => Array.isArray(error.path) && error.path[0] === `pr${index}`), readAt)] as const);
+    const readable = this.#readable(owner, access.generation);
+    for (const [, result] of answered) if (result.outcome === "read") readable.add(result.snapshot.repositoryRef.externalId);
+    const results = new Map(answered.map(([target, result]) => [refKey(target.ref),
+      result.outcome === "absent" && !readable.has(`${target.owner}/${target.repository}`) ? failed("absence-unconfirmed", readAt) : result]));
+    return { results, report };
+  }
+
+  /**
+   * One GraphQL call through the owner's gate. Rate limits start the owner's cooldown and a 401 rejects the owner's
+   * credential generation; every other refusal comes back as a failure and changes no gate, so one repository's refusal
+   * never stops reads of another.
+   */
+  async #post(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, request: Readonly<{ query: string; variables: Fields; aliases: number }>, signal: AbortSignal): Promise<Readonly<{ failure: string }> | Readonly<{ data: Fields; errors: Fields[]; report: SendReport; readAt: Date }>> {
+    const gate = this.#gateFor(owner);
+    let response: Response;
+    try {
+      response = await this.#fetch(GITHUB_GRAPHQL_ENDPOINT, {
+        method: "POST",
+        headers: { authorization: `Bearer ${access.token}`, accept: "application/vnd.github+json", "content-type": "application/json" },
+        body: JSON.stringify({ query: request.query, variables: request.variables }),
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      });
+    } catch {
+      return { failure: signal.aborted ? "aborted" : "unreachable" };
+    }
+    // GitHub's order: an exhausted primary limit waits for its reset; any other limit waits Retry-After, at least the minimum.
+    if (response.headers.get("x-ratelimit-remaining") === "0") {
+      const reset = Number(response.headers.get("x-ratelimit-reset"));
+      gate.coolDown(gated, reset > 0 ? reset * 1000 : null);
+      return { failure: RATE_LIMITED_SENT };
+    }
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const secondaryUntil = this.#now().getTime() + Math.max(retryAfter > 0 ? retryAfter * 1000 : 0, SECONDARY_LIMIT_MINIMUM_MS);
+    // Read before the body so an interrupted body cannot let the next chunk send; 401 and 5xx keep their own paths.
+    if (retryAfter > 0 && (response.status === 200 || response.status === 403 || response.status === 429)) {
+      gate.coolDown(gated, secondaryUntil);
+      return { failure: RATE_LIMITED_SENT };
+    }
+    const body: unknown = await response.json().catch(() => undefined);
+    const reply = record(body) ?? {};
+    const errors = Array.isArray(reply.errors) ? reply.errors.map((error) => record(error) ?? {}) : [];
+    const data = record(reply.data);
+    const limit = record(data?.rateLimit);
+    if (response.status === 401) {
+      this.#deniedGeneration.set(owner, access.generation);
+      gate.latch(gated, GITHUB_NO_ACCESS);
+      return { failure: GITHUB_NO_ACCESS };
+    }
+    const limited = response.status === 429 || (response.status === 403 && response.headers.has("retry-after"))
+      || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || /rate limit/iu.test(String(error.message)));
+    if (limited) {
+      gate.coolDown(gated, secondaryUntil);
+      return { failure: RATE_LIMITED_SENT };
+    }
+    if (!response.ok) return { failure: `http-${response.status}` };
+    if (data === undefined) return { failure: "malformed-response" };
+    const readAt = this.#now();
+    const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit), resetsAt: resetTime(limit?.resetAt) };
+    if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
+      gate.coolDown(gated, report.resetsAt);
+    }
+    return { data, errors, report, readAt };
+  }
+}
+
+/** A retry's answer replaces the first read's failure only when it settles the PR or names another owner for the repository. */
+function supersedes(result: RefreshResult<"merge">): boolean {
+  return result.outcome !== "failed" || result.failure === MISMATCH;
+}
+
+function isTerminal(result: RefreshResult<"merge">): boolean {
+  return result.outcome === "read" && isFinalMergeSnapshot(result.snapshot);
+}
+
+/** Keeps each queue in priority order; `takeChunk` reads from the first entry. */
+function enqueue(queues: Map<string, Target[]>, target: Target): void {
+  const waiting = queues.get(target.owner) ?? [];
+  const at = waiting.findIndex((other) => other.priority > target.priority);
+  queues.set(target.owner, at === -1 ? [...waiting, target] : [...waiting.slice(0, at), target, ...waiting.slice(at)]);
+}
+
+/** The next chunk of the owner whose first waiting PR has the highest priority, so priority holds across owners; one call queries one `origin`. */
+function takeChunk(queues: ReadonlyMap<string, Target[]>, size: number): Readonly<{ owner: string; chunk: Target[] }> | undefined {
+  const waiting = [...queues].filter(([, targets]) => targets.length > 0).sort(([, left], [, right]) => left[0]!.priority - right[0]!.priority)[0];
+  if (waiting === undefined) return undefined;
+  const [owner, targets] = waiting;
+  const origin = targets[0]!.origin;
+  const chunk: Target[] = [];
+  for (let index = 0; index < targets.length && chunk.length < size;) {
+    if (targets[index]!.origin === origin) chunk.push(...targets.splice(index, 1));
+    else index++;
+  }
+  return { owner, chunk };
+}
+
+/** A read queued behind another connection's settles as soon as its own item is aborted; the queued run then sends nothing. */
+function settledOnAbort<Result>(run: Promise<Result>, signal: AbortSignal, aborted: () => Result): Promise<Result> {
+  if (signal.aborted) return Promise.resolve(aborted());
+  return new Promise((resolve, reject) => {
+    const settle = () => resolve(aborted());
+    signal.addEventListener("abort", settle, { once: true });
+    run.then(resolve, reject).finally(() => signal.removeEventListener("abort", settle));
+  });
+}
+
+function failed(failure: string, at: Date): Failure {
+  return { outcome: "failed", failure, readAt: at.toISOString() };
+}
+
+function parseTarget(ref: ExternalRef, priority: number): Target | null {
+  const match = PULL_REQUEST_REF.exec(ref.externalId);
+  if (match === null) return null;
+  const [owner, repository, number] = [match[1]!.toLowerCase(), match[2]!.toLowerCase(), Number(match[3])];
+  return number > GRAPHQL_INT_MAX ? null : { ref, owner, origin: owner, tried: [owner], repository, number, priority };
+}
+
+function queryFor(count: number): string {
+  const indexes = Array.from({ length: count }, (_, index) => index);
+  const parameters = ["$owner: String!", ...indexes.flatMap((index) => [`$name${index}: String!`, `$number${index}: Int!`])];
+  const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
+      nameWithOwner
+      pullRequest(number: $number${index}) { number title state merged mergedAt closedAt mergeCommit { oid } }
+    }`);
+  return `query MergeReads(${parameters.join(", ")}) {
+    rateLimit { cost limit remaining resetAt }
+    ${aliases.join("\n    ")}
+  }`;
+}
+
+const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!) {
+    rateLimit { cost limit remaining resetAt }
+    repository(owner: $owner, name: $name) {
+      nameWithOwner
+      object(expression: $expression) { ... on Blob { text isTruncated } }
+    }
+  }`;
+
+function variablesFor(queryOwner: string, chunk: readonly Target[]): Fields {
+  const variables: Fields = { owner: queryOwner };
+  chunk.forEach((target, index) => {
+    variables[`name${index}`] = target.repository;
+    variables[`number${index}`] = target.number;
+  });
+  return variables;
+}
+
+/** One alias's answer against its own request: repository, number, state and revision must all agree or the read fails. */
+function interpret(target: Target, entry: unknown, errors: readonly Fields[], readAt: Date): RefreshResult<"merge"> {
+  const read = readAt.toISOString();
+  const fail = (reason: string): RefreshResult<"merge"> => ({ outcome: "failed", failure: reason, readAt: read });
+  const repository = record(entry);
+  if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : UNREADABLE);
+  const name = typeof repository.nameWithOwner === "string" ? repository.nameWithOwner.toLowerCase() : "";
+  if (name !== `${target.owner}/${target.repository}`) return fail(MISMATCH);
+  if (repository.pullRequest === null) {
+    const missing = errors.length === 1 && errors[0]!.type === "NOT_FOUND" && isPullRequestPath(errors[0]!);
+    return missing ? { outcome: "absent", readAt: read, sourceChangedAt: null } : fail(errors.some(isForbidden) ? "forbidden" : "malformed-response");
+  }
+  const pull = record(repository.pullRequest);
+  if (pull === undefined || errors.length > 0) return fail("read-error");
+  if (pull.number !== target.number) return fail("number-mismatch");
+  const state = pullState(pull, { connectionId: target.ref.connectionId, externalId: name });
+  if (typeof state === "string") return fail(state);
+  // The title is display only: one that fails validation is left out and the merge evidence stands.
+  const titled = sourceSnapshotSchemas.merge.safeParse({ ...state.snapshot as object, ...pull.title === undefined ? {} : { title: pull.title } });
+  const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(state.snapshot);
+  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: read, sourceChangedAt: state.changedAt } : fail("malformed-response");
+}
+
+/** The snapshot and GitHub's own time for it, or the failure reason when the fields disagree or the revision is missing. */
+function pullState(pull: Fields, repositoryRef: ExternalRef): Readonly<{ snapshot: unknown; changedAt: string | null }> | string {
+  if (pull.state === "OPEN" && pull.merged === false) return { snapshot: { repositoryRef, state: "open" }, changedAt: null };
+  const closedAt = githubTime(pull.closedAt);
+  if (pull.state === "CLOSED" && pull.merged === false) return closedAt === null ? "malformed-response" : { snapshot: { repositoryRef, state: "closed-unmerged" }, changedAt: closedAt };
+  const mergedAt = githubTime(pull.mergedAt);
+  if (pull.state !== "MERGED" || pull.merged !== true || mergedAt === null) return "malformed-response";
+  const revision = record(pull.mergeCommit)?.oid;
+  if (typeof revision !== "string" || !REVISION.test(revision)) return "no-delivered-revision";
+  return { snapshot: { repositoryRef, state: "merged", deliveredRevision: revision }, changedAt: mergedAt };
+}
+
+/** The file's facts, or the failure: a missing file, a truncated or unreadable blob, or a keel the reader rejects keeps the last accepted keel. */
+function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fields[], readAt: Date): RefreshResult<"keel"> {
+  const fail = (reason: string): RefreshResult<"keel"> => failed(reason, readAt);
+  const repository = record(entry);
+  if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : "repository-unreadable");
+  if (String(repository.nameWithOwner).toLowerCase() !== source.repository.toLowerCase()) return fail("repository-mismatch");
+  const file = record(repository.object);
+  if (file === undefined || !("isTruncated" in file)) return fail(KEEL_NOT_FOUND);
+  if (file.isTruncated !== false || typeof file.text !== "string") return fail("keel-truncated");
+  const read = parseKeel(file.text, null);
+  // The reader's reason reaches the page, so a ticket in two tasks reads as keel-rejected:duplicate-ticket.
+  if (read.status !== "read") return fail(read.status === "rejected" ? `keel-rejected:${read.reason}` : `keel-${read.status}`);
+  const parsed = sourceSnapshotSchemas.keel.safeParse({
+    sections: read.sections,
+    tasks: read.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity }) => ({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity })),
+  });
+  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("keel-out-of-limits");
+}
+
+const isPullRequestPath = (error: Fields): boolean => Array.isArray(error.path) && error.path.length === 2 && error.path[1] === "pullRequest";
+const isForbidden = (error: Fields): boolean => error.type === "FORBIDDEN" || /not accessible/iu.test(String(error.message));
+
+function githubTime(value: unknown): string | null {
+  return typeof value === "string" && GITHUB_TIME.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+}
+
+function record(value: unknown): Fields | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
+}
+
+function resetTime(value: unknown): number | null {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(time) ? time : null;
+}
+
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}

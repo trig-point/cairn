@@ -1,0 +1,257 @@
+## 1. Port the service
+
+- [x] 1.1 Port the review store and prove schema and live MCP read parity against a protected snapshot of the deployed store (CAI-4174)
+- [x] 1.2 Port or reuse the review-only critic harness and seat execution dependencies with existing provider routes and unavailable-seat behavior (CAI-4175)
+- [x] 1.3 Package the review panel CLI in Cairn with compatible run state and result artifacts (CAI-4176)
+- [x] 1.7 Define the typed review data-host config and authenticated transport contract (CAI-4208)
+- [x] 1.4 Move every caller of the old cairn-aidb review tools in agent-config to Cairn's own review operations (the operator canceled forwarding the old tools, Dec 9)
+- [x] 1.5 Port the review-facing readiness packet and record interface used by ship-runner, preserving the existing contract (CAI-4178)
+- [x] 1.6 Port the review-facing ship-runner entry points against the Cairn runtime and readiness interfaces
+- [ ] 1.8 Remove the old review tools from aidb-standalone, removal only, once nothing calls them
+- [x] 1.9 agent-config: the panel launcher and the Codex sync stop calling cairn-aidb's review_judge_readiness, so the old review tools can be removed (CAI-5849, agent-config #538 merged, c026aa4fb)
+
+## 2. Switch the callers
+
+- [ ] 2.1 Enforce machine-wide panel admission with restart reconciliation and bounded calibration reservations
+- [x] 2.3 Stage the installed review entry points for drydock and the approach panel (CAI-4209)
+- [ ] 2.2 Switch review writers during the planned pause
+
+Before task 2.2 switches callers, task 2.3 must verify that every start carries a caller-chosen request ID. A retry with the same ID returns the run already accepted for that ID. A deliberate new start uses a new ID.
+
+## 3. Measure and publish
+
+- [x] 3.1 Publish authenticated per-node calibration and live panel count for CAI-2492, including activation of verified records (CAI-4182)
+- [x] 3.3 Package the cross-platform calibration harness with isolation, overlap evidence and safety cleanup (CAI-4210)
+- [ ] 3.2 Measure the current review panel limit on all four nodes after approach-panel approval
+
+Task 1.7 follows the existing mixed-version rollout rules. The CAI-2492 connector and sidecar contract that task 3.1 waited on has landed. Task 3.2 has an external Linear blocker on CAI-4171 production enrollment.
+
+Done when task 3.2 has raw evidence and an approved capacity for all four nodes, an explicit outcome for the M5 four-panel retest, and authenticated readback of all four active calibrations at the CAI-2492 receiving boundary. Record the limiting factor or highest tested level for each machine.
+
+Research fan-out is a separate follow-up. Each build requires its own freeze approval before dispatch. Source and test growth rules still apply.
+
+The Keel block below is the only record of the order; the planner computes the waves from it. Sequence the initial package additions where they share workspace or release files.
+
+Mutation testing remains paused until Web V1 ships under the active operator ruling.
+
+## 4. Review shares on every fleet machine
+
+- [x] 4.1 Add an installed review-share command that runs a round's share of seats at an exact PR head on any fleet machine and streams back a result bundle
+- [ ] 4.2 OPS (no PR): run review shares on the M1, recorded in the M5 store with their seat artifacts (CAI-5063, canceled in Linear)
+- [ ] 4.3 OPS (no PR): run review shares in the Windows host's WSL through the installed command, so split rounds stop using the hand-built WSL panel script (CAI-5064, canceled in Linear)
+- [ ] 4.4 Run a remote Codex seat on a fleet machine (the M1 first) in Cairn's review panel, so rounds after the review switch use more than the M5
+- [x] 4.6 Take a remote Codex share's disable list from the installed release's own value, so the two lists cannot drift (CAI-5564, agent-config #576 merged, 0132990c6)
+- [x] 4.7 Show a legacy-encoded (non UTF-8) diff to a remote Codex share losslessly, or refuse it visibly
+- [x] 4.8 Approve the Codex share's view server only at the release's own node, program and the share's scratch root
+- [x] 4.9 Keep a remote share's finished review when main moves during the run but the merge-base and diff are unchanged
+- [x] 4.10 OPS (no PR): save the M1's scheduled review repository through its Cairn install, so its agent-config sync fetches the review runtime and succeeds
+- [x] 4.11 Export the Codex share's disable list from the critic harness's seat profile, so agent-config can read it from the installed release
+
+Tasks 4.2 and 4.3 follow the share command (4.1). Blockers outside this keel: CAI-5058 (the store records a share's result bundle) blocks 4.2 and 4.3, CAI-5061 (the WSL sync) blocks 4.3, and CAI-4171 (the M1 and member-b join the production fleet) blocks 4.4.
+
+## 5. The review switch and its history
+
+- [x] 5.1 Find what on the host Mac still opens a review store that is not the live one, before the writer switch
+- [ ] 5.2 Keep each round's repository and PR number as their own review store fields, with the repository from one closed list
+- [ ] 5.3 Convert existing review rounds once into the structured repository and PR fields, listing every unsure row for the operator
+- [ ] 5.4 Copy review history written to the old file after the switch time into Cairn's store once, with counts and every unplaced row listed
+- [ ] 5.5 Run the daily review report from Cairn's review store, moved from aidb-standalone after the writer switch
+- [ ] 5.6 Make the daily review report read each round's stored repository and PR fields when present
+- [x] 5.7 Run the daily bot-round sweep against the live store on the M5 through Cairn, and switch off the host Mac's sweep job
+
+Tasks 5.2 to 5.6 wait on the switch (2.2). Task 5.2 comes first for 5.3 and 5.6, and 5.5 comes first for 5.6. Task 5.1 also blocks the switch in Linear (CAI-4181), but the row for 2.2 does not list it.
+
+## 6. Panel runners on Cairn's result
+
+- [x] 6.1 Put the panel runners' launch scripts in agent-config and launch one real round through Cairn's panel command on the M5 with its verdict read back
+- [x] 6.2 Make the runners' delivery, weighted vote and reconcile read Cairn's panel result envelope for rounds launched through Cairn (CAI-5616, agent-config #592 merged, 88b718146)
+- [x] 6.3 Run a supervised Sonnet subscription judge round through the installed connector, off by default until qualified
+- [x] 6.4 Make the runners judge a Cairn-launched round through cairn review-request, so its verdict uses Cairn's judge and is recorded in Cairn's review store (CAI-5617, agent-config #536 merged, 6f4b46bbc)
+- [x] 6.5 Carry gemini-4-neon in place of the retired gemini-4-carbon, and the Ergo observer, in Cairn's review roster
+- [x] 6.6 Review a PR from a detached checkout at the exact head in the M5 review launcher, instead of exiting 2
+- [x] 6.7 Match a PR's repository against the checkout's real GitHub remote in the standard review launcher, so a rewritten loopback origin still gets a round
+- [x] 6.8 Remove a review round's own PR checkout once its verdict is archived, so the M5 stops growing by up to 1.4 GB a round (depends on: 6.24, 6.25) (CAI-5561, agent-config #603 merged, 6b03d13e0)
+- [x] 6.9 Narrow the review run manifest writer type back to completed or failed, and trim the cutover fixture to the receipts that prove something new
+- [x] 6.10 Starting a review round on a PR sets its Linear ticket to In Review and records the move in the round
+- [x] 6.11 Give a review seat on the M5 read-only Linear access, so a keel round checks its tickets against live Linear
+- [x] 6.12 Retry a judge request that failed in transport once after a short wait, then fail with its named reason, so one dropped connection does not cost a round or burn a head
+- [x] 6.13 Count a one-seat fix read as a round in the review round gate, so the operator's round cap sees every round
+- [x] 6.14 Record a Cairn-launched round's PR in the run store before the panel starts, so a round killed before its stamp still counts after the scratch sweep (blocks the switch, 2.2) (CAI-5744, agent-config #583 merged, 48fd68228)
+- [x] 6.15 Decide whether a round launched from the run's own state, in the panel runner (CAI-5746, agent-config #598 merged, fb06ac322) (the restage guard half moved to CAI-6211, 10.4)
+- [x] 6.16 Fetch a remote share's PR pins without --hostname, so the lane gh shim lets M1 and member-b Codex shares join rounds started from a lane
+- [x] 6.18 Let a judge round called through aidb-call finish, instead of the 20 s client timeout killing the server mid-judge and stranding its claim
+- [x] 6.19 Refuse only real panel dispatches in the review round gate, not a command whose quoted text or heredoc names the panel launcher and its flags (its prerequisite, the executed-words tokenizer in agent-config #483, belongs to another project: a Linear blocked-by, not an edge here)
+- [ ] 6.20 Count a remote-less checkout's review rounds by its local repository path instead of refusing it (build only when a crew next reviews one)
+- [x] 6.21 Count a blocking finding toward a HOLD in the weighted review vote only when it names a realistic producer
+- [x] 6.22 Allow a review round to retry at the same PR head when the earlier run failed without completing a seat
+- [x] 6.23 Name the failed step when a remote Codex review share cannot prepare its diff, and let the M1 share review cairn #2844 and #2853 instead of exiting 2
+- [x] 6.24 Create each review round's PR checkout and run its archive read-back in Cairn's review launcher, instead of the panel runner's private template
+- [x] 6.25 Have the panel runner get each round's checkout and archive read-back from Cairn's review launcher, instead of its own template (CAI-5824, agent-config #594 merged, 9d08f9faa)
+
+Tasks 6.2 and 6.4 follow the first runner task (6.1), and 6.4 also needs the subscription judge qualified (6.3). Blockers outside this keel: CAI-5441 and CAI-5395 block 6.3, and CAI-5531 (the launcher's admission fix) is named in the text of 6.4. CAI-5777 (the shared stored-origin resolver, in the lanes keel) blocks 6.20.
+
+## 7. Seat health and Windows seats
+
+- [x] 7.1 End a review seat that makes no provider call and writes no tool output for 5 minutes, and retry it once
+- [x] 7.3 Install the review entrypoints and keep the review runtime current in the hourly sync on native Windows members (CAI-5062, agent-config #599 merged, e7a6fc756)
+- [ ] 7.4 OPS (no PR): run review shares natively on the Windows host, recorded in the M5 store with their seat artifacts
+- [ ] 7.5 OPS (no PR): run review shares natively on the member-b, recorded in the M5 store with their seat artifacts
+- [x] 7.6 Review a real PR diff with the member-b Codex seat after agent-config #336, and join codex-member-b to rounds as a remote share
+- [ ] 7.7 Run a member-b Codex review share again once the Windows system config layer is qualified, instead of refusing it on Windows (CAI-5552 canceled in Linear)
+- [x] 7.8 Let a Codex review share of a large PR on native Windows review from the pinned patch file, instead of being capped at the inline prompt size
+- [x] 7.9 Record each seat's route kind and endpoint in Cairn's review run record, so seats that time out together can be diagnosed
+- [x] 7.10 Give a Codex review seat up to 20 minutes once a stalled seat is ended early (depends on: 7.1) (CAI-5770, cairn #3144 merged, 7a3b3926c)
+- [ ] 7.12 Record a gateway seat's upstream row in Cairn's review run record, once the review gateway reports which upstream row served the request
+- [x] 7.13 Start the Claude and Muse review seats on native Windows by resolving their .cmd shims (CAI-5786, agent-config #499 merged, 12545b7ce)
+- [x] 7.14 Start the Claude review seat on the M1 through the gateway, and name which gateway setting check failed instead of one catch-all message
+- [x] 7.15 Start the routed Claude review seat on native Windows by securing its route folder with the account SID and ACL
+- [x] 7.16 Launch Windows review seat shims outside the reviewed tree, apply Claude's trust check to Muse, and test cmd.exe refusals
+- [x] 7.17 Report a PowerShell timeout or start failure in the Windows route ACL check as its own error, instead of as an ACL refusal
+- [x] 7.18 Retry a Codex review seat once when its stream resets before it finishes, instead of ending the round 0 of 1 (depends on: 2.2) (CAI-5814, cairn #3156 merged, a258a918a)
+
+Tasks 7.4 and 7.5 follow the share command (4.1) and the Windows sync (7.3), and 7.5 also waits on 10.3 (CAI-6221 blocks CAI-5066). Task 7.10 raises the ceiling only after 7.1's idle check ends stalled seats. Task 7.18 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-5814). Blockers outside this keel: CAI-5058, CAI-5210 and CAI-4385 block 7.4 and 7.5, CAI-5057 and CAI-5061 block 7.3, and CAI-5543 blocks 7.7.
+
+## 8. Fleet machine upkeep
+
+- [ ] 8.1 Write a small sync status file from the host Mac each run, and copy it with scp in the M5 freshness check (CAI-5313, canceled in Linear: superseded by CAI-5457)
+- [x] 8.2 Check in setup on a lane machine that git user.name and user.email resolve and long paths are on, and stop with one line naming the commands when they do not
+- [x] 8.3 Keep the Codex composer tests' feed open through the Answer regression, fix the 0.159 fixture notes, and classify a real modal-over-composer capture as not idle
+- [x] 8.4 Gate the new Git refusal causes on host support, so a member ahead of its host gets a clean refusal at hello instead of a dropped control leg
+
+CAI-5304 (the M5 freshness check) blocks 8.1 and sits outside this keel.
+
+Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each wave; this paragraph keeps only the rules. Every dependsOn edge is a real need: the later task cannot be built or cannot work without the earlier one. No edge orders work or sizes a wave; the board splits a wave bigger than the free lanes when it shows it. The ordering edges that chained 4.4 to 4.8, 6.5, 6.6, 6.11, 7.1, 7.3, 7.7 to 7.9, 8.1 to 8.3, 6.8 (on 6.10) and 6.13 (on 6.1) were removed. 7.4 and 7.5 wait on 7.3 because they need it, and 7.5 also waits on 10.3 (CAI-6221 blocks CAI-5066). Build lanes run on the M1 and the Windows host's WSL (the M5 keeps orchestrators, review runners and light read-only lanes). Task 5.1 (CAI-5391) found the host Mac's daily bot-round sweep writing a second store, which 5.7 (CAI-5726) fixed. CAI-5438 (stale) and CAI-5176 (re-filed as CAI-5713, task 7.9) were canceled and removed. CAI-5752 (a nit count on the judge receipt) was canceled: the Cairn judge has no nit route, so the count would always be 0. CAI-5771 (task 7.11, naming a timed-out seat in prose) was canceled and removed: Cairn already stores the timeout as a field.
+
+## 9. Open tickets added to the keel on Dec 18
+
+- [x] 9.1 The M1 can record review rounds: cairn review-request there returns a result, instead of "not-configured" for a missing reviewHistory section (CAI-5887, Done with no PR: its premise was met by CAI-5893, cairn #2922 merged, aaae79c90, and CAI-5903, cairn #2945 merged, 92433921a)
+- [ ] 9.2 After a judge's connector is killed mid-score, the next judge on that machine runs once its seat children have ended, instead of refusing until reboot on an unresolved paid row (CAI-5932)
+- [ ] 9.3 A judge claim held by another machine expires shortly after its round cap, instead of blocking every other machine's judge on that round for an hour (CAI-5933, canceled in Linear)
+- [ ] 9.4 Move modelRelay.review.providerNodeId and canonical review store off work-only host Mac (mac) onto a personal fleet host (the M5 or the Windows host) (CAI-6053)
+- [ ] 9.5 OPS (no PR): enroll subscriptionJudge on the review members so review_judge_round runs and panel rounds are filtered (CAI-6108)
+- [x] 9.6 The move-pr-review-service keel has a row and a ticket key for every open ticket in PR review service on every fleet machine (CAI-6171, cairn #3136 merged, a742ac524)
+
+## 10. Open tickets added to the keel on Dec 19
+
+- [ ] 10.1 Cairn's review panel adds an opt-in Codex seat on the M1 test Mac and records its verdict, route and pins like a local seat (CAI-5598 PR 2b) (CAI-6191)
+- [ ] 10.2 A Muse review seat on native Windows runs a Muse build qualified from a trusted artifact reference (CAI-6199)
+- [ ] 10.3 A Windows member's LOCALAPPDATA Cairn folder is left protected and user-only by install and repair, so native review jobs can stage on the Windows test machine (CAI-6221)
+- [x] 10.4 The panel runner's driver writes one stage lifecycle record, and the restage guard refuses to remove a stage only while that record says the round is live (CAI-6211) (container, closed when 10.5 to 10.7 finished)
+- [x] 10.5 One shared process identity check, the stage lifecycle record module, and the restage guard with its mark-ended way out (CAI-6211 PR 1) (CAI-6226, agent-config #606 merged, c43fbae5d)
+- [x] 10.6 The panel runner's driver writes the stage lifecycle record at start and every exit, and the judge moves an awaiting-judge record to ended (CAI-6211 PR 2) (CAI-6227, agent-config #609 merged, 2bb20e701)
+- [x] 10.7 OPS (no PR): the review Mac's review runners run the restage guard before any stage delete or move (CAI-6228, Done with no PR: OPS receipt on the ticket)
+- [ ] 10.8 On Linux, the next judge after a killed connector runs once its seat children end, with the reaper chain verified from the paid receipt (CAI-6223)
+- [ ] 10.9 The M1 test Mac's review seat worker's startup sweep drains a dead leader's group only after verifying its recorded members, so it never signals a recycled group (CAI-6224)
+- [ ] 10.10 On macOS, a review seat's descendants stay attributable after their intermediate parent exits, so paid recovery is not fenced by a new-session child (CAI-6225)
+- [x] 10.11 The move-pr-review-service keel has a row for every open ticket in PR review service on every fleet machine (Dec 19 additions) (CAI-6239, cairn #3173 merged, a18aedf8b)
+- [ ] 10.12 A stage stays protected while Cairn's judge round outlives the runner's judge wrapper, until Cairn reports the round settled (CAI-6245)
+- [ ] 10.13 The move-pr-review-service keel ticks the finished CAI-6211 chain and has a row for CAI-6245 (CAI-6246)
+- [ ] 10.14 Flake: critic-harness "a gateway seat with a view reads a view file through the harness" fails on a PR CI run with "Seat route listener could not be confirmed" (CAI-6247)
+
+Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 blocks CAI-6191). Blockers outside this keel: CAI-4171 blocks 10.1, and so do CAI-6190 and CAI-6182, both Done (CAI-6182 is in Web V1 fast follows). Task 10.4 (CAI-6211) is a container with no PR of its own; its children 10.5 to 10.7 are each one PR or OPS item, and 10.6 waits on 10.5 and 10.7 on 10.6 as their Linear blocks relations say. Task 10.3 (CAI-6221) blocks CAI-5066 in Linear, so 7.5 now waits on 10.3. Task 10.12 waits on 10.6 (CAI-6227 blocks CAI-6245 in Linear).
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    {"task": "1.1", "ticket": "CAI-4174", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "1.2", "ticket": "CAI-4175", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "1.3", "ticket": "CAI-4176", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none"},
+    {"task": "1.7", "ticket": "CAI-4208", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "1.4", "ticket": "CAI-5724", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "1.8", "ticket": "CAI-5725", "noPr": null, "dependsOn": ["1.4", "1.9"], "complexity": "mechanical", "gate": "none"},
+    {"task": "1.9", "ticket": "CAI-5849", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none"},
+    {"task": "1.5", "ticket": "CAI-4178", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "1.6", "ticket": "CAI-4179", "noPr": null, "dependsOn": ["1.3", "1.5"], "complexity": "standard", "gate": "none"},
+    {"task": "2.1", "ticket": "CAI-4295", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.3", "ticket": "CAI-4209", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.2", "ticket": "CAI-4181", "noPr": null, "dependsOn": ["1.6", "2.3", "5.7", "6.14", "6.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "3.1", "ticket": "CAI-4182", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "3.3", "ticket": "CAI-4210", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "3.2", "ticket": "CAI-4183", "noPr": "SPIKE", "dependsOn": ["2.1", "2.2", "3.1", "3.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "4.1", "ticket": "CAI-5056", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation"},
+    {"task": "4.2", "ticket": "CAI-5063", "noPr": "OPS", "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "4.3", "ticket": "CAI-5064", "noPr": "OPS", "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},
+    {"task": "4.4", "ticket": "CAI-5598", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "4.6", "ticket": "CAI-5564", "noPr": null, "dependsOn": ["4.11"], "complexity": "standard", "gate": "none"},
+    {"task": "4.7", "ticket": "CAI-5583", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "4.8", "ticket": "CAI-5587", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "4.9", "ticket": "CAI-5754", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "4.10", "ticket": "CAI-5762", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "4.11", "ticket": "CAI-5784", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "5.1", "ticket": "CAI-5391", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "5.7", "ticket": "CAI-5726", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "5.2", "ticket": "CAI-5381", "noPr": null, "dependsOn": ["2.2"], "complexity": null, "gate": "none"},
+    {"task": "5.3", "ticket": "CAI-5382", "noPr": null, "dependsOn": ["2.2", "5.2"], "complexity": null, "gate": "none"},
+    {"task": "5.4", "ticket": "CAI-5599", "noPr": null, "dependsOn": ["2.2"], "complexity": null, "gate": "none"},
+    {"task": "5.5", "ticket": "CAI-5389", "noPr": null, "dependsOn": ["2.2"], "complexity": null, "gate": "none"},
+    {"task": "5.6", "ticket": "CAI-5384", "noPr": null, "dependsOn": ["2.2", "5.2", "5.3", "5.5"], "complexity": null, "gate": "none"},
+    {"task": "6.1", "ticket": "CAI-5615", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "6.2", "ticket": "CAI-5616", "noPr": null, "dependsOn": ["6.1"], "complexity": null, "gate": "none"},
+    {"task": "6.3", "ticket": "CAI-4785", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "6.4", "ticket": "CAI-5617", "noPr": null, "dependsOn": ["6.1", "6.3"], "complexity": null, "gate": "none"},
+    {"task": "6.5", "ticket": "CAI-5618", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "6.6", "ticket": "CAI-5548", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "6.7", "ticket": "CAI-5532", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "6.8", "ticket": "CAI-5561", "noPr": null, "dependsOn": ["6.24", "6.25"], "complexity": null, "gate": "none"},
+    {"task": "6.9", "ticket": "CAI-5602", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "6.10", "ticket": "CAI-5721", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.11", "ticket": "CAI-5728", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.12", "ticket": "CAI-5742", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.13", "ticket": "CAI-5743", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.14", "ticket": "CAI-5744", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none"},
+    {"task": "6.15", "ticket": "CAI-5746", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none"},
+    {"task": "6.16", "ticket": "CAI-5661", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.18", "ticket": "CAI-5760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.19", "ticket": "CAI-5772", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.20", "ticket": "CAI-5778", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.21", "ticket": "CAI-5781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.22", "ticket": "CAI-5809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "6.23", "ticket": "CAI-5811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "6.24", "ticket": "CAI-5822", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "6.25", "ticket": "CAI-5824", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "7.1", "ticket": "CAI-5498", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "7.3", "ticket": "CAI-5062", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation"},
+    {"task": "7.4", "ticket": "CAI-5065", "noPr": "OPS", "dependsOn": ["4.1", "7.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "7.5", "ticket": "CAI-5066", "noPr": "OPS", "dependsOn": ["10.3", "4.1", "7.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "7.6", "ticket": "CAI-5345", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "7.7", "ticket": "CAI-5552", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "7.8", "ticket": "CAI-5473", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "7.9", "ticket": "CAI-5713", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "7.10", "ticket": "CAI-5770", "noPr": null, "dependsOn": ["7.1"], "complexity": "standard", "gate": "none"},
+    {"task": "7.12", "ticket": "CAI-5785", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "none"},
+    {"task": "7.13", "ticket": "CAI-5786", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "7.14", "ticket": "CAI-5790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "7.15", "ticket": "CAI-5806", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "7.16", "ticket": "CAI-5807", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "7.17", "ticket": "CAI-5813", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "7.18", "ticket": "CAI-5814", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": null},
+    {"task": "8.1", "ticket": "CAI-5313", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "8.2", "ticket": "CAI-5520", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "8.3", "ticket": "CAI-5601", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "8.4", "ticket": "CAI-5819", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
+    {"task": "9.1", "ticket": "CAI-5887", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "9.2", "ticket": "CAI-5932", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "9.3", "ticket": "CAI-5933", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "9.4", "ticket": "CAI-6053", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "9.5", "ticket": "CAI-6108", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "9.6", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.1", "ticket": "CAI-6191", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.2", "ticket": "CAI-6199", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.3", "ticket": "CAI-6221", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.4", "ticket": "CAI-6211", "noPr": null, "dependsOn": ["10.5", "10.6", "10.7"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.5", "ticket": "CAI-6226", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.6", "ticket": "CAI-6227", "noPr": null, "dependsOn": ["10.5"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.7", "ticket": "CAI-6228", "noPr": "OPS", "dependsOn": ["10.6"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.8", "ticket": "CAI-6223", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.9", "ticket": "CAI-6224", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.10", "ticket": "CAI-6225", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.11", "ticket": "CAI-6239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.12", "ticket": "CAI-6245", "noPr": null, "dependsOn": ["10.6"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.13", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.14", "ticket": "CAI-6247", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+  ]
+}
+```

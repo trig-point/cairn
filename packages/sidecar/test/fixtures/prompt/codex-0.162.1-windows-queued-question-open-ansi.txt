@@ -1,0 +1,39 @@
+[0m[1m[2m› [0mThis is a disposable fixture capture. Call request_user_input_async NOW with question Which colour should the captur…
+  [0m[38;5;12m41. [0mFiller.
+  [0m[38;5;12m42. [0mFiller.
+  [0m[38;5;12m43. [0mFiller.
+  [0m[38;5;12m44. [0mFiller.
+  [0m[38;5;12m45. [0mFiller.
+  [0m[38;5;12m46. [0mFiller.
+  [0m[38;5;12m47. [0mFiller.
+  [0m[38;5;12m48. [0mFiller.
+  [0m[38;5;12m49. [0mFiller.
+  [0m[38;5;12m50. [0mFiller.
+  [0m[38;5;12m51. [0mFiller.
+  [0m[38;5;12m52. [0mFiller.
+  [0m[38;5;12m53. [0mFiller.
+  [0m[38;5;12m54. [0mFiller.
+  [0m[38;5;12m55. [0mFiller.
+  [0m[38;5;12m56. [0mFiller.
+  [0m[38;5;12m57. [0mFiller.
+  [0m[38;5;12m58. [0mFiller.
+  [0m[38;5;12m59. [0mFiller.
+  [0m[38;5;12m60. [0mFiller.
+  [0m[38;5;12m61. [0mFiller.
+  [0m[38;5;12m62. [0mFiller.
+  [0m[38;5;12m63. [0mFiller.
+  [0m[38;5;12m64. [0mFiller.
+  [0m[38;5;12m65. [0mFiller.
+
+[0m[1m[38;2;231;231;231m• [0m[2mWorking[0m [0m[2m(39s • [0m[1mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view · /stop to close[0m
+
+[0m[2m• [0mQueued follow-up inputs
+ 
+ 
+  [0m[1m[38;2;99;168;248mWhich colour should the capture use?                                                                                [0m
+ 
+  [0m[1m[7m› 1. Blue                                                                                                           [0m
+    2. Green
+    3. Other
+
+  [0m[1menter[0m submit   [0m[1mctrl+][0m skip   [0m[1mshift+→[0m main prompt

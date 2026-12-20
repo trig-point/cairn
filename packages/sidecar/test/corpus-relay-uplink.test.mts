@@ -1,0 +1,543 @@
+/**
+ * A member connector's corpus write, relayed by the host sidecar to the canonical connector. The
+ * canonical side is the real ActionExecutor with its operation journal, behind a raw memory leg, so
+ * replay and lost-acknowledgement behaviour is the connector's own, not a double's.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ActionExecutor, FleetConnector, type ActionControlLink, type CorpusPublisherPort, type UplinkSocket } from "@cairn/connector";
+import {
+  CONNECTOR_PROTOCOL_VERSION,
+  parseSidecarFrame,
+  type ConnectorCorpusReadFrame,
+  type ConnectorCorpusReadReplyFrame,
+  type ConnectorCorpusServeFrame,
+  type ConnectorCorpusWriteFrame,
+  type ConnectorCorpusWriteReplyFrame,
+  type CorpusReadResult,
+  type ConnectorToSidecarFrame,
+  type CorpusRelayPayload,
+  type CorpusRelayLocalRequest,
+  type DaemonFeedSource,
+  type CorpusWriteActionPayload,
+  type CorpusWriteActionResult,
+  type MachineCredential,
+  type SidecarToConnectorFrame,
+} from "@cairn/contract/fleet";
+import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
+import {
+  MachineAuthorityRegistry,
+  type AuthorityDispatcherPort,
+} from "../src/connector-uplink/machine-authority.ts";
+import { CorpusWriteHandler } from "../src/corpus-write/index.ts";
+import { CorpusReadRouter } from "../src/corpus-read/index.ts";
+import { ManualSourceTimer } from "./support/manual-source-timer.mts";
+import { startUplink, type ResourceRegistrar } from "./connector-uplink-harness.mts";
+import { memoryUplink, type MemoryUplink } from "./connector-uplink-memory-transport.mts";
+import { awaitUplinkOperation, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
+
+const MEMBER: MachineCredential = { nodeId: "mac", secret: "mac-relay-secret-value-here" };
+const CANONICAL: MachineCredential = { nodeId: "jetliner", secret: "jetliner-relay-secret-value" };
+const OPERATION_ID = "caller:relay-operation-1";
+const MEMBER_STAMP = "cairn-plane:node:mac";
+
+const WRITE_PAYLOAD: CorpusRelayPayload = {
+  kind: "update",
+  relativePath: "_global/personal/cairn/2026-10-12-relay-notes.md",
+  mode: "append-section",
+  section: "Log",
+  content: "one more line\n",
+};
+
+function writtenFor(payload: CorpusWriteActionPayload): CorpusWriteActionResult {
+  return {
+    outcome: "written",
+    written: {
+      kind: payload.kind,
+      stagedRelativePath: "_inbox/_global/personal/cairn/2026-10-12-relay-notes.md",
+      promotesTo: "_global/personal/cairn/2026-10-12-relay-notes.md",
+      bytesWritten: 64,
+      contentSha256: "c".repeat(64),
+      writeResult: null,
+      updateResult: payload.kind === "update" ? { baseSha256: "d".repeat(64), inPlace: false } : null,
+      handoffResult: null,
+    },
+  };
+}
+
+/** Counts every publish; `hold` pauses later publishes until `release`. */
+class CountingPublisher implements CorpusPublisherPort {
+  public readonly calls: CorpusWriteActionPayload[] = [];
+  #gate: PromiseWithResolvers<void> | undefined;
+  readonly #started: Array<() => void> = [];
+
+  public publish(payload: CorpusWriteActionPayload): Promise<CorpusWriteActionResult> {
+    this.calls.push(payload);
+    this.#started.splice(0).forEach((wake) => wake());
+    const gate = this.#gate;
+    return gate === undefined ? Promise.resolve(writtenFor(payload)) : gate.promise.then(() => writtenFor(payload));
+  }
+
+  public hold(): void {
+    this.#gate = Promise.withResolvers<void>();
+  }
+
+  public release(): void {
+    this.#gate?.resolve();
+    this.#gate = undefined;
+  }
+
+  public async started(count: number): Promise<void> {
+    while (this.calls.length < count) {
+      await new Promise<void>((wake) => this.#started.push(wake));
+    }
+  }
+}
+
+type RawLeg = Readonly<{
+  socket: UplinkSocket;
+  received: SidecarToConnectorFrame[];
+  /** Each frame's text as it crossed the wire, before the parser's own cap could rewrite it. */
+  texts: string[];
+  send(frame: ConnectorToSidecarFrame | Readonly<Record<string, unknown>>): void;
+  closed: Promise<Readonly<{ code: number; reason: string }>>;
+  isClosed(): boolean;
+  nextReply(requestId: string): Promise<ConnectorCorpusWriteReplyFrame>;
+  nextRead(requestId: string): Promise<ConnectorCorpusReadReplyFrame>;
+}>;
+
+function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: Readonly<{
+  protocolVersion?: number;
+  capabilities?: readonly string[];
+  onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
+}> = {}): RawLeg {
+  const socket = memory.dialRawLeg(credential.secret);
+  if (socket === undefined) {
+    throw new Error(`the memory transport refused ${credential.nodeId}`);
+  }
+  const received: SidecarToConnectorFrame[] = [];
+  const texts: string[] = [];
+  const waiters: Array<() => void> = [];
+  const closed = Promise.withResolvers<Readonly<{ code: number; reason: string }>>();
+  let isClosed = false;
+  const leg: RawLeg = {
+    socket,
+    received,
+    texts,
+    send: (frame) => socket.send(JSON.stringify(frame)),
+    closed: closed.promise,
+    isClosed: () => isClosed,
+    nextReply: async (requestId) => {
+      for (;;) {
+        const found = received.find((frame): frame is ConnectorCorpusWriteReplyFrame =>
+          frame.type === "connector.corpus.write.reply" && frame.requestId === requestId);
+        if (found !== undefined) {
+          return found;
+        }
+        await new Promise<void>((wake) => waiters.push(wake));
+      }
+    },
+    nextRead: async (requestId) => {
+      for (;;) {
+        const found = received.find((frame): frame is ConnectorCorpusReadReplyFrame =>
+          frame.type === "connector.corpus.read.reply" && frame.requestId === requestId);
+        if (found !== undefined) return found;
+        await new Promise<void>((wake) => waiters.push(wake));
+      }
+    },
+  };
+  socket.onMessage((text) => {
+    texts.push(text);
+    const frame = parseSidecarFrame(text);
+    received.push(frame);
+    options.onFrame?.(frame, leg);
+    waiters.splice(0).forEach((wake) => wake());
+  });
+  socket.onClose((close) => {
+    isClosed = true;
+    closed.resolve(close);
+  });
+  socket.send(JSON.stringify({
+    type: "connector.hello",
+    protocolVersion: options.protocolVersion ?? CONNECTOR_PROTOCOL_VERSION,
+    forkCommit: "8504e5cf",
+    daemonProtocolVersion: 20,
+    ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
+  }));
+  return leg;
+}
+
+function becomeControl(leg: RawLeg): void {
+  leg.send({ type: "connector.feed.status", status: "feed-available" });
+}
+
+/** The canonical connector: the real executor answering on whichever leg is current. */
+class CanonicalConnector {
+  public readonly publisher = new CountingPublisher();
+  /** Reads the sidecar sent, held until the test answers them. */
+  public readonly serves: Array<Readonly<{ frame: ConnectorCorpusServeFrame; leg: RawLeg }>> = [];
+  readonly #served: Array<() => void> = [];
+  readonly #executor: ActionExecutor;
+  #currentLink: ActionControlLink | undefined;
+
+  public async served(count: number): Promise<ConnectorCorpusServeFrame[]> {
+    while (this.serves.length < count) await awaitUplinkOperation(new Promise<void>((wake) => this.#served.push(wake)), `serve ${String(count)}`);
+    return this.serves.map((serve) => serve.frame);
+  }
+
+  public answer(index: number, result: CorpusReadResult): void {
+    const { frame, leg } = this.serves[index]!;
+    leg.send({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result });
+  }
+
+  public constructor() {
+    this.#executor = new ActionExecutor({
+      nodeId: CANONICAL.nodeId,
+      client: { request: () => Promise.reject(new Error("a corpus write must never reach the daemon")) },
+      maxBudgetMilliseconds: 30_000,
+      maxOutstandingActions: 8,
+      isCurrentLink: (candidate) => candidate === this.#currentLink,
+      corpusPublisher: this.publisher,
+    });
+  }
+
+  public dial(memory: MemoryUplink, protocolVersion?: number): RawLeg {
+    const leg = dialLeg(memory, CANONICAL, {
+      capabilities: ["corpus.write"],
+      ...(protocolVersion === undefined ? {} : { protocolVersion }),
+      onFrame: (frame, owner) => {
+        if (frame.type === "connector.corpus.serve") {
+          this.serves.push({ frame, leg: owner });
+          this.#served.splice(0).forEach((wake) => wake());
+        }
+        if (frame.type === "connector.fence") {
+          owner.send({ type: "connector.fence.ack", fence: frame.fence, legId: "canonical-leg", daemonGeneration: 1 });
+        }
+        if (frame.type === "connector.action.request" && link !== undefined) {
+          this.#executor.receive(frame, link);
+        }
+      },
+    });
+    const link: ActionControlLink = { send: (text) => leg.socket.send(text) };
+    this.#currentLink = link;
+    becomeControl(leg);
+    return leg;
+  }
+}
+
+type Sidecar = Readonly<{ server: ConnectorUplinkServer; diagnostics: string[]; readTimer: ManualSourceTimer }>;
+
+async function startSidecar(
+  register: ResourceRegistrar,
+  memory: MemoryUplink,
+  options: Readonly<{ relay?: boolean; canonicalNodeId?: string; maxCorpusRelaysPerLeg?: number }> = {},
+): Promise<Sidecar> {
+  const diagnostics: string[] = [];
+  const server = await startUplink(register, {
+    bindHost: "127.0.0.1",
+    port: 0,
+    verifier: new StaticMachineRegistry([MEMBER, CANONICAL]),
+    canonicalCorpusNodeId: options.canonicalNodeId ?? CANONICAL.nodeId,
+    helloTimeoutMs: 2_000,
+    closeDeadlineMs: 10,
+    transportFactory: memory.transportFactory,
+    onDiagnostic: (message) => diagnostics.push(message),
+    ...(options.maxCorpusRelaysPerLeg === undefined ? {} : { maxCorpusRelaysPerLeg: options.maxCorpusRelaysPerLeg }),
+  });
+  const authority = new MachineAuthorityRegistry({
+    sendOnControlLeg: (nodeId, frame) => server.sendOnControlLeg(nodeId, frame),
+  });
+  server.useAuthority(authority);
+  authority.bindDispatcher(server.actionDispatcher as unknown as AuthorityDispatcherPort);
+  if (options.relay ?? true) {
+    server.useCorpusRelay(new CorpusWriteHandler({
+      authority,
+      canonicalNodeId: options.canonicalNodeId ?? CANONICAL.nodeId,
+      capabilitiesFor: (nodeId) => server.actionCapabilitiesFor(nodeId),
+      isConnectedFor: (nodeId) => server.hasControlLeg(nodeId),
+      callDeadlineMs: 30_000,
+    }));
+  }
+  const readTimer = new ManualSourceTimer();
+  server.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId: options.canonicalNodeId ?? CANONICAL.nodeId, timer: readTimer }));
+  return { server, diagnostics, readTimer };
+}
+
+function relayFrame(requestId: string, overrides: Partial<ConnectorCorpusWriteFrame> = {}): ConnectorCorpusWriteFrame {
+  return {
+    type: "connector.corpus.write",
+    requestId,
+    operationId: OPERATION_ID,
+    canonicalNodeId: CANONICAL.nodeId,
+    payload: WRITE_PAYLOAD,
+    ...overrides,
+  };
+}
+
+function memberControl(memory: MemoryUplink): RawLeg {
+  const leg = dialLeg(memory, MEMBER);
+  becomeControl(leg);
+  return leg;
+}
+
+type World = Readonly<{ memory: MemoryUplink; sidecar: Sidecar; canonical: CanonicalConnector }>;
+
+/** `canonicalProtocol` null leaves the canonical machine unconnected. */
+async function world(register: ResourceRegistrar, options: Parameters<typeof startSidecar>[2] = {}, canonicalProtocol?: number | null): Promise<World> {
+  const memory = memoryUplink((secret) =>
+    [MEMBER, CANONICAL].find((credential) => credential.secret === secret)?.nodeId);
+  const sidecar = await startSidecar(register, memory, options);
+  const canonical = new CanonicalConnector();
+  if (canonicalProtocol !== null) canonical.dial(memory, canonicalProtocol);
+  return { memory, sidecar, canonical };
+}
+
+async function reply(leg: RawLeg, requestId: string): Promise<ConnectorCorpusWriteReplyFrame> {
+  return await awaitUplinkOperation(leg.nextReply(requestId), `relay reply ${requestId}`);
+}
+
+void test("a same-ID retry across a sidecar restart publishes once", async () => {
+  const resources: Array<() => void | Promise<void>> = [];
+  const register: ResourceRegistrar = (release) => resources.push(release);
+  try {
+    const { memory, canonical, sidecar } = await world(register);
+    const member = memberControl(memory);
+    member.send(relayFrame("before-restart"));
+    assert.equal((await reply(member, "before-restart")).result.outcome, "written");
+    await sidecar.server.close();
+    await startSidecar(register, memory);
+    canonical.dial(memory);
+    const again = memberControl(memory);
+    again.send(relayFrame("after-restart"));
+    const answer = await reply(again, "after-restart");
+    assert.deepEqual(answer.result, (member.received.find((frame) => frame.type === "connector.corpus.write.reply") as ConnectorCorpusWriteReplyFrame).result);
+    assert.equal(canonical.publisher.calls.length, 1);
+  } finally {
+    for (const release of resources.reverse()) {
+      await release();
+    }
+  }
+});
+
+void test("a member that names another canonical machine is refused and nothing is sent", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    const member = memberControl(memory);
+    member.send(relayFrame("wrong-target", { canonicalNodeId: "office-mac" }));
+    const answer = await reply(member, "wrong-target");
+    assert.equal(answer.result.outcome === "error" ? answer.result.code : answer.result.outcome, "not-canonical-machine");
+    assert.equal(canonical.publisher.calls.length, 0);
+  }, "wrong canonical");
+});
+
+void test("a relay request on a session leg closes that leg and names why", async () => {
+  await withBoundedUplinkFixture(async (register) => ({ ...await world(register), register }), async ({
+    memory, canonical, sidecar, register,
+  }) => {
+    const member = memberControl(memory);
+    const opened = sidecar.server.open({ nodeId: MEMBER.nodeId, sessionId: "session-1", paneId: "pane-1" }, 524_288);
+    if (opened.kind !== "opened") {
+      throw new Error("the pane source refused to open");
+    }
+    const unsubscribe = opened.source.subscribe(() => {});
+    register(unsubscribe);
+    void opened.source.readSnapshot().catch(() => {});
+    const observe = member.received.find((frame) => frame.type === "connector.observe.open");
+    assert.ok(observe, "the control leg receives an observation to bind");
+    const session = dialLeg(memory, MEMBER);
+    session.send({ type: "connector.session.bind", observationId: observe.observationId });
+    assert.equal(session.isClosed(), false, "the bind itself is accepted");
+    session.send(relayFrame("on-session"));
+    // A leg the guard missed would be answered instead of closed, so whichever comes first decides.
+    const outcome = await awaitUplinkOperation(Promise.race([
+      session.closed.then((close) => ({ close })),
+      session.nextReply("on-session").then((answered) => ({ answered })),
+    ]), "session leg close or reply");
+    assert.deepEqual(outcome, { close: { code: 1002, reason: "a session leg may not carry a corpus write" } });
+    assert.equal(canonical.publisher.calls.length, 0);
+  }, "session leg");
+});
+
+/** A real member connector on the memory uplink, its feed opened when the test says so. */
+function memberConnector(memory: MemoryUplink): Readonly<{ connector: FleetConnector; openFeed: () => void; diagnostics: string[] }> {
+  const diagnostics: string[] = [];
+  let lifecycle: Parameters<DaemonFeedSource["subscribe"]>[1] | undefined;
+  let openRequested = false;
+  const feedSource: DaemonFeedSource = {
+    nodeId: MEMBER.nodeId,
+    subscribe: (_listener, feedLifecycle) => {
+      lifecycle = feedLifecycle;
+      if (openRequested) feedLifecycle.open(1);
+      return () => {
+        lifecycle = undefined;
+      };
+    },
+  };
+  const connector = new FleetConnector({
+    uplinkUrl: "memory://uplink/connector",
+    credential: MEMBER,
+    daemon: { clientSocketPath: "/unused", protocolVersion: 20, forkCommit: "8504e5cf", helloTimeoutMs: 1_000, maxFrameBytes: 4_194_304 },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 8,
+      maxPendingBytes: 65_536,
+      reobserveBudget: 4,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 1_000,
+    },
+    feedSource,
+    reconnectInitialDelayMs: 5,
+    reconnectMaxDelayMs: 5,
+    socketFactory: memory.connectorSocketFactory,
+    // Far past the hang ceiling, so a lost link is settled by the link's close, never by this timer.
+    corpusRelay: { replyTimeoutMs: 600_000, readinessWaitMs: 30_000 },
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  return {
+    connector,
+    diagnostics,
+    openFeed: () => {
+      openRequested = true;
+      lifecycle?.open(1);
+    },
+  };
+}
+
+const LOCAL_REQUEST: CorpusRelayLocalRequest = {
+  relay: 1,
+  operationId: OPERATION_ID,
+  canonicalNodeId: CANONICAL.nodeId,
+  payload: WRITE_PAYLOAD,
+};
+
+void test("a member connector's relayed write lands on the canonical connector, stamped with the member", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    const { connector, openFeed } = memberConnector(memory);
+    openFeed();
+    connector.start();
+    try {
+      const answer = await awaitUplinkOperation(connector.relayCorpusWrite(LOCAL_REQUEST), "member relay");
+      assert.equal(answer.sent, true);
+      assert.equal(answer.result.outcome, "written");
+      assert.deepEqual(canonical.publisher.calls, [{ ...WRITE_PAYLOAD, source: MEMBER_STAMP }]);
+    } finally {
+      await connector.stop();
+    }
+  }, "member relay");
+});
+
+const ANSWERED: CorpusReadResult = { outcome: "answered", isError: false, text: "1 hit(s):\n\nnotes.md" };
+
+function readFrame(requestId: string, overrides: Partial<ConnectorCorpusReadFrame> = {}): ConnectorCorpusReadFrame {
+  return { type: "connector.corpus.read", requestId, canonicalNodeId: CANONICAL.nodeId, tool: "aidb_search", arguments: { query: "relay" }, ...overrides };
+}
+
+/** The reply, or the close that a sidecar serving no reads answers with instead. */
+async function readOutcome(leg: RawLeg, requestId: string): Promise<CorpusReadResult | string> {
+  return await awaitUplinkOperation(Promise.race([leg.closed.then((close) => close.reason), leg.nextRead(requestId).then((reply) => reply.result)]), `read ${requestId}`);
+}
+
+const refusalOf = (outcome: CorpusReadResult | string): string => typeof outcome === "string" ? outcome : outcome.outcome === "refused" ? outcome.refusal : outcome.outcome;
+
+void test("a member's read reaches the canonical leg under a sidecar-minted ID and its answer comes back", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    const member = dialLeg(memory, MEMBER);
+    becomeControl(member);
+    member.send(readFrame("read-1"));
+    assert.equal(canonical.serves.length, 1);
+    const [serve] = await canonical.served(1);
+    assert.notEqual(serve!.requestId, "read-1");
+    assert.deepEqual([serve!.tool, serve!.arguments], ["aidb_search", { query: "relay" }]);
+    canonical.answer(0, { ...ANSWERED, structuredContent: { path: "note.md", content: "", redactions: 0, provenance: {
+      review: { state: "unknown", basis: "no stamp" }, agentWritten: { value: "unknown", basis: "no stamp" },
+      author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" },
+    } } });
+    assert.deepEqual(await readOutcome(member, "read-1"), ANSWERED);
+  }, "read route");
+});
+
+void test("eight reads stay open beside four writes, the ninth is refused at once, and a reconnect keeps the count", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    canonical.publisher.hold();
+    const member = memberControl(memory);
+    for (let index = 0; index < 4; index += 1) member.send(relayFrame(`write-${String(index)}`, { operationId: `caller:held-${String(index)}` }));
+    await canonical.publisher.started(4);
+    for (let index = 0; index < 8; index += 1) member.send(readFrame(`read-${String(index)}`));
+    await canonical.served(8);
+    member.send(readFrame("ninth"));
+    assert.equal(canonical.serves.length, 8);
+    assert.equal(refusalOf(await readOutcome(member, "ninth")), "read-limit-reached");
+    const again = memberControl(memory);
+    again.send(readFrame("after-reconnect"));
+    assert.equal(canonical.serves.length, 8);
+    assert.equal(refusalOf(await readOutcome(again, "after-reconnect")), "read-limit-reached");
+    canonical.answer(0, ANSWERED);
+    again.send(readFrame("freed"));
+    await canonical.served(9);
+    canonical.answer(8, ANSWERED);
+    assert.deepEqual(await readOutcome(again, "freed"), ANSWERED);
+    canonical.publisher.release();
+    assert.equal(canonical.publisher.calls.length, 4);
+  }, "read limit");
+});
+
+void test("a replaced canonical leg names the unreachable host, and no other leg can answer its reads", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    const member = memberControl(memory);
+    member.send(readFrame("before"));
+    const [serve] = await canonical.served(1);
+    member.send({ type: "connector.corpus.serve.reply", requestId: serve!.requestId, result: { ...ANSWERED, text: "forged" } });
+    canonical.dial(memory);
+    assert.deepEqual(await readOutcome(member, "before"), { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable` });
+    member.send(readFrame("after"));
+    await canonical.served(2);
+    canonical.answer(1, ANSWERED);
+    assert.deepEqual(await readOutcome(member, "after"), ANSWERED);
+  }, "host replacement");
+});
+
+const NOT_SERVED: ReadonlyArray<readonly [string, number | null | undefined, Partial<ConnectorCorpusReadFrame>, string]> = [
+  ["names another canonical machine", undefined, { canonicalNodeId: "office-mac" }, "not-canonical-host"],
+  ["finds no canonical connector", null, {}, "host-unreachable"],
+];
+
+for (const [name, canonicalProtocol, overrides, refusal] of NOT_SERVED) {
+  void test(`a read that ${name} is refused by name and never reaches a reader`, async () => {
+    await withBoundedUplinkFixture((register) => world(register, {}, canonicalProtocol), async ({ memory, canonical }) => {
+      const member = memberControl(memory);
+      member.send(readFrame("refused", overrides));
+      assert.equal(canonical.serves.length, 0);
+      assert.equal(refusalOf(await readOutcome(member, "refused")), refusal);
+      if (refusal === "host-unreachable") assert.deepEqual(await readOutcome(member, "refused"), { outcome: "refused", refusal, canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable` });
+    }, name);
+  });
+}
+
+void test("an unanswered read settles as restarting at its 30 s deadline", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical, sidecar }) => {
+    const member = memberControl(memory);
+    member.send(readFrame("slow"));
+    await canonical.served(1);
+    sidecar.readTimer.advance(29_999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(member.received.some((frame) => frame.type === "connector.corpus.read.reply"), false);
+    sidecar.readTimer.advance(1);
+    assert.equal(refusalOf(await readOutcome(member, "slow")), "host-corpus-restarting");
+  }, "read deadline");
+});
+
+void test("a reply within the cap on the host hop is refused by name when the member's envelope exceeds it", async () => {
+  await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
+    const member = memberControl(memory);
+    const requestId = "m".repeat(64);
+    member.send(readFrame(requestId));
+    const [serve] = await canonical.served(1);
+    const empty = { type: "connector.corpus.serve.reply", requestId: serve!.requestId, result: { ...ANSWERED, text: "" } };
+    const text = "x".repeat(1_048_576 - JSON.stringify(empty).length);
+    canonical.answer(0, { ...ANSWERED, text });
+    const memberBytes = Buffer.byteLength(JSON.stringify({ type: "connector.corpus.read.reply", requestId, result: { ...ANSWERED, text } }));
+    const refusal = { outcome: "refused", refusal: "reply-too-large", message: `The corpus reply was ${String(memberBytes)} bytes, over the 1048576 byte cap` };
+    assert.deepEqual(await readOutcome(member, requestId), refusal);
+    assert.deepEqual((JSON.parse(member.texts.at(-1)!) as ConnectorCorpusReadReplyFrame).result, refusal);
+  }, "member hop cap");
+});

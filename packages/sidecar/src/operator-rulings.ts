@@ -1,0 +1,309 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, fchmodSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
+import { cardDigest, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
+
+const pageSize = 50;
+const maxEntryBytes = 16 * 1024;
+const maxOpen = 256;
+const maxClockSkewMs = 5 * 60_000;
+const horizonMs = MAX_HORIZON_DAYS * 24 * 60 * 60_000;
+const busyTimeoutMs = 1000;
+
+type Operation = OperatorRulingRequestMessage["operation"];
+type ListOperation = Extract<Operation, { action: "list" }>;
+type Mutation = Exclude<Operation, ListOperation>;
+type Result = OperatorRulingResultMessage["result"];
+type ListResult = Extract<Result, { kind: "list" }>;
+type EntryResult = Extract<Result, { kind: "entry" }>;
+type ImportResult = Extract<Result, { kind: "import" }>;
+type Refusal = Extract<Result, { kind: "error" }>;
+type Actor = EntryResult["origin"] & { owner: string };
+type Row = Record<string, SQLOutputValue>;
+type Revision = Pick<ListResult, "storeId" | "revision">;
+
+const activeAt = "closed = 0 AND (expires_at IS NULL OR expires_at > ?)";
+
+function openDatabase(path: string): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const descriptor = openSync(path, "a", 0o600);
+  try {
+    if (process.platform !== "win32") fchmodSync(descriptor, 0o600);
+  } finally {
+    closeSync(descriptor);
+  }
+  const db = new DatabaseSync(path, { timeout: busyTimeoutMs });
+  try {
+    if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
+      throw new Error("Could not enable WAL for the operator rulings store");
+    }
+    db.exec("PRAGMA synchronous = FULL");
+    transaction(db, "BEGIN IMMEDIATE", () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ruling_store (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          store_id TEXT NOT NULL, revision INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS rulings (
+          sequence INTEGER PRIMARY KEY,
+          id TEXT NOT NULL, set_at TEXT NOT NULL,
+          expires_at INTEGER, closed INTEGER NOT NULL,
+          original TEXT NOT NULL, record TEXT NOT NULL,
+          machine TEXT NOT NULL, owner TEXT NOT NULL, received_at TEXT NOT NULL,
+          UNIQUE (id, set_at)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS ruling_open ON rulings (id, expires_at) WHERE closed = 0;
+      `);
+      db.prepare("INSERT OR IGNORE INTO ruling_store VALUES (1, ?, 0)").run(randomUUID());
+    });
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function transaction<TResult>(
+  db: DatabaseSync, begin: "BEGIN" | "BEGIN IMMEDIATE", run: () => TResult, shouldCommit?: (result: TResult) => boolean,
+): TResult {
+  db.exec(begin);
+  try {
+    const result = run();
+    db.exec(shouldCommit?.(result) === false ? "ROLLBACK" : "COMMIT");
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function revisionOf(db: DatabaseSync): Revision {
+  const row = db.prepare("SELECT store_id, revision FROM ruling_store WHERE singleton = 1").get();
+  if (!row) throw new Error("Operator rulings store metadata is missing");
+  return { storeId: String(row.store_id), revision: Number(row.revision) };
+}
+
+function receiveTime(receivedAt: string): number {
+  const instant = Date.parse(receivedAt);
+  if (!Number.isFinite(instant)) throw new Error("Invalid host receive time for operator rulings");
+  return instant;
+}
+
+function storedEntry(row: Row): OverrideEntry {
+  return JSON.parse(String(row.record)) as OverrideEntry;
+}
+
+function storedOrigin(row: Row): EntryResult["origin"] {
+  return { machine: String(row.machine), receivedAt: String(row.received_at) };
+}
+
+function refusal(code: Refusal["code"], detail: string): Refusal {
+  return { kind: "error", code, detail };
+}
+
+function listPage(db: DatabaseSync, includeEnded: boolean, receivedAt: string, cursor?: ListOperation["cursor"]): ListResult | Refusal {
+  return transaction(db, "BEGIN", () => {
+    const state = revisionOf(db);
+    if (cursor && (cursor.storeId !== state.storeId || cursor.revision !== state.revision)) {
+      return refusal("conflict", "Rulings changed. Restart the list.");
+    }
+    // The offset is a sequence position so expiry cannot shift the next page.
+    const offset = cursor?.offset ?? 0;
+    const rows = includeEnded
+      ? db.prepare("SELECT * FROM rulings WHERE sequence > ? ORDER BY sequence LIMIT ?").all(offset, pageSize + 1)
+      : db.prepare(`SELECT * FROM rulings WHERE sequence > ? AND ${activeAt} ORDER BY sequence LIMIT ?`)
+        .all(offset, receiveTime(receivedAt), pageSize + 1);
+    const page = rows.slice(0, pageSize);
+    return {
+      kind: "list", ...state,
+      entries: page.map(row => ({ entry: storedEntry(row), origin: storedOrigin(row) })),
+      nextOffset: rows.length > pageSize ? Number(page.at(-1)?.sequence) : null,
+    };
+  });
+}
+
+function entryProblem(entry: OverrideEntry): Refusal | undefined {
+  const problem = v2EntryProblem(entry);
+  if (problem === "has a card that does not match its fields") return refusal("digest-mismatch", "Ruling card does not match");
+  if (problem) return refusal("invalid", `Ruling ${problem}`);
+  if (Buffer.byteLength(JSON.stringify(entry)) > maxEntryBytes) return refusal("too-large", "Ruling exceeds 16 KiB");
+  return undefined;
+}
+
+function isClosed(entry: OverrideEntry): boolean {
+  return entry.clearedAt !== undefined || entry.retired !== undefined;
+}
+
+function isActive(entry: OverrideEntry, now: number): boolean {
+  return !isClosed(entry) && (entry.until === undefined || Date.parse(entry.until) > now);
+}
+
+function exactRow(db: DatabaseSync, id: string, setAt: string): Row | undefined {
+  return db.prepare("SELECT * FROM rulings WHERE id = ? AND set_at = ?").get(id, setAt);
+}
+
+function activeRow(db: DatabaseSync, id: string, now: number): Row | undefined {
+  return db.prepare(`SELECT * FROM rulings WHERE id = ? AND ${activeAt}`).get(id, now);
+}
+
+function openCount(db: DatabaseSync, now: number): number {
+  return Number(db.prepare(`SELECT count(*) AS total FROM rulings WHERE ${activeAt}`).get(now)?.total);
+}
+
+function insert(db: DatabaseSync, entry: OverrideEntry, actor: Actor, now: number): void {
+  const active = isActive(entry, now);
+  if (active) {
+    // Keep replaced generations ended even if the host clock steps back.
+    db.prepare("UPDATE rulings SET closed = 1 WHERE id = ? AND closed = 0 AND expires_at <= ?").run(entry.id, now);
+  }
+  const closed = isClosed(entry) || (!active &&
+    db.prepare("SELECT 1 FROM rulings WHERE id = ? AND closed = 0").get(entry.id) !== undefined);
+  const record = JSON.stringify(entry);
+  db.prepare(`
+    INSERT INTO rulings (id, set_at, expires_at, closed, original, record, machine, owner, received_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(entry.id, entry.setAt, entry.until === undefined ? null : Date.parse(entry.until),
+    Number(closed), record, record, actor.machine, actor.owner, actor.receivedAt);
+}
+
+type EntryWrite = Omit<EntryResult, "revision">;
+type ImportWrite = Omit<ImportResult, "revision" | "storeId">;
+
+function entryWrite(entry: OverrideEntry, { machine, receivedAt }: EntryResult["origin"], changed: boolean): EntryWrite {
+  return { kind: "entry", entry, origin: { machine, receivedAt }, changed };
+}
+
+function add(db: DatabaseSync, entry: OverrideEntry, actor: Actor, now: number): EntryWrite | Refusal {
+  if (entry.legacy || isClosed(entry)) return refusal("invalid", "Add requires a new confirmed ruling");
+  const problem = entryProblem(entry);
+  if (problem) return problem;
+  if (entry.confirmed?.card !== cardDigest(entry)) return refusal("digest-mismatch", "Ruling requires a matching v2 card");
+
+  const active = activeRow(db, entry.id, now);
+  if (active) {
+    const existing = storedEntry(active);
+    return existing.confirmed?.card === entry.confirmed.card
+      ? entryWrite(existing, storedOrigin(active), false)
+      : refusal("conflict", "An active ruling already uses this id");
+  }
+  if (Math.abs(Date.parse(entry.setAt) - now) > maxClockSkewMs) return refusal("clock-skew", "Ruling setAt differs from host time by more than five minutes");
+  if (!isActive(entry, now) || (entry.until !== undefined && Date.parse(entry.until) - now > horizonMs)) {
+    return refusal("invalid", "Ruling expiry must be in the next 14 days");
+  }
+  if (exactRow(db, entry.id, entry.setAt)) return refusal("conflict", "A ruling already uses this id and setAt");
+  if (openCount(db, now) >= maxOpen) return refusal("too-large", "Active ruling limit reached");
+  insert(db, entry, actor, now);
+  return entryWrite(entry, actor, true);
+}
+
+function importEntries(db: DatabaseSync, entries: OverrideEntry[], actor: Actor, now: number): ImportWrite | Refusal {
+  let imported = 0;
+  let unchanged = 0;
+  let open = openCount(db, now);
+  const conflicts = new Set<string>();
+  for (const entry of entries) {
+    const problem = entryProblem(entry);
+    if (problem) return problem;
+    const existing = exactRow(db, entry.id, entry.setAt);
+    if (existing && isDeepStrictEqual(JSON.parse(String(existing.original)), JSON.parse(JSON.stringify(entry)))) {
+      unchanged++;
+      continue;
+    }
+    const active = isActive(entry, now);
+    if (existing || (active && activeRow(db, entry.id, now))) {
+      conflicts.add(entry.id);
+      continue;
+    }
+    if (active && ++open > maxOpen) return refusal("too-large", "Active ruling limit reached");
+    insert(db, entry, actor, now);
+    imported++;
+  }
+  if (conflicts.size > 0) {
+    const ids = [...conflicts].join(", ");
+    return refusal("conflict", `Import conflicts (${conflicts.size}): ${ids.length <= 240 ? ids : ids.slice(0, 237) + "..."}`);
+  }
+  return { kind: "import", imported, unchanged };
+}
+
+type Edit = Extract<Mutation, { action: "clear" | "retire" | "scope" }>;
+
+function editRow(db: DatabaseSync, operation: Edit, now: number): Row | undefined {
+  if (operation.action === "clear") {
+    return db.prepare(`
+      SELECT * FROM rulings WHERE id = ? AND set_at = ?
+        AND (closed = 0 OR json_extract(record, '$.clearedAt') IS NOT NULL
+          OR json_extract(record, '$.retired') IS NOT NULL)
+    `).get(operation.id, operation.setAt);
+  }
+  if (operation.action === "scope") return activeRow(db, operation.id, now);
+
+  const { words, at, session } = operation.retired;
+  return db.prepare(`
+    SELECT * FROM rulings WHERE id = ?
+      AND json_extract(record, '$.retired.words') = ?
+      AND json_extract(record, '$.retired.at') = ?
+      AND json_extract(record, '$.retired.session') = ?
+    ORDER BY sequence DESC LIMIT 1
+  `).get(operation.id, words, at, session) ?? activeRow(db, operation.id, now)
+    ?? db.prepare("SELECT * FROM rulings WHERE id = ? ORDER BY sequence DESC LIMIT 1").get(operation.id);
+}
+
+function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number): EntryWrite | Refusal {
+  const row = editRow(db, operation, now);
+  if (!row) return refusal("not-found", "No matching ruling");
+  const entry = storedEntry(row);
+  const unchanged = () => entryWrite(entry, storedOrigin(row), false);
+  let updated: OverrideEntry;
+  switch (operation.action) {
+    case "clear":
+      if (entry.kind === "standing") return refusal("invalid", "Standing rulings require retire");
+      if (entry.clearedAt !== undefined) return unchanged();
+      updated = { ...entry, clearedAt: operation.clearedAt, clearedReason: operation.clearedReason };
+      break;
+    case "retire":
+      if (entry.kind !== "standing") return refusal("invalid", "Only standing rulings can be retired");
+      if (entry.retired !== undefined) return unchanged();
+      updated = { ...entry, retired: operation.retired };
+      break;
+    case "scope":
+      if (!entry.legacy) return refusal("invalid", "Only legacy rulings can change scope");
+      if (isDeepStrictEqual(entry.scope, operation.scope)) return unchanged();
+      updated = { ...entry, scope: operation.scope };
+      break;
+  }
+  if (!isActive(entry, now)) return refusal("not-found", "No active ruling");
+  const problem = entryProblem(updated);
+  if (problem) return problem;
+  db.prepare("UPDATE rulings SET closed = ?, record = ?, machine = ?, owner = ?, received_at = ? WHERE sequence = ?")
+    .run(Number(isClosed(updated)), JSON.stringify(updated), actor.machine, actor.owner, actor.receivedAt, Number(row.sequence));
+  return entryWrite(updated, actor, true);
+}
+
+function applyMutation(db: DatabaseSync, operation: Mutation, actor: Actor): Exclude<Result, ListResult> {
+  const now = receiveTime(actor.receivedAt);
+  return transaction(db, "BEGIN IMMEDIATE", () => {
+    const state = revisionOf(db);
+    const write = operation.action === "add" ? add(db, operation.entry, actor, now)
+      : operation.action === "import" ? importEntries(db, operation.entries, actor, now)
+        : edit(db, operation, actor, now);
+    if (write.kind === "error") return write;
+    const changed = write.kind === "entry" ? write.changed : write.imported > 0;
+    const revision = changed ? state.revision + 1 : state.revision;
+    if (changed) {
+      db.prepare("UPDATE ruling_store SET revision = ? WHERE singleton = 1").run(revision);
+    }
+    return write.kind === "entry" ? { ...write, revision } : { ...write, storeId: state.storeId, revision };
+  }, result => result.kind !== "error");
+}
+
+export function openOperatorRulings(statePath: string) {
+  const db = openDatabase(`${statePath}.operator-rulings`);
+  return {
+    list: (includeEnded: boolean, receivedAt: string, cursor?: ListOperation["cursor"]) => listPage(db, includeEnded, receivedAt, cursor),
+    mutate: (operation: Mutation, actor: Actor) => applyMutation(db, operation, actor),
+    close: () => db.close(),
+  };
+}

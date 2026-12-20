@@ -1,0 +1,73 @@
+{
+  "capturedWith": "herdr 0.9.1, macOS, 2026-10-06; the operator home directory in the taken reply is redacted",
+  "renamed": {
+    "request": {
+      "method": "agent.rename",
+      "params": {
+        "target": "w2WM:p1",
+        "name": "cai2352-renamed"
+      }
+    },
+    "reply": {
+      "id": "rename-ok",
+      "result": {
+        "type": "agent_info",
+        "agent": {
+          "terminal_id": "term_65d24705234cc30b",
+          "name": "cai2352-renamed",
+          "agent": "claude",
+          "terminal_title": "✳ Claude Code",
+          "terminal_title_stripped": "Claude Code",
+          "agent_status": "idle",
+          "agent_session": {
+            "source": "herdr:claude",
+            "agent": "claude",
+            "kind": "id",
+            "value": "dbee7e1a-bc7d-4f72-8ecc-12be40bba6cc"
+          },
+          "workspace_id": "w2WM",
+          "tab_id": "w2WM:t1",
+          "pane_id": "w2WM:p1",
+          "focused": false,
+          "interactive_ready": true,
+          "state_change_seq": 7751,
+          "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-2352/b006c068-b4a8-45c0-a873-1b1688067170/scratchpad/rename-scratch",
+          "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-2352/b006c068-b4a8-45c0-a873-1b1688067170/scratchpad/rename-scratch",
+          "revision": 1
+        }
+      }
+    }
+  },
+  "taken": {
+    "request": {
+      "method": "agent.rename",
+      "params": {
+        "target": "w2WM:p1",
+        "name": "claude-cairn-orch"
+      }
+    },
+    "reply": {
+      "id": "rename-taken",
+      "error": {
+        "code": "agent_name_taken",
+        "message": "agent name claude-cairn-orch is already used; candidates: terminal_id=term_65cba477befd49 pane_id=wM4:pC4 workspace_id=wM4 tab_id=wM4:t2 cwd=/workspace/cairn status=Working"
+      }
+    }
+  },
+  "invalid": {
+    "request": {
+      "method": "agent.rename",
+      "params": {
+        "target": "w2WM:p1",
+        "name": "Not Valid"
+      }
+    },
+    "reply": {
+      "id": "rename-invalid",
+      "error": {
+        "code": "invalid_agent_name",
+        "message": "agent name must start with a lowercase letter and contain only lowercase letters, digits, '-' or '_' (1-32 characters)"
+      }
+    }
+  }
+}

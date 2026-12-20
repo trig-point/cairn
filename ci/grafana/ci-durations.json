@@ -1,0 +1,548 @@
+{
+  "uid": "cairn-ci-durations",
+  "title": "Cairn CI durations",
+  "tags": [
+    "cairn",
+    "ci"
+  ],
+  "timezone": "America/New_York",
+  "time": {
+    "from": "now-14d",
+    "to": "now"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Traces",
+        "type": "datasource",
+        "query": "tempo"
+      },
+      {
+        "name": "logs",
+        "label": "Logs",
+        "type": "datasource",
+        "query": "loki",
+        "regex": "/-logs$/"
+      },
+      {
+        "name": "workflow",
+        "label": "Workflow",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "type": 1,
+          "label": "resource.service.name",
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2,
+        "sort": 1
+      },
+      {
+        "name": "job",
+        "label": "Job",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "type": 1,
+          "label": "span.github.job.name",
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2,
+        "sort": 1
+      },
+      {
+        "name": "package",
+        "label": "Package",
+        "type": "custom",
+        "query": "@cairn/agent-environment,@cairn/cli,@cairn/connector,@cairn/contract,@cairn/core,@cairn/corpus-core,@cairn/fleet-settings,@cairn/herdr-client,@cairn/host-service,@cairn/journeys,@cairn/mcp,@cairn/model-relay,@cairn/movement,@cairn/notify,@cairn/sidecar,@cairn/web,scripts",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "@cairn/cli",
+          "value": "@cairn/cli"
+        },
+        "options": [
+          {
+            "text": "@cairn/agent-environment",
+            "value": "@cairn/agent-environment",
+            "selected": false
+          },
+          {
+            "text": "@cairn/cli",
+            "value": "@cairn/cli",
+            "selected": true
+          },
+          {
+            "text": "@cairn/connector",
+            "value": "@cairn/connector",
+            "selected": false
+          },
+          {
+            "text": "@cairn/contract",
+            "value": "@cairn/contract",
+            "selected": false
+          },
+          {
+            "text": "@cairn/core",
+            "value": "@cairn/core",
+            "selected": false
+          },
+          {
+            "text": "@cairn/corpus-core",
+            "value": "@cairn/corpus-core",
+            "selected": false
+          },
+          {
+            "text": "@cairn/fleet-settings",
+            "value": "@cairn/fleet-settings",
+            "selected": false
+          },
+          {
+            "text": "@cairn/herdr-client",
+            "value": "@cairn/herdr-client",
+            "selected": false
+          },
+          {
+            "text": "@cairn/host-service",
+            "value": "@cairn/host-service",
+            "selected": false
+          },
+          {
+            "text": "@cairn/journeys",
+            "value": "@cairn/journeys",
+            "selected": false
+          },
+          {
+            "text": "@cairn/mcp",
+            "value": "@cairn/mcp",
+            "selected": false
+          },
+          {
+            "text": "@cairn/model-relay",
+            "value": "@cairn/model-relay",
+            "selected": false
+          },
+          {
+            "text": "@cairn/movement",
+            "value": "@cairn/movement",
+            "selected": false
+          },
+          {
+            "text": "@cairn/notify",
+            "value": "@cairn/notify",
+            "selected": false
+          },
+          {
+            "text": "@cairn/sidecar",
+            "value": "@cairn/sidecar",
+            "selected": false
+          },
+          {
+            "text": "@cairn/web",
+            "value": "@cairn/web",
+            "selected": false
+          },
+          {
+            "text": "scripts",
+            "value": "scripts",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "name": "platform",
+        "label": "Platform",
+        "type": "custom",
+        "query": "linux,windows,macos",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "linux",
+          "value": "linux"
+        },
+        "options": [
+          {
+            "text": "linux",
+            "value": "linux",
+            "selected": true
+          },
+          {
+            "text": "windows",
+            "value": "windows",
+            "selected": false
+          },
+          {
+            "text": "macos",
+            "value": "macos",
+            "selected": false
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Job duration p50 and p90 (14 days)",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.name != nil && span.github.job.conclusion != \"skipped\"} | quantile_over_time(duration, .5, .9) by (resource.service.name, span.github.job.name)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        }
+      ],
+      "description": "TraceQL quantiles use power-of-two buckets, so a value can read up to about 1.4 times the true duration. The mean and max table beside it is exact."
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Job mean and max (14 days)",
+      "description": "Exact mean and maximum job duration over the selected range.",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.name != nil && span.github.job.conclusion != \"skipped\"} | avg_over_time(duration) by (resource.service.name, span.github.job.name)"
+        },
+        {
+          "refId": "B",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.name != nil && span.github.job.conclusion != \"skipped\"} | max_over_time(duration) by (resource.service.name, span.github.job.name)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value #A",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Slowest steps in $job (14 days)",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.name=~\"${job:regex}\"} > {span.github.job.step.name != nil} | quantile_over_time(duration, .9) by (span.github.job.step.name)"
+        },
+        {
+          "refId": "B",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.name=~\"${job:regex}\"} > {span.github.job.step.name != nil} | avg_over_time(duration) by (span.github.job.step.name)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value #B",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "description": "p90 is bucketed like the job quantiles; the mean is exact."
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Failures and timeouts by job (14 days)",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 12
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.job.conclusion=~\"failure|timed_out\"} | count_over_time() by (resource.service.name, span.github.job.name)"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Latest runs (14 days)",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "tableType": "traces",
+          "limit": 50,
+          "query": "{resource.service.namespace=\"trig-point/cairn\" && resource.service.name=~\"${workflow:regex}\" && span.github.run_id != nil}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Slowest 20 test files in $package on $platform",
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "topk(20, max by (file) (max_over_time({service_name=\"cairn-ci\"} | event_name=\"ci.test_file\" | workflow=~\"${workflow:regex}\" | package=\"$package\" | platform=\"$platform\" | keep file, duration_ms | unwrap duration_ms [$__range])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "max duration"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "max duration",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "description": "Longest single run of each test file over the dashboard range (14 days by default), sent by scripts/test-file-telemetry.mts after every CI and nightly test job. Pick the package and platform above: Loki caps a query at 500 series, and all packages together exceed it. vitest files (core, corpus-core, mcp) report first test start to last test end, so their import and collect time is not included."
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Test files above 75 percent of the per-file ceiling",
+      "gridPos": {
+        "x": 12,
+        "y": 34,
+        "w": 12,
+        "h": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "expr": "max by (package, platform, file) (max_over_time({service_name=\"cairn-ci\"} | event_name=\"ci.test_file\" | workflow=~\"${workflow:regex}\" | ceiling_pct >= 75 | keep package, platform, file, duration_ms | unwrap duration_ms [$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "max duration"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "max duration",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "description": "ceiling_pct is each run's duration as a percentage of testTimeoutMs in ci/targets.json, read when the run is sent."
+    }
+  ]
+}

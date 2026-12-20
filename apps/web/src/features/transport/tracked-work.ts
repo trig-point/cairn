@@ -1,0 +1,464 @@
+import {
+  errorSchema,
+  MAX_TRACKED_WORK_REPLY_BYTES,
+  TRACKED_WORK_REQUEST_DEADLINE_MS,
+  trackedWorkPageSnapshotSchema,
+  trackedWorkRegisteredSchema,
+  trackedWorkRemovedSchema,
+  trackedWorkSliceSnapshotSchema,
+  trackedWorkSummarySnapshotSchema,
+  type ErrorMessage,
+  type TrackedWorkPageGetMessage,
+  type TrackedWorkRegisterMessage,
+  type TrackedWorkRemoveMessage,
+  type TrackedWorkSliceGetMessage,
+  type TrackedWorkSummaryGetMessage,
+} from "@cairn/contract";
+import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
+import {
+  decodeTrackedWorkPageTolerant,
+  decodeTrackedWorkSliceTolerant,
+  decodeTrackedWorkSummaryTolerant,
+  encodeTrackedWorkPageRequest,
+  encodeTrackedWorkSliceRequest,
+  TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
+  TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  type TrackedWorkPage,
+  type TrackedWorkPageRequest,
+  type TrackedWorkSlice,
+  type TrackedWorkSliceRequest,
+  type TrackedWorkSummary,
+} from "@cairn/contract/tracked-work-page";
+
+import type { FleetTransportState } from "../../shared/fleet/model.ts";
+import { createClientRequestId } from "./hello.ts";
+
+/**
+ * Why a read gave no page. `unsupported`: the sidecar has no tracked work route. `unconfigured`: the route has no
+ * tracker set up. `no-linear`: the host config names no Linear connection. `oversized` and `invalid`: the reply broke the contract. `transient`: anything a retry may fix.
+ */
+export type TrackedWorkFailure = "unsupported" | "unconfigured" | "no-linear" | "denied" | "oversized" | "invalid" | "transient";
+
+/** What a read shows: the full page, or a summary when the sidecar serves one. */
+export type TrackedWorkShown = TrackedWorkPage | TrackedWorkSummary;
+
+/** What a slice read gave; `failed` is any read that gave no slice. */
+export type SliceReply = TrackedWorkSlice["result"] | { readonly kind: "failed" };
+export type SliceReader = (request: TrackedWorkSliceRequest) => Promise<SliceReply>;
+
+export type TrackedWorkReading =
+  | { readonly kind: "loading" }
+  /** `selecting` is true while a read for a different selection is in flight; the shown page stays until it answers. */
+  | { readonly kind: "ready"; readonly page: TrackedWorkShown; readonly selecting: boolean }
+  /** `last` keeps the last page, with its own read time, only through transient failures and disconnects. */
+  | { readonly kind: "failed"; readonly failure: TrackedWorkFailure; readonly last: TrackedWorkShown | null }
+  | { readonly kind: "disconnected"; readonly last: TrackedWorkShown | null };
+
+/**
+ * Whether the page may read. Access refusal comes from the fleet transport, as on the Usage and Fleet Health pages, and
+ * sign-in expiry from the Access probe; the reader keeps no copy of either.
+ */
+export type TrackedWorkAccess = "open" | "denied" | "expired";
+
+export function trackedWorkAccess(transport: FleetTransportState | undefined, signInExpired: boolean): TrackedWorkAccess {
+  if (transport === "unauthenticated") return "denied";
+  return signInExpired ? "expired" : "open";
+}
+
+/**
+ * `refused` carries the route's error code and named field. `invalid-input` is not a Linear project or initiative URL or a project slug, and
+ * nothing was sent. `failed` was never sent. `unknown` was sent but got no answer before the deadline or a disconnect.
+ */
+export type TrackedWorkRegisterOutcome =
+  /** `initiative`: `itemId` is the initiative's own ID, which no page can select. */
+  | Readonly<{ kind: "registered"; itemId: string; created: boolean; initiative?: true }>
+  | Readonly<{ kind: "refused"; code: ErrorMessage["code"]; fieldPath: string | null }>
+  | Readonly<{ kind: "invalid-input" | "failed" | "unknown" }>;
+
+export interface TrackedWorkReader {
+  read: () => TrackedWorkReading;
+  subscribe: (listener: () => void) => () => void;
+  activate: () => () => void;
+  /** Re-reads the current selection; a no-op after the sidecar answered unsupported or denied. */
+  refresh: () => void;
+  /** Reads a new selection; the same selection again is a no-op. */
+  select: (request: TrackedWorkPageRequest) => void;
+  /**
+   * Registers a Linear project URL or slug, or an initiative URL, on the host's Linear connection for the URL's workspace. Once it is
+   * registered, new or not, the page reads again; a project is selected. A call while one is pending returns that one.
+   */
+  register: (project: string) => Promise<TrackedWorkRegisterOutcome>;
+  /** Removes a tracked project and reads the page again. Resolves false when it was refused, never sent or unanswered. */
+  remove: (itemId: string) => Promise<boolean>;
+  /** One slice of a summary's Completed or PR list. Never rejects: no slice, however it was lost, is `failed`. */
+  readSlice: SliceReader;
+}
+
+const loading: TrackedWorkReading = { kind: "loading" };
+const requestPrefix = "tracked-work";
+/** Disjoint from the page reads' prefix, so neither kind of reply can settle the other. */
+const registerPrefix = "tracked-register";
+const slicePrefix = "tracked-slice";
+const removePrefix = "tracked-remove";
+const failedSlice: SliceReply = { kind: "failed" };
+const encoder = new TextEncoder();
+const DEFAULT_REQUEST = encodeRequest({ directors: { scope: "all" }, project: null });
+
+function encodeRequest(request: TrackedWorkPageRequest): string {
+  const encoded = encodeTrackedWorkPageRequest(request);
+  if (!encoded.ok) throw new TypeError(`Invalid tracked work request: ${encoded.detail}`);
+  return encoded.value;
+}
+
+function frameFits(text: string, limit = MAX_TRACKED_WORK_REPLY_BYTES): boolean {
+  return text.length <= limit && encoder.encode(text).byteLength <= limit;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/**
+ * The slug ID of the project or initiative, plus its workspace when given a URL, from a linear.app project or initiative URL
+ * (any subpath, query or fragment) or, for a project, a bare slug; or null. A UUID is refused: the store keys on the exact
+ * ref, so the same one pasted both ways would make two items.
+ */
+function linearTargetFrom(text: string): Readonly<{ kind: "project" | "initiative"; slug: string; workspace?: string }> | null {
+  const trimmed = text.trim();
+  const url = URL.canParse(trimmed) ? new URL(trimmed) : null;
+  const path = url === null
+    ? [undefined, undefined, undefined, trimmed]
+    : url.protocol === "https:" && url.hostname === "linear.app" ? /^\/([^/]+)\/(project|initiative)\/([^/]+)/u.exec(url.pathname) : null;
+  const slug = path?.[3]?.toLowerCase();
+  if (slug === undefined || UUID.test(slug)) return null;
+  const id = /^(?:[a-z0-9]+-)*([0-9a-f]{12})$/u.exec(slug)?.[1];
+  if (id === undefined) return null;
+  const kind = path?.[2] === "initiative" ? "initiative" : "project";
+  return path?.[1] === undefined ? { kind, slug: id } : { kind, slug: id, workspace: path[1].toLowerCase() };
+}
+
+const directorsOf = (requestJson: string) => JSON.stringify((JSON.parse(requestJson) as TrackedWorkPageRequest).directors);
+
+function errorFailure(error: ErrorMessage | undefined): TrackedWorkFailure {
+  switch (error?.code) {
+    case "unknown-message-type":
+    case "not-implemented": return "unsupported";
+    case "not-configured": return error.configKey === LINEAR_CONFIG_KEY ? "no-linear" : "unconfigured";
+    case "unauthorized": return "denied";
+    case "reply-over-cap": return "oversized";
+    case "validation-failed": return "invalid";
+    default: return "transient";
+  }
+}
+
+function decodePageReply(frame: unknown) {
+  const envelope = trackedWorkPageSnapshotSchema.safeParse(frame);
+  return envelope.success ? decodeTrackedWorkPageTolerant(envelope.data.page) : null;
+}
+
+function decodeSummaryReply(frame: unknown) {
+  const envelope = trackedWorkSummarySnapshotSchema.safeParse(frame);
+  return envelope.success ? decodeTrackedWorkSummaryTolerant(envelope.data.summary) : null;
+}
+
+export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
+  let active = false;
+  let connection: "connecting" | "connected" | "offline" = "connecting";
+  let hostNodeId: string | undefined;
+  let reading: TrackedWorkReading = loading;
+  /** The canonical JSON of the selection the page should show. */
+  let current = DEFAULT_REQUEST;
+  /** Whether the connected sidecar acknowledged the slices capability; each connection decides it again. */
+  let slices = false;
+  let pending: { requestId: string; request: string; summary: boolean; startedAt: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  const sliceReads = new Map<string, { request: string; startedAt: number; timer: ReturnType<typeof setTimeout>; resolve: (reply: SliceReply) => void }>();
+  let registering: {
+    requestId: string;
+    /** An initiative has no page of its own to select; its projects appear in the rail as they are read. */
+    initiative: boolean;
+    timer: ReturnType<typeof setTimeout>;
+    outcome: Promise<TrackedWorkRegisterOutcome>;
+    resolve: (outcome: TrackedWorkRegisterOutcome) => void;
+  } | undefined;
+  const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (removed: boolean) => void }>();
+  const listeners = new Set<() => void>();
+
+  function publish(next: TrackedWorkReading): void {
+    if (reading === next) return;
+    reading = next;
+    for (const listener of listeners) listener();
+  }
+
+  const lastPage = (): TrackedWorkShown | null =>
+    reading.kind === "ready" ? reading.page : reading.kind === "loading" ? null : reading.last;
+
+  function clearPending(): void {
+    if (pending === undefined) return;
+    clearTimeout(pending.timer);
+    pending = undefined;
+  }
+
+  /** No page: loading until the first connection, Disconnected once a connection has dropped. */
+  const unread = (): TrackedWorkReading => connection === "offline" ? { kind: "disconnected", last: null } : loading;
+
+  function fail(failure: TrackedWorkFailure): void {
+    const keep = failure === "transient" ? lastPage() : null;
+    publish({ kind: "failed", failure, last: keep });
+  }
+
+  function timeOut(requestId: string): void {
+    if (pending?.requestId !== requestId) return;
+    const remaining = TRACKED_WORK_REQUEST_DEADLINE_MS - (now() - pending.startedAt);
+    if (remaining > 0) {
+      pending.timer = setTimeout(() => timeOut(requestId), Math.ceil(remaining));
+      return;
+    }
+    clearPending();
+    fail("transient");
+  }
+
+  function sendCurrent(): void {
+    if (!active || connection !== "connected") return;
+    clearPending();
+    const requestId = createClientRequestId(requestPrefix);
+    const message: TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage = slices
+      ? { type: "tracked-work.summary.get", requestId, version: "1", request: current }
+      : { type: "tracked-work.page.get", requestId, version: "1", request: current };
+    const timer = setTimeout(() => timeOut(requestId), TRACKED_WORK_REQUEST_DEADLINE_MS);
+    pending = { requestId, request: current, summary: slices, startedAt: now(), timer };
+    if (reading.kind === "ready" && JSON.stringify(reading.page.request) !== current) {
+      endAllSlices();
+      publish({ ...reading, selecting: true });
+    }
+    try {
+      if (send(JSON.stringify(message))) return;
+    } catch {
+      // A send racing a socket close settles as a failed read.
+    }
+    clearPending();
+    fail("transient");
+  }
+
+  function settle(frame: { type: unknown }, text: string, isError: boolean): void {
+    if (pending === undefined) return;
+    const { request, startedAt, summary } = pending;
+    clearPending();
+    if (!active) return;
+    // A late reply, error or not, is a missed deadline: it never refuses, halts or clears the page.
+    if (now() - startedAt >= TRACKED_WORK_REQUEST_DEADLINE_MS) return fail("transient");
+    if (!frameFits(text, summary ? TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES : undefined)) return fail("oversized");
+    if (isError) {
+      const error = errorSchema.safeParse(frame);
+      return fail(errorFailure(error.success ? error.data : undefined));
+    }
+    const decoded = summary ? decodeSummaryReply(frame) : decodePageReply(frame);
+    if (decoded === null) return fail("invalid");
+    if (!decoded.ok) return fail(decoded.failure === "too-large" ? "oversized" : "invalid");
+    // A page for another selection is never shown, whatever its request ID.
+    if (JSON.stringify(decoded.value.request) !== request) return fail("invalid");
+    publish({ kind: "ready", page: decoded.value, selecting: false });
+  }
+
+  function settleRegister(outcome: TrackedWorkRegisterOutcome): void {
+    if (registering === undefined) return;
+    clearTimeout(registering.timer);
+    const { resolve } = registering;
+    registering = undefined;
+    resolve(outcome);
+  }
+
+  function endSlice(requestId: string, reply: SliceReply): void {
+    const read = sliceReads.get(requestId);
+    if (read === undefined) return;
+    clearTimeout(read.timer);
+    sliceReads.delete(requestId);
+    read.resolve(reply);
+  }
+
+  function endAllSlices(): void {
+    for (const requestId of [...sliceReads.keys()]) endSlice(requestId, failedSlice);
+  }
+
+  /** A slice counts only when it echoes the request it answers and arrives before the deadline. */
+  function sliceReply(requestId: string, frame: unknown, text: string, isError: boolean): void {
+    const read = sliceReads.get(requestId);
+    if (read === undefined) return;
+    const late = now() - read.startedAt >= TRACKED_WORK_REQUEST_DEADLINE_MS;
+    const envelope = isError || late || !frameFits(text, TRACKED_WORK_SLICE_FRAME_MAX_BYTES) ? null : trackedWorkSliceSnapshotSchema.safeParse(frame);
+    const decoded = envelope?.success ? decodeTrackedWorkSliceTolerant(envelope.data.slice) : null;
+    endSlice(requestId, decoded?.ok && JSON.stringify(decoded.value.request) === read.request ? decoded.value.result : failedSlice);
+  }
+
+  function registerReply(frame: unknown): void {
+    const registered = trackedWorkRegisteredSchema.safeParse(frame);
+    if (!registered.success) {
+      const error = errorSchema.safeParse(frame);
+      return settleRegister(error.success ? { kind: "refused", code: error.data.code, fieldPath: error.data.fieldPath ?? null } : { kind: "unknown" });
+    }
+    const { itemId, created } = registered.data;
+    const initiative = registering?.initiative === true;
+    settleRegister({ kind: "registered", itemId, created, ...(initiative ? { initiative: true as const } : {}) });
+    if (initiative) return sendCurrent();
+    const next = encodeTrackedWorkPageRequest({ directors: (JSON.parse(current) as TrackedWorkPageRequest).directors, project: itemId });
+    if (!next.ok) return;
+    current = next.value;
+    sendCurrent();
+  }
+
+  function settleRemove(requestId: string, removed: boolean): void {
+    const removal = removals.get(requestId);
+    if (removal === undefined) return;
+    clearTimeout(removal.timer);
+    removals.delete(requestId);
+    removal.resolve(removed);
+    if (!removed) return;
+    dropFromCache(removal.itemId);
+    sendCurrent();
+  }
+
+  /** The removed project, or every project of the removed initiative, is dropped from the cached page immediately, so a disconnect before the fresh page cannot show it. */
+  function dropFromCache(itemId: string): void {
+    const without = (page: TrackedWorkShown): TrackedWorkShown => {
+      const shown = page.selection.kind === "project" ? page.selection.detail.itemId : page.selection.kind === "too-large" ? page.selection.itemId : null;
+      const gone = new Set(page.rail.filter((entry) => entry.itemId === itemId || entry.initiative?.id === itemId).map((entry) => entry.itemId));
+      return { ...page, rail: page.rail.filter((entry) => !gone.has(entry.itemId)), selection: shown !== null && gone.has(shown) ? { kind: "none" } : page.selection } as TrackedWorkShown;
+    };
+    if (reading.kind === "ready") publish({ ...reading, page: without(reading.page) });
+    else if ((reading.kind === "failed" || reading.kind === "disconnected") && reading.last !== null) publish({ ...reading, last: without(reading.last) });
+  }
+
+  /** Takes only tracked work replies and errors whose request ID has this reader's prefix; any other frame passes on. */
+  function receive(frame: unknown, text: string): boolean {
+    if (typeof frame !== "object" || frame === null || !("type" in frame)) return false;
+    const requestId = "requestId" in frame ? frame.requestId : undefined;
+    if ((frame.type === "tracked-work.registered" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${registerPrefix}-`)) {
+      if (requestId === registering?.requestId) registerReply(frame);
+      return true;
+    }
+    if ((frame.type === "tracked-work.removed" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${removePrefix}-`)) {
+      settleRemove(requestId, trackedWorkRemovedSchema.safeParse(frame).success);
+      return true;
+    }
+    if ((frame.type === "tracked-work.slice.snapshot" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${slicePrefix}-`)) {
+      sliceReply(requestId, frame, text, frame.type === "error");
+      return true;
+    }
+    const isError = frame.type === "error" && typeof requestId === "string" && requestId.startsWith(`web-${requestPrefix}-`);
+    if (frame.type !== "tracked-work.page.snapshot" && frame.type !== "tracked-work.summary.snapshot" && !isError) return false;
+    if (requestId === pending?.requestId) settle(frame, text, isError);
+    return true;
+  }
+
+  const reader: TrackedWorkReader = {
+    read: () => reading,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    activate: () => {
+      active = true;
+      publish(unread());
+      sendCurrent();
+      return () => {
+        active = false;
+        clearPending();
+        endAllSlices();
+        // A reply after the page is left must not select or navigate, so the submit ends here, its result unknown.
+        settleRegister({ kind: "unknown" });
+        publish(loading);
+      };
+    },
+    refresh: () => {
+      if (reading.kind === "failed" && (reading.failure === "unsupported" || reading.failure === "denied")) return;
+      if (pending !== undefined && now() - pending.startedAt < TRACKED_WORK_REQUEST_DEADLINE_MS) return;
+      sendCurrent();
+    },
+    select: (request) => {
+      const next = encodeRequest(request);
+      if (next === current) return;
+      // A different director scope is a different page; its last page must not stay on screen.
+      if (directorsOf(next) !== directorsOf(current) && active) publish(unread());
+      current = next;
+      sendCurrent();
+    },
+    readSlice: (request) => {
+      const encoded = encodeTrackedWorkSliceRequest(request);
+      const selecting = reading.kind === "ready" && reading.selecting;
+      if (!active || connection !== "connected" || !slices || selecting || !encoded.ok) return Promise.resolve(failedSlice);
+      const requestId = createClientRequestId(slicePrefix);
+      const message: TrackedWorkSliceGetMessage = { type: "tracked-work.slice.get", requestId, version: "1", request: encoded.value };
+      return new Promise<SliceReply>((resolve) => {
+        const timer = setTimeout(() => endSlice(requestId, failedSlice), TRACKED_WORK_REQUEST_DEADLINE_MS);
+        sliceReads.set(requestId, { request: encoded.value, startedAt: now(), timer, resolve });
+        try {
+          if (send(JSON.stringify(message))) return;
+        } catch {
+          // A send racing a socket close settles as a failed slice.
+        }
+        endSlice(requestId, failedSlice);
+      });
+    },
+    register: (project) => {
+      if (registering !== undefined) return registering.outcome;
+      const pasted = linearTargetFrom(project);
+      if (pasted === null) return Promise.resolve({ kind: "invalid-input" });
+      if (connection !== "connected") return Promise.resolve({ kind: "failed" });
+      const requestId = createClientRequestId(registerPrefix);
+      const message: TrackedWorkRegisterMessage = {
+        type: "tracked-work.register",
+        requestId,
+        version: "1",
+        registration: JSON.stringify(pasted.kind === "initiative"
+          ? { initiativeRef: { externalId: pasted.slug }, tier: "now", workspace: pasted.workspace }
+          : { projectRef: { externalId: pasted.slug }, words: pasted.slug, tier: "now", doneCheck: { kind: "merged-prs" }, workspace: pasted.workspace }),
+      };
+      let resolve: (outcome: TrackedWorkRegisterOutcome) => void = () => undefined;
+      const outcome = new Promise<TrackedWorkRegisterOutcome>((settle) => { resolve = settle; });
+      const timer = setTimeout(() => settleRegister({ kind: "unknown" }), TRACKED_WORK_REQUEST_DEADLINE_MS);
+      registering = { requestId, initiative: pasted.kind === "initiative", timer, outcome, resolve };
+      let sent = false;
+      try {
+        sent = send(JSON.stringify(message));
+      } catch {
+        // A send racing a socket close fails the save.
+      }
+      if (!sent) settleRegister({ kind: "failed" });
+      return outcome;
+    },
+    remove: (itemId) => {
+      const requestId = createClientRequestId(removePrefix);
+      const message: TrackedWorkRemoveMessage = { type: "tracked-work.remove", requestId, version: "1", itemId };
+      return new Promise<boolean>((resolve) => {
+        removals.set(requestId, { itemId, timer: setTimeout(() => settleRemove(requestId, false), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
+        try {
+          if (connection === "connected" && send(JSON.stringify(message))) return;
+        } catch {
+          // A send racing a socket close fails the removal.
+        }
+        settleRemove(requestId, false);
+      });
+    },
+  };
+
+  return {
+    reader,
+    receive,
+    /** Another host's page is never shown, so a changed node ID clears it before the first read. */
+    connect: (nodeId?: string, slicesAcknowledged = false) => {
+      connection = "connected";
+      slices = slicesAcknowledged;
+      if (nodeId !== hostNodeId) publish(loading);
+      hostNodeId = nodeId;
+      if (!active) return;
+      if (lastPage() === null) publish(loading);
+      sendCurrent();
+    },
+    disconnect: () => {
+      connection = "offline";
+      slices = false;
+      clearPending();
+      endAllSlices();
+      settleRegister({ kind: "unknown" });
+      for (const requestId of [...removals.keys()]) settleRemove(requestId, false);
+      if (active) publish({ kind: "disconnected", last: lastPage() });
+    },
+  };
+}

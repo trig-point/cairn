@@ -1,0 +1,166 @@
+import { request, type IncomingMessage } from "node:http";
+import { connect } from "node:net";
+import { debuglog } from "node:util";
+import type { ModelBalancerId } from "@cairn/contract/config";
+import { MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REGISTRY_V2_HEADER, MODEL_RELAY_STREAM_PATH, refusalOf, type ModelRelayRefusal, type RelayClock } from "@cairn/model-relay";
+import { GEMINI_CATALOG_PATH, keylessBalancerHead } from "./acceptance.ts";
+import { relayWebSocket, RELAY_HANDSHAKE_MILLISECONDS } from "./bridge.ts";
+
+/** The hop a probe found down, and the relay's reason word or the socket error behind it. */
+export type GatewayReach =
+  | Readonly<{ reachable: true }>
+  | Readonly<{ reachable: false; hop: "relay" | "gateway" | "balancer"; detail: string; refusal?: ModelRelayRefusal }>;
+
+type RelayReach = GatewayReach & Readonly<{ readsRegistryV2: boolean }>;
+
+const GATEWAY_HOP_REASONS: ReadonlySet<ModelRelayRefusal | "unreadable"> = new Set(["gateway-offline", "pool-empty", "gateway-timeout"]);
+
+function hopOf(reason: ModelRelayRefusal | "unreadable"): "relay" | "gateway" | "balancer" {
+  if (reason === "balancer-unreachable") return "balancer";
+  return GATEWAY_HOP_REASONS.has(reason) ? "gateway" : "relay";
+}
+
+export type RelayProbeOptions = Readonly<{
+  relayUrl: string;
+  secret: string;
+  balancer: ModelBalancerId;
+  clock: RelayClock;
+  /** The spawn's remaining budget; the probe gives up first so its refusal is the answer. */
+  waitMs: number;
+  signal?: AbortSignal;
+}>;
+
+/** Settles once, clearing the deadline and running `release` so no timer or socket outlives the probe. */
+function settleOnce(clock: RelayClock, waitMs: number, release: () => void, resolve: (reach: GatewayReach) => void) {
+  let settled = false;
+  const settle = (reach: GatewayReach): void => {
+    if (settled) return;
+    settled = true;
+    clock.clearTimeout(deadline);
+    release();
+    resolve(reach);
+  };
+  const deadline = clock.setTimeout(() => {
+    settle({ reachable: false, hop: "relay", detail: `no answer within ${String(waitMs)} ms` });
+  }, Math.min(waitMs, RELAY_HANDSHAKE_MILLISECONDS));
+  return settle;
+}
+
+/**
+ * Opens one relay stream and closes it on the upgrade. A 101 means the relay paired it with a
+ * gateway-machine stream that already reached the balancer, so no model request is sent.
+ */
+export async function probeRelayStream(options: RelayProbeOptions): Promise<RelayReach> {
+  const cancelled = { reachable: false, hop: "relay", detail: "cancelled", readsRegistryV2: false } as const;
+  if (options.signal?.aborted) return cancelled;
+  const url = new URL(MODEL_RELAY_STREAM_PATH, options.relayUrl);
+  url.searchParams.set(MODEL_RELAY_BALANCER_PARAMETER, options.balancer);
+  const socket = relayWebSocket(url, options.secret, options.clock);
+  return await new Promise<RelayReach>((resolve) => {
+    let detail = "no answer";
+    let readsRegistryV2 = false;
+    let upgradeReportsV2 = false;
+    const settle = settleOnce(options.clock, options.waitMs, () => {
+      options.signal?.removeEventListener("abort", abort);
+      socket.terminate();
+    }, (reach) => resolve({ ...reach, readsRegistryV2: options.signal?.aborted !== true && readsRegistryV2 }));
+    const abort = () => settle(cancelled);
+    options.signal?.addEventListener("abort", abort, { once: true });
+    socket.once("upgrade", (response: IncomingMessage) => { upgradeReportsV2 = response.headers[MODEL_RELAY_REGISTRY_V2_HEADER] === "1"; });
+    socket.once("open", () => {
+      readsRegistryV2 = upgradeReportsV2;
+      settle(options.signal?.aborted ? cancelled : { reachable: true });
+    });
+    socket.once("unexpected-response", (_request, response: IncomingMessage) => {
+      const refusal = refusalOf(response);
+      const reason = refusal.reason !== "unreadable" && refusal.status === MODEL_RELAY_REFUSALS[refusal.reason] ? refusal.reason : undefined;
+      readsRegistryV2 = reason !== undefined && response.headers[MODEL_RELAY_REGISTRY_V2_HEADER] === "1";
+      response.resume();
+      settle({ reachable: false, hop: hopOf(refusal.reason), detail: `${refusal.reason} (${String(refusal.status)})`,
+        ...(reason === "unknown-balancer" ? { refusal: reason } : {}) });
+    });
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      detail = error.code ?? error.message;
+    });
+    socket.once("close", () => settle({ reachable: false, hop: "relay", detail }));
+    if (options.signal?.aborted) abort();
+  });
+}
+
+/** On the gateway machine its agents reach the balancer on loopback directly, so that is the one hop. */
+export async function probeBalancerPort(balancer: ModelBalancerId, port: number, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+  const connection = connect({ host: "127.0.0.1", port });
+  return await new Promise<GatewayReach>((resolve) => {
+    let detail = "closed without an HTTP status";
+    let head = "";
+    const settle = settleOnce(clock, waitMs, () => connection.destroy(), (reach) => {
+      resolve(reach.reachable ? reach : { ...reach, hop: "balancer" });
+    });
+    // A forward in front of the balancer accepts TCP even when the balancer is gone, so only its reply counts.
+    connection.once("connect", () => connection.write(keylessBalancerHead(balancer)));
+    connection.on("data", (chunk: Buffer) => {
+      head += chunk.toString("latin1");
+      if (!head.includes("\r\n")) return;
+      const status = Number(/^HTTP\/1\.[01] (\d{3}) /u.exec(head)?.[1]);
+      const reachable = balancer === "gemini" ? status === 401 : status > 0 && status < 500;
+      const detail = balancer !== "gemini" ? `answered ${head.slice(0, 12)}`
+        : status > 0 ? `Gemini answered HTTP ${status}` : "invalid Gemini HTTP status";
+      settle(reachable ? { reachable: true } : { reachable: false, hop: "balancer", detail });
+    });
+    connection.once("error", (error: NodeJS.ErrnoException) => { detail = error.code ?? error.message; });
+    connection.once("close", () => settle({ reachable: false, hop: "balancer", detail }));
+  });
+}
+
+const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
+
+function geminiCatalogReading(body: string): GatewayReach {
+  let models: unknown;
+  try { models = (JSON.parse(body) as { models?: unknown } | null)?.models; }
+  catch { return geminiProbeFailure("invalid Gemini model catalog"); }
+  if (!Array.isArray(models) || !models.every((model: unknown) =>
+    typeof model === "object" && model !== null && "name" in model
+    && typeof model.name === "string" && model.name.startsWith("models/"))) {
+    return geminiProbeFailure("invalid Gemini model catalog");
+  }
+  return models.length === 0 ? geminiProbeFailure("Gemini has no upstream credential") : { reachable: true };
+}
+
+function geminiProbeFailure(detail: string): GatewayReach {
+  return { reachable: false, hop: "balancer", detail };
+}
+
+/** The pinned server lists its local model registry without calling an upstream provider. */
+export async function probeGeminiCatalog(port: number, key: string, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+  if (!Number.isFinite(waitMs) || waitMs <= 0) return geminiProbeFailure("Gemini probe timed out");
+  if (!/^[\x21-\x7e]{1,1024}$/u.test(key)) return geminiProbeFailure("Gemini client key is unsafe");
+  if (["HTTP", "NET", "STREAM"].some(section => debuglog(section).enabled)) {
+    return geminiProbeFailure("Disable NODE_DEBUG for Gemini readiness.");
+  }
+  return await new Promise(resolve => {
+    const probe = request({
+      host: "127.0.0.1", port, path: GEMINI_CATALOG_PATH, method: "GET", agent: false,
+      headers: { authorization: `Bearer ${key}` },
+    }, response => {
+      response.on("error", () => settle(geminiProbeFailure("Gemini is unreachable")));
+      if (response.statusCode === 401) return settle(geminiProbeFailure("Gemini client key rejected"));
+      if (response.statusCode !== 200) return settle(geminiProbeFailure("Gemini catalog request failed"));
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      response.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > MAX_GEMINI_CATALOG_BYTES) {
+          settle(geminiProbeFailure("Gemini model catalog is too large"));
+          response.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.once("end", () => settle(geminiCatalogReading(Buffer.concat(chunks).toString("utf8"))));
+    });
+    const settle = settleOnce(clock, waitMs, () => probe.destroy(), reach =>
+      resolve(reach.reachable ? reach : { ...reach, hop: "balancer" }));
+    probe.on("error", () => settle(geminiProbeFailure("Gemini is unreachable")));
+    probe.end();
+  });
+}

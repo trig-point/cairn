@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import { runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
+import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
+import { parseSetupPlaneReport, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
+import type { SetupContext } from "../src/setup-runner.ts";
+import { withOutsideCommands } from "../src/outside-command.ts";
+import type { AdmissionClock } from "../src/admission-probe.ts";
+import { runSetupCheck } from "../src/setup-check.ts";
+import { setupPartsPath } from "../src/setup-parts.ts";
+import { writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
+
+await test("probe directory check retains the missing-home reason", async () => {
+  assert.deepEqual(await setupProbeDirectoryStep().check({ answers: {} as SetupAnswers, environment: {}, platform: "darwin", repositoryRoot: "/unused" }, new AbortController().signal),
+    { state: "unknown", reason: "Home directory missing." });
+});
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+
+const TEST = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  dns: { name: string }; testInputs: { uplinkUrl: string; corpusRepository: string };
+};
+function report(): SetupPlaneReport {
+  return { version: 1, ok: true, machines: [{ nodeId: "host", kinds: ["claude", "codex"] }],
+    results: ["claude", "codex"].map(kind => ({ machine: "host", kind: kind as "claude" | "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] })) };
+}
+async function fixture(testContext: TestContext) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "setup-final-")));
+  testContext.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { ...process.env, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const context: SetupContext<SetupAnswers> = { platform: process.platform, repositoryRoot: root,
+    environment,
+    answers: { version: 1, role: "host", nodeId: "host", agents: ["claude", "codex"], gatewayKinds: [], destination: {
+      hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null,
+    } },
+  };
+  const lines: string[] = [];
+  const saved: unknown[] = [];
+  const runtime: SetupFinalRuntime = { plane: () => Promise.resolve(report()), save: evidence => { saved.push(evidence); return Promise.resolve(join(root, "evidence.json")); } };
+  const options = { print: (line: string) => lines.push(line), runtime: () => runtime };
+  return { root, context, lines, runtime, options, saved };
+}
+
+await test("the probe passes only on a good, saved report, and names the failure otherwise", TEST, async context => {
+  for (const [outcome, line] of [["pass", "Check output: EVIDENCE"], ["machine-failure", "host codex gone: Still running"],
+    ["write-failure", "host unknown start: Check output not saved: Cannot keep evidence"]] as const) {
+    const world = await fixture(context);
+    if (outcome === "machine-failure") world.runtime.plane = () => Promise.resolve({ ...report(), ok: false, failure: { machine: "host", kind: "codex", stage: "gone", reason: "Still running" } });
+    if (outcome === "write-failure") world.runtime.save = () => Promise.reject(new Error("Cannot keep evidence"));
+    const passed = await runSetupPlaneProbe(world.context, world.options, new AbortController().signal);
+    assert.deepEqual([passed !== undefined, world.lines.includes(line.replace("EVIDENCE", join(world.root, "evidence.json")))], [outcome === "pass", true], world.lines.join("\n"));
+    assert.equal(world.lines.some(line => line.startsWith("{")), false, world.lines.join("\n"));
+    if (outcome !== "write-failure") assert.deepEqual(world.saved, [{ plane: await world.runtime.plane(new AbortController().signal) }]);
+  }
+});
+
+await test("plane check progress names each wait, updates elapsed time, and stops on pass, error or cancellation", TEST, async context => {
+  for (const outcome of ["pass", "error", "cancel"] as const) {
+    const world = await fixture(context);
+    let now = 0;
+    const timers = new Set<() => void>();
+    const clock: Pick<AdmissionClock, "now" | "schedule"> = { now: () => now, schedule: (callback, milliseconds) => { assert.equal(milliseconds, 1_000); timers.add(callback); return () => { timers.delete(callback); }; } };
+    const lines: string[] = [];
+    const pending = Promise.withResolvers<SetupPlaneReport>();
+    const controller = new AbortController();
+    world.runtime.plane = signal => {
+      assert.equal(signal, controller.signal);
+      return pending.promise;
+    };
+    const running = runSetupPlaneProbe(world.context, { ...world.options, clock, progress: { isTerminal: true, write: text => { lines.push(text); } } }, controller.signal);
+    assert.deepEqual(lines, ["cairn: checking plane agents (0s)"]);
+    now = 1_000;
+    for (const callback of [...timers]) { timers.delete(callback); callback(); }
+    assert.equal(lines.at(-1), "\rcairn: checking plane agents (1s)");
+    if (outcome === "pass") pending.resolve(report());
+    else if (outcome === "error") pending.reject(new Error("Probe failed"));
+    else { controller.abort(new Error("Probe cancelled")); assert.equal(timers.size, 0); pending.reject(controller.signal.reason); }
+    assert.deepEqual(await running, outcome === "pass" ? report() : undefined);
+    assert.equal(timers.size, 0);
+    assert.equal(lines.includes("cairn: saving check output (0s)"), outcome === "pass");
+    assert.equal(world.lines.some(line => line.includes("Probe cancelled")), outcome === "cancel");
+  }
+  const quiet = await fixture(context);
+  assert.deepEqual(await runSetupPlaneProbe(quiet.context, { ...quiet.options, progress: false,
+    clock: { now: () => { throw new Error("Quiet check started progress"); }, schedule: () => { throw new Error("Quiet check scheduled progress"); } } }, new AbortController().signal), report());
+});
+
+await test("setup check keeps machine output quiet and stops progress before confirmation", TEST, async context => {
+  for (const machineOnly of [true, false]) {
+    const world = await fixture(context);
+    const stamp = { finishedAt: "2026-11-16T00:00:00.000Z", build: "0123456789abcdef0123456789abcdef01234567" };
+    const path = setupPartsPath(world.context.environment);
+    const text = JSON.stringify({ version: 1, parts: { install: stamp, connect: stamp, agents: stamp } });
+    if (process.platform === "win32") await writeWindowsPrivateFixture(path, text);
+    else { await mkdir(dirname(path), { recursive: true }); await writeFile(path, text, { mode: 0o600 }); }
+    let planeCalls = 0;
+    world.runtime.plane = () => { planeCalls += 1; return Promise.resolve(report()); };
+    const events: string[] = [];
+    const timers = new Set<() => void>();
+    const asked = Promise.withResolvers<void>();
+    const confirmation = Promise.withResolvers<boolean>();
+    const running = runSetupCheck({ ...world.context, machineOnly, interactive: true,
+      answers: { ...world.context.answers, cloudflare: { domain: recorded.dns.name, browserHostname: recorded.dns.name, uplinkHostname: recorded.dns.name, allowedEmail: "fixture@example.invalid" } },
+      print: line => { world.lines.push(line); events.push(`print:${line}`); }, signal: new AbortController().signal, stamp: () => stamp,
+      browser: { open: () => Promise.resolve(true), highlight: text => text },
+      confirm: () => { asked.resolve(); return confirmation.promise; },
+      finalCheck: { runtime: () => world.runtime, clock: { now: () => 0, schedule: callback => { timers.add(callback); return () => { timers.delete(callback); }; } },
+        progress: { isTerminal: true, write: text => { events.push(text); } } } });
+    if (!machineOnly) {
+      await asked.promise;
+      assert.equal(timers.size, 0);
+      const opened = events.findIndex(line => line.startsWith("print:Opened Cairn"));
+      assert.equal(events[opened - 1], "\n");
+      confirmation.resolve(true);
+    }
+    assert.equal(await running, 0);
+    assert.equal(planeCalls, 1);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(events.filter(line => line.startsWith("cairn:")), machineOnly ? [] : ["cairn: reading setup state (0s)", "cairn: checking plane agents (0s)",
+      "cairn: saving check output (0s)", "cairn: opening Cairn (0s)", "cairn: saving check confirmation (0s)"]);
+    assert.equal(Object.hasOwn((JSON.parse(await readFile(path, "utf8")) as { parts: object }).parts, "check"), !machineOnly);
+  }
+});
+
+await test("empty, missing, malformed, duplicate and incomplete reports never pass", TEST, () => {
+  for (const value of [undefined, {}, { ...report(), failure: { machine: "host", kind: "codex", stage: "reply", reason: "Failed" } }, { ...report(), machines: [] }, { ...report(), results: [] },
+    { ...report(), results: [report().results[0], report().results[0]] },
+    { ...report(), results: [{ ...report().results[0], stage: "kill" }, report().results[1]] }]) {
+    assert.throws(() => parseSetupPlaneReport(value, ["host"]));
+  }
+  assert.throws(() => parseSetupPlaneReport(report(), ["member"]), /inventory/u);
+});
+
+await test("runtime crosses a real child process and retains raw output with the confirmation", TEST, async context => {
+  const world = await fixture(context);
+  const token = randomBytes(24).toString("hex");
+  const environment = { ...world.context.environment, SETUP_TEST_TOKEN: token };
+  await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--cancel-via-stdin']); assert.equal(process.env.SETUP_TEST_TOKEN, ${JSON.stringify(token)}); console.log(${JSON.stringify(JSON.stringify(report()))});`);
+  const runtime = createSetupFinalRuntime({ ...world.context, environment });
+  const signal = new AbortController().signal;
+  const logPath = join(world.root, "final-runtime.jsonl");
+  assert.equal((await withOutsideCommands(world.context, () => runtime.plane(signal), { path: logPath, recordReceipt: false })).ok, true);
+  assert.deepEqual((JSON.parse((await readFile(logPath, "utf8")).trim()) as Record<string, unknown>).limit, { kind: "local", milliseconds: 540_000 });
+  const path = await runtime.save({ browser: { kind: "person-confirmed" } }, signal);
+  const saved = JSON.parse(await readFile(path, "utf8")) as { output: { exitCode: number; stdout: string }; verification: unknown };
+  assert.equal(saved.output.exitCode, 0);
+  assert.deepEqual(JSON.parse(saved.output.stdout), report());
+  assert.deepEqual(saved.verification, { browser: { kind: "person-confirmed" } });
+  assert.equal(JSON.stringify(saved).includes(token), false);
+  assert.equal(JSON.stringify(saved).includes(Buffer.from(token).toString("base64url")), false);
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(runtime.plane(cancelled.signal), /Final check interrupted/u);
+  const reset = JSON.parse(await readFile(await runtime.save({}, signal), "utf8")) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(reset, "output"), false);
+});
+
+await test("Windows final runtime opts into EOF cancellation", TEST, async context => {
+  const world = await fixture(context);
+  await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(report()))});`);
+  const environment = { ...world.context.environment, SystemRoot: process.env.SystemRoot ?? "C:\\Windows" };
+  const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
+  assert.equal((await runtime.plane(new AbortController().signal)).ok, true);
+});

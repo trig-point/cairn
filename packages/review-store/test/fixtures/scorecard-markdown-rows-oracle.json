@@ -1,0 +1,1101 @@
+{
+  "revision": "b86e568e32b09d814bced5e26683ff984d39d2cd",
+  "targetPath": "test/pr-review-model-scorecard-v7-analysis.md",
+  "baseSeat": {
+    "reviewedRounds": 1,
+    "hits": 2,
+    "misses": 0,
+    "falsePositives": 0,
+    "hallucinations": 0,
+    "unavailableRounds": 0,
+    "totalRounds": 1,
+    "noOutputRounds": 0,
+    "configErrorRounds": 0,
+    "harnessErrorRounds": 0,
+    "knownCostUsd": 1.25,
+    "costPerFindingUsd": 0.625,
+    "unmeteredCostRounds": 0,
+    "comparativeStatus": "comparable",
+    "legacyHistory": {
+      "contributingRows": 0,
+      "provenanceOnlyRows": 0,
+      "knownUniqueMinimum": 0,
+      "knownCorroboratedMinimum": 0,
+      "unknownAttributionRows": 0,
+      "attributionStatus": "exact",
+      "qualityStatus": "exact",
+      "reconciliation": null
+    }
+  },
+  "reconciliations": [
+    {
+      "name": "updates stale rows, adds missing seats, keeps matching and published-only rows",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | __keep__ \\| text |\n| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| External bot | 1 | 2 | - | 0 | 0 | 0 | manual \\| note |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "sonnet"
+        },
+        {
+          "seat": "qwen3.8-gw"
+        },
+        {
+          "seat": "gemini-4-carbon"
+        }
+      ],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "Sonnet",
+            "change": "updated",
+            "changedColumns": [
+              "Hits"
+            ],
+            "before": "| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | __keep__ \\| text |",
+            "after": "| **Sonnet** | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger | __keep__ \\| text |"
+          },
+          {
+            "row": "Qwen 3.8 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Qwen 3.8 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Gemini 4 Carbon",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "External bot",
+            "change": "carried-forward",
+            "changedColumns": [],
+            "before": "| External bot | 1 | 2 | - | 0 | 0 | 0 | manual \\| note |",
+            "after": "| External bot | 1 | 2 | \u2014 | 0 | 0 | 0 | \u2014 | markdown-only | manual \\| note |"
+          }
+        ],
+        "totals": {
+          "Sonnet": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Qwen 3.8 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Gemini 4 Carbon": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "External bot": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": null,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Sonnet",
+          "Qwen 3.8 (gateway)",
+          "Gemini 4 Carbon",
+          "External bot"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 3,
+        "problems": [
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Qwen 3.8 (gateway)",
+            "message": "'Qwen 3.8 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "MARKDOWN_ONLY_ROW",
+            "severity": "warning",
+            "row": "External bot",
+            "message": "'External bot' has no ledger round feeding it \u2014 it is bot-appended, a closed seat, or a superseded generation \u2014 and is carried through verbatim rather than deleted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sums historical aliases without merging separate gateway, legacy, bot or CLI rows",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| DeepSeek V4 Flash 0731 (OpenRouter) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| DeepSeek V4 Flash 0731 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| cubic (bot) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| cubic CLI (local pre-filter) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| Cursor Bugbot (bot) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| Codex (gpt-5.6-sol, since 2026-07-11) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| Codex | 1 | 2 | 0 | 0 | 0 | 0 |  |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "deepseek-v4-flash-0731"
+        },
+        {
+          "seat": "deepseek-gw"
+        },
+        {
+          "seat": "cubic:bot"
+        },
+        {
+          "seat": "cubic:cli"
+        },
+        {
+          "seat": "Cursor[bot]"
+        },
+        {
+          "seat": "cursor-bot"
+        },
+        {
+          "seat": "codex"
+        },
+        {
+          "seat": "codex:gpt-5.6-sol"
+        },
+        {
+          "seat": "codex-gpt-6.2-sol"
+        }
+      ],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "DeepSeek V4 Flash 0731 (OpenRouter)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| DeepSeek V4 Flash 0731 (OpenRouter) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| DeepSeek V4 Flash 0731 (OpenRouter) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "DeepSeek V4 Flash 0731 (gateway)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| DeepSeek V4 Flash 0731 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| DeepSeek V4 Flash 0731 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "cubic (bot)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| cubic (bot) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| cubic (bot) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "cubic CLI (local pre-filter)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| cubic CLI (local pre-filter) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| cubic CLI (local pre-filter) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Cursor Bugbot (bot)",
+            "change": "updated",
+            "changedColumns": [
+              "Reviews scored",
+              "Hits"
+            ],
+            "before": "| Cursor Bugbot (bot) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Cursor Bugbot (bot) | 2 | 4 | 0 | 0 | 0 | 0 | $2.50 | ledger |  |"
+          },
+          {
+            "row": "Codex (gpt-5.6-sol, since 2026-07-11)",
+            "change": "updated",
+            "changedColumns": [
+              "Reviews scored",
+              "Hits"
+            ],
+            "before": "| Codex (gpt-5.6-sol, since 2026-07-11) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Codex (gpt-5.6-sol, since 2026-07-11) | 2 | 4 | 0 | 0 | 0 | 0 | $2.50 | ledger |  |"
+          },
+          {
+            "row": "Codex",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Codex | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Codex | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          }
+        ],
+        "totals": {
+          "DeepSeek V4 Flash 0731 (OpenRouter)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "DeepSeek V4 Flash 0731 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "cubic (bot)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "cubic CLI (local pre-filter)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Cursor Bugbot (bot)": {
+            "reviews": 2,
+            "hits": 4,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Codex (gpt-5.6-sol, since 2026-07-11)": {
+            "reviews": 2,
+            "hits": 4,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Codex": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "DeepSeek V4 Flash 0731 (OpenRouter)",
+          "DeepSeek V4 Flash 0731 (gateway)",
+          "cubic (bot)",
+          "cubic CLI (local pre-filter)",
+          "Cursor Bugbot (bot)",
+          "Codex (gpt-5.6-sol, since 2026-07-11)",
+          "Codex"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 7,
+        "problems": []
+      }
+    },
+    {
+      "name": "keeps a closed row sharing a key and reports unknown retirement",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Sonnet 5 (old) | 1 | 2 | 0 | 0 | 0 | 0 | closed |\n| Sonnet 5 (active) | 1 | 2 | 0 | 0 | 0 | 0 | active |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "sonnet-5",
+          "hits": 3
+        }
+      ],
+      "retired": [
+        {
+          "label": "Sonnet 5 (old)",
+          "reason": "rotation"
+        },
+        {
+          "label": "Unknown",
+          "reason": "missing"
+        }
+      ],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "Sonnet 5 (active)",
+            "change": "updated",
+            "changedColumns": [
+              "Hits"
+            ],
+            "before": "| Sonnet 5 (active) | 1 | 2 | 0 | 0 | 0 | 0 | active |",
+            "after": "| Sonnet 5 (active) | 1 | 3 | 0 | 0 | 0 | 0 | $1.25 | ledger | active |"
+          },
+          {
+            "row": "Sonnet 5 (old)",
+            "change": "carried-forward",
+            "changedColumns": [],
+            "before": "| Sonnet 5 (old) | 1 | 2 | 0 | 0 | 0 | 0 | closed |",
+            "after": "| Sonnet 5 (old) | 1 | 2 | 0 | 0 | 0 | 0 | \u2014 | retired | closed |"
+          }
+        ],
+        "totals": {
+          "Sonnet 5 (active)": {
+            "reviews": 1,
+            "hits": 3,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Sonnet 5 (old)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Sonnet 5 (active)",
+          "Sonnet 5 (old)"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 2,
+        "problems": [
+          {
+            "code": "UNKNOWN_RETIREMENT",
+            "severity": "warning",
+            "row": "Unknown",
+            "message": "the retirement list names 'Unknown', which is not a row in the live table"
+          },
+          {
+            "code": "MARKDOWN_ONLY_ROW",
+            "severity": "warning",
+            "row": "Sonnet 5 (old)",
+            "message": "'Sonnet 5 (old)' is retired (rotation) and is carried through verbatim"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reports ambiguous and malformed table rows and an unmapped ledger seat",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Sonnet 5 (first) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| Sonnet 5 (second) | 1 | 2 | 0 | 0 | 0 | 0 |  |\n| Unreadable | ??? | 2 | 0 | 0 | 0 | 0 |  |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "sonnet-5"
+        },
+        {
+          "seat": "unmapped-bot"
+        }
+      ],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "Sonnet 5 (first)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Sonnet 5 (first) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Sonnet 5 (first) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Sonnet 5 (second)",
+            "change": "carried-forward",
+            "changedColumns": [],
+            "before": "| Sonnet 5 (second) | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Sonnet 5 (second) | 1 | 2 | 0 | 0 | 0 | 0 | \u2014 | markdown-only |  |"
+          }
+        ],
+        "totals": {
+          "Sonnet 5 (first)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Sonnet 5 (second)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Sonnet 5 (first)",
+          "Sonnet 5 (second)"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 2,
+        "problems": [
+          {
+            "code": "UNPARSEABLE_ROW",
+            "severity": "blocking",
+            "row": null,
+            "message": "a row in the live table could not be read, so it cannot be carried forward or protected: | Unreadable | ??? | 2 | 0 | 0 | 0 | 0 |  |"
+          },
+          {
+            "code": "AMBIGUOUS_ROW_KEY",
+            "severity": "blocking",
+            "row": "Sonnet 5 (second)",
+            "message": "'Sonnet 5 (second)' and 'Sonnet 5 (first)' both resolve to seat key 'sonnet-5' and neither is on the retirement list; a round cannot be attributed to one of them"
+          },
+          {
+            "code": "UNMAPPED_LEDGER_SEAT",
+            "severity": "blocking",
+            "row": null,
+            "message": "ledger seat 'unmapped-bot' resolves to key 'unmapped-bot', which matches no row and no roster entry"
+          },
+          {
+            "code": "MARKDOWN_ONLY_ROW",
+            "severity": "warning",
+            "row": "Sonnet 5 (second)",
+            "message": "'Sonnet 5 (second)' has no ledger round feeding it \u2014 it is bot-appended, a closed seat, or a superseded generation \u2014 and is carried through verbatim rather than deleted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "keeps lower bounds from either merged window but blocks exact decreases",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Sonnet | 4 | 9 | 1 | 0 | 0 | 0 | preserve |\n| Gemini 4 Carbon | 3 | 7 | 1 | 0 | 0 | 0 |  |\n| Kimi K3 (gateway) | 4 | 9 | 1 | 0 | 0 | 0 |  |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "sonnet"
+        },
+        {
+          "seat": "sonnet",
+          "unmeteredCostRounds": 1,
+          "knownCostUsd": 0,
+          "noOutputRounds": 1,
+          "legacyHistory": {
+            "contributingRows": 0,
+            "provenanceOnlyRows": 0,
+            "knownUniqueMinimum": 0,
+            "knownCorroboratedMinimum": 0,
+            "unknownAttributionRows": 0,
+            "attributionStatus": "exact",
+            "qualityStatus": "exact",
+            "reconciliation": {
+              "status": "recorded-gap"
+            }
+          }
+        },
+        {
+          "seat": "gemini-4-carbon",
+          "comparativeStatus": "no-comparable-data"
+        },
+        {
+          "seat": "kimik3-gw",
+          "unmeteredCostRounds": 1,
+          "knownCostUsd": 0,
+          "legacyHistory": {
+            "contributingRows": 0,
+            "provenanceOnlyRows": 0,
+            "knownUniqueMinimum": 0,
+            "knownCorroboratedMinimum": 0,
+            "unknownAttributionRows": 0,
+            "attributionStatus": "lower-bound",
+            "qualityStatus": "lower-bound",
+            "reconciliation": null
+          }
+        },
+        {
+          "seat": "kimik3-gw",
+          "unmeteredCostRounds": 1,
+          "knownCostUsd": 0
+        }
+      ],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "Sonnet",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Sonnet | 4 | 9 | 1 | 0 | 0 | 0 | preserve |",
+            "after": "| Sonnet | 4 | 9 | 1 | 0 | 0 | 0 | ≥ $1.25 (1 unpriced) | ledger; not scored: 1 | preserve |"
+          },
+          {
+            "row": "Gemini 4 Carbon",
+            "change": "updated",
+            "changedColumns": [
+              "Reviews scored",
+              "Hits",
+              "Misses"
+            ],
+            "before": "| Gemini 4 Carbon | 3 | 7 | 1 | 0 | 0 | 0 |  |",
+            "after": "| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger; no-comparable-data |  |"
+          },
+          {
+            "row": "Kimi K3 (gateway)",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Kimi K3 (gateway) | 4 | 9 | 1 | 0 | 0 | 0 |  |",
+            "after": "| Kimi K3 (gateway) | 4 | 9 | 1 | 0 | 0 | 0 | unpriced (2 rounds) | ledger; lower-bound: attribution; lower-bound: quality |  |"
+          }
+        ],
+        "totals": {
+          "Sonnet": {
+            "reviews": 4,
+            "hits": 9,
+            "misses": 1,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Gemini 4 Carbon": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Kimi K3 (gateway)": {
+            "reviews": 4,
+            "hits": 9,
+            "misses": 1,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Sonnet",
+          "Gemini 4 Carbon",
+          "Kimi K3 (gateway)"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 3,
+        "problems": [
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "blocking",
+            "row": "Gemini 4 Carbon",
+            "message": "Reviews scored would fall from 3 to 1; a total decreases only by explicit correction"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "blocking",
+            "row": "Gemini 4 Carbon",
+            "message": "Hits would fall from 7 to 2; a total decreases only by explicit correction"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "blocking",
+            "row": "Gemini 4 Carbon",
+            "message": "Misses would fall from 1 to 0; a total decreases only by explicit correction"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Sonnet",
+            "message": "Reviews scored would fall from 4 to 2; the lower-bound ledger keeps the previous cumulative value"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Sonnet",
+            "message": "Hits would fall from 9 to 4; the lower-bound ledger keeps the previous cumulative value"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Sonnet",
+            "message": "Misses would fall from 1 to 0; the lower-bound ledger keeps the previous cumulative value"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Kimi K3 (gateway)",
+            "message": "Reviews scored would fall from 4 to 2; the lower-bound ledger keeps the previous cumulative value"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Kimi K3 (gateway)",
+            "message": "Hits would fall from 9 to 4; the lower-bound ledger keeps the previous cumulative value"
+          },
+          {
+            "code": "TOTAL_WOULD_DECREASE",
+            "severity": "warning",
+            "row": "Kimi K3 (gateway)",
+            "message": "Misses would fall from 1 to 0; the lower-bound ledger keeps the previous cumulative value"
+          }
+        ]
+      }
+    },
+    {
+      "name": "skips provenance-only seats unless a live round names the seat",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Sonnet | 1 | 2 | 0 | 0 | 0 | 0 | old cost | old data | **keep** \\| note |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "unmapped-provenance",
+          "legacyHistory": {
+            "contributingRows": 0,
+            "provenanceOnlyRows": 1,
+            "knownUniqueMinimum": 0,
+            "knownCorroboratedMinimum": 0,
+            "unknownAttributionRows": 0,
+            "attributionStatus": "exact",
+            "qualityStatus": "exact",
+            "reconciliation": null
+          }
+        },
+        {
+          "seat": "sonnet",
+          "legacyHistory": {
+            "contributingRows": 0,
+            "provenanceOnlyRows": 1,
+            "knownUniqueMinimum": 0,
+            "knownCorroboratedMinimum": 0,
+            "unknownAttributionRows": 0,
+            "attributionStatus": "exact",
+            "qualityStatus": "exact",
+            "reconciliation": null
+          }
+        }
+      ],
+      "retired": [],
+      "rounds": [
+        {
+          "roundKey": "synthetic",
+          "recordedAt": "2026-01-01T00:00:00Z",
+          "seats": [
+            {
+              "seat": "sonnet"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "diff": [
+          {
+            "row": "Sonnet",
+            "change": "unchanged",
+            "changedColumns": [],
+            "before": "| Sonnet | 1 | 2 | 0 | 0 | 0 | 0 | old cost | old data | **keep** \\| note |",
+            "after": "| Sonnet | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger | **keep** \\| note |"
+          }
+        ],
+        "totals": {
+          "Sonnet": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Sonnet"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 1,
+        "problems": []
+      }
+    },
+    {
+      "name": "reports an absent Running totals section and empty ledger separately",
+      "previousDocument": "# Empty",
+      "seats": [],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [],
+        "totals": {},
+        "rowLabels": [],
+        "blockquoteCount": 0,
+        "previousRowCount": 0,
+        "problems": [
+          {
+            "code": "NO_PREVIOUS_TABLE",
+            "severity": "blocking",
+            "row": null,
+            "message": "no parseable 'Running totals' table was found in test/pr-review-model-scorecard-v7-analysis.md; without it the expected row set would come from the same query as the emission"
+          },
+          {
+            "code": "EMPTY_LEDGER",
+            "severity": "blocking",
+            "row": null,
+            "message": "the ledger returned no seats; an empty aggregate is a failure, not a total"
+          }
+        ]
+      }
+    },
+    {
+      "name": "uses pinned labels for every panel seat missing from the table",
+      "previousDocument": "# Synthetic scorecard\n## Running totals\n> first note\n> continuation\n\n> second note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Manual | 1 | 2 | 0 | 0 | 0 | 0 |  |\n## Appendix\n| Ignored | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+      "seats": [
+        {
+          "seat": "codex-gpt-6.2-sol"
+        },
+        {
+          "seat": "gemini-4-carbon"
+        },
+        {
+          "seat": "glm-gw"
+        },
+        {
+          "seat": "sonnet"
+        },
+        {
+          "seat": "musewonder-1.0"
+        },
+        {
+          "seat": "kimik3-gw"
+        },
+        {
+          "seat": "ember1-gw"
+        },
+        {
+          "seat": "qwen3.8-gw"
+        },
+        {
+          "seat": "conventions"
+        },
+        {
+          "seat": "grok-4.7-gw"
+        },
+        {
+          "seat": "deepseek-v4.1-1017-gw"
+        },
+        {
+          "seat": "mimo-v2.6-pro-rl"
+        },
+        {
+          "seat": "gemini-4-argon"
+        }
+      ],
+      "retired": [],
+      "rounds": [],
+      "expected": {
+        "diff": [
+          {
+            "row": "Codex exec review (gpt-6.2-sol)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Codex exec review (gpt-6.2-sol) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Gemini 4 Carbon",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "GLM-5.3 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| GLM-5.3 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Sonnet",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Sonnet | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Muse Wonder 1.0",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Muse Wonder 1.0 | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Kimi K3 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Kimi K3 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Ember-1 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Ember-1 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Qwen 3.8 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Qwen 3.8 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Conventions (adherence)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Conventions (adherence) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Grok 4.7 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Grok 4.7 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "DeepSeek V4.1 Flash 1017 (gateway)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| DeepSeek V4.1 Flash 1017 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "MiMo V2.6 Pro RL (PrimaLabs)",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| MiMo V2.6 Pro RL (PrimaLabs) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Gemini 4 Argon",
+            "change": "added",
+            "changedColumns": [],
+            "before": null,
+            "after": "| Gemini 4 Argon | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+          },
+          {
+            "row": "Manual",
+            "change": "carried-forward",
+            "changedColumns": [],
+            "before": "| Manual | 1 | 2 | 0 | 0 | 0 | 0 |  |",
+            "after": "| Manual | 1 | 2 | 0 | 0 | 0 | 0 | \u2014 | markdown-only |  |"
+          }
+        ],
+        "totals": {
+          "Codex exec review (gpt-6.2-sol)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Gemini 4 Carbon": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "GLM-5.3 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Sonnet": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Muse Wonder 1.0": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Kimi K3 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Ember-1 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Qwen 3.8 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Conventions (adherence)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Grok 4.7 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "DeepSeek V4.1 Flash 1017 (gateway)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "MiMo V2.6 Pro RL (PrimaLabs)": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Gemini 4 Argon": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          },
+          "Manual": {
+            "reviews": 1,
+            "hits": 2,
+            "misses": 0,
+            "falsePositives": 0,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "rowLabels": [
+          "Codex exec review (gpt-6.2-sol)",
+          "Gemini 4 Carbon",
+          "GLM-5.3 (gateway)",
+          "Sonnet",
+          "Muse Wonder 1.0",
+          "Kimi K3 (gateway)",
+          "Ember-1 (gateway)",
+          "Qwen 3.8 (gateway)",
+          "Conventions (adherence)",
+          "Grok 4.7 (gateway)",
+          "DeepSeek V4.1 Flash 1017 (gateway)",
+          "MiMo V2.6 Pro RL (PrimaLabs)",
+          "Gemini 4 Argon",
+          "Manual"
+        ],
+        "blockquoteCount": 2,
+        "previousRowCount": 1,
+        "problems": [
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Codex exec review (gpt-6.2-sol)",
+            "message": "'Codex exec review (gpt-6.2-sol)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Gemini 4 Carbon",
+            "message": "'Gemini 4 Carbon' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "GLM-5.3 (gateway)",
+            "message": "'GLM-5.3 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Sonnet",
+            "message": "'Sonnet' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Muse Wonder 1.0",
+            "message": "'Muse Wonder 1.0' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Kimi K3 (gateway)",
+            "message": "'Kimi K3 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Ember-1 (gateway)",
+            "message": "'Ember-1 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Qwen 3.8 (gateway)",
+            "message": "'Qwen 3.8 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Conventions (adherence)",
+            "message": "'Conventions (adherence)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Grok 4.7 (gateway)",
+            "message": "'Grok 4.7 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "DeepSeek V4.1 Flash 1017 (gateway)",
+            "message": "'DeepSeek V4.1 Flash 1017 (gateway)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "MiMo V2.6 Pro RL (PrimaLabs)",
+            "message": "'MiMo V2.6 Pro RL (PrimaLabs)' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "NEW_ROW",
+            "severity": "warning",
+            "row": "Gemini 4 Argon",
+            "message": "'Gemini 4 Argon' has ledger rounds but no row in the previous table"
+          },
+          {
+            "code": "MARKDOWN_ONLY_ROW",
+            "severity": "warning",
+            "row": "Manual",
+            "message": "'Manual' has no ledger round feeding it \u2014 it is bot-appended, a closed seat, or a superseded generation \u2014 and is carried through verbatim rather than deleted"
+          }
+        ]
+      }
+    }
+  ]
+}

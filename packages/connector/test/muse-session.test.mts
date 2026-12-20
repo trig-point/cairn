@@ -1,0 +1,487 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import type { AgentIdentityRecord } from "../src/agent-identities.ts";
+import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
+import {
+  prepareLaunchIdentity,
+  prepareResumeIdentity,
+  type LaunchIdentityRequest,
+  type LaunchIdentityStore,
+  type LaunchProgress,
+  type ResumeIdentityRequest,
+} from "../src/launch-identity.ts";
+import { MuseSessionError, newMuseSessionId, openGeminiSession, openMuseSession, type MuseSessionServer } from "../src/muse-session.ts";
+import { findGeminiSession, findMuseSession } from "../src/sessions/muse.ts";
+import { SessionListRefusal } from "../src/sessions/types.ts";
+import { MuseServeClient, MuseServeError, type MuseServeChild } from "../src/transcript/muse/serve-client.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { settle } from "./support/settle.mts";
+
+const capturedSessionRead = JSON.parse(
+  readFileSync(new URL("./fixtures/muse-session-read.json", import.meta.url), "utf8"),
+) as Record<string, unknown> & { session: Record<string, unknown> };
+
+const SESSION_ID = "01a1355c-5afa-70a9-812b-2e226140e871";
+const CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+type ReplyMode = "ok" | "rpc-error" | "never" | "spawn-error";
+
+class FakeServeChild extends EventEmitter {
+  public readonly stdin = new PassThrough();
+  public readonly stdout = new PassThrough();
+  public readonly stderr = new PassThrough();
+  public pid: number | undefined = 4242;
+  public readonly requests: { method: string | undefined; params: Record<string, unknown> | undefined }[] = [];
+  public killed: string[] = [];
+  public exitOnKill = true;
+  public spawnFailed = false;
+  public exitOnSessionStart = false;
+  public splitUtf8 = false;
+  public afterInitializeReply: (() => void) | undefined;
+  public readonly sessions = new Set<string>();
+  readonly #mode: ReplyMode;
+  #buffer = "";
+
+  public constructor(mode: ReplyMode) {
+    super();
+    this.#mode = mode;
+    this.stdin.on("data", (chunk: Buffer) => {
+      this.#buffer += chunk.toString("utf8");
+      let index = this.#buffer.indexOf("\n");
+      while (index >= 0) {
+        const line = this.#buffer.slice(0, index);
+        this.#buffer = this.#buffer.slice(index + 1);
+        index = this.#buffer.indexOf("\n");
+        if (line.trim().length > 0) this.#answer(JSON.parse(line) as Record<string, unknown>);
+      }
+    });
+  }
+
+  #answer(request: Record<string, unknown>): void {
+    const method = typeof request.method === "string" ? request.method : undefined;
+    this.requests.push({ method, params: request.params as Record<string, unknown> | undefined });
+    if (this.#mode === "never" || this.#mode === "spawn-error" || request.id === undefined) return;
+    if (method === "initialize") {
+      this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { serverInfo: { name: "muse", version: "1.4.7" } } })}\n`);
+      this.afterInitializeReply?.();
+      return;
+    }
+    if (this.exitOnSessionStart && method === "session/start") {
+      this.exit();
+      return;
+    }
+    if (this.#mode === "rpc-error") {
+      this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "bad params", data: { kind: "invalidParams" } } })}\n`);
+      return;
+    }
+    const params = request.params as Record<string, unknown>;
+    if (method === "session/start" && typeof params.sessionId === "string") this.sessions.add(params.sessionId);
+    const reply = `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: request.id,
+      result: { session: { sessionId: params.sessionId, status: "idé" }, viewCursor: "" },
+    })}\n`;
+    if (!this.splitUtf8) {
+      this.stdout.write(reply);
+      return;
+    }
+    const bytes = Buffer.from(reply, "utf8");
+    const splitAt = bytes.indexOf(0xc3) + 1;
+    this.stdout.write(bytes.subarray(0, splitAt));
+    queueMicrotask(() => this.stdout.write(bytes.subarray(splitAt)));
+  }
+
+  public kill(signal?: string): boolean {
+    this.killed.push(signal ?? "SIGTERM");
+    if (this.spawnFailed) return false;
+    if (this.exitOnKill) queueMicrotask(() => this.exit());
+    return true;
+  }
+
+  public exit(): void {
+    this.emit("exit", 0, null);
+  }
+}
+
+function serveHarness(mode: ReplyMode = "ok") {
+  const child = new FakeServeChild(mode);
+  const diagnostics: string[] = [];
+  const client = new MuseServeClient({
+    cwd: "/spawn/project",
+    clientVersion: "test",
+    onDiagnostic: (message) => diagnostics.push(message),
+    startChild: () => {
+      if (mode === "spawn-error") {
+        child.spawnFailed = true;
+        child.pid = undefined;
+        const error = new Error("spawn muse ENOENT") as NodeJS.ErrnoException;
+        error.code = "ENOENT";
+        queueMicrotask(() => child.emit("error", error));
+      }
+      return child as unknown as MuseServeChild;
+    },
+  });
+  return { child, client, diagnostics };
+}
+
+function openOptions(client: MuseServeClient, overrides: Record<string, unknown> = {}) {
+  return {
+    startServer: () => client,
+    cwd: "/spawn/project",
+    remainingMs: () => 5_000,
+    signal: new AbortController().signal,
+    onDiagnostic: () => undefined,
+    newSessionId: () => SESSION_ID,
+    ...overrides,
+  };
+}
+
+void test("an abort after initialize creates no session and waits for child exit", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const { child, client } = serveHarness();
+  const controller = new AbortController();
+  child.afterInitializeReply = () => controller.abort();
+  let exited = false;
+  child.once("exit", () => { exited = true; });
+  await assert.rejects(
+    openMuseSession(openOptions(client, { signal: controller.signal })),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "cancelled",
+  );
+  assert.deepEqual(child.requests.map((request) => request.method), ["initialize"]);
+  assert.deepEqual([...child.sessions], []);
+  assert.equal(exited, true);
+});
+
+void test("a muse session id the connector mints is a lowercase UUIDv7", () => {
+  const minted = newMuseSessionId();
+  assert.match(minted, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+});
+
+void test("session create initializes, starts with the minted id, and the child has exited before it returns", async () => {
+  const { child, client } = serveHarness();
+  child.exitOnKill = false;
+  const events: string[] = [];
+  child.once("exit", () => events.push("child-exited"));
+  let returned = false;
+  const opening = openMuseSession(openOptions(client)).then((opened) => {
+    returned = true;
+    events.push("create-returned");
+    return opened;
+  });
+  await settle();
+  assert.equal(returned, false, "the create waits for its serve child to exit");
+  assert.deepEqual(child.requests.map((request) => request.method), ["initialize", "initialized", "session/start"]);
+  const startParams = child.requests[2]?.params ?? {};
+  assert.equal(startParams.sessionId, SESSION_ID);
+  assert.equal(startParams.workspaceRoot, "/spawn/project");
+  assert.match(String(startParams.commandId), /^[0-9a-f-]{36}$/u);
+  child.exit();
+  const opened = await opening;
+  assert.equal(opened.sessionId, SESSION_ID);
+  assert.deepEqual(events, ["child-exited", "create-returned"]);
+});
+
+void test("a missing muse binary refuses the create as executable-missing", async () => {
+  const { client } = serveHarness("spawn-error");
+  await assert.rejects(
+    openMuseSession(openOptions(client)),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "executable-missing",
+  );
+});
+
+void test("a serve error reply refuses the create and stops the child", async () => {
+  const { child, client } = serveHarness("rpc-error");
+  await assert.rejects(
+    openMuseSession(openOptions(client)),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "rpc-error" && error.rpcCode === -32602,
+  );
+  assert.ok(child.killed.length > 0 || child.stdin.writableEnded, "the failed create stopped its child");
+});
+
+void test("a created session is not returned when the serve child's exit is never confirmed", async () => {
+  const { client } = serveHarness();
+  const unexited: MuseSessionServer = {
+    call: () => Promise.resolve({ session: { sessionId: SESSION_ID } }),
+    stopAndWaitForExit: () => Promise.resolve(false),
+  };
+  await assert.rejects(
+    openMuseSession(openOptions(client, { startServer: () => unexited })),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline",
+  );
+});
+
+void test("a muse launch carries the model and reasoning effort flags", () => {
+  assert.deepEqual(buildLaunchFlags({ kind: "muse", model: "muse-wonder-full-1.0", effort: "xhigh" }), {
+    accepted: true,
+    flags: ["--model", "muse-wonder-full-1.0", "--reasoning-effort", "xhigh"],
+  });
+  assert.deepEqual(buildLaunchFlags({ kind: "muse" }), { accepted: true, flags: [] });
+});
+
+void test("an effort muse does not accept is refused", () => {
+  const refused = buildLaunchFlags({ kind: "muse", effort: "ludicrous" as never });
+  assert.equal(refused.accepted, false);
+  if (!refused.accepted) assert.match(refused.reason, /muse/);
+});
+
+function identityHarness(openSession: LaunchIdentityRequest["openMuseSession"]) {
+  const records: AgentIdentityRecord[] = [];
+  const store: LaunchIdentityStore = {
+    herdrSession: "default",
+    read: () => Promise.resolve({ kind: "ok" as const, records }),
+    record: (record) => {
+      records.push(record);
+      return Promise.resolve({ kind: "recorded" as const });
+    },
+    newClaudeSessionId: () => SESSION_ID,
+  };
+  const progress: LaunchProgress = { recorded: false, written: false };
+  const request: LaunchIdentityRequest = {
+    cairnAgentId: CAIRN_ID,
+    kind: "muse",
+    name: "muse-lane",
+    paneId: "w1:p1",
+    workingDirectory: "/spawn/project",
+    identities: store,
+    progress,
+    openThread: () => Promise.reject(new Error("a muse launch opens no Codex thread")),
+    threadRefusal: (error) => (error instanceof Error ? error : new Error(String(error))),
+    openMuseSession: openSession,
+    museSessionRefusal: (error) => (error instanceof Error ? error : new Error(String(error))),
+    listTuples: () => Promise.resolve([]),
+    assertRunnable: () => undefined,
+    refuse: (code, message) => Object.assign(new Error(message), { code }),
+    onDiagnostic: () => undefined,
+  };
+  return { records, request };
+}
+
+void test("a recorded muse launch resumes its pre-created session under the herdr:muse tuple", async () => {
+  const { records, request } = identityHarness(() => Promise.resolve({ sessionId: SESSION_ID, reap: () => Promise.resolve() }));
+  const identity = await prepareLaunchIdentity(request);
+  assert.deepEqual(identity.prefixArgs, ["resume", SESSION_ID]);
+  assert.equal(records[0]?.agentKind, "muse");
+  assert.deepEqual(records[0]?.tuple, { agent: "muse", source: "herdr:muse", kind: "id", value: SESSION_ID });
+});
+
+void test("a failed session create refuses the launch and records nothing, so no pane is started", async () => {
+  const { records, request } = identityHarness(() => Promise.reject(new MuseSessionError("executable-missing", "muse was not created")));
+  await assert.rejects(prepareLaunchIdentity(request), /muse was not created/u);
+  assert.deepEqual(records, []);
+});
+
+void test("a muse bypass launch is refused before any session is created", async () => {
+  let opened = false;
+  const { records, request } = identityHarness(() => {
+    opened = true;
+    return Promise.resolve({ sessionId: SESSION_ID, reap: () => Promise.resolve() });
+  });
+  const bypassLaunch: LaunchIdentityRequest = {
+    ...request,
+    bypass: { paneTerminalId: () => Promise.resolve("term-1") },
+  };
+  await assert.rejects(prepareLaunchIdentity(bypassLaunch), /muse bypass needs session binding/u);
+  assert.equal(opened, false);
+  assert.deepEqual(records, []);
+});
+
+function resumeHarness() {
+  const records: AgentIdentityRecord[] = [];
+  let listed = 0;
+  const request: ResumeIdentityRequest = {
+    cairnAgentId: CAIRN_ID,
+    kind: "muse",
+    name: "muse-lane",
+    paneId: "w1:p1",
+    sessionId: SESSION_ID,
+    bypass: true,
+    identities: {
+      herdrSession: "default",
+      read: () => Promise.resolve({ kind: "ok" as const, records }),
+      record: () => Promise.reject(new Error("a refused bypass resume records nothing")),
+      relaunch: () => Promise.reject(new Error("a refused bypass resume relaunches nothing")), forget: () => assert.fail(),
+      newClaudeSessionId: () => SESSION_ID,
+    },
+    listLaunches: () => {
+      listed += 1;
+      return Promise.resolve([]);
+    },
+    paneTerminalId: () => Promise.resolve("term-1"),
+    assertRunnable: () => undefined,
+    refuse: (code, message) => Object.assign(new Error(message), { code }),
+    onDiagnostic: () => undefined,
+  };
+  return { request, listedCount: () => listed };
+}
+
+void test("a muse bypass resume is refused before any launch is listed", async () => {
+  const { request, listedCount } = resumeHarness();
+  await assert.rejects(prepareResumeIdentity(request), /muse bypass needs session binding/u);
+  assert.equal(listedCount(), 0);
+});
+
+void test("an in-flight serve timeout fires on a stepped clock and a stopped child is never SIGKILLed later", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { child, client } = serveHarness("never");
+  let settled = false;
+  const opening = openMuseSession(openOptions(client, { remainingMs: () => 1_000 })).then(
+    () => { settled = true; return "opened"; },
+    (error: unknown) => { settled = true; throw error; },
+  );
+  const expectation = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline");
+  await settle();
+  assert.equal(settled, false, "nothing settles before the stepped deadline");
+  t.mock.timers.tick(1_000);
+  await settle();
+  await expectation;
+  assert.deepEqual(child.killed, ["SIGTERM"]);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(child.killed, ["SIGTERM"], "the grace timer was cleared once exit was observed");
+});
+
+void test("a reply split inside a multibyte character still reads back intact", async () => {
+  const { child, client } = serveHarness();
+  child.splitUtf8 = true;
+  const result = await client.call({
+    method: "session/start",
+    params: { sessionId: SESSION_ID },
+    remainingMs: () => 5_000,
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(result, { session: { sessionId: SESSION_ID, status: "idé" }, viewCursor: "" });
+  assert.equal(await client.stopAndWaitForExit(), true);
+});
+
+void test("a stdin pipe error rejects the pending call instead of crashing the process", async () => {
+  const { child, client } = serveHarness("never");
+  const pending = client.call({
+    method: "session/start",
+    params: { sessionId: SESSION_ID },
+    remainingMs: () => 5_000,
+    signal: new AbortController().signal,
+  });
+  const expectation = assert.rejects(pending, (error: unknown) => error instanceof MuseServeError && error.reason === "eof" && /input/u.test(error.message));
+  await settle();
+  const pipeError = new Error("write EPIPE") as NodeJS.ErrnoException;
+  pipeError.code = "EPIPE";
+  child.stdin.emit("error", pipeError);
+  await expectation;
+  child.exit();
+  assert.equal(await client.stopAndWaitForExit(), true);
+});
+
+void test("a stdout pipe error rejects the pending call instead of crashing the process", async () => {
+  const { child, client } = serveHarness("never");
+  const pending = client.call({
+    method: "session/start",
+    params: { sessionId: SESSION_ID },
+    remainingMs: () => 5_000,
+    signal: new AbortController().signal,
+  });
+  const expectation = assert.rejects(pending, (error: unknown) => error instanceof MuseServeError && error.reason === "eof" && /output/u.test(error.message));
+  await settle();
+  child.stdout.emit("error", new Error("read failed"));
+  await expectation;
+  child.exit();
+  assert.equal(await client.stopAndWaitForExit(), true);
+});
+
+function findServer(reply: unknown, stopped: { count: number }, exitConfirmed = true): MuseSessionServer {
+  return {
+    call: () => reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply),
+    stopAndWaitForExit: () => {
+      stopped.count += 1;
+      return Promise.resolve(exitConfirmed);
+    },
+  };
+}
+
+function findOptions(server: MuseSessionServer) {
+  return {
+    startServer: () => server,
+    sessionId: SESSION_ID,
+    aliases: ["/spawn/project"],
+    resolvedDirectory: "/spawn/project",
+    platform: "darwin" as const,
+    signal: new AbortController().signal,
+    remainingMs: () => 5_000,
+  };
+}
+
+void test("findMuseSession reads the workspace root and stops its child", async () => {
+  const stopped = { count: 0 };
+  const server = findServer(sessionReadReply("/spawn/project"), stopped);
+  assert.equal(await findMuseSession(findOptions(server)), true);
+  assert.equal(stopped.count, 1);
+});
+
+void test("findMuseSession stops its child on a malformed reply", async () => {
+  const stopped = { count: 0 };
+  const server = findServer({ session: {} }, stopped);
+  await assert.rejects(findMuseSession(findOptions(server)), (error: unknown) => error instanceof SessionListRefusal);
+  assert.equal(stopped.count, 1, "the malformed-reply path stops and awaits the child");
+});
+
+void test("findMuseSession refuses when the child's exit is not confirmed", async () => {
+  const stopped = { count: 0 };
+  const server = findServer(sessionReadReply("/spawn/project"), stopped, false);
+  await assert.rejects(findMuseSession(findOptions(server)), (error: unknown) => error instanceof SessionListRefusal);
+  assert.equal(stopped.count, 1);
+});
+
+function sessionReadReply(workspaceRoot: string | null) {
+  return {
+    ...capturedSessionRead,
+    session: { ...capturedSessionRead.session, workspaceRoot },
+  };
+}
+
+void test("findMuseSession reads a missing session as not held and stops its child", async () => {
+  const stopped = { count: 0 };
+  const missing = new MuseServeError("rpc-error", "muse serve refused the call with code -32000", -32000, "sessionNotFound");
+  const server = findServer(missing, stopped);
+  assert.equal(await findMuseSession(findOptions(server)), false);
+  assert.equal(stopped.count, 1);
+});
+
+void test("openGeminiSession calls session/new, validates the UUID, and waits for child exit", async () => {
+  const calls: Array<Readonly<{ method: string; params: unknown }>> = [];
+  const stopped = { count: 0 };
+  const server: MuseSessionServer = {
+    call: (request) => { calls.push({ method: request.method, params: request.params }); return Promise.resolve({ sessionId: SESSION_ID }); },
+    stopAndWaitForExit: () => { stopped.count += 1; return Promise.resolve(true); },
+  };
+  const opened = await openGeminiSession({ startServer: () => server, cwd: "C:\\work", remainingMs: () => 5_000, signal: new AbortController().signal, onDiagnostic: () => undefined });
+  assert.equal(opened.sessionId, SESSION_ID);
+  assert.deepEqual(calls, [{ method: "session/new", params: { cwd: "C:\\work", mcpServers: [] } }]);
+  assert.equal(stopped.count, 1);
+  await assert.rejects(
+    openGeminiSession({ startServer: () => findServer({ sessionId: "not-a-uuid" }, stopped), cwd: "C:\\work", remainingMs: () => 5_000, signal: new AbortController().signal, onDiagnostic: () => undefined }),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "malformed-reply",
+  );
+  await assert.rejects(
+    openGeminiSession({ startServer: () => findServer({ sessionId: SESSION_ID }, stopped, false), cwd: "C:\\work", remainingMs: () => 5_000, signal: new AbortController().signal, onDiagnostic: () => undefined }),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline",
+  );
+});
+
+void test("findGeminiSession matches exact conversation IDs across Windows URI-style paths and rejects mismatches", async () => {
+  const reply = { sessions: [{ sessionId: SESSION_ID, cwd: "/C:/work" }, { sessionId: CAIRN_ID, cwd: "E:\\Other" }] };
+  const runFind = async (sessionId: string, exitConfirmed = true) => {
+    const stopped = { count: 0 };
+    const result = await findGeminiSession({
+      startServer: () => findServer(reply, stopped, exitConfirmed),
+      sessionId, aliases: ["C:\\work"], resolvedDirectory: "C:\\work", platform: "win32",
+      signal: new AbortController().signal, remainingMs: () => 5_000,
+    });
+    assert.equal(stopped.count, 1);
+    return result;
+  };
+  assert.equal(await runFind(SESSION_ID), true);
+  assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
+  assert.equal(await runFind(CAIRN_ID), false);
+  await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});

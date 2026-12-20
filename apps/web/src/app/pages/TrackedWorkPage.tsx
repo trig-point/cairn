@@ -1,0 +1,276 @@
+import { Link, useLocation, useNavigate, useRouteContext, useRouter, useSearch } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { FreeLanes, ProjectDetail, RailEntry, SummaryDetail, TrackedWorkPage, TrackedWorkPageRequest, TrackedWorkSection, TrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+
+import { useFleetSnapshot } from "../../features/fleet/index.ts";
+import { LINEAR_ACCESS_ID } from "../../features/settings/linear-access/LinearAccessSection.tsx";
+import {
+  IssuesView, ProjectRail, ProjectView, SourceIndicators, TaskDetailPanel, TrackProjectForm, type TaskOpenRequest,
+} from "../../features/tracked-work/index.ts";
+import { BlockedBy, CompletedIssues, OtherOpenIssues, PullRequests } from "../../features/tracked-work/IssuesBottom.tsx";
+import type { FleetAgent } from "../../features/tracked-work/issues/issuesModel.ts";
+import { NotReportingLines } from "../../features/tracked-work/NotReportingLines.tsx";
+import { mapInputOf, mapUnavailable } from "../../features/tracked-work/map/mapInput.ts";
+import { MapView } from "../../features/tracked-work/map/MapView.tsx";
+import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
+import { projectNoteLines, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
+import { requestFromSearch } from "../../features/tracked-work/search.ts";
+import { pageFromSummary, withCompleted } from "../../features/tracked-work/summaryPage.ts";
+import { listenForPageWake, trackedWorkAccess, type SliceReader, type TrackedWorkAccess, type TrackedWorkFailure, type TrackedWorkReading, type TrackedWorkRegisterOutcome } from "../../features/transport/index.ts";
+import { easternTime } from "../../shared/easternTime.ts";
+import { useLayoutRange } from "../../shared/layoutRange.ts";
+import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
+import { UnauthenticatedState } from "../components/RouteStates.tsx";
+import { Shell } from "../layout/Shell.tsx";
+
+export interface TrackedWorkPageViewProps {
+  /** Null until a read answers; until then, the footer shows each source as not read yet. A summary pages its Completed issues and PRs through `readSlice`. */
+  readonly page: TrackedWorkPage | TrackedWorkSummary | null;
+  /** Why no current page is shown, above the last page when there is one. */
+  readonly status?: string | null;
+  readonly onSelectProject: (itemId: string) => void;
+  /** Registers a Linear project; without it the page has no form. */
+  readonly onRegister?: ((project: string) => Promise<TrackedWorkRegisterOutcome>) | undefined;
+  /** Removes a tracked project; without it the rail has no Remove action. */
+  readonly onRemove?: ((itemId: string) => Promise<boolean>) | undefined;
+  /** Reads one slice of a summary's lists, and `onRefresh` reads the summary again after a stale slice. */
+  readonly readSlice?: SliceReader | undefined;
+  readonly onRefresh?: (() => void) | undefined;
+  /** What the operator selected; lists read only while the page on screen answers it, not after a failed switch keeps the old project. */
+  readonly selection?: TrackedWorkPageRequest | undefined;
+  /** The Fleet agents a lane chip can open; null leaves lane chips unlinked. */
+  readonly fleetAgents?: readonly FleetAgent[] | null;
+}
+const TOO_LARGE = "Too large to show";
+
+function scopeText(directors: TrackedWorkPageRequest["directors"]): string {
+  switch (directors.scope) {
+    case "all": return "All directors";
+    case "director": return `${directors.director.name} · ${directors.director.node}`;
+    case "unassigned": return "Unassigned";
+  }
+}
+
+/** Opens Settings at Linear access; a page rendered without a router gets a plain link. */
+function LinearAccessLink({ children }: { readonly children: string }): React.JSX.Element {
+  const router: unknown = useRouter({ warn: false });
+  // A box (so the touch minimum applies) with the in-app text link underline.
+  const className = "inline-flex items-center text-inherit underline underline-offset-4";
+  return router == null
+    ? <a className={className} href={`/settings#${LINEAR_ACCESS_ID}`}>{children}</a>
+    : <Link className={className} to="/settings" hash={LINEAR_ACCESS_ID}>{children}</Link>;
+}
+
+/** The tracked work page: a director's projects on the rail, the selected project in the center, a status per source below. */
+export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, selection, fleetAgents = null }: TrackedWorkPageViewProps): React.JSX.Element {
+  // The shell drops the rail on a phone, so the list sits above the selected project.
+  const phone = useLayoutRange() === "phone";
+  const statusLine = status === null ? null : <p role="status" className="tracked-work__empty">{status === FAILURE_TEXT["no-linear"] ? <LinearAccessLink>{status}</LinearAccessLink> : status}</p>;
+  if (read === null) {
+    return (
+      <Shell
+        backToAgents
+        railless
+        headerContent={<span className="tracked-work__scope"><span className="tracked-work__title">Tracked work</span></span>}
+        center={statusLine}
+        bottomStrip={<SourceIndicators sources={null} />}
+      />
+    );
+  }
+  const { page, summary } = pageFromSummary(read);
+  const notSetUp = sectionsNotSetUp(page);
+  const detail = page.selection.kind === "project" ? page.selection.detail : null;
+  const tooLarge = page.selection.kind === "too-large" ? page.selection.itemId : null;
+  const selectedId = detail?.itemId ?? tooLarge;
+  const entry = page.rail.find((railEntry) => railEntry.itemId === selectedId);
+  const rail = (
+    <>
+      <ProjectRail page={page} selectedId={selectedId} onSelect={onSelectProject} onRemove={onRemove} />
+      {onRegister === undefined ? null : <TrackProjectForm onRegister={onRegister} />}
+    </>
+  );
+  const view = entry === undefined
+    ? <p className="tracked-work__empty">{page.selection.kind === "missing" ? "Project not found" : "No projects"}</p>
+    : detail === null
+      ? <ProjectView entry={entry} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} notSetUp={notSetUp} />
+      : summary !== null && readSlice !== undefined
+        ? <PagedProject key={detail.itemId} entry={entry} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={selection === undefined || answersSelection(page.request, selection)} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} />
+        : <ProjectTabs key={detail.itemId} entry={entry} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} />;
+  return (
+    <Shell
+      backToAgents
+      headerContent={(
+        <span className="tracked-work__scope">
+          <span className="tracked-work__title">Tracked work</span>
+          <span>{scopeText(page.request.directors)}</span>
+          <time dateTime={page.readAt}>Read {easternTime.format(new Date(page.readAt))} ET</time>
+        </span>
+      )}
+      rail={rail}
+      center={<>{statusLine}<NotReportingLines machines={page.notReporting} />{phone ? rail : null}{view}</>}
+      bottomStrip={<SourceIndicators sources={page.sources} />}
+    />
+  );
+}
+
+/** The Issues view with its lower sections. Every task and ticket opens through `onOpenTask`. */
+function projectIssues(
+  detail: ProjectDetail, onOpenTask: (request: TaskOpenRequest | null) => void, notSetUp: ReadonlySet<TrackedWorkSection> = new Set(), paging?: Paging,
+  fleetAgents: readonly FleetAgent[] | null = null,
+): React.JSX.Element {
+  return (
+    <IssuesView
+      detail={detail}
+      fleetAgents={fleetAgents}
+      onOpenTask={onOpenTask}
+      lanesSetUp={!notSetUp.has("assignments")}
+      {...(paging === undefined ? {} : { notInKeel: paging.summary.keelNotes.notInKeel })}
+      otherOpen={<OtherOpenIssues detail={detail} onOpenTask={onOpenTask} notSetUp={notSetUp} />}
+      completed={<CompletedIssues detail={detail} onOpenTask={onOpenTask} paging={paging} />}
+      blockedBy={<BlockedBy detail={detail} onOpenTask={onOpenTask} notSetUp={notSetUp} />}
+      pullRequests={<PullRequests detail={detail} notSetUp={notSetUp} paging={paging} />}
+    />
+  );
+}
+
+/** A side panel showing `request`; it sits above both views, so a task opens the same way from either. */
+function projectTaskPanel(
+  detail: ProjectDetail, request: TaskOpenRequest | null, onOpenTask: (request: TaskOpenRequest | null) => void, notSetUp: ReadonlySet<TrackedWorkSection> = new Set(),
+): React.JSX.Element {
+  return <TaskDetailPanel detail={detail} request={request} onClose={() => onOpenTask(null)} onOpen={onOpenTask} lanesSetUp={!notSetUp.has("assignments")} />;
+}
+
+interface ProjectTabsProps {
+  readonly entry: RailEntry; readonly detail: ProjectDetail; readonly notSetUp: ReadonlySet<TrackedWorkSection>; readonly fleetAgents: readonly FleetAgent[] | null; readonly freeLanes: FreeLanes | undefined;
+  readonly notes: ReturnType<typeof projectNoteLines>;
+}
+
+/** The project's tabs and task panel over one open-task state. Keyed by project, so an open task never carries over to another project. */
+function ProjectTabs({ entry, detail, notSetUp, paging, fleetAgents, freeLanes, notes }: ProjectTabsProps & { readonly paging?: Paging }): React.JSX.Element {
+  const [request, setRequest] = useState<TaskOpenRequest | null>(null);
+  const input = mapInputOf(detail, freeLanes);
+  return (
+    <ProjectView
+      entry={entry}
+      notSetUp={notSetUp}
+      notes={notes}
+      mapUnavailable={mapUnavailable(detail, notSetUp)}
+      issues={projectIssues(detail, setRequest, notSetUp, paging, fleetAgents)}
+      map={input === null ? null : <MapView input={input} notInKeel={paging?.summary.keelNotes.notInKeel ?? detail.keelNotes.notInKeel.length} freeLanes={freeLanes} onOpenTask={(task) => { setRequest({ kind: "task", task }); }} />}
+      taskPanel={projectTaskPanel(detail, request, setRequest, notSetUp)}
+    />
+  );
+}
+
+const noop = () => undefined;
+
+/** The same view for a summary: its Completed issues and PRs load as the reader asks, and the loaded rows join the detail. */
+function PagedProject({ entry, detail, summary, directors, readSlice, refresh, selected, notSetUp, fleetAgents, freeLanes, notes }: ProjectTabsProps & {
+  readonly summary: SummaryDetail; readonly directors: TrackedWorkPageRequest["directors"];
+  readonly readSlice: SliceReader; readonly refresh: () => void; readonly selected: boolean;
+}): React.JSX.Element {
+  const paging = useProjectLists(summary, directors, readSlice, refresh, selected);
+  return <ProjectTabs entry={entry} detail={withCompleted(detail, paging.completed.rows)} notSetUp={notSetUp} paging={paging} fleetAgents={fleetAgents} freeLanes={freeLanes} notes={notes} />;
+}
+
+const FAILURE_TEXT: Readonly<Record<TrackedWorkFailure, string>> = {
+  unsupported: "Tracked work not available",
+  unconfigured: "Tracked work not set up",
+  "no-linear": "Linear not connected",
+  denied: "Access denied",
+  oversized: "Tracked work reply too large",
+  invalid: "Tracked work reply not valid",
+  transient: "Could not read tracked work",
+};
+
+const UNKNOWN_LANES: FreeLanes = { kind: "unknown" };
+/** A kept page after a failed or lost read: its free lanes are no longer current, so no wave shows parts until a fresh reply. */
+const withLanesUnknown = (last: TrackedWorkPage | TrackedWorkSummary | null) => (last === null ? null : { ...last, freeLanes: UNKNOWN_LANES });
+
+/** The page and the line above it for one reading. Expiry, denial and contract failures never keep a page. */
+function readingView(reading: TrackedWorkReading, access: TrackedWorkAccess = "open"): { readonly page: TrackedWorkPage | TrackedWorkSummary | null; readonly status: string | null } {
+  if (access === "expired") return { page: null, status: "Sign-in expired" };
+  switch (reading.kind) {
+    case "loading": return { page: null, status: "Loading tracked work" };
+    case "ready": return { page: reading.page, status: null };
+    case "failed": return { page: withLanesUnknown(reading.last), status: FAILURE_TEXT[reading.failure] };
+    case "disconnected": return { page: withLanesUnknown(reading.last), status: "Disconnected" };
+  }
+}
+
+const refreshIntervalMs = 60_000;
+const notAvailable: TrackedWorkReading = { kind: "failed", failure: "unsupported", last: null };
+const readNotAvailable = () => notAvailable;
+const subscribeNone = () => () => undefined;
+
+/** The /tracked-work route: the URL search picks the selection, and the reader answers it. */
+export function TrackedWorkRoute(): React.JSX.Element {
+  const { trackedWork } = useRouteContext({ from: "/_authenticated/tracked-work" });
+  const search = useSearch({ from: "/_authenticated/tracked-work" });
+  const navigate = useNavigate({ from: "/tracked-work" });
+  const router = useRouter();
+  const location = useLocation();
+  const auth = useOptionalAuth();
+  const fleet = useFleetSnapshot();
+  const access = trackedWorkAccess(fleet.data?.transport.state, auth?.signInExpired === true);
+  const request: TrackedWorkPageRequest = useMemo(() => requestFromSearch({ ...search }), [search]);
+  const reading = useSyncExternalStore(trackedWork?.subscribe ?? subscribeNone, trackedWork?.read ?? readNotAvailable, readNotAvailable);
+  const queryClient = useQueryClient();
+  const wasDisconnected = useRef(false);
+  // Lists that failed while the socket was down read again once it is back.
+  useEffect(() => {
+    const disconnected = reading.kind === "disconnected";
+    if (wasDisconnected.current && !disconnected) void queryClient.invalidateQueries({ queryKey: TRACKED_WORK_LIST_KEY });
+    wasDisconnected.current = disconnected;
+  }, [reading.kind, queryClient]);
+
+  // Selecting before activating makes the first read ask for the URL's selection.
+  useEffect(() => trackedWork?.select(request), [trackedWork, request]);
+  // While refused or expired the reader stays stopped, so it sends nothing and its last page is dropped.
+  useEffect(() => {
+    if (trackedWork === undefined || access !== "open") return;
+    const deactivate = trackedWork.activate();
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") trackedWork.refresh();
+    };
+    const timer = window.setInterval(refreshIfVisible, refreshIntervalMs);
+    const stopWake = listenForPageWake(refreshIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      stopWake();
+      deactivate();
+    };
+  }, [trackedWork, access]);
+
+  if (access === "denied") {
+    return (
+      <UnauthenticatedState
+        reason={fleet.data?.transport.reason ?? null}
+        onSignInAgain={() => {
+          void navigate({ to: "/login", search: { redirect: loginRedirectTarget(location.href) }, replace: true })
+            .then(() => auth?.forgetToken?.());
+        }}
+      />
+    );
+  }
+
+  const { page, status } = readingView(reading, access);
+  const selectProject = (project: string) => { void navigate({ search: (previous) => ({ ...previous, project }) }); };
+  const register = trackedWork === undefined ? undefined : async (project: string) => {
+    const outcome = await trackedWork.register(project);
+    if (outcome.kind === "registered" && outcome.initiative !== true) selectProject(outcome.itemId);
+    return outcome;
+  };
+  const remove = trackedWork === undefined ? undefined : async (itemId: string) => {
+    const owned = new Set(page?.rail.filter((entry) => entry.initiative?.id === itemId).map((entry) => entry.itemId));
+    const removed = await trackedWork.remove(itemId);
+    // Read the route as it is when the reply lands: if the page was left or another project selected since, it stays as it is.
+    const { pathname, search: live } = router.state.location;
+    if (removed && pathname === "/tracked-work" && live.project !== undefined && (live.project === itemId || owned.has(live.project))) {
+      void navigate({ replace: true, search: (previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== "project")) });
+    }
+    return removed;
+  };
+  return <TrackedWorkPageView page={page} status={status} onSelectProject={selectProject} onRegister={register} onRemove={remove} readSlice={trackedWork?.readSlice} onRefresh={trackedWork?.refresh} selection={request} fleetAgents={fleet.data?.agents ?? null} />;
+}

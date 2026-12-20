@@ -1,0 +1,138 @@
+# Fleet grouping
+
+The fleet rail puts a lane under its orchestrator when the lane's row names a parent. A parent is
+named by its machine and its name together, so an orchestrator on one machine can have lanes on
+another. A row with no parent goes in the `no orchestrator` group.
+
+## What counts as an orchestrator
+
+An agent is an orchestrator when its name has `orch` as a whole word, split off by `-` or `_`, like
+`claude-cairn-orch` or `orch-web` (`roleForAgentName` in `packages/connector/src/dispatch-roster.ts`).
+Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
+
+A director sits one level above orchestrators. The operator picks one live agent as the director on
+the Operator asks page, and orchestrators started under it group beneath it. The agent page's
+identity line reads `director` for it.
+
+## Where the parent comes from
+
+Each machine's connector keeps a dispatch roster, a file that records which orchestrator each lane
+was started under. The connector watches that file, and the next time it lists the machine's agents
+it adds the parent to each one the roster names. The lane never sets its own parent.
+
+`cairn lane start` is the usual way to start a lane on any machine in the fleet:
+
+```
+cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> --effort <effort> [--bypass] [--keep-open] [--resume <session ID>] [--managed] [--ticket <KEY>]
+```
+
+`agy` is another name for `gemini`. `--template` fills the machine, kind, folder, model and effort
+from a saved template, and flags you pass override it. `--bypass` starts the agent with
+permissions bypassed (Muse can't). `--keep-open` keeps the lane open after its report is
+delivered. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
+limits the `--parent` search to one machine while resuming. `--ticket` and `--managed` tie the lane
+to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
+as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be
+combined with `--parent`.
+
+Run it from an orchestrator's pane and that orchestrator is the parent. Run it from a lane and Cairn
+walks up the roster to the lane's orchestrator. `--parent <name>` names one directly: an orchestrator, a director, or one of their lanes. Cairn
+looks for it on the machine where you run the command, then on the `--machine` target. Run it
+outside herdr, or from a pane that isn't on the roster, and the lane starts with no parent.
+
+The request goes through this machine's connector to the host, and the target machine's connector
+writes the roster entry once the agent has started. When the agent reaches its prompt, the host
+sends the brief as its first prompt. The command then prints
+`started <name> on <node> in <pane> under <parent>`, `Cairn agent ID <id>`,
+`workspace trust: <outcome>`, and `brief submitted`, in that order.
+An unparented lane prints `standalone` instead of `under <parent>`, and adds `No parent orchestrator`.
+`unreported` means the reply has no trust outcome, as with a protocol 27 connector.
+For a Claude lane, check the pane for a trust dialog if the outcome is neither `seeded` nor
+`already-trusted`.
+
+```mermaid
+sequenceDiagram
+  participant O as Orchestrator pane
+  participant C as Its connector
+  participant S as Host sidecar
+  participant T as Target connector
+  participant H as Target herdr
+  O->>C: cairn lane start
+  C->>S: spawn request, with the parent's name
+  S->>S: find the parent on the calling machine
+  S->>T: start the agent
+  T->>H: start the pane
+  T->>T: write the roster entry
+  T-->>S: next agent list carries the parent
+  S->>T: send the brief as the first prompt
+  S-->>C: started
+  C-->>O: started <name> on <node> in <pane> under <parent>
+```
+
+Spawning from the web app under an orchestrator takes the same path from the host onward. The
+agent-config tool `codex/cairn-tooling/lane-start.mts` starts a lane on the local machine: it starts the agent first and
+writes the roster entry after.
+
+When Cairn can't find the parent, it refuses before starting anything. `parent-unconfirmed` means
+`cairn lane start` couldn't confirm which orchestrator the calling pane sits under, and
+`parent-not-found` means the host found no agent by that name. If the parent
+reaches no orchestrator, the host says the parent "is not an orchestrator and sits under none, so
+nothing can group beneath it". If the agent started but its roster entry couldn't be written, the
+row says `started, not grouped: <reason>`.
+
+## Start or register an agent during an outage
+
+Run these commands on the member with a running Herdr daemon. A direct agent is standalone and gets
+no brief or parent. Use `cairn lane start` for regular work and answer any trust prompts in Terminal.
+
+```sh
+cairn lane direct start recovery --kind codex --cwd <absolute-folder>
+cairn lane direct register --kind agy --pane <pane-id>
+```
+
+`start` creates a workspace unless you pass `--pane`. An existing pane must use the printed executable
+and agent home. On a gateway member, Claude and Codex use the machine's own login in direct mode.
+Run one turn in an existing Codex pane if Herdr has no session to register.
+
+The command confirms the pane, agent listing and Cairn ID before succeeding. After the connector
+recovers, open the agent in Cairn for Chat and Terminal. A readback mismatch leaves the agent running.
+Cairn keeps direct Claude settings in the connector state directory. The operator owns those files
+until the next connector startup, when the connector takes over cleanup.
+
+## Reading a group in the rail
+
+Select a group's header to collapse or expand it. A collapsed orchestrator row shows a summary of
+its lanes, such as how many are live, idle, asking, blocked, starting or stale. An idle
+orchestrator with lanes still busy reads `N lanes working` instead of `idle`. A director's row is
+labelled `Director`. A `frozen` tag marks a group whose orchestrator's machine isn't reporting,
+or that has a stale lane, so what it shows may be old.
+
+Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
+below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or
+**Switch to default permissions**.
+
+## Named groups
+
+Besides the orchestrator groups, you can make your own. **New group** in the app bar's menu asks for
+a name and adds an empty group to the rail. Open a group header's menu to **Rename** or **Delete**
+it. A collapsed named group shows `N agents`, with `N need you` when any of them is asking.
+
+To fill a group, right-click a row and choose **Move to <group>**. **Remove from group** takes it
+out again. **Move to group** is greyed out until a group exists. The host stores the groups, so
+every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
+its tooltip says why.
+
+## What `no orchestrator` means
+
+A lane lands in `no orchestrator` when its row has no parent. That covers a lane started on its
+own, and one whose roster entry is missing. The narrow rail shortens the group name to `no orc`, and
+the agent page's identity line says `no orchestrator` too. A lane whose parent chain can't be
+followed to an orchestrator, or loops back on itself, lands there as well.
+
+A parent that has left the fleet, or that the board can't see, shows as a stand-in header instead,
+so its lanes stay together. When the lanes name that parent by its Cairn agent ID, the header reads
+`orphaned: <name>`.
+
+However a lane was started, it can sit under `no orchestrator` for a moment. The agent starts
+before its roster entry is written, so a listing can arrive with no parent, and the one after the
+write carries it.

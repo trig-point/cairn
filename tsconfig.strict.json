@@ -1,0 +1,35 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    // Scripts must typecheck before workspace declaration files are built.
+    "paths": {
+      "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
+      "@cairn/connector": ["packages/connector/src/index.ts"],
+      "@cairn/contract": ["packages/contract/src/index.ts"],
+      "@cairn/contract/config": ["packages/contract/src/config.ts"],
+      "@cairn/contract/config-writer": ["packages/contract/src/config-writer.ts"],
+      "@cairn/contract/fleet": ["packages/contract/src/fleet.ts"],
+      "@cairn/contract/fleet-revocation": ["packages/contract/src/fleet-revocation.ts"],
+      "@cairn/contract/install-config": ["packages/contract/src/install-config.ts"],
+      "@cairn/contract/protocol": ["packages/contract/src/protocol.ts"],
+      "@cairn/herdr-client": ["packages/herdr-client/src/index.ts"],
+      "@cairn/host-service": ["packages/host-service/src/index.ts"],
+      "@cairn/host-service/cliproxy-install": ["packages/host-service/src/cliproxy-install.ts"],
+      "@cairn/host-service/cliproxy-management": ["packages/host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
+      "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
+      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
+    }
+  },
+  "include": [
+    "ci/**/*.mts",
+    "scripts/**/*.mts",
+    ".githooks/**/*.mts"
+  ],
+  // These fixtures intentionally contain invalid Node closures for the ESLint red proof.
+  "exclude": [
+    "scripts/__eslint_rule_fixtures__/web-node-import-closure-*.mts",
+    "scripts/__eslint_rule_fixtures__/web-node-import-closure.fixture.mts"
+  ]
+}

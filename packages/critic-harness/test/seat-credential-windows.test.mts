@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runWindowsServiceTool } from "@cairn/host-service";
+import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
+import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
+import { resolveJudgeScorer } from "../src/judge-scorer.ts";
+import type { SeatProcessGate } from "../src/seat-cli-process.ts";
+import { credentialEndpoint, HEADER_NAME, openCredentialHeader, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
+import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
+
+const windows = { skip: process.platform !== "win32" };
+const provider = new URL("/v1beta/openai", "https://" + ["generativelanguage", "googleapis", "com"].join("."));
+const baseUrl = provider.href;
+const endpoint = credentialEndpoint("direct", provider.href);
+const owner = fileURLToPath(new URL("../src/credential-owner.mts", import.meta.url));
+const token = "fixture-only-token-for-windows";
+
+function isolatedHome(context: TestContext) {
+  const home = mkdtempSync(join(os.tmpdir(), "cairn-credential-"));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  return home;
+}
+
+function ownerFiles(context: TestContext) {
+  const home = isolatedHome(context);
+  const account = os.userInfo();
+  const original = context.mock.method(os, "userInfo", () => ({ ...account, homedir: home }));
+  syncBuiltinESMExports();
+  context.after(() => { original.mock.restore(); syncBuiltinESMExports(); });
+  const root = credentialOwnerRoot();
+  assert.equal(root, join(home, ".local", "state", "cairn", "review-credentials"));
+  return root;
+}
+
+void test("Windows owner publishes a header and its verified stamp survives close", windows, context => {
+  const root = ownerFiles(context);
+  const directory = createCredentialDirectory(root);
+  const header = writeOwnerCredential(directory, "direct", endpoint, token);
+  const opened = openCredentialHeader(header, "direct", endpoint.href);
+  assert.deepEqual(opened, { kind: "path", path: header, identity: JSON.stringify(readCredentialReceipt(directory)) });
+  const alias = join(root, "junction");
+  symlinkSync(directory, alias, "junction");
+  assert.throws(() => openCredentialHeader(join(alias, HEADER_NAME), "direct", endpoint.href), /inaccessible|ownership/u);
+});
+
+void test("Windows owner sweeps expired credentials and retains live ones", windows, context => {
+  const root = ownerFiles(context);
+  const old = createCredentialDirectory(root);
+  const live = createCredentialDirectory(root);
+  writeOwnerCredential(old, "direct", endpoint, token, Date.now() - 23 * 60_000);
+  writeOwnerCredential(live, "direct", endpoint, token);
+  sweepOwnerCredentials(root);
+  assert.deepEqual(readdirSync(root), [live.slice(root.length + 1)]);
+});
+
+void test("Credential receipts reject the other platform's boot pattern", { skip: !["win32", "linux", "darwin"].includes(process.platform) }, context => {
+  const directory = isolatedHome(context);
+  const file = join(directory, RECEIPT_NAME);
+  const uuid = "b7d08a9a-d794-4bd8-9146-70c296e60a33";
+  const windowsBoot = "19934/2026-12-09T18:58:16.0318658Z";
+  const [accepted, refused] = process.platform === "win32" ? [windowsBoot, uuid] : [uuid, windowsBoot];
+  const receipt = { version: 1, kind: "direct", endpoint: endpoint.href, issuedAt: 1, expiresAt: 2, header: "fixture", directory: "fixture" };
+  writeFileSync(file, JSON.stringify({ ...receipt, boot: accepted }), { mode: 0o600 });
+  assert.equal(readCredentialReceipt(directory).boot, accepted);
+  writeFileSync(file, JSON.stringify({ ...receipt, boot: refused }));
+  assert.throws(() => readCredentialReceipt(directory), /credential metadata is invalid/u);
+});
+
+function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string) {
+  const home = isolatedHome(context);
+  const script = join(home, "consumer.mjs");
+  writeFileSync(script, "console.log(JSON.stringify(Object.keys(process.env).sort()));");
+  const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
+  return runWindowsServiceTool(process.execPath,
+    ["--disable-warning=ExperimentalWarning", "--import", "data:text/javascript," + encodeURIComponent(shim),
+      owner, ...options, "--", child ?? process.execPath, script],
+    env);
+}
+
+const environmentKeys = ["APPDATA", "ComSpec", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "LOGONSERVER", "PATH", "PATHEXT",
+  "ProgramData", "ProgramFiles", "SystemDrive", "SystemRoot", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"];
+
+void test("Windows owner refuses a token inherited through PATH before spawning the consumer", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token, PATH: token });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stderr.trim(), "Windows consumer environment contains a credential");
+  assert.equal(result.stdout, "");
+});
+
+void test("Windows consumer receives exactly the documented environment keys", windows, async context => {
+  const env = Object.fromEntries(environmentKeys.map(key => [key, process.env[key] ?? "fixture"]));
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, TMPDIR: "forbidden", UNRELATED: "forbidden" });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), environmentKeys.toSorted());
+});
+
+void test("Windows owner refuses unsupported routes and shell consumers by name", windows, async context => {
+  for (const [flags, child, reason] of [
+    [["--judge-handoff", "--google", baseUrl], undefined, /--judge-handoff is unavailable on Windows/u],
+    [["--openrouter", baseUrl], undefined, /--openrouter is unavailable on Windows/u],
+    [["--fleet-gateway", "http://127.0.0.1:4141/v1"], undefined, /--fleet-gateway is unavailable on Windows/u],
+    [["--google", baseUrl], "node", /Windows consumer requires an absolute node.exe and JavaScript entry/u],
+    [["--google", baseUrl], join(os.tmpdir(), "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
+  ] as const) {
+    const result = await invokeOwner(context, [...flags], process.env, child);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr.trim(), reason);
+    assert.equal(result.stdout, "");
+  }
+});
+
+void test("Windows judge refuses credential, scoring and execution entry points", windows, async context => {
+  const home = isolatedHome(context);
+  assert.throws(() => verifyJudgeCredentialHandoff(home, "seat-fixture"), /Judge credentials are unavailable on Windows/u);
+  assert.throws(() => resolveJudgeScorer({ signal: context.signal, environment: {} }), /Judge scoring is unavailable on Windows/u);
+  const round = { targetRef: "fixture", findings: [] } as unknown as Parameters<typeof executeRecordedJudgeRound>[0];
+  const tier = {} as Parameters<typeof executeRecordedJudgeRound>[2];
+  const result = await executeRecordedJudgeRound(round, home, tier, {}, () => "", undefined);
+  assert.match(result.ok ? "" : result.message, /Judge execution is unavailable on Windows/u);
+});
+
+void test("Windows transport requires admission and a validated job target before opening credentials", windows, context => {
+  const route = { kind: "direct" as const, baseUrl, credentialHeaderFile: "" };
+  const gate: Parameters<typeof openSeatTransport>[3] = () => assert.fail("Seat transport entered admission");
+  const options = { cwd: windowsCurlDirectory(), deadline: Date.now() + 30_000 };
+  for (const [admission, job] of [[undefined, options], [gate, undefined],
+    [gate, { ...options, cwd: process.cwd() }], [gate, { ...options, deadline: NaN }]] as const) {
+    assert.throws(() => openSeatTransport(route, endpoint, context.signal, admission, undefined, false, undefined, job),
+      /requires admission, a deadline and the system curl directory/u);
+  }
+  assert.throws(() => openSeatTransport({ ...route, kind: "gateway" }, endpoint, context.signal), /Windows gateway review seats require PR 2/u);
+});
+
+void test("Windows transport refuses a swapped header before job creation and before resume", windows, async context => {
+  const root = ownerFiles(context);
+  const cwd = windowsCurlDirectory();
+  for (const atResume of [false, true]) {
+    const directory = createCredentialDirectory(root);
+    const header = writeOwnerCredential(directory, "direct", endpoint, token);
+    const swap = () => {
+      const saved = join(dirname(header), "saved");
+      renameSync(header, saved);
+      writeFileSync(header, readFileSync(saved));
+    };
+    const records: Array<number | undefined> = [];
+    let started = false;
+    const gate: SeatProcessGate = async <Result,>(action: (record: (pid: number | undefined) => void) => Result): Promise<Awaited<Result>> => {
+      if (!atResume) swap();
+      return await action(pid => records.push(pid));
+    };
+    const request = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, context.signal,
+      gate, () => assert.fail("drained refusal"), false, undefined, {
+        cwd, deadline: Date.now() + 30_000,
+        start(options) {
+          started = true;
+          assert.ok(atResume);
+          assert.equal(options.cwd, cwd);
+          assert.ok(options.args.includes("@" + header));
+          swap();
+          const stdout = new PassThrough(), stderr = new PassThrough();
+          const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+          const resumed = Promise.resolve().then(async () => { await options.beforeResume?.(identity, context.signal); return identity; });
+          const exited = resumed.then(() => assert.fail("Swapped header was permitted"), (failure: unknown) => {
+            stdout.end(); stderr.end();
+            return { workerExit: undefined, cleanup: true, failure, receipt: undefined };
+          });
+          return { started: resumed, exited, stdout, stderr, stdin: new PassThrough(), channel: undefined, stop() {} };
+        },
+      });
+    await assert.rejects(request(endpoint.href, { method: "POST", body: "{}" }), SeatRequestNotSent);
+    assert.equal(started, atResume);
+    assert.deepEqual(records, atResume ? [42] : [undefined]);
+  }
+});

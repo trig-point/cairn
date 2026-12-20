@@ -1,0 +1,41 @@
+# Session lease
+
+Any number of people can watch a session, but only one browser tab types into it at a time. The
+input lease decides which. The web app no longer shows the lease: there is no Release button and
+no holder label. Typing is enough.
+
+## Typing takes control
+
+Type, send a prompt or answer a question, and your tab takes the lease. If another tab held it,
+yours takes over silently, and the other tab takes it back the same way when someone types there. Watching never needs the lease, so the
+other tab keeps its live view.
+
+If your fleet uses Cloudflare Access, sign in with the email configured for the operator. On a
+fleet without Access, the passphrase grants operator access. A lane started by `cairn lane start`
+can claim a session nobody holds.
+
+Automation can take a session from you for one message. When an operator's browser view holds the
+lease and nothing else does, a prompt sent by automation over a Cloudflare Access service token
+with takeover, or a lane report queued for that agent, takes the lease, delivers the message, and
+releases the lease straight away. Your next keystroke takes it back. A session held by a lane or a
+service connection is never taken this way; the prompt is refused and a report waits.
+
+The browser renews the lease while it can reach the host. If the lease runs out, the next thing you
+type takes it again. If a send was unconfirmed when the connection dropped, check the terminal or
+chat before sending it again.
+
+## When a lease ends
+
+A lease ends when its session leaves the feed: the pane closes, the agent is killed, or a new
+session replaces it in the same pane, for example after `/clear`. The sidecar releases it and
+refuses any claim or renewal on that session afterwards. The lease never moves to the new session on
+its own.
+
+## Where the lease still matters
+
+- **Resizing the pane.** The tab that holds the lease can resize the pane. A viewer can also
+  request a resize when no tab holds the lease or its status is unknown. See
+  [Terminal frame and history](terminal-view.md).
+- **Typing across machines.** Every keystroke and prompt carries the lease's epoch, so a tab that
+  just lost the lease cannot land a late write. See
+  [Typing into a pane](architecture.md#typing-into-a-pane).

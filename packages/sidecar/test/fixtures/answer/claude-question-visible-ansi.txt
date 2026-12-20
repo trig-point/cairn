@@ -1,0 +1,15 @@
+[0m[38;2;153;153;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;0;0;0m[48;2;177;185;249m ☐ Environment [0m
+
+[0m[1m[38;2;255;255;255mWhich environment should the probe target?[0m
+
+[0m[38;2;177;185;249m❯[0m [0m[38;2;153;153;153m1.[0m [0m[38;2;177;185;249mStaging[0m
+     [0m[38;2;153;153;153mRun the probe against staging. No production data touched.[0m
+  [0m[38;2;153;153;153m2. [0mProduction
+     [0m[38;2;153;153;153mRun the probe directly against production, no extra safeguards.[0m
+[0m[38;2;153;153;153m↓[0m [0m[38;2;153;153;153m3.[0m Production with backup + rollback plan                                                                                                                                                                          
+     [0m[38;2;153;153;153mTarget production, but only after a full backup is taken and a rollback plan is documented in the runbook before anything is touched.[0m
+[0m[38;2;153;153;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  5. Chat about this
+
+[0m[38;2;153;153;153mEnter to select · ↑/↓ to navigate · Esc to cancel[0m

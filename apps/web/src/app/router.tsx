@@ -1,0 +1,255 @@
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  Outlet,
+  useNavigate,
+  useRouterState,
+  type RouterHistory,
+} from "@tanstack/react-router";
+import { useEffect } from "react";
+
+import { AgentPage, PreSessionAgentPage } from "./pages/AgentPage.js";
+import { HomePage } from "./pages/HomePage.js";
+import { LoginPage } from "./pages/LoginPage.js";
+import { SettingsPage } from "./pages/SettingsPage.tsx";
+import { SpawnPage } from "./pages/SpawnPage.js";
+import { FleetHealthPage } from "./pages/FleetHealthPage.tsx";
+import { UsagePage } from "./pages/UsagePage.tsx";
+import { TrackedWorkRoute } from "./pages/TrackedWorkPage.tsx";
+import { validateTrackedWorkSearch } from "../features/tracked-work/search.ts";
+import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
+import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
+import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import type { FleetHealthReader, PublishApprovalControl, TrackedWorkReader, UsageReader } from "../features/transport/index.ts";
+import { CorpusPage } from "../features/corpus/CorpusPage.tsx";
+import { InboxPage } from "../features/corpus/InboxPage.tsx";
+import { CorpusSessionProvider } from "../features/corpus/adapters/corpus-session.tsx";
+import {
+  awaitCorpusListing,
+  CORPUS_ROUTE_PENDING_MS,
+  type CorpusListingWaitTransport,
+} from "../features/corpus/listing-wait.ts";
+import { AuthenticationRequiredError, isAuthenticatedContext, type AuthContext, useOptionalAuth } from "./auth.js";
+import {
+  RouteError,
+  RouteNotFound,
+  RoutePending,
+} from "./components/RouteStates.js";
+import { validateAgentRouteSearch } from "../shared/fleet/selection.ts";
+
+interface RouterContext {
+  auth: AuthContext;
+  usage?: UsageReader | undefined;
+  trackedWork?: TrackedWorkReader | undefined;
+  fleetHealth?: FleetHealthReader | undefined;
+  publishApproval?: PublishApprovalControl | undefined;
+  /** Lets the corpus route's loader wait for the first listing page before the page swaps in. */
+  corpus?: CorpusListingWaitTransport;
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  component: RootLayout,
+  errorComponent: RouteError,
+  notFoundComponent: RouteNotFound,
+  pendingComponent: RoutePending,
+});
+
+const authenticatedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "_authenticated",
+  beforeLoad: ({ context }) => {
+    if (!isAuthenticatedContext(context.auth)) {
+      throw new AuthenticationRequiredError();
+    }
+  },
+  component: AuthenticatedLayout,
+});
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  validateSearch: (search: Record<string, unknown>) => ({
+    redirect: typeof search.redirect === "string" ? search.redirect : undefined,
+  }),
+  component: LoginPage,
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/",
+  component: HomePage,
+});
+
+const agentRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/agents/$sessionId",
+  validateSearch: validateAgentRouteSearch,
+  component: AgentPage,
+});
+
+const preSessionAgentRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/agents/on/$nodeId/$agentId",
+  validateSearch: (search: Record<string, unknown>): { occurrence: string | undefined; cairnAgent?: string | undefined } => ({
+    occurrence: typeof search.occurrence === "string" ? search.occurrence : undefined,
+    cairnAgent: typeof search.cairnAgent === "string" && search.cairnAgent.trim().length > 0 ? search.cairnAgent : undefined,
+  }),
+  component: PreSessionAgentPage,
+});
+
+const spawnRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/agents/new",
+  validateSearch: (search: Record<string, unknown>) => ({
+    machine: typeof search.machine === "string" ? search.machine : undefined,
+    parent: typeof search.parent === "string" ? search.parent : undefined,
+    parentMachine: typeof search.parentMachine === "string" ? search.parentMachine : undefined,
+  }),
+  component: SpawnPage,
+});
+
+const corpusRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: CORPUS_PATH,
+  validateSearch: (search: Record<string, unknown>) => ({
+    nodeId: typeof search.nodeId === "string" && search.nodeId.length > 0 ? search.nodeId : undefined,
+    relativePath: typeof search.relativePath === "string" && search.relativePath.length > 0
+      ? search.relativePath
+      : undefined,
+  }),
+  // An entry gate, not a data loader: the page reads the store itself, so moving
+  // between documents inside the corpus never re-runs it.
+  loader: ({ context, location }) => awaitCorpusListing(context.corpus, corpusNodeIdFrom(location.search)),
+  shouldReload: false,
+  pendingMs: CORPUS_ROUTE_PENDING_MS,
+  component: CorpusPage,
+});
+
+function corpusNodeIdFrom(search: Record<string, unknown>): string | undefined {
+  return typeof search.nodeId === "string" && search.nodeId.length > 0 ? search.nodeId : undefined;
+}
+
+const corpusInboxRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/corpus/inbox",
+  component: InboxPage,
+});
+
+const settingsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/settings",
+  component: SettingsPage,
+});
+
+const usageRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/usage",
+  component: UsagePage,
+});
+
+const trackedWorkRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/tracked-work",
+  validateSearch: validateTrackedWorkSearch,
+  component: TrackedWorkRoute,
+});
+
+const fleetHealthRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/fleet/health",
+  validateSearch: (search: Record<string, unknown>) => ({
+    member: typeof search.member === "string" && search.member !== "" ? search.member : undefined,
+  }),
+  component: FleetHealthPage,
+});
+
+const operatorAsksRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: OPERATOR_ASKS_PATH,
+  component: OperatorAsksPage,
+});
+
+const operatorAskDetailRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: `${OPERATOR_ASKS_PATH}/$askId`,
+  component: OperatorAskDetailPage,
+});
+
+const operatorAnswersRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: OPERATOR_ANSWERS_PATH,
+  component: OperatorAnswersPage,
+});
+
+const operatorAnswerDetailRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: `${OPERATOR_ANSWERS_PATH}/$answerId`,
+  component: OperatorAnswerDetailPage,
+});
+
+export const routeTree = rootRoute.addChildren([
+  loginRoute,
+  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, fleetHealthRoute, settingsRoute,
+    operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
+]);
+
+export function createAppRouter(history: RouterHistory) {
+  return createRouter({
+    routeTree,
+    history,
+    context: { auth: {} },
+  });
+}
+
+export const router = createRouter({
+  routeTree,
+  context: { auth: {} },
+});
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
+
+/*
+ * The current page stays on screen while a route's loader runs. The bar's own CSS delay
+ * keeps a fast switch from flashing it, and needs no timer on a busy main thread.
+ */
+function RouteProgressBar(): React.JSX.Element | null {
+  const pending = useRouterState({ select: (state) => state.status === "pending" });
+  if (!pending) return null;
+  return (
+    <div className="route-progress" role="progressbar" aria-label="Loading the next view" data-walk="route-progress">
+      <div className="route-progress-fill" />
+    </div>
+  );
+}
+
+function RootLayout(): React.JSX.Element {
+  return (
+    <>
+      <RouteProgressBar />
+      <Outlet />
+    </>
+  );
+}
+
+function AuthenticatedLayout(): React.JSX.Element {
+  const navigate = useNavigate();
+  const auth = useOptionalAuth();
+
+  useEffect(() => {
+    if (auth !== null && isAuthenticatedContext(auth)) {
+      return;
+    }
+    void navigate({ to: "/login", search: { redirect: "/" }, replace: true });
+  }, [auth, navigate]);
+
+  return (
+    <CorpusSessionProvider>
+      <Outlet />
+    </CorpusSessionProvider>
+  );
+}

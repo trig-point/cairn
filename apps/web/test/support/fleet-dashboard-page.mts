@@ -1,0 +1,450 @@
+import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
+import type { ReactNode } from "react";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
+
+import type { ProjectDetail, TrackedWorkPage, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+import type { AskOperation, AskResult, FleetHealthSnapshotMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, OperatorAnswer, OperatorAsk, OperatorAskRequestMessage, SessionKeysMessage } from "@cairn/contract";
+import type { ChatTranscriptTransport, TranscriptReadOutcome } from "../../src/features/chat/index.ts";
+import { dashboardStorySnapshot } from "../../src/features/fleet/dashboard/dashboardStoryFleet.ts";
+import type { AgentRow, FleetSnapshot } from "../../src/shared/fleet/model.ts";
+import { sharedWebTestServerUrl } from "./shared-web-test-server.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./smoke-runtime.mts";
+
+/** The design's fleet with some rows changed and others added. */
+export function storyFleet(change: (rows: AgentRow[]) => AgentRow[]): FleetSnapshot {
+  const snapshot = dashboardStorySnapshot();
+  return { ...snapshot, agents: change(snapshot.agents) };
+}
+
+export const laneOrchestrator = "claude-cairn-orch";
+
+export function workingLanesFleet(state: "lanes-working" | "idle" | "working"): FleetSnapshot {
+  const working = state === "working";
+  const assignment = state === "idle" ? "waiting" : "working";
+  return storyFleet((rows) => rows.map((row): AgentRow => {
+    switch (row.name) {
+      case laneOrchestrator: return { ...row, liveness: working ? "live" : "idle", assignment: working ? "working" : "waiting", quietSeconds: null };
+      case "codex-cairn-orch": return { ...row, liveness: "live", assignment: "working", parentId: "name:cairn-web-cai-2566",
+        parentRef: { kind: "name", node: "mac", name: "cairn-web-cai-2566" } };
+      case "cairn-web-cai-2565": return { ...row, liveness: "live", assignment, questionId: null,
+        parentRef: { kind: "session", node: "mac", id: JSON.stringify(["claude", `session-${laneOrchestrator}`]) } };
+      case "cairn-web-cai-2566": return { ...row, liveness: "live", assignment, questionId: null };
+      case "design-muse": return { ...row, assignment: "working" };
+      case "pwa-orch": return { ...row, quietSeconds: 2_700 };
+      default: return row;
+    }
+  }));
+}
+
+interface PageHarness {
+  readonly createLiveFleetSocketBridge: typeof import("../../src/features/transport/index.ts").createLiveFleetSocketBridge;
+  readonly LiveFleetSource: typeof import("../../src/shared/fleet/liveSource.ts").LiveFleetSource;
+  readonly act: (callback: () => void | Promise<void>) => Promise<void>;
+  readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+  readonly createRoot: (container: HTMLElement) => { readonly render: (children: ReactNode) => void };
+  readonly createMemoryHistory: (options: { initialEntries: string[] }) => {
+    location: { pathname: string; searchStr: string };
+    push: (path: string) => void;
+    back: () => void;
+    forward: () => void;
+  };
+  readonly createPageStory: (initialEntry: string, scenario: "allLive", options: Record<string, unknown>) => ReactNode;
+}
+
+/** A restart the page's store holds for an agent, so the board shows its notice. */
+export interface StoryRestart {
+  readonly nodeId: string;
+  readonly agentId: string;
+  readonly occurrenceId: string;
+  readonly agentName: string;
+}
+
+/** The page's lease and restart traffic, for tests that drive a switch by hand. */
+export interface StoryWire {
+  /** Session ids the page asked a lease for, in order. */
+  readonly claims: string[];
+  /** Agent ids the page sent a restart for, in order. */
+  readonly restarts: string[];
+  readonly keys: SessionKeysMessage[];
+  readonly replyToKey: (reply: Record<string, unknown>) => void;
+  /** Grants the latest claim on that session. */
+  readonly grant: (sessionId: string) => void;
+  readonly restartStatus: (agentId: string) => string | undefined;
+  /** The page's lease reading for a session, so a test can prove an injected lease landed. */
+  readonly leaseHolder: (nodeId: string, sessionId: string) => { kind: string; ownerId: string | null };
+  /** Delivers a lease grant from the wire, as another page's claim or a takeover would. */
+  readonly receiveGrant: (lease: StoryHeldLease, epoch: number) => void;
+}
+
+declare global {
+  interface Window {
+    dashboardHistory?: ReturnType<PageHarness["createMemoryHistory"]>;
+    storyWire?: StoryWire;
+    /** The page's fleet source, so a test can deliver a later snapshot. */
+    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void> };
+    publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"]) => Promise<void>;
+    storyAsks?: StoryAsks;
+    /** The real-size host behind tracked work, when the page was opened with `realSize`. */
+    realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
+    /** While true, the tracked work host keeps a removal's reply until `releaseRemoval` runs. */
+    holdRemoval?: boolean;
+    releaseRemoval?: () => Promise<void>;
+  }
+}
+
+/** What the next ask list request answers: an open count, or an error as an unreadable store gives. */
+export type StoryAskFeed = number | "unreadable";
+
+/** The page's ask feed, so a test can post or answer asks between polls. */
+export interface StoryAsks {
+  readonly set: (feed: StoryAskFeed) => void;
+  /** Drops the ask feed's connection, as a lost socket does. */
+  readonly disconnect: () => void;
+  /** List requests answered so far. */
+  readonly answered: () => number;
+}
+
+export interface DashboardPageOptions {
+  readonly route?: string;
+  readonly transcript?: { readonly sessionId: string; readonly page: TranscriptReadOutcome };
+  /** The fleet to show; the design's fleet from dashboardStoryFleet.ts when absent. */
+  readonly snapshot?: FleetSnapshot;
+  readonly context?: BrowserContextOptions;
+  /** Runs before the page opens, to add init scripts (a storage patch) to the fresh context. */
+  readonly prepare?: (context: BrowserContext) => Promise<void>;
+  readonly restart?: StoryRestart;
+  /** Lease claims that a test grants by hand and restarts that are counted; inert transports otherwise. */
+  readonly wire?: boolean | "keyboard";
+  readonly health?: boolean;
+  /** Serves tracked work through the real reader: the installer is tracked once the form submits, and the first project is too large to show. */
+  readonly trackedWork?: boolean;
+  /** Served in place of the sample's detail when its project is selected. */
+  readonly trackedWorkDetail?: ProjectDetail;
+  /** Serves the real-size Web V1 project through the real reader, from a sidecar that pages it or one that predates paging. */
+  readonly realSize?: "paged" | "legacy";
+  readonly railGroupsUnavailable?: boolean;
+  /** Serves the ask list through the real ask transport, starting from this feed. */
+  readonly asks?: StoryAskFeed;
+  /** Operator answers the ask transport serves, newest first; opening one marks it read. Needs `asks`; without it the host predates answers. */
+  readonly answers?: readonly OperatorAnswer[];
+  /** Asks the ask transport returns by id. Needs `asks`. */
+  readonly askDetails?: readonly OperatorAsk[];
+  /** Leases held before the page opens; needs `wire`. The operator's own owner id is `story-operator`. */
+  readonly heldLeases?: readonly StoryHeldLease[];
+}
+
+export interface StoryHeldLease {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly ownerId: string;
+}
+
+/**
+ * Opens the app's page story in a fresh context, wrapped in a transcript connection that answers
+ * each agent's last line from the story fleet. The memory history is on `window.dashboardHistory`.
+ */
+export async function openDashboardPage(
+  browser: Browser,
+  viewport: { readonly width: number; readonly height: number },
+  options: DashboardPageOptions = {},
+): Promise<Page> {
+  const origin = sharedWebTestServerUrl();
+  const context = await browser.newContext({ viewport, ...options.context });
+  await options.prepare?.(context);
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${origin}/`, { waitUntil: "load" });
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, railGroupsUnavailable, transcript }) => {
+    const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
+    const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
+      typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
+    const chat = await import(`${harnessOrigin}/src/features/chat/index.ts`) as typeof import("../../src/features/chat/index.ts");
+    const restarts = await import(`${harnessOrigin}/src/features/restart/index.ts`) as typeof import("../../src/features/restart/index.ts");
+    const leases = await import(`${harnessOrigin}/src/features/lease/index.ts`) as typeof import("../../src/features/lease/index.ts");
+    const fixtures = await import(`${harnessOrigin}/src/shared/fleet/fixtureSource.ts`) as typeof import("../../src/shared/fleet/fixtureSource.ts");
+    const { storySendTransport } = await import(`${harnessOrigin}/src/app/pages/storySupport.tsx`) as typeof import("../../src/app/pages/storySupport.tsx");
+    const restartStore = new restarts.RestartStateStore();
+    const leaseStore = new leases.LeaseStateStore();
+    leaseStore.setConnectionIdentity("story-operator");
+    const claims: string[] = [];
+    const sentRestarts: string[] = [];
+    const keys: SessionKeysMessage[] = [];
+    let receive: StoryWire["replyToKey"] | undefined;
+    const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
+    window.storyWire = {
+      claims,
+      restarts: sentRestarts,
+      keys,
+      replyToKey: (reply) => receive?.(reply),
+      grant: (sessionId) => {
+        const request = claimRequests.get(sessionId);
+        if (request === undefined) {
+          throw new Error(`no claim on ${sessionId}`);
+        }
+        leaseStore.receive({
+          type: "lease.granted",
+          nodeId: request.nodeId,
+          sessionId,
+          requestId: request.requestId,
+          ownerId: "story-operator",
+          epoch: claims.length,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresInMilliseconds: 60_000,
+        });
+      },
+      restartStatus: (agentId) => restartStore.list().find((record) => record.agentId === agentId)?.status,
+      receiveGrant: (lease, epoch) => {
+        leaseStore.receive({
+          type: "lease.granted",
+          nodeId: lease.nodeId,
+          sessionId: lease.sessionId,
+          requestId: `story-grant-${String(epoch)}`,
+          ownerId: lease.ownerId,
+          epoch,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresInMilliseconds: 60_000,
+        });
+      },
+      leaseHolder: (nodeId, sessionId) => {
+        const state = leaseStore.get({ nodeId, sessionId });
+        return { kind: state.kind, ownerId: state.ownerId };
+      },
+    };
+    for (const [index, held] of heldLeases.entries()) {
+      leaseStore.receive({
+        type: "lease.granted",
+        nodeId: held.nodeId,
+        sessionId: held.sessionId,
+        requestId: `story-held-${String(index)}`,
+        ownerId: held.ownerId,
+        epoch: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresInMilliseconds: 60_000,
+      });
+    }
+    if (restart !== null) {
+      const { agentName, ...target } = restart;
+      restartStore.begin(target, "default", "claude", agentName);
+    }
+    const leaseTransport = wire
+      ? {
+          store: leaseStore,
+          claimLease: (key: { nodeId: string; sessionId: string }) => {
+            claims.push(key.sessionId);
+            const requestId = `story-claim-${String(claims.length)}`;
+            claimRequests.set(key.sessionId, { nodeId: key.nodeId, requestId });
+            return leaseStore.beginClaim(key, requestId);
+          },
+          releaseLease: () => false,
+        }
+      : undefined;
+    const restartTransport = {
+      store: restartStore,
+      sendRestart: (target: { nodeId: string; agentId: string; occurrenceId: string }) => {
+        if (!wire) {
+          return false;
+        }
+        sentRestarts.push(target.agentId);
+        restartStore.markSending(target, `story-restart-${String(sentRestarts.length)}`);
+        return true;
+      },
+      restartAvailable: () => true,
+    };
+    const keyboardTransport = wire === "keyboard" ? (() => {
+      const send = storySendTransport();
+      let helloId: string | undefined;
+      const bridge = harness.createLiveFleetSocketBridge(new harness.LiveFleetSource(), {
+        sendRef: { current: (payload) => {
+          const frame = JSON.parse(payload) as SessionKeysMessage | { type: "hello"; requestId: string };
+          if (frame.type === "hello") helloId = frame.requestId;
+          if (frame.type === "session.keys") keys.push(frame);
+          return true;
+        } },
+        closeForReconnectRef: { current: () => undefined },
+      }, leaseStore, undefined, undefined, undefined, send.store, undefined, undefined, undefined, send.keyboardStore);
+      receive = (message) => bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
+      bridge.callbacks.onOpen(new Event("open"), () => true, () => undefined);
+      receive({ type: "hello.ack", requestId: helloId, nodeId: "mac", ownerId: "story-operator", protocolVersion: protocolFloor, protocolVersions: { min: protocolFloor, max: protocolFloor }, capabilities: [] });
+      if (!bridge.takeoverAvailable()) throw new Error("fixture did not negotiate takeover support");
+      return { ...send, sendKeys: bridge.sendKeys, takeoverAvailable: bridge.takeoverAvailable, effortKeysAvailable: bridge.effortKeysAvailable };
+    })() : undefined;
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.getElementById("root");
+    if (container === null) {
+      throw new Error("index.html has no #root");
+    }
+    const history = harness.createMemoryHistory({ initialEntries: [route] });
+    const fleetSource = new fixtures.FixtureFleetSource("allLive", snapshot ?? fleet.dashboardStorySnapshot());
+    const fleetHealth = health ? await import(`${harnessOrigin}/src/features/transport/fleet-health.ts`).then(module => {
+      let requestId: string | undefined;
+      const bridge = (module as typeof import("../../src/features/transport/fleet-health.ts")).createFleetHealthReader(payload => {
+        requestId = (JSON.parse(payload) as { requestId: string }).requestId;
+        return true;
+      });
+      bridge.connect(true, "test-host");
+      window.publishStoryHealth = async readings => {
+        if (requestId === undefined) throw new Error("Fleet Health did not request a snapshot");
+        await harness.act(() => {
+          bridge.receive({ type: "fleet.health.snapshot", version: "1", requestId, readings });
+        });
+      };
+      return bridge.reader;
+    }) : undefined;
+    const trackedWork = trackedWorkHost ? await import(`${harnessOrigin}/src/features/transport/tracked-work.ts`).then(async (module) => {
+      const { trackedWorkSamplePage } = await import(`${harnessOrigin}/source-indicators-harness.js`) as { trackedWorkSamplePage: (project: string | null) => TrackedWorkPage };
+      const tracked = new Set(["tracker", "review-service", "antigravity", "muse"]);
+      // A tracked initiative lists three projects, all at the tier it was added at.
+      const tareProjects = ["tare-core", "tare-web", "tare-keel"];
+      let tareTracked = false;
+      const registerInitiative = (requestId: string, externalId: string) => {
+        if (externalId !== "a1b2c3d4e5f6") return { type: "error", requestId, code: "invalid-request", message: `unexpected initiative ${externalId}` };
+        const created = !tareTracked;
+        tareTracked = true;
+        return { type: "tracked-work.registered", requestId, itemId: "tare", created };
+      };
+      const answer = (message: { type: string; requestId: string; request?: string }) => {
+        if (message.type === "tracked-work.register") {
+          const { initiativeRef } = JSON.parse((message as unknown as { registration: string }).registration) as { initiativeRef?: { externalId: string } };
+          if (initiativeRef !== undefined) return registerInitiative(message.requestId, initiativeRef.externalId);
+          const submitted = (JSON.parse((message as unknown as { registration: string }).registration) as { projectRef: { externalId: string } }).projectRef.externalId;
+          if (submitted !== "0123456789ab") return { type: "error", requestId: message.requestId, code: "invalid-request", message: `unexpected project ${submitted}` };
+          const created = !tracked.has("installer");
+          tracked.add("installer");
+          return { type: "tracked-work.registered", requestId: message.requestId, itemId: "installer", created };
+        }
+        if (message.type === "tracked-work.remove") {
+          const { itemId } = message as unknown as { itemId: string };
+          const removed = itemId === "tare" ? tareTracked : tracked.delete(itemId);
+          if (itemId === "tare") tareTracked = false;
+          return { type: "tracked-work.removed", requestId: message.requestId, removed };
+        }
+        const request = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
+        const sample = trackedWorkSamplePage(request.project);
+        const single = sample.rail.filter((entry) => tracked.has(entry.itemId));
+        const grouped = tareTracked ? tareProjects.map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", initiative: { id: "tare", name: "Tare 1.0" } })) : [];
+        const afterNow = single.findLastIndex((entry) => entry.tier === "now") + 1;
+        const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)];
+        const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";
+        // Installer carries a keel, as a project with a Keel link does; Antigravity has none and its keel is not set up.
+        const keel = { sections: [{ section: 1, title: "Build" }], criticalPath: ["1.1", "1.2"], tasks: [
+          { task: "1.1", section: 1, wave: 1, line: "Read the link", title: "Read the link", flag: null, complexity: "standard", dependsOn: [], state: "done" },
+          { task: "1.2", section: 1, wave: 2, line: "Show the keel", title: "Show the keel", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "ready" },
+        ] };
+        const selection = trackedWorkDetail !== null && trackedWorkDetail.itemId === request.project ? { kind: "project", detail: trackedWorkDetail }
+          : sample.selection.kind === "project" && sample.selection.detail.itemId === "installer" ? { ...sample.selection, detail: { ...sample.selection.detail, keel } } : sample.selection;
+        const page = { ...sample, rail, ...request.project === "antigravity" ? { notSetUp: ["keel"] } : {}, selection: tooLarge ? { kind: "too-large", itemId: "tracker" } : selection };
+        return { type: "tracked-work.page.snapshot", requestId: message.requestId, page: JSON.stringify(page) };
+      };
+      const bridge = (module as typeof import("../../src/features/transport/tracked-work.ts")).createTrackedWorkReader((text) => {
+        const message = JSON.parse(text) as { type: string; requestId: string; request?: string };
+        const reply = answer(message);
+        const deliver = () => harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); });
+        if (message.type === "tracked-work.remove" && window.holdRemoval === true) window.releaseRemoval = deliver;
+        else queueMicrotask(() => void deliver());
+        return true;
+      });
+      bridge.connect("test-host");
+      return bridge.reader;
+    }) : undefined;
+    const realSizeWork = realSize === null ? undefined : await import(`${harnessOrigin}/src/features/transport/tracked-work.ts`).then(async (module) => {
+      const { createRealSizeHost } = await import(`${harnessOrigin}/test/support/tracked-work-real-size.mts`) as typeof import("./tracked-work-real-size.mts");
+      const host = createRealSizeHost(realSize === "paged");
+      window.realSizeHost = host;
+      const bridge = (module as typeof import("../../src/features/transport/tracked-work.ts")).createTrackedWorkReader((text) => {
+        const reply = host.answer(JSON.parse(text) as { type: string; requestId: string; request?: string });
+        queueMicrotask(() => void harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); }));
+        return true;
+      });
+      bridge.connect("test-host", realSize === "paged");
+      return bridge.reader;
+    });
+    const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
+      let feed: StoryAskFeed = asks;
+      let stored = answers ?? [];
+      let answered = 0;
+      const unreadAnswers = () => stored.filter(answer => answer.readAt === null).length;
+      const answerResult = (operation: AskOperation): AskResult | undefined => {
+        if (operation.action === "list-answers") {
+          return { kind: "answers", answers: [...stored], unreadCount: unreadAnswers(), nextOffset: null };
+        }
+        const asked = operation.action === "get" ? askDetails.find(ask => ask.id === operation.id) : undefined;
+        if (asked !== undefined) return { kind: "detail", link: null, ask: asked };
+        if (operation.action !== "open-answer") return undefined;
+        stored = stored.map(answer => answer.id === operation.id ? { ...answer, readAt: answer.readAt ?? "2026-11-24T21:00:00.000Z" } : answer);
+        const opened = stored.find(answer => answer.id === operation.id);
+        return opened === undefined ? undefined : { kind: "answer", link: null, answer: opened };
+      };
+      const bridge = (module as typeof import("../../src/features/transport/operator-asks.ts")).createOperatorAskTransport(payload => {
+        const { requestId, operation } = JSON.parse(payload) as OperatorAskRequestMessage;
+        const served = feed;
+        const answerReply = answerResult(operation);
+        queueMicrotask(() => {
+          answered += 1;
+          void harness.act(() => {
+            bridge.receive(answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
+              : served === "unreadable" ? { type: "error", requestId, code: "internal", message: "Ask store unreadable" }
+                : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
+          });
+        });
+        return true;
+      });
+      bridge.connect(answers !== null);
+      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered };
+      return bridge.client;
+    });
+    const rail = await import(`${harnessOrigin}/src/features/fleet/state/railGroupsStore.ts`) as
+      typeof import("../../src/features/fleet/state/railGroupsStore.ts");
+    const { RailGroupsContext } = await import(`${harnessOrigin}/src/features/fleet/state/useRailGroups.ts`) as
+      typeof import("../../src/features/fleet/state/useRailGroups.ts");
+    let groups: FleetRailGroupsSnapshotMessage["groups"] = [];
+    const railGroups = new rail.RailGroupsStore(text => {
+      const { requestId, operation } = JSON.parse(text) as FleetRailGroupsRequestMessage;
+      if (operation.action !== "read") groups = operation.groups;
+      railGroups.receive({ type: "fleet.rail-groups.snapshot", requestId, groups });
+      return true;
+    }, () => ({ getItem: () => null, removeItem: () => undefined }));
+    if (!railGroupsUnavailable) railGroups.connect();
+    window.storyFleet = { push: (next) => harness.act(() => Promise.resolve(fleetSource.push(next))) };
+    window.dashboardHistory = history;
+    const transcripts = fleet.dashboardStoryTranscripts();
+    let reads = 0;
+    const chatTransport: ChatTranscriptTransport = {
+      ...transcripts,
+      readTranscript: (request, settle) => {
+        if (transcript?.sessionId !== request.sessionId) return transcripts.readTranscript(request, settle);
+        queueMicrotask(() => settle(transcript.page));
+        return `fixture-transcript-${String(++reads)}`;
+      },
+    };
+    await harness.act(async () => {
+      harness.createRoot(container).render(harness.createElement(
+        chat.ChatTranscriptProvider,
+        { value: chatTransport },
+        harness.createElement(RailGroupsContext.Provider, { value: railGroups }, harness.createPageStory(route, "allLive", {
+          fleetSource,
+          history,
+          fleetHealth,
+          ...(trackedWork === undefined ? {} : { trackedWork }),
+          ...(realSizeWork === undefined ? {} : { trackedWork: realSizeWork }),
+          restartTransport,
+          ...(operatorAsks === undefined ? {} : { operatorAsks }),
+          ...(leaseTransport === undefined ? {} : { leaseTransport }),
+          ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
+        })),
+      ));
+      await Promise.resolve();
+    });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null });
+  await page.locator("[data-layout-range]").first().waitFor();
+  return page;
+}
+
+/** The path the page's router is on, which a memory history keeps out of the address bar. */
+export async function routerPath(page: Page): Promise<string> {
+  return page.evaluate(() => window.dashboardHistory?.location.pathname ?? "");
+}
+
+export async function closeDashboardPage(page: Page): Promise<void> {
+  await page.context().close();
+}

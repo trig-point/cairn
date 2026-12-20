@@ -1,0 +1,198 @@
+import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { Transform, type Duplex } from "node:stream";
+import { transportDebugEnabled } from "@cairn/host-service";
+import { GEMINI_CATALOG_PATH } from "./acceptance.ts";
+
+const MODELS = new Set([
+  "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash",
+]);
+const METHODS = {
+  catalog: "GET",
+  model: "GET",
+  generateContent: "POST",
+  streamGenerateContent: "POST",
+  countTokens: "POST",
+} as const;
+const MODEL_PATH = /^\/v1beta\/models\/([a-z0-9.-]{1,64})(?::(generateContent|streamGenerateContent|countTokens))?$/u;
+
+// Inline media is part of the Gemini JSON API. Cap the decoded HTTP body at 16 MiB.
+export const GEMINI_BODY_LIMIT = 16 * 1024 * 1024;
+
+function targetOf({ method, url }: IncomingMessage): string | undefined {
+  if (url === undefined || /[\r\n#\\]/u.test(url)) return;
+  const queryAt = url.indexOf("?");
+  const path = queryAt < 0 ? url : url.slice(0, queryAt);
+  const catalog = path === GEMINI_CATALOG_PATH;
+  const model = catalog ? null : MODEL_PATH.exec(path);
+  if (!catalog && (model === null || !MODELS.has(model[1] ?? ""))) return;
+  const operation = catalog ? "catalog" : (model?.[2] ?? "model") as keyof typeof METHODS;
+  if (method !== METHODS[operation]) return;
+  const alt = new URLSearchParams(queryAt < 0 ? "" : url.slice(queryAt + 1)).getAll("alt");
+  return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
+}
+
+function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, detail: string): void {
+  if (response.destroyed || response.writableEnded) return;
+  if (response.headersSent) return void response.destroy();
+  response.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+  response.end(detail);
+  incoming.resume();
+}
+
+export function createGeminiIngressServer(upstreamPort: number, readKey: () => string | undefined) {
+  const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, response) => forward(incoming, response, false));
+  server.maxHeadersCount = 0;
+  server.maxRequestsPerSocket = 1;
+  server.on("checkContinue", (incoming, response) => forward(incoming, response, true));
+  server.on("connect", (_incoming, socket) => refuseDetached(socket, "405 Method Not Allowed"));
+  server.on("upgrade", (_incoming, socket) => refuseDetached(socket, "400 Bad Request"));
+
+  function forward(incoming: IncomingMessage, response: ServerResponse, expectContinue: boolean): void {
+    incoming.on("error", () => undefined);
+    const path = targetOf(incoming);
+    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused");
+    const connection = incoming.headers.connection?.toLowerCase().split(",").map(token => token.trim()) ?? [];
+    const length = incoming.headers["content-length"];
+    const encoding = incoming.headers["transfer-encoding"];
+    if (incoming.headers.upgrade !== undefined || connection.includes("upgrade")
+      || connection.includes("content-length") || connection.includes("transfer-encoding")
+      || (length !== undefined && encoding !== undefined)
+      || (encoding !== undefined && encoding.toLowerCase() !== "chunked")
+      || (incoming.method === "GET" && (encoding !== undefined || Number(length ?? 0) !== 0))) {
+      return refuse(incoming, response, 400, "Invalid Gemini request framing");
+    }
+    if (length !== undefined && Number(length) > GEMINI_BODY_LIMIT) {
+      return refuse(incoming, response, 413, "Gemini request too large");
+    }
+    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini");
+
+    let key: string | undefined;
+    try { key = readKey(); } catch { /* A failed read and a missing key have the same outcome here. */ }
+    if (key === undefined || !/^[!-~]{1,1024}$/u.test(key)) {
+      return refuse(incoming, response, 503, "Gemini client key unavailable");
+    }
+    const headers: OutgoingHttpHeaders = { "x-goog-api-key": key, connection: "close" };
+    for (const name of ["content-type", "accept"]) {
+      if (!connection.includes(name) && incoming.headers[name] !== undefined) headers[name] = incoming.headers[name];
+    }
+    if (length !== undefined) headers["content-length"] = length;
+    if (encoding !== undefined) headers["transfer-encoding"] = "chunked";
+    const hasBody = encoding !== undefined || Number(length ?? 0) > 0;
+    if (hasBody) headers.expect = "100-continue";
+    const credential = Buffer.from(key);
+    const upstream = request({ hostname: "127.0.0.1", port: upstreamPort, method: incoming.method, path, headers, agent: false });
+    const cancel = (): void => { upstream.destroy(); };
+    response.once("close", () => {
+      if (!response.writableFinished) cancel();
+    });
+    let receivedReply = false;
+    let uploadStarted = false;
+    let uploadDraining = false;
+    let size = 0;
+    let exceeded = false;
+    const limited = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        if (exceeded) return done();
+        size += chunk.length;
+        if (size > GEMINI_BODY_LIMIT) {
+          exceeded = true;
+          refuse(incoming, response, 413, "Gemini request too large");
+          cancel();
+          return done();
+        }
+        done(null, receivedReply ? undefined : chunk);
+      },
+    });
+    const drainUpload = (): void => {
+      if (uploadDraining) return;
+      uploadDraining = true;
+      limited.unpipe(upstream);
+      limited.resume();
+      if (!uploadStarted) incoming.pipe(limited);
+    };
+    const badGateway = (): void => {
+      drainUpload();
+      refuse(incoming, response, 502, "Gemini upstream unavailable");
+    };
+    upstream.on("error", () => {
+      if (receivedReply) return;
+      drainUpload();
+      // Let a reply already being delivered take precedence over the upload error.
+      setImmediate(() => {
+        if (!receivedReply) badGateway();
+      });
+    });
+    upstream.once("upgrade", (_reply, socket) => {
+      socket.destroy();
+      badGateway();
+    });
+    upstream.once("response", (reply) => {
+      receivedReply = true;
+      reply.on("error", badGateway);
+      drainUpload();
+      if (exceeded || response.destroyed || response.writableEnded) return;
+      const responseHeaders: OutgoingHttpHeaders = { connection: "close" };
+      for (const name of ["content-type", "content-length", "retry-after"]) {
+        const value = reply.headers[name];
+        if (typeof value === "string" && !value.includes(key)) responseHeaders[name] = value;
+      }
+      if (reply.headers["content-encoding"] !== undefined && reply.headers["content-encoding"] !== "identity") {
+        cancel();
+        return badGateway();
+      }
+      response.writeHead(reply.statusCode ?? 502, responseHeaders);
+      const checked = withoutCredential(credential);
+      checked.once("error", () => {
+        cancel();
+        response.destroy();
+      });
+      if (!uploadStarted || incoming.readableEnded) {
+        reply.pipe(checked).pipe(response);
+        return;
+      }
+      // Ending a closing response can reset the lane socket while upload bytes are unread.
+      response.flushHeaders();
+      reply.pipe(checked).pipe(response, { end: false });
+      checked.once("end", () => {
+        if (incoming.readableEnded) response.end();
+        else incoming.once("end", () => response.end());
+      });
+    });
+    const sendBody = (): void => {
+      if (receivedReply || uploadDraining || limited.destroyed || upstream.destroyed || upstream.writableEnded
+        || response.headersSent || response.destroyed || response.writableEnded) return;
+      uploadStarted = true;
+      if (expectContinue) response.writeContinue();
+      incoming.pipe(limited).pipe(upstream);
+    };
+    if (hasBody) {
+      // The relay can reset when the balancer closes with upload bytes still in flight.
+      upstream.once("continue", sendBody);
+      upstream.flushHeaders();
+    } else sendBody();
+  }
+
+  return server;
+}
+
+function refuseDetached(socket: Duplex, status: string): void {
+  socket.on("error", () => undefined);
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+}
+
+function withoutCredential(credential: Buffer): Transform {
+  let pending = Buffer.alloc(0);
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      const bytes = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      if (bytes.includes(credential)) return done(new Error("Unexpected Gemini response"));
+      // Delay only a possible credential prefix, so complete SSE events can flush immediately.
+      let overlap = Math.min(bytes.length, credential.length - 1);
+      while (overlap > 0 && !bytes.subarray(-overlap).equals(credential.subarray(0, overlap))) overlap -= 1;
+      pending = Buffer.from(bytes.subarray(bytes.length - overlap));
+      done(null, bytes.subarray(0, bytes.length - overlap));
+    },
+    flush(done) { done(null, pending); },
+  });
+}

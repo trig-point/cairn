@@ -1,0 +1,2395 @@
+import { Deadline } from "@cairn/herdr-client";
+import { sameManagedRoute, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, type LaneReservations, type LaneReservation, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+/**
+ * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
+ * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
+ * A created pane is closed only after the daemon confirms it is empty. Pending calls,
+ * occupied or unknown panes, and returned identity fragments remain visible in the response.
+ */
+import type { ManagedLaunchSettlement, ManagedLaunchTarget } from "../feed/managed-occupancy.ts";
+import {
+  SUPPORTED_AGENT_KINDS,
+  UNRECORDED_LAUNCH_VALUE,
+  agentSpawnedSchema,
+  checkAgentLaunchArgs,
+  fleetParentRefToWire,
+  isValidAgentName,
+  parseDirectoryRelativePath,
+  UNLINKABLE_PARENT_REASON,
+  walkFleetGroupingParent,
+  type AgentEffortLevel,
+  type AgentPermissionMode,
+  type AgentRole,
+  type AgentSpawnDeliveredMessage,
+  type AgentSpawnMessage,
+  type AgentSpawnManagedMessage,
+  type AgentSpawnPlacementMessage,
+  type AgentSpawnedMessage,
+  type ErrorMessage,
+  type FleetParentRef,
+  type LaunchRoute,
+  type ServerMessage,
+  type SupportedAgentKind,
+} from "@cairn/contract";
+import { randomUUID } from "node:crypto";
+import { posix, win32 } from "node:path";
+import type {
+  AgentIdentityRecordOutcome,
+  AgentIdentityUnrecordedReason,
+  AgentProfileIdentity,
+  HelloBypass,
+  ProfileSpawnRefusal,
+  TrustSeedOutcome,
+} from "@cairn/contract/fleet";
+import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
+import { roleForAgentName } from "@cairn/connector";
+import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
+import type { AgentLaunchRecord } from "../feed/launch-records.ts";
+export type { SupportedAgentKind } from "@cairn/contract";
+
+export type StartedAgentState = NonNullable<AgentSpawnedMessage["startedState"]>;
+
+export interface MachineDirectory {
+  isConnected(nodeId: string): boolean;
+}
+
+export interface SpawnDirectoryResolver {
+  resolve(
+    nodeId: string,
+    path: string,
+    requester: SpawnRequester,
+  ): Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string; detail?: string }>>;
+}
+
+export type CreatedPane = Readonly<{
+  paneId: string;
+  terminalId: string;
+  ownership: string;
+  // The workspace the adapter owns for this spawn; cleanup closes this rather than a reported id.
+  workspaceId: string;
+}>;
+
+export type StartedAgent = Readonly<{
+  agentId: string;
+  agentKind?: SupportedAgentKind;
+  role?: AgentRole;
+  // The feed condition that qualified this occurrence as started, including a live trust dialog.
+  startedState: StartedAgentState;
+  // Null for a starting occurrence, which the feed qualifies before any session exists.
+  sessionId: string | null;
+  paneId: string;
+  // The launch the readiness observation named, so the acknowledgement and the feed's own
+  // agent.state for that launch carry the same occurrence.
+  occurrenceId: string;
+  groupingStatus?: "grouped" | "standalone" | "ungrouped";
+  groupingReason?: string;
+  /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
+  trustSeeded?: TrustSeedOutcome;
+  /** The Cairn agent ID of the attempt that started, present with the connector's record outcome. */
+  cairnAgentId?: string;
+  // The browser reads a kept ID as recorded, so kept never reaches it.
+  cairnAgentIdStatus?: Exclude<AgentIdentityRecordOutcome, "kept">;
+  cairnAgentIdReason?: AgentIdentityUnrecordedReason;
+}>;
+
+export type StartAgentOptions = Readonly<{
+  name: string;
+  kind: string;
+  args: readonly string[];
+  parentName?: string;
+  /** The machine the named parent runs on, so the connector can qualify its roster entry. */
+  parentNode?: string;
+  /** Travels to the target machine, which is the only one that can key its own trust file. */
+  workingDirectory?: string;
+  /** Absent means the harness default: the connector adds no flag rather than guessing one. */
+  model?: string;
+  effort?: AgentEffortLevel;
+  permissionMode?: AgentPermissionMode;
+  /** Minted for this attempt alone: a retry is a new launch, and the connector never relaunches an ID. */
+  cairnAgentId?: string;
+  /** The past conversation to continue; absent starts a new one. */
+  resumeSessionId?: string;
+  /**
+   * The absolute post-create deadline in the handler's clock domain. The adapter has no timeout
+   * of its own, so its feed wait races this value through the same clock and timer seams.
+   */
+  deadlineMs: number;
+  /** Called once the daemon accepted the start for this pane, before the feed shows the agent. */
+  onDelivered?: () => void;
+  onSent?: (requestId: string) => void;
+}>;
+
+export type SpawnRequester = Readonly<{
+  ownerId: string; requestId?: string; isCurrent?: () => boolean;
+  admissionOwner?: string;
+  admissionPayload?: unknown;
+  kickoffBytes?: (parent: ReadyParent) => number;
+  admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
+  expectedRoute?: { kind: string; route: ManagedRoute };
+  checkPlacement?: () => void;
+  recheckWorkspace?: () => Promise<void>;
+  reservation?: LaneReservation;
+  replyFields?: SpawnReplyFields;
+  profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
+  /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
+  profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
+  claudeResume?: ClaudeResumeSelection;
+  codexResumeSessionId?: string;
+  /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
+  ticket?: string;
+  keepOpen?: boolean;
+  readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
+  onPaneCreated?: (pane: CreatedPane) => void;
+  onFencedLaunchClosed?: () => void;
+  onStartRefused?: (code: string) => void;
+  /** Called once a failed start's pane is confirmed closed, so nothing it held remains. */
+  onPaneClosed?: (pane: CreatedPane) => void;
+}>;
+
+export class SpawnProfileFailure extends Error {
+  public readonly code: ProfileSpawnRefusal;
+
+  public readonly dispatch: string;
+
+  public constructor(code: ProfileSpawnRefusal, dispatch = NOT_DISPATCHED) {
+    super(code);
+    this.code = code;
+    this.dispatch = dispatch;
+  }
+}
+
+export class SpawnCapabilityAbsent extends Error {
+  public readonly action: string;
+
+  public constructor(action: string) {
+    super(`this machine cannot act yet: missing ${action} (not dispatched)`);
+    this.name = "SpawnCapabilityAbsent";
+    this.action = action;
+  }
+}
+
+const GATEWAY_UNREACHABLE_LINE = "Model gateway unreachable";
+
+function replayFacts({ nodeId, reply, refusal, dispatch }: {
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string;
+}) {
+  if (reply === undefined) return { nodeId, ...(refusal === undefined ? {} : {
+    message: dispatch === undefined ? refusal : relaySpawnFailureText(refusal, dispatch),
+  }) };
+  const { type, requestId, ...result } = reply;
+  void type; void requestId;
+  return { nodeId, result };
+}
+
+type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
+
+function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
+  return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
+    && confirmation.kind === offer.kind && sameManagedRoute(confirmation.route, offer.route);
+}
+
+function refusedPlacementStatus(error: ReservationRefused, reservation: LaneReservation | undefined): "consumed" | "reusable" {
+  return error instanceof StartIdUsed || reservation?.dispatched() === true ? "consumed" : "reusable";
+}
+
+const unrecordedResult = (result: ServerMessage) =>
+  result.type === "agent.spawned" ? { message: `Result unavailable for pane ${result.paneId} (${result.agentId})` } : {};
+
+type PlacementResponse = (status: AgentSpawnPlacementMessage["status"],
+  facts?: Omit<AgentSpawnPlacementMessage, "type" | "requestId" | "status">) => AgentSpawnPlacementMessage;
+
+function managedPlacementResult(response: PlacementResponse, requestId: string, result: ServerMessage, reservation: LaneReservation,
+  nodeId: string, recorded: boolean, browserOutcome: boolean): ServerMessage {
+  if (browserOutcome) {
+    if (result.type === "agent.spawn.pending" || result.type === "agent.spawned") return result;
+    const failure = reservation.failure();
+    if (result.type === "error" && failure !== undefined) {
+      return spawnError(requestId, "spawn-failed", recorded ? result.message : failure.reason, result.dispatch ?? failure.dispatch ?? DISPATCH_UNCONFIRMED, result.fieldPath);
+    }
+    const profileFailure = result.type === "error" && result.fieldPath === "profile" ? result : undefined;
+    if (!recorded || reservation.dispatched()) return response("consumed", consumedPlacementFacts(nodeId, profileFailure));
+  }
+  if (!recorded) return response("replay", { nodeId, ...unrecordedResult(result) });
+  if (result.type === "agent.spawned") return result;
+  return response(reservation.dispatched() ? "consumed" : "reusable", {
+    nodeId, ...(result.type === "error" ? { message: relaySpawnFailureText(result.message, result.dispatch ?? DISPATCH_UNCONFIRMED) } : {}),
+  });
+}
+
+function consumedPlacementFacts(nodeId: string, profileFailure: ErrorMessage | undefined) {
+  if (profileFailure === undefined) return { nodeId };
+  return { nodeId, message: relaySpawnFailureText(profileFailure.message, profileFailure.dispatch ?? DISPATCH_UNCONFIRMED) };
+}
+
+function managedPlacementError(response: PlacementResponse, requestId: string, error: unknown, reservation: LaneReservation | undefined,
+  nodeId: string | undefined, browserOutcome: boolean): ServerMessage {
+  const target = nodeId === undefined ? {} : { nodeId };
+  if (browserOutcome) {
+    const failure = reservation?.failure();
+    if (failure !== undefined) {
+      return spawnError(requestId, "spawn-failed", failure.reason, failure.dispatch ?? DISPATCH_UNCONFIRMED);
+    }
+    if (error instanceof StartAlreadyPending || reservation?.dispatched() === true) return response("consumed", target);
+  }
+  if (!(error instanceof ReservationRefused)) throw error;
+  return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
+}
+
+export const NOT_DISPATCHED = "not dispatched";
+export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
+const PANE_CLOSE_ACTION = "pane.close";
+type SpawnCleanup = Readonly<{ action: "pane.readiness" | "agent.start"; close: ClosePaneOutcome }>;
+
+export function spawnErrorDetails(message: string, dispatch: string, cleanup?: SpawnCleanup) {
+  const detail = cleanup?.close.kind === "failed" || cleanup?.close.kind === "timed-out"
+    ? `${cleanup.action} ${dispatch}, pane.close ${cleanup.close.dispatch}`
+    : dispatch;
+  return { message, dispatch: detail };
+}
+
+function spawnError(requestId: string, code: ErrorMessage["code"], message: string, dispatch: string,
+  fieldPath?: string, cleanup?: SpawnCleanup): ErrorMessage {
+  return { type: "error", requestId, code, ...spawnErrorDetails(message, dispatch, cleanup),
+    ...(fieldPath === undefined ? {} : { fieldPath }) };
+}
+
+// Older relay readers accept diagnostics in the message field.
+export function relaySpawnFailureText(message: string, dispatch: string): string {
+  const details = dispatch.split(", ");
+  const missing = details.filter(detail => {
+    const requestStart = detail.indexOf("request=");
+    if (requestStart === -1) return !message.includes(detail);
+    const request = detail.slice(requestStart);
+    return !message.includes(`${request})`) && !message.includes(`${request}, `);
+  });
+  return missing.length === 0 ? message : message === "" ? `(${missing.join(", ")})` : withDispatchDetail(message, missing.join(", "));
+}
+
+export function dispatchForFailure(failure: unknown, fallback: string): string {
+  if (failure instanceof SpawnAdapterFailure || failure instanceof SpawnProfileFailure) return failure.dispatch ?? fallback;
+  if (failure instanceof ReservationRefused || failure instanceof SpawnCapabilityAbsent) return NOT_DISPATCHED;
+  return fallback;
+}
+
+function withDispatchDetail(message: string, dispatch: string | undefined): string {
+  return dispatch === undefined ? message : `${message} (${dispatch})`;
+}
+
+export class SpawnAdapterFailure extends Error {
+  public readonly code: string | undefined;
+  public readonly agentPresent: boolean | undefined;
+  public readonly dispatch: string | undefined;
+
+  public constructor(
+    message: string,
+    details: Readonly<{ code?: string; agentPresent?: boolean; dispatch?: string }> = {},
+  ) {
+    super(withDispatchDetail(message, details.dispatch));
+    this.dispatch = details.dispatch;
+    this.name = "SpawnAdapterFailure";
+    this.code = details.code;
+    this.agentPresent = details.agentPresent;
+  }
+}
+
+export class SpawnLaunchFenced extends SpawnAdapterFailure {
+  public readonly proof: RecoveredAttempt;
+
+  public constructor(proof: RecoveredAttempt, dispatch?: string) {
+    super("Launcher was fenced before start", dispatch === undefined ? {} : { dispatch });
+    this.proof = proof;
+  }
+}
+
+/** The daemon accepted the start, and the bounded wait ended before the feed showed the agent. */
+export class SpawnStartUnobserved extends SpawnAdapterFailure {
+  public constructor(message: string, dispatch: string) {
+    super(message, { dispatch });
+    this.name = "SpawnStartUnobserved";
+  }
+}
+
+export type PaneReadiness =
+  | Readonly<{ kind: "ready" | "waiting" }>
+  | Readonly<{ kind: "probe-timed-out"; dispatch: string }>
+  | Readonly<{ kind: "expired"; dispatch: string }>
+  | Readonly<{ kind: "failed"; dispatch: string; error: unknown }>;
+
+export type SpawnProgress = (message: AgentSpawnDeliveredMessage) => void;
+
+type SpawnDelivery = {
+  deliveredAtMs: number | undefined;
+  settled: boolean;
+  readonly markDelivered: () => void;
+};
+
+/** `agentRecord` is undefined when the adapter did not say whether herdr holds an agent record. */
+export type PaneOccupancy =
+  | Readonly<{ status: "empty"; agentRecord?: PaneAgentRecord }>
+  | Readonly<{ status: "occupied"; detail?: string; agentRecord?: PaneAgentRecord }>
+  | Readonly<{ status: "unknown"; detail?: string; agentRecord?: PaneAgentRecord }>;
+
+type PaneAgentRecord = "present" | "absent";
+
+export type SpawnClock = () => number;
+export type SpawnDelay = (delayMs: number) => Promise<void>;
+export type SpawnTimer = (callback: () => void, delayMs: number) => () => void;
+
+const DEFAULT_BUSY_RETRY_BACKOFF_MS = 10;
+
+function workingDirectoryFailureMessage(
+  failure: Readonly<{ reason: string; detail?: string }>,
+): string {
+  const detail = failure.detail === undefined ? "" : ` ${failure.detail}.`;
+  return `The working directory is invalid: ${failure.reason}.${detail} Nothing was created.`;
+}
+
+export interface DaemonSpawnPort {
+  createPane(
+    nodeId: string,
+    workingDirectory: string,
+    requester: SpawnRequester,
+  ): Promise<CreatedPane>;
+  /**
+   * Reports whether the pane is ready for agent start. An adapter must return true only when
+   * process-info reports a shell pid, a foreground process group equal to that pid, a non-empty
+   * foreground process list containing exactly that pid, and a recognized shell name for it. It
+   * must return false for missing or empty lists, initializer children, other pids, and multiple
+   * foreground processes, including multiple shells. A single satisfying read is not readiness:
+   * shell startup is bursty and returns to the shell alone between bursts, so an adapter must
+   * sample a stable window and treat any failing sample as a reset (decision-49). SpawnHandler
+   * polls this before startAgent and bounds the outstanding reads using readinessTimeoutMs.
+   */
+  isPaneReady(nodeId: string, pane: CreatedPane, requester: SpawnRequester, onSent?: (requestId: string) => void, deadline?: Deadline): Promise<PaneReadiness>;
+  /**
+   * Reports pane occupancy after an agent_pane_busy result. `empty` is valid only when the agent
+   * list or get path has no agent record for this pane and process-info shows the recognized shell
+   * alone. `occupied` means an agent record or non-shell process proves use; `unknown` means the
+   * adapter could not establish either state. The handler applies daemonCallTimeoutMs to this read
+   * and leaves occupied and unknown panes open, except that a readiness timeout closes a pane whose
+   * `agentRecord` is `absent`. Readiness can change between this check and
+   * startAgent, so busy retries belong in the handler because the daemon's view can change between
+   * calls; an adapter cannot promise otherwise.
+   */
+  getPaneOccupancy(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+  ): Promise<PaneOccupancy>;
+  /**
+   * Rejects with { code?, message, candidatesLine?, agentPresent? } when the daemon reports a startup failure. The optional
+   * agentPresent field is authoritative only when supplied; its absence does not prove emptiness.
+   * Adapters must preserve that shape when startAgent rejects, including the daemon code and
+   * message when available.
+   */
+  startAgent(
+    nodeId: string,
+    pane: CreatedPane,
+    options: StartAgentOptions,
+    requester: SpawnRequester,
+  ): Promise<StartedAgent>;
+  /**
+   * Closes a pane after the handler has established that it is empty, or, on a readiness timeout,
+   * that herdr holds no agent record for it. The handler bounds this call
+   * with daemonCallTimeoutMs. A timed-out close is unconfirmed and may complete later, so the port
+   * cannot guarantee the pane remains open after the timeout.
+   * With requireEmpty, the connector must confirm occupancy again immediately before writing the close.
+   */
+  closePane(nodeId: string, pane: CreatedPane, requester: SpawnRequester, requireEmpty?: boolean,
+    onSent?: (requestId: string) => void, deadline?: Deadline): Promise<void>;
+}
+
+export type SpawnHandlerOptions = Readonly<{
+  readStartAttempt?: ReadStartAttempt;
+  machines: MachineDirectory;
+  reservations?: LaneReservations;
+  placement?: PlacementPort;
+  port: DaemonSpawnPort;
+  directoryResolver?: SpawnDirectoryResolver;
+  allowedKinds?: readonly string[];
+  /**
+   * Starts after createPane resolves and bounds the post-create start phase; a hung createPane is
+   * outside this bound.
+   */
+  startTimeoutMs: number;
+  readinessTimeoutMs: number;
+  /** Bounds each occupancy read and closePane call made by the handler. */
+  daemonCallTimeoutMs: number;
+  /** Receives the detail a short failure line leaves out, such as the pane and its occupancy. */
+  onDiagnostic?: (message: string) => void;
+  agentArgs?: readonly string[];
+  busyRetryBackoffMs?: number;
+  clock?: SpawnClock;
+  delay?: SpawnDelay;
+  timer?: SpawnTimer;
+  parentRoster?: () => readonly SpawnParentRecord[];
+  /**
+   * Whether that machine's connector persists and re-emits a parent's node. A connector without
+   * it would take a remote parent's name and bind it to its own namesake, so a cross-machine
+   * parent is refused before any action frame is sent.
+   */
+  supportsQualifiedGrouping?: (nodeId: string) => boolean;
+  /** The launch route that machine last reported for a CLI; undefined when it reported none. */
+  launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
+  /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
+  bypassFor?: (nodeId: string) => HelloBypass | undefined;
+  /** Whether that machine's hello offered resume; one without it would start a new conversation. */
+  resumeFor?: (nodeId: string) => boolean;
+  /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
+  conditionalCloseFor?: (nodeId: string) => boolean;
+  /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
+  openSessionFor?: (nodeId: string, sessionId: string) => Readonly<{ name: string }> | undefined;
+  /** Mints each agent.start attempt's Cairn agent ID (CAI-2034); tests replace it. */
+  mintCairnAgentId?: () => string;
+  beginManagedLaunch?: (nodeId: string, requestId: string, target: ManagedLaunchTarget) => (result: ManagedLaunchSettlement) => void;
+  /** Where the launch this spawn asked for is written, so agent.state can report it (CAI-1879). */
+  recordLaunch?: (nodeId: string, paneId: string, launch: AgentLaunchRecord) => void;
+  forgetLaunch?: (nodeId: string, paneId: string) => void;
+}>;
+
+export type SpawnParentRecord = Readonly<{
+  nodeId: string;
+  agentId: string;
+  name: string;
+  parentAgentId: string | null;
+  parentRef?: FleetParentRef;
+  role?: AgentRole;
+}>;
+
+export type SpawnParentResolution =
+  | Readonly<{
+      kind: "grouped";
+      parentName: string;
+      parentAgentId: string;
+      parentNode: string;
+    }>
+  | Readonly<{ kind: "standalone" }>
+  | Readonly<{ kind: "refused"; message: string }>;
+
+type ReadyParent = Exclude<SpawnParentResolution, { kind: "refused" }>;
+type ReadySpawn = Readonly<{
+  kind: "ready";
+  parentResolution: ReadyParent;
+  resolvedWorkingDirectory: string;
+}>;
+type PlacementReading = Readonly<{ leg: object; daemonGeneration: number; runtime: string; route: ManagedRoute }>;
+type PlacementPort = Readonly<{
+  nodes(): Iterable<string>;
+  read(nodeId: string, kind: string): PlacementReading | string;
+}>;
+type PlacementCandidate = Readonly<{
+  message: AgentSpawnMessage;
+  reading: PlacementReading;
+  preflight: ReadySpawn;
+}>;
+
+const MAX_PARALLEL_PLACEMENT_PROBES = 4;
+
+function isPortableWorkspaceSegment(segment: string): boolean {
+  if (/[<>:"|?*]|[. ]$/u.test(segment)
+    || Array.from(segment).some(character => character.charCodeAt(0) < 32)) return false;
+  const basename = segment.split(".", 1)[0]!.trimEnd();
+  return !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/iu.test(basename);
+}
+
+function portableWorkspaceKey(path: string): string | undefined {
+  if (path.trim().length === 0) return undefined;
+  const segments = parseDirectoryRelativePath(path);
+  if (segments === null || !segments.every(isPortableWorkspaceSegment)) return undefined;
+  return segments.join("/") || ".";
+}
+
+function placementWorkspace(request: AgentSpawnManagedMessage): string | undefined {
+  if (request.placement.mode === "explicit") return request.workingDirectory;
+  if (request.resumeSessionId !== undefined || (request.parentAgentId !== null && request.parentNodeId === undefined)) {
+    return undefined;
+  }
+  return portableWorkspaceKey(request.workingDirectory);
+}
+
+function sameSpawnParent(current: SpawnParentResolution, prepared: ReadyParent): boolean {
+  if (current.kind === "standalone") return prepared.kind === "standalone";
+  return current.kind === "grouped" && prepared.kind === "grouped"
+    && current.parentNode === prepared.parentNode && current.parentAgentId === prepared.parentAgentId
+    && current.parentName === prepared.parentName;
+}
+
+function withCodexResume(message: AgentSpawnMessage, requester: SpawnRequester): SpawnRequester {
+  return message.kind === "codex" && message.resumeSessionId !== undefined
+    ? { ...requester, codexResumeSessionId: message.resumeSessionId } : requester;
+}
+
+type SpawnFailureDetails = Readonly<{
+  code: string | undefined;
+  message: string;
+  candidatesLine: string | undefined;
+  agentPresent: boolean | undefined;
+}>;
+
+type StartOutcome =
+  | Readonly<{ kind: "started"; rawReport: unknown; dispatch: string }>
+  | Readonly<{ kind: "failed"; failure: unknown; dispatch: string }>
+  | Readonly<{ kind: "timed-out"; dispatch: string }>
+  | Readonly<{
+    kind: "busy-exhausted";
+    failure: unknown;
+    stop: "reserved" | "readiness-deadline" | "spawn-deadline" | "readiness-error" | "backoff-error";
+    dispatch: string;
+    retryFailure?: unknown;
+  }>;
+
+function busyStopText(stop: Extract<StartOutcome, { kind: "busy-exhausted" }>["stop"]): string {
+  switch (stop) {
+    case "reserved":
+      return "The pane stayed busy.";
+    case "readiness-deadline":
+      return "The readiness deadline passed.";
+    case "spawn-deadline":
+      return "The spawn deadline passed.";
+    case "readiness-error":
+      return "The readiness check failed.";
+    case "backoff-error":
+      return "The retry wait failed.";
+  }
+}
+
+export type StartOutcomePlan =
+  | Readonly<{
+      kind: "spawned";
+      identity: StartedAgent;
+    }>
+  | Readonly<{
+      kind: "failed";
+      message: string;
+      panesPossiblyLive: readonly string[];
+      identityFragments: readonly string[];
+    }>;
+
+type SettleStartOutcomeInput = Readonly<{
+  createdPaneId: string;
+  rawReport: unknown;
+  parsedIdentity?: StartedAgent;
+  parseError?: unknown;
+}>;
+
+/** The ID travels only with the connector's record outcome; a connector that reported none adds nothing. */
+function cairnAgentIdentity(
+  source: Readonly<{
+    cairnAgentId?: string | undefined;
+    cairnAgentIdStatus?: Exclude<AgentIdentityRecordOutcome, "kept"> | undefined;
+    cairnAgentIdReason?: AgentIdentityUnrecordedReason | undefined;
+  }>,
+): Pick<StartedAgent, "cairnAgentId" | "cairnAgentIdStatus" | "cairnAgentIdReason"> {
+  if (source.cairnAgentId === undefined || source.cairnAgentIdStatus === undefined) {
+    return {};
+  }
+  return {
+    cairnAgentId: source.cairnAgentId,
+    cairnAgentIdStatus: source.cairnAgentIdStatus,
+    ...(source.cairnAgentIdReason === undefined ? {} : { cairnAgentIdReason: source.cairnAgentIdReason }),
+  };
+}
+
+function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
+  return route?.label === "Gemini gateway" && route.native === undefined;
+}
+
+function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
+  return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
+}
+
+export class SpawnHandler {
+  readonly #machines: MachineDirectory;
+  readonly #reservations: LaneReservations | undefined;
+  readonly #readStartAttempt: ReadStartAttempt | undefined;
+  readonly #placement: SpawnHandlerOptions["placement"];
+  readonly #port: DaemonSpawnPort;
+  readonly #directoryResolver: SpawnDirectoryResolver | undefined;
+  readonly #allowedKinds: ReadonlySet<string>;
+  readonly #startTimeoutMs: number;
+  readonly #readinessTimeoutMs: number;
+  readonly #daemonCallTimeoutMs: number;
+  readonly #agentArgs: readonly string[];
+  readonly #beginManagedLaunch: SpawnHandlerOptions["beginManagedLaunch"];
+  readonly #recordLaunch: SpawnHandlerOptions["recordLaunch"];
+  readonly #forgetLaunch: SpawnHandlerOptions["forgetLaunch"];
+  readonly #busyRetryBackoffMs: number;
+  readonly #clock: SpawnClock;
+  readonly #delay: SpawnDelay;
+  readonly #timer: SpawnTimer;
+  readonly #parentRoster: (() => readonly SpawnParentRecord[]) | undefined;
+  readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
+  readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
+  readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
+  readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
+  readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
+  readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
+  readonly #mintCairnAgentId: () => string;
+  readonly #onDiagnostic: (message: string) => void;
+
+  public constructor(options: SpawnHandlerOptions) {
+    if (!Number.isFinite(options.startTimeoutMs) || options.startTimeoutMs <= 0) {
+      throw new RangeError("startTimeoutMs must be a positive finite number");
+    }
+    if (!Number.isFinite(options.readinessTimeoutMs) || options.readinessTimeoutMs <= 0) {
+      throw new RangeError("readinessTimeoutMs must be a positive finite number");
+    }
+    if (options.readinessTimeoutMs > options.startTimeoutMs) {
+      throw new RangeError("readinessTimeoutMs must not exceed startTimeoutMs");
+    }
+    if (!Number.isFinite(options.daemonCallTimeoutMs) || options.daemonCallTimeoutMs <= 0) {
+      throw new RangeError("daemonCallTimeoutMs must be a positive finite number");
+    }
+    const busyRetryBackoffMs = options.busyRetryBackoffMs ?? DEFAULT_BUSY_RETRY_BACKOFF_MS;
+    if (!Number.isFinite(busyRetryBackoffMs) || busyRetryBackoffMs <= 0) {
+      throw new RangeError("busyRetryBackoffMs must be a positive finite number");
+    }
+    this.#machines = options.machines;
+    this.#reservations = options.reservations;
+    this.#readStartAttempt = options.readStartAttempt;
+    this.#placement = options.placement;
+    this.#port = options.port;
+    this.#directoryResolver = options.directoryResolver;
+    this.#allowedKinds = new Set(options.allowedKinds ?? SUPPORTED_AGENT_KINDS);
+    this.#startTimeoutMs = options.startTimeoutMs;
+    this.#readinessTimeoutMs = options.readinessTimeoutMs;
+    this.#daemonCallTimeoutMs = options.daemonCallTimeoutMs;
+    this.#agentArgs = [...(options.agentArgs ?? [])];
+    this.#beginManagedLaunch = options.beginManagedLaunch;
+    this.#recordLaunch = options.recordLaunch;
+    this.#forgetLaunch = options.forgetLaunch;
+    this.#busyRetryBackoffMs = busyRetryBackoffMs;
+    this.#clock = options.clock ?? (() => performance.now());
+    this.#delay = options.delay ?? delayForMs;
+    this.#timer = options.timer ?? timerForMs;
+    this.#parentRoster = options.parentRoster;
+    this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
+    this.#launchRouteFor = options.launchRouteFor;
+    this.#bypassFor = options.bypassFor;
+    this.#resumeFor = options.resumeFor;
+    this.#conditionalCloseFor = options.conditionalCloseFor;
+    this.#openSessionFor = options.openSessionFor;
+    this.#mintCairnAgentId = options.mintCairnAgentId ?? (() => randomUUID());
+    this.#onDiagnostic = options.onDiagnostic ?? ((diagnostic) => {
+      console.error(diagnostic);
+    });
+  }
+
+  public claimReservation(message: Pick<AgentSpawnMessage, "requestId" | "nodeId" | "name" | "kind">, requester: SpawnRequester) {
+    return this.#reservations?.claim(message, requester);
+  }
+
+  /** `progress` receives the delivered stage; the returned message is always the final one. */
+  public async handleClientMessage(
+    message: AgentSpawnMessage,
+    requester: SpawnRequester = { ownerId: "local-spawn" },
+    progress?: SpawnProgress,
+  ): Promise<ServerMessage> {
+    let claim: ReturnType<SpawnHandler["claimReservation"]>;
+    let result: ServerMessage | undefined;
+    try {
+      claim = requester.admissionClaim ?? this.claimReservation(message, requester);
+      if (claim !== undefined && "reply" in claim) return claim.reply;
+      result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
+    } catch (error) {
+      if (!(error instanceof ReservationRefused)) throw error;
+      result = this.preSendError(message, "spawn-failed", error.message);
+    } finally {
+      if (claim !== undefined && "finish" in claim) {
+        try {
+          if (claim.finish(result?.type === "agent.spawned" ? result : undefined) === "released") {
+            result = spawnError(message.requestId, "spawn-failed", START_RELEASED_REASON, DISPATCH_UNCONFIRMED);
+          }
+        }
+        catch (error) { this.#onDiagnostic(`Could not record start settlement: ${describeFailure(error)}`); }
+      }
+    }
+    return result;
+  }
+
+  public async handleManagedMessage(
+    request: AgentSpawnManagedMessage,
+    requester: SpawnRequester,
+    progress?: SpawnProgress,
+    prepare?: (message: AgentSpawnManagedMessage) => AgentSpawnManagedMessage,
+    browserOutcome = false,
+    onRefusal?: (code: ErrorMessage["code"]) => void,
+  ): Promise<ServerMessage> {
+    const { placement, requestId, ...launch } = request;
+    const { confirmation, ...intent } = placement;
+    const response: PlacementResponse = (status, facts = {}) =>
+      ({ type: "agent.spawn.placement", requestId, status, ...facts });
+    if (request.kind === "muse") return response("reusable", { message: "muse-unqualified" });
+    const pool = this.#reservations;
+    const placementPort = this.#placement;
+    if (pool === undefined || placementPort === undefined) {
+      return response("reusable", { message: request.kind === "gemini" ? "gemini-unqualified" : "Lane placement disabled" });
+    }
+    let hold: { finish: LaneReservation["finish"] } | undefined;
+    let reservation: LaneReservation | undefined;
+    let nodeId: string | undefined;
+    const admissionPayload = [intent, requester.admissionPayload ?? launch];
+    const checkAdmission = () => this.managedClaim(pool, request, requester, admissionPayload);
+    const replay = async (claim: NonNullable<ReturnType<LaneReservations["readManaged"]>>): Promise<ServerMessage> => {
+      const facts = await claim.replay(this.#readStartAttempt, browserOutcome && requester.admissionOwner !== undefined
+        ? { owner: requester.admissionOwner, ...(requester.isCurrent === undefined ? {} : { isCurrent: requester.isCurrent }) }
+        : undefined);
+      if (browserOutcome) {
+        if (facts.failure !== undefined) return spawnError(requestId, "spawn-failed", facts.failure.reason, facts.failure.dispatch ?? DISPATCH_UNCONFIRMED);
+        if (facts.released === true) return response("reusable", { nodeId: facts.nodeId, message: "Previous start released" });
+        if (facts.reply === undefined && facts.refusal === START_RELEASED_REASON) {
+          return spawnError(requestId, "spawn-failed", facts.refusal, DISPATCH_UNCONFIRMED);
+        }
+        return response("replay", replayFacts({ nodeId: facts.nodeId, ...(facts.reply === undefined ? {} : { reply: facts.reply }) }));
+      }
+      return response("replay", replayFacts(facts));
+    };
+    try {
+      const claim = checkAdmission();
+      if (claim !== undefined && "replay" in claim) return await replay(claim);
+      hold = claim;
+      pool.requirePlacementPolicy(placement.mode);
+      const selected = prepare?.(request) ?? request;
+      const workspace = placementWorkspace(selected);
+      if (workspace === undefined) return response("reusable", { message: "Choose an explicit machine" });
+      const eligible = await this.preparePlacement({ ...selected, workingDirectory: workspace }, requester, placementPort);
+      if (selected.kind === "gemini" && eligible.every(candidate => candidate === "gemini-unqualified")) {
+        return response("reusable", { message: "gemini-unqualified" });
+      }
+      if (claim === undefined) {
+        const current = checkAdmission();
+        if (current !== undefined && "replay" in current) return await replay(current);
+      }
+      if (requester.isCurrent?.() === false) return response("reusable", { message: "Source disconnected" });
+      const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort);
+      if ("message" in selection) {
+        if (selection.code !== undefined) onRefusal?.(selection.code);
+        return response("reusable", { message: selection.message });
+      }
+      const { candidate, route } = selection;
+      nodeId = candidate.message.nodeId;
+      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route };
+      if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
+        return response("confirm", { offer });
+      }
+      reservation = claim.reserve(nodeId, route);
+      return await this.startPlacedAgent(candidate, offer, placementPort, reservation, requester, progress, response, browserOutcome, onRefusal);
+    } catch (error) {
+      return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome);
+    } finally {
+      try { hold?.finish(); }
+      catch (error) { this.#onDiagnostic(`Could not record start settlement: ${describeFailure(error)}`); }
+    }
+  }
+
+  private async startPlacedAgent(
+    candidate: PlacementCandidate,
+    offer: PlacementOffer,
+    placementPort: PlacementPort,
+    reservation: LaneReservation,
+    requester: SpawnRequester,
+    progress: SpawnProgress | undefined,
+    response: PlacementResponse,
+    browserOutcome: boolean,
+    onRefusal?: (code: ErrorMessage["code"]) => void,
+  ): Promise<ServerMessage> {
+    const { nodeId, kind, route } = offer;
+    const { requestId } = candidate.message;
+    let changedRoute: ManagedRoute | undefined;
+    const checkPlacement = () => {
+      const current = this.currentPlacement(candidate, placementPort);
+      if (typeof current === "string") throw new ReservationRefused(current);
+      if ("code" in current) throw new ReservationRefused(current.message);
+      if (!sameManagedRoute(route, current.route)) {
+        changedRoute = current.route;
+        throw new ReservationRefused("Launch route changed");
+      }
+    };
+    const recheckWorkspace = async () => {
+      checkPlacement();
+      const directory = await this.resolveWorkingDirectory(candidate.message, { ...requester, requestId });
+      if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
+    };
+    const result = await this.spawn(candidate.message,
+      { ...requester, requestId, expectedRoute: { kind, route }, checkPlacement, recheckWorkspace }, progress,
+      () => reservation, candidate.preflight);
+    if (changedRoute !== undefined && !reservation.dispatched()) {
+      return response("confirm", { offer: { ...offer, route: changedRoute } });
+    }
+    if (result.type === "error") onRefusal?.(result.code);
+    const recorded = this.finishManaged(reservation, result);
+    if (recorded === "released") return browserOutcome
+      ? spawnError(requestId, "spawn-failed", START_RELEASED_REASON, DISPATCH_UNCONFIRMED)
+      : response("replay", { nodeId, message: START_RELEASED_REASON });
+    return managedPlacementResult(response, requestId, result, reservation, nodeId, recorded, browserOutcome);
+  }
+
+  private managedClaim(pool: LaneReservations, request: AgentSpawnManagedMessage, requester: SpawnRequester, admissionPayload: unknown) {
+    const { placement, name, kind } = request;
+    const identity = { requestId: placement.startId, name, kind };
+    const caller = { ...requester, admissionPayload };
+    return placement.confirmation === undefined ? pool.readManaged(identity, caller) : pool.claim(identity, caller, true);
+  }
+
+  private finishManaged(claim: { finish: LaneReservation["finish"] }, result: ServerMessage): boolean | "released" {
+    try { return claim.finish(result.type === "agent.spawned" ? result : undefined, result.type === "error" ? result.message : undefined,
+      result.type === "error" ? result.dispatch : undefined) ?? true; }
+    catch (error) {
+      this.#onDiagnostic(`Could not record start settlement: ${describeFailure(error)}`);
+      return false;
+    }
+  }
+
+  private async preparePlacement(selected: AgentSpawnManagedMessage, requester: SpawnRequester, placementPort: PlacementPort) {
+    const { placement, requestId, ...fields } = selected;
+    const targets = placement.mode === "explicit" ? [placement.nodeId] : [...placementPort.nodes()];
+    const candidates: (PlacementCandidate | ErrorMessage | string)[] = [];
+    for (let offset = 0; offset < targets.length; offset += MAX_PARALLEL_PLACEMENT_PROBES) {
+      if (requester.isCurrent?.() === false) break;
+      const batch = targets.slice(offset, offset + MAX_PARALLEL_PLACEMENT_PROBES);
+      candidates.push(...await Promise.all(batch.map(nodeId => this.preparePlacementCandidate(
+        { ...fields, requestId, type: "agent.spawn", nodeId }, requester, placementPort,
+      ))));
+    }
+    return candidates;
+  }
+
+  private async preparePlacementCandidate(
+    message: AgentSpawnMessage,
+    requester: SpawnRequester,
+    placementPort: PlacementPort,
+  ): Promise<PlacementCandidate | ErrorMessage | string> {
+    try {
+      const reading = placementPort.read(message.nodeId, message.kind);
+      if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
+      if (typeof reading === "string") return reading;
+      const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
+      const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
+        ...(expectedRoute === undefined ? {} : { expectedRoute }) });
+      if (preflight.kind === "error") return preflight.response;
+      if (!posix.isAbsolute(preflight.resolvedWorkingDirectory) && !win32.isAbsolute(preflight.resolvedWorkingDirectory)) {
+        return "Workspace unavailable";
+      }
+      return { message, reading, preflight };
+    } catch (error) {
+      this.#onDiagnostic(`Placement on ${message.nodeId} failed: ${describeFailure(error)}`);
+      return "Machine eligibility unavailable";
+    }
+  }
+
+  private currentPlacement(candidate: PlacementCandidate, placementPort: PlacementPort): PlacementReading | ErrorMessage | string {
+    const { message, reading, preflight } = candidate;
+    try {
+      const current = placementPort.read(message.nodeId, message.kind);
+      if (typeof current === "string") return current;
+      if (message.kind === "gemini" && !isGeminiGatewayRoute(current.route)) return "gemini-unqualified";
+      if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
+      if (current.runtime !== reading.runtime) return "Runtime changed";
+      if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
+      const resumeRefusal = this.resumeRefusal(message);
+      if (resumeRefusal !== undefined) return resumeRefusal;
+      const parent = this.resolveParent(message);
+      if (parent.kind === "refused") return this.preSendError(message, "validation-failed", parent.message, "parentAgentId");
+      if (!sameSpawnParent(parent, preflight.parentResolution)) return "Parent changed";
+      return current;
+    } catch (error) {
+      this.#onDiagnostic(`Placement on ${message.nodeId} failed: ${describeFailure(error)}`);
+      return "Machine eligibility unavailable";
+    }
+  }
+
+  private selectPlacement(placement: AgentSpawnManagedMessage["placement"], candidates: readonly (PlacementCandidate | ErrorMessage | string)[],
+    pool: LaneReservations, placementPort: PlacementPort) {
+    const checked = candidates.map(candidate => {
+      if (typeof candidate === "string" || "code" in candidate) return candidate;
+      const current = this.currentPlacement(candidate, placementPort);
+      return typeof current === "string" || "code" in current ? current : { candidate, route: current.route };
+    });
+    const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
+    const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
+    const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
+      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate && candidate.fieldPath === "parentAgentId")
+      : undefined;
+    if (typeof refusal === "string") return { message: refusal, code: undefined };
+    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
+    const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
+    if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
+    return selection ?? {
+      message: ready.length > 0 ? "Lane capacity unavailable" : "No eligible machine",
+      code: ready.length === 0
+        ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate)?.code : undefined,
+    };
+  }
+
+  private async spawn(
+    message: AgentSpawnMessage,
+    requester: SpawnRequester,
+    progress: SpawnProgress | undefined,
+    reserve: (() => LaneReservation) | undefined,
+    prepared?: Awaited<ReturnType<SpawnHandler["preflightSpawn"]>>,
+  ): Promise<ServerMessage> {
+    if (hasUnqualifiedManagedRoute(message.kind, requester.expectedRoute)) {
+      return this.preSendError(message, "spawn-failed", `${message.kind}-unqualified`);
+    }
+    let spawnRequester = requester;
+    if (requester.readApprovedProfile !== undefined) {
+      const approved = await requester.readApprovedProfile();
+      if (approved === "unavailable") return this.profileFailure(message, new SpawnProfileFailure("profile-unverified"));
+      spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
+    }
+    const preflight = prepared ?? await this.preflightSpawn(message, spawnRequester);
+    if (preflight.kind === "error") {
+      return preflight.response;
+    }
+    const parentResolution = preflight.parentResolution;
+    const resolvedWorkingDirectory = preflight.resolvedWorkingDirectory;
+    if (message.kind === "claude" && message.resumeSessionId !== undefined && requester.profileException === "resume") {
+      spawnRequester = { ...spawnRequester, claudeResume: {
+        sessionId: message.resumeSessionId, permissionMode: message.permissionMode ?? "default",
+        ...(message.model === undefined ? {} : { model: message.model }),
+        ...(message.effort === undefined ? {} : { effort: message.effort }),
+      } };
+    }
+
+    // Revocation can arrive while directory resolution is pending.
+    if (spawnRequester.isCurrent?.() === false) return this.preSendError(message, "machine-not-connected", "Source disconnected");
+    const reservation = reserve?.();
+    if (reservation !== undefined) {
+      spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {
+        reservation.closed();
+        requester.onPaneClosed?.(pane);
+      } };
+    }
+    let createdPane: CreatedPane;
+    try {
+      createdPane = await this.#port.createPane(
+        message.nodeId,
+        resolvedWorkingDirectory,
+        withCodexResume(message, spawnRequester),
+      );
+    } catch (error: unknown) {
+      return this.createPaneFailure(message, error);
+    }
+
+    spawnRequester.onPaneCreated?.(createdPane);
+    const postCreateStartTime = this.#clock();
+    const spawnDeadline = postCreateStartTime + this.#startTimeoutMs;
+    const readinessDeadline = Math.min(
+      spawnDeadline,
+      postCreateStartTime + this.#readinessTimeoutMs,
+    );
+    const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
+    if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
+      return await this.failureAfterReadiness(message, createdPane, spawnRequester,
+        readiness.kind === "ready" ? { kind: "expired", dispatch: readiness.dispatch } : readiness);
+    }
+
+    return await this.startUnderLaunchRecord(
+      message,
+      parentResolution,
+      createdPane,
+      spawnRequester,
+      spawnDeadline,
+      readinessDeadline,
+      resolvedWorkingDirectory,
+      progress,
+    );
+  }
+
+  /**
+   * Holds the launch record for exactly as long as this spawn owns the pane. Only an
+   * agent.spawned keeps it, so an error branch can never hand the record to the pane's next
+   * occupant, and a new branch inherits that without extra bookkeeping.
+   */
+  private async startUnderLaunchRecord(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    spawnRequester: SpawnRequester,
+    spawnDeadline: number,
+    readinessDeadline: number,
+    resolvedWorkingDirectory: string,
+    progress: SpawnProgress | undefined,
+  ): Promise<ServerMessage> {
+    const settleOccupancy = spawnRequester.reservation === undefined ? this.#beginManagedLaunch?.(message.nodeId, message.requestId, {
+      paneId: createdPane.paneId, terminalId: createdPane.terminalId, agentName: message.name, agentKind: message.kind,
+    }) : undefined;
+    const delivery = this.deliveryFor(message, createdPane, progress, () => settleOccupancy?.("delivered"));
+    // Before the start, not after it: the feed sees the new agent and publishes its first
+    // agent.state while the acknowledgement is still in flight (CAI-1879).
+    this.#recordLaunch?.(message.nodeId, createdPane.paneId, this.launchFor(message));
+    const trackedRequester: SpawnRequester = {
+      ...spawnRequester,
+      onPaneClosed: (pane) => {
+        settleOccupancy?.(null);
+        spawnRequester.onPaneClosed?.(pane);
+      },
+    };
+    let paneKept = false;
+    try {
+      const result = await this.settleStart(
+        message,
+        parentResolution,
+        createdPane,
+        trackedRequester,
+        spawnDeadline,
+        readinessDeadline,
+        resolvedWorkingDirectory,
+        delivery,
+      );
+      // A pending spawn keeps its pane and may still start, so its launch record stays too.
+      if (result.type === "agent.spawned") settleOccupancy?.(result);
+      paneKept = result.type === "agent.spawned" || result.type === "agent.spawn.pending";
+      return result;
+    } finally {
+      delivery.settled = true;
+      if (!paneKept) {
+        this.#forgetLaunch?.(message.nodeId, createdPane.paneId);
+      }
+    }
+  }
+
+  private async settleStart(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    spawnRequester: SpawnRequester,
+    spawnDeadline: number,
+    readinessDeadline: number,
+    resolvedWorkingDirectory: string,
+    delivery: SpawnDelivery,
+  ): Promise<ServerMessage> {
+    let startOutcome: StartOutcome;
+    try {
+      startOutcome = await this.startAgentWithBusyRetry(
+        message,
+        parentResolution,
+        createdPane,
+        spawnRequester,
+        spawnDeadline,
+        readinessDeadline,
+        resolvedWorkingDirectory,
+        delivery,
+      );
+    } catch (error: unknown) {
+      return await this.failureFromStart(
+        message,
+        createdPane,
+        spawnRequester,
+        error,
+      );
+    }
+    const pending = this.pendingStart(message, createdPane, delivery, startOutcome);
+    if (pending !== undefined) {
+      return pending;
+    }
+    return this.handleStartOutcome(
+      message,
+      createdPane,
+      spawnRequester,
+      parentResolution,
+      startOutcome,
+    );
+  }
+
+  private deliveryFor(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    progress: SpawnProgress | undefined,
+    onDelivered: () => void,
+  ): SpawnDelivery {
+    const delivery: SpawnDelivery = {
+      deliveredAtMs: undefined,
+      settled: false,
+      markDelivered: () => {
+        // A start acknowledged after the handler replied must not report a stage behind it.
+        if (delivery.settled || delivery.deliveredAtMs !== undefined) {
+          return;
+        }
+        delivery.deliveredAtMs = this.#clock();
+        onDelivered();
+        progress?.({
+          type: "agent.spawn.delivered",
+          requestId: message.requestId,
+          nodeId: message.nodeId,
+          name: message.name,
+          paneId: createdPane.paneId,
+        });
+      },
+    };
+    return delivery;
+  }
+
+  // Delivered and then unseen until the deadline is pending with the time waited, never success.
+  private pendingStart(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    delivery: SpawnDelivery,
+    startOutcome: StartOutcome,
+  ): ServerMessage | undefined {
+    const deliveredAtMs = delivery.deliveredAtMs;
+    const unobserved = startOutcome.kind === "timed-out"
+      || (startOutcome.kind === "failed" && startOutcome.failure instanceof SpawnStartUnobserved);
+    if (deliveredAtMs === undefined || !unobserved) {
+      return undefined;
+    }
+    return {
+      type: "agent.spawn.pending",
+      requestId: message.requestId,
+      nodeId: message.nodeId,
+      name: message.name,
+      paneId: createdPane.paneId,
+      waitedMs: Math.max(0, Math.round(this.#clock() - deliveredAtMs)),
+    };
+  }
+
+  private async handleStartOutcome(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    spawnRequester: SpawnRequester,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    startOutcome: StartOutcome,
+  ): Promise<ServerMessage> {
+    if (startOutcome.kind === "busy-exhausted") {
+      return await this.resolveBusyExhaustion(message, createdPane, spawnRequester, startOutcome);
+    }
+    if (startOutcome.kind === "started") {
+      const rawReport = startOutcome.rawReport;
+      const rawReportRecord = asRecord(rawReport);
+      const grouping = readGrouping(rawReportRecord);
+      const parsedResult = agentSpawnedSchema.safeParse({
+        type: "agent.spawned",
+        requestId: message.requestId,
+        nodeId: message.nodeId,
+        agentId: rawReportRecord?.agentId,
+        name: message.name,
+        startedState: rawReportRecord?.startedState,
+        agentKind: rawReportRecord?.agentKind,
+        role: rawReportRecord?.role,
+        sessionId: rawReportRecord?.sessionId,
+        paneId: rawReportRecord?.paneId,
+        parentAgentId: message.parentAgentId,
+        trustSeeded: rawReportRecord?.trustSeeded,
+        occurrenceId: rawReportRecord?.occurrenceId,
+        cairnAgentId: rawReportRecord?.cairnAgentId,
+        cairnAgentIdStatus: rawReportRecord?.cairnAgentIdStatus,
+        cairnAgentIdReason: rawReportRecord?.cairnAgentIdReason,
+      });
+      const startedState = parsedResult.success
+        ? readStartedState(parsedResult.data.startedState)
+        : undefined;
+      const plan = parsedResult.success && startedState !== undefined
+        ? settleStartOutcome({
+            createdPaneId: createdPane.paneId,
+            rawReport,
+            parsedIdentity: {
+              agentId: parsedResult.data.agentId,
+              ...(parsedResult.data.agentKind === undefined
+                ? {}
+                : { agentKind: parsedResult.data.agentKind }),
+              ...(parsedResult.data.role === undefined ? {} : { role: parsedResult.data.role }),
+              startedState,
+              sessionId: parsedResult.data.sessionId,
+              paneId: parsedResult.data.paneId,
+              occurrenceId: parsedResult.data.occurrenceId,
+              ...(parsedResult.data.trustSeeded === undefined
+                ? {}
+                : { trustSeeded: parsedResult.data.trustSeeded }),
+              ...cairnAgentIdentity(parsedResult.data),
+              ...grouping,
+            },
+          })
+        : settleStartOutcome({
+            createdPaneId: createdPane.paneId,
+            rawReport,
+            parseError: parsedResult.success
+              ? new Error("the started-agent report omitted a valid startedState")
+              : parsedResult.error,
+          });
+      return this.executeStartOutcomePlan(message, plan, parentResolution, startOutcome.dispatch);
+    }
+
+    if (startOutcome.kind === "timed-out") {
+      return this.errorMessage(
+        message,
+        "spawn-failed",
+        withDispatchDetail(`Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${createdPane.paneId} was left open.`, startOutcome.dispatch),
+        startOutcome.dispatch,
+      );
+    }
+
+    return await this.failureFromStart(
+      message,
+      createdPane,
+      spawnRequester,
+      startOutcome.failure,
+      startOutcome.dispatch,
+    );
+  }
+
+  private async resolveWorkingDirectory(
+    message: AgentSpawnMessage,
+    requester: SpawnRequester,
+  ): Promise<string | Readonly<{ reason: string; detail?: string }>> {
+    if (this.#directoryResolver === undefined) {
+      return { reason: "invalid", detail: "Missing paths.spawnRoot" };
+    }
+    try {
+      const result = await this.#directoryResolver.resolve(
+        message.nodeId,
+        message.workingDirectory,
+        requester,
+      );
+      if ("absolutePath" in result) {
+        return result.absolutePath;
+      }
+      return result;
+    } catch {
+      return { reason: "invalid" };
+    }
+  }
+
+  private resolveParent(message: AgentSpawnMessage): SpawnParentResolution {
+    if (message.parentAgentId === null) {
+      return { kind: "standalone" };
+    }
+    if (this.#parentRoster === undefined) {
+      return {
+        kind: "refused",
+        message: `Grouping under parent ${message.parentAgentId} needs a connector on node ${message.nodeId}`,
+      };
+    }
+    // An absent parent node means the browser named a parent on the machine being spawned onto,
+    // which covers every request a sidecar older than cross-machine grouping could make.
+    const parentNodeId = message.parentNodeId ?? message.nodeId;
+    if (this.#refusesCrossMachineGrouping(message.nodeId, parentNodeId)) {
+      return ungroupedConnectorRefusal(message.nodeId);
+    }
+    const resolution = resolveSpawnParent(
+      this.#parentRoster(),
+      parentNodeId,
+      message.parentAgentId,
+    );
+    // A parent on the target machine can still be a lane whose own chain leaves it, so the node
+    // that reaches the connector is the one the walk settled on, not the one the request named.
+    if (resolution.kind === "grouped"
+      && this.#refusesCrossMachineGrouping(message.nodeId, resolution.parentNode)) {
+      return ungroupedConnectorRefusal(message.nodeId);
+    }
+    return resolution;
+  }
+
+  #refusesCrossMachineGrouping(targetNodeId: string, parentNodeId: string): boolean {
+    return parentNodeId !== targetNodeId
+      && this.#supportsQualifiedGrouping?.(targetNodeId) !== true;
+  }
+
+  private allowsSpawnKind(kind: AgentSpawnMessage["kind"], requester: SpawnRequester): boolean {
+    if (!this.#allowedKinds.has(kind)) return false;
+    return kind !== "muse" && kind !== "gemini"
+      ? true
+      : requester.profileException === kind && requester.profile === null;
+  }
+
+  private async preflightSpawn(
+    message: AgentSpawnMessage,
+    requester: SpawnRequester,
+  ): Promise<
+    ReadySpawn
+    | Readonly<{ kind: "error"; response: ErrorMessage }>
+  > {
+    let machineConnected: boolean;
+    try {
+      machineConnected = this.#machines.isConnected(message.nodeId);
+    } catch (error: unknown) {
+      return {
+        kind: "error",
+        response: this.preSendError(
+          message,
+          "internal",
+          `Could not check machine ${message.nodeId}: ${describeFailure(error)}`,
+        ),
+      };
+    }
+    if (!machineConnected) {
+      return {
+        kind: "error",
+        response: this.preSendError(
+          message,
+          "machine-not-connected",
+          `Machine ${message.nodeId} is not connected`,
+        ),
+      };
+    }
+    if (!this.allowsSpawnKind(message.kind, requester)) {
+      return {
+        kind: "error",
+        response: this.preSendError(
+          message,
+          "validation-failed",
+          `Agent kind ${message.kind} is not supported by the connected daemon`,
+          "kind",
+        ),
+      };
+    }
+    // A refused name must not leave an unused shell pane on the target machine.
+    if (!isValidAgentName(message.name)) {
+      return {
+        kind: "error",
+        response: this.preSendError(message, "validation-failed", "Agent name is invalid.", "name"),
+      };
+    }
+    const permissionMode = message.permissionMode ?? "default";
+    // The connector refuses too; checking here first means a refused bypass never creates a pane.
+    if (permissionMode === "bypass") {
+      const bypass = this.#bypassFor?.(message.nodeId);
+      if (bypass !== "allowed") {
+        return {
+          kind: "error",
+          response: this.preSendError(
+            message,
+            "validation-failed",
+            bypass === "not-allowed"
+              ? `Bypass is not allowed on ${message.nodeId}.`
+              : `Update Cairn on ${message.nodeId} to use bypass.`,
+            "permissionMode",
+          ),
+        };
+      }
+    }
+    const resumeRefusal = this.resumeRefusal(message);
+    if (resumeRefusal !== undefined) {
+      return {
+        kind: "error",
+        response: this.preSendError(message, "validation-failed", resumeRefusal, "resumeSessionId"),
+      };
+    }
+    // Checked here as well as on the connector, so a refused arg list never creates a workspace.
+    const launchArgs = checkAgentLaunchArgs(message.kind, this.#agentArgs, permissionMode);
+    if (!launchArgs.accepted) {
+      return {
+        kind: "error",
+        response: this.preSendError(message, "validation-failed", launchArgs.reason),
+      };
+    }
+    // The connector refuses it too, but only after workspace.create has opened a pane.
+    const route = this.#launchRouteFor?.(message.nodeId, message.kind);
+    if (message.kind === "muse" && route?.route === "configured") {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
+    }
+    if (message.kind === "gemini" && route?.route === "configured" &&
+      (!isGeminiGatewayRoute(requester.expectedRoute?.route) || route.label !== requester.expectedRoute?.route.label)) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
+    }
+    if (route?.route === "unusable") {
+      return {
+        kind: "error",
+        response: this.preSendError(
+          message,
+          "validation-failed",
+          `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${route.reason}`,
+        ),
+      };
+    }
+    const parentResolution = this.resolveParent(message);
+    if (parentResolution.kind === "refused") {
+      return {
+        kind: "error",
+        response: this.preSendError(
+          message,
+          "validation-failed",
+          parentResolution.message,
+          "parentAgentId",
+        ),
+      };
+    }
+    if ((requester.kickoffBytes?.(parentResolution) ?? 0) > MAX_SESSION_KEYS_BYTES) {
+      return {
+        kind: "error",
+        response: this.preSendError(message, "validation-failed", "Kickoff exceeds the 64 KiB input limit", "firstPrompt"),
+      };
+    }
+    const resolvedWorkingDirectory = await this.resolveWorkingDirectory(message, requester);
+    return typeof resolvedWorkingDirectory === "string"
+      ? { kind: "ready", parentResolution, resolvedWorkingDirectory }
+      : {
+          kind: "error",
+          response: this.preSendError(
+            message,
+            "validation-failed",
+            workingDirectoryFailureMessage(resolvedWorkingDirectory),
+            "workingDirectory",
+          ),
+        };
+  }
+
+  /** The connector checks the conversation again; this only spares an empty pane. */
+  private resumeRefusal(message: AgentSpawnMessage): string | undefined {
+    const sessionId = message.resumeSessionId;
+    if (sessionId === undefined) {
+      return undefined;
+    }
+    if (this.#resumeFor?.(message.nodeId) !== true) {
+      return `Update Cairn on ${message.nodeId} to resume.`;
+    }
+    const open = this.#openSessionFor?.(message.nodeId, sessionId);
+    return open === undefined ? undefined : `Already open in ${open.name}.`;
+  }
+
+  private createPaneFailure(message: AgentSpawnMessage, error: unknown): ErrorMessage {
+    if (error instanceof ReservationRefused) {
+      return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
+    }
+    if (error instanceof SpawnProfileFailure) return this.profileFailure(message, error);
+    if (error instanceof SpawnCapabilityAbsent) {
+      return this.preSendError(
+        message,
+        "validation-failed",
+        `Machine ${message.nodeId} cannot act yet because it lacks ${error.action} (not dispatched)`,
+      );
+    }
+    return this.errorMessage(
+      message, "spawn-failed",
+      `Could not create a pane for agent ${message.name} on machine ${message.nodeId}: ${describeFailure(error)}`,
+      dispatchForFailure(error, DISPATCH_UNCONFIRMED),
+    );
+  }
+
+  private profileFailure(message: AgentSpawnMessage, error: SpawnProfileFailure): ErrorMessage {
+    return this.errorMessage(message, "spawn-failed", error.code, error.dispatch, "profile");
+  }
+
+  private async startAgent(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    spawnDeadline: number,
+    resolvedWorkingDirectory: string,
+    delivery: SpawnDelivery,
+  ): Promise<StartOutcome> {
+    let dispatch: string | undefined;
+    const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
+      name: message.name,
+      kind: message.kind,
+      args: this.#agentArgs,
+      ...(message.model === undefined ? {} : { model: message.model }),
+      ...(message.effort === undefined ? {} : { effort: message.effort }),
+      permissionMode: message.permissionMode ?? "default",
+      ...(parentResolution.kind === "grouped"
+        ? {
+            parentName: parentResolution.parentName,
+            parentNode: parentResolution.parentNode,
+          }
+        : {}),
+      deadlineMs: spawnDeadline,
+      workingDirectory: resolvedWorkingDirectory,
+      cairnAgentId: this.#mintCairnAgentId(),
+      ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
+      onDelivered: delivery.markDelivered,
+      onSent: (requestId) => { dispatch = `request=${requestId}`; },
+    }, requester);
+    const startResult = await withDeadline(
+      startPromise,
+      spawnDeadline,
+      this.#clock,
+      this.#timer,
+    );
+    if (startResult.kind === "timed-out") {
+      return { kind: "timed-out", dispatch: dispatch ?? NOT_DISPATCHED };
+    }
+    if (startResult.kind === "rejected") {
+      return { kind: "failed", failure: startResult.error, dispatch: dispatchForFailure(startResult.error, dispatch ?? DISPATCH_UNCONFIRMED) };
+    }
+    return { kind: "started", rawReport: startResult.value, dispatch: dispatch ?? DISPATCH_UNCONFIRMED };
+  }
+
+  private async startAgentWithBusyRetry(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    spawnDeadline: number,
+    readinessDeadline: number,
+    resolvedWorkingDirectory: string,
+    delivery: SpawnDelivery,
+  ): Promise<StartOutcome> {
+    let startOutcome = await this.tryStartAgent(
+      message,
+      parentResolution,
+      createdPane,
+      requester,
+      spawnDeadline,
+      resolvedWorkingDirectory,
+      delivery,
+    );
+    if (requester.reservation !== undefined && startOutcome.kind === "failed" && isPaneBusyFailure(startOutcome.failure)) {
+      return { kind: "busy-exhausted", failure: startOutcome.failure, dispatch: startOutcome.dispatch, stop: "reserved" };
+    }
+    while (startOutcome.kind === "failed" && isPaneBusyFailure(startOutcome.failure)) {
+      const { failure, dispatch } = startOutcome;
+      const readiness = await this.waitForPaneReady(message.nodeId, createdPane, requester, readinessDeadline);
+      if (readiness.kind === "failed") {
+        return { kind: "busy-exhausted", failure, dispatch, stop: "readiness-error", retryFailure: readiness.error };
+      }
+      if (readiness.kind === "expired") {
+        return { kind: "busy-exhausted", failure, dispatch, stop: "readiness-deadline" };
+      }
+
+      try {
+        if (!await this.waitForRetryBackoff(readinessDeadline)) {
+          return { kind: "busy-exhausted", failure, dispatch, stop: "readiness-deadline" };
+        }
+      } catch (error: unknown) {
+        return { kind: "busy-exhausted", failure, dispatch, stop: "backoff-error", retryFailure: error };
+      }
+      if (this.#clock() >= spawnDeadline) {
+        return { kind: "busy-exhausted", failure, dispatch, stop: "spawn-deadline" };
+      }
+      startOutcome = await this.tryStartAgent(
+        message,
+        parentResolution,
+        createdPane,
+        requester,
+        spawnDeadline,
+        resolvedWorkingDirectory,
+        delivery,
+      );
+    }
+    return startOutcome;
+  }
+
+  private async tryStartAgent(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    spawnDeadline: number,
+    resolvedWorkingDirectory: string,
+    delivery: SpawnDelivery,
+  ): Promise<StartOutcome> {
+    try {
+      if (this.#clock() >= spawnDeadline) {
+        throw new SpawnAdapterFailure("Spawn deadline expired before agent start", { dispatch: "not dispatched" });
+      }
+      return await this.startAgent(
+        message,
+        parentResolution,
+        createdPane,
+        requester,
+        spawnDeadline,
+        resolvedWorkingDirectory,
+        delivery,
+      );
+    } catch (error: unknown) {
+      return { kind: "failed", failure: error, dispatch: dispatchForFailure(error, DISPATCH_UNCONFIRMED) };
+    }
+  }
+
+  private async waitForPaneReady(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+    deadline: number,
+  ): Promise<Extract<PaneReadiness, { kind: "expired" | "failed" }> | Readonly<{ kind: "ready"; dispatch: string }>> {
+    let lastSentDispatch: string | undefined;
+    const overallDeadline = Deadline.at(deadline, this.#clock);
+    try {
+      while (!overallDeadline.expired()) {
+        let probeDispatch: string | undefined;
+        const probe = await withDeadline(
+          Promise.resolve().then(() => this.#port.isPaneReady(
+            nodeId, pane, requester, requestId => { probeDispatch = `request=${requestId}`; }, overallDeadline,
+          )),
+          deadline, this.#clock, this.#timer,
+        );
+        if (probe.kind === "timed-out") return { kind: "expired", dispatch: probeDispatch ?? NOT_DISPATCHED };
+        if (probe.kind === "rejected") {
+          return { kind: "failed", error: probe.error, dispatch: dispatchForFailure(probe.error, probeDispatch ?? NOT_DISPATCHED) };
+        }
+        if (probe.value.kind === "ready") return { kind: "ready", dispatch: probeDispatch ?? NOT_DISPATCHED };
+        if (probe.value.kind === "failed" || probe.value.kind === "expired") return probe.value;
+        const retryDispatch = probe.value.kind === "probe-timed-out" ? probe.value.dispatch : probeDispatch;
+        if (retryDispatch !== undefined && retryDispatch !== NOT_DISPATCHED) lastSentDispatch = retryDispatch;
+        if (!await this.waitForRetryBackoff(deadline)) break;
+      }
+    } catch (error: unknown) {
+      return { kind: "failed", error, dispatch: dispatchForFailure(error, NOT_DISPATCHED) };
+    }
+    return { kind: "expired", dispatch: lastSentDispatch ?? NOT_DISPATCHED };
+  }
+
+  private async waitForRetryBackoff(deadline: number): Promise<boolean> {
+    const remainingMs = deadline - this.#clock();
+    const delayMs = Math.max(0, Math.min(this.#busyRetryBackoffMs, remainingMs));
+    const delayResult = await withDeadline(
+      Promise.resolve().then(() => this.#delay(delayMs)),
+      deadline,
+      this.#clock,
+      this.#timer,
+    );
+    if (delayResult.kind === "rejected") {
+      throw delayResult.error;
+    }
+    return this.#clock() < deadline;
+  }
+
+  private async failureAfterReadiness(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    readiness: Extract<PaneReadiness, { kind: "expired" | "failed" }>,
+  ): Promise<ErrorMessage> {
+    const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
+    const reason = readiness.kind === "expired"
+      ? `did not become an available shell within ${this.#readinessTimeoutMs}ms`
+      : describeFailure(readiness.error);
+    const logPrefix = `spawn ${message.requestId}: pane ${createdPane.paneId} on machine ${message.nodeId} ${reason}; occupancy is ${describePaneOccupancy(occupancy)}`;
+    const shortLine = readiness.kind === "expired"
+      ? withDispatchDetail(`The shell on ${message.nodeId} took too long to start.`, readiness.dispatch === NOT_DISPATCHED ? undefined : readiness.dispatch)
+      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`;
+    if (occupancy.status !== "empty" && occupancy.agentRecord !== "absent") {
+      this.#onDiagnostic(`${logPrefix}; the pane was left open.`);
+      const line = readiness.kind === "failed" ? `${shortLine} Pane ${createdPane.paneId} was left open because readiness was not established.` : shortLine;
+      return this.errorMessage(message, "spawn-failed", line, readiness.dispatch);
+    }
+    const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+    if (closeOutcome.kind === "closed") {
+      this.#onDiagnostic(`${logPrefix}; the pane was closed.`);
+      return this.errorMessage(message, "spawn-failed", shortLine, readiness.dispatch);
+    }
+    const closeFailure = describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs);
+    this.#onDiagnostic(`${logPrefix}; ${closeFailure}`);
+    const line = readiness.kind === "expired" && (closeOutcome.kind === "retained" || closeOutcome.dispatch === NOT_DISPATCHED)
+      ? `${shortLine} A pane may still be open.` : `${shortLine} ${closeFailure}`;
+    return this.errorMessage(message, "spawn-failed", line, readiness.dispatch, undefined, { action: "pane.readiness", close: closeOutcome });
+  }
+
+  private async resolveBusyExhaustion(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    outcome: Extract<StartOutcome, { kind: "busy-exhausted" }>,
+  ): Promise<ErrorMessage> {
+    const retryFailure = outcome.retryFailure === undefined ? "" : ` ${describeFailure(outcome.retryFailure)}.`;
+    const { dispatch } = outcome;
+    const failureMessage = `Could not start agent ${message.name} on machine ${message.nodeId} in pane ${createdPane.paneId}: ${describeFailure(outcome.failure)}. ${busyStopText(outcome.stop)}${retryFailure}`;
+    if (outcome.stop === "reserved") {
+      return this.errorMessage(message, "spawn-failed", `${failureMessage} Pane ${createdPane.paneId} was left open.`, dispatch);
+    }
+    const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
+    if (occupancy.status === "empty") {
+      return this.failureWithPaneCleanup(
+        message,
+        createdPane,
+        requester,
+        `${failureMessage} Pane ${createdPane.paneId} was empty`,
+        dispatch, false,
+      );
+    }
+    return this.errorMessage(
+      message,
+      "spawn-failed",
+      `${failureMessage} Pane ${createdPane.paneId} was left open because occupancy is ${describePaneOccupancy(occupancy)}.`, dispatch,
+    );
+  }
+
+  private async failureFromStart(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    failureValue: unknown,
+    dispatch = dispatchForFailure(failureValue, DISPATCH_UNCONFIRMED),
+  ): Promise<ErrorMessage> {
+    if (failureValue instanceof SpawnLaunchFenced) {
+      const closed = await this.closePaneWithTimeout(message.nodeId, createdPane, requester, failureValue.proof);
+      if (closed.kind === "closed") {
+        requester.onFencedLaunchClosed?.();
+        return this.errorMessage(message, "spawn-failed", withDispatchDetail("Agent did not start", dispatch), dispatch);
+      }
+      return this.errorMessage(message, "spawn-failed", `${describeFailure(failureValue)}. ${describeCloseFailure(createdPane.paneId, closed, this.#daemonCallTimeoutMs)}`,
+        dispatch, undefined, { action: "agent.start", close: closed });
+    }
+    const failure = describeSpawnFailure(failureValue, {
+      name: message.name,
+      nodeId: message.nodeId,
+    });
+    if (failure.code !== undefined && AGENT_CLI_START_REFUSAL_CODES.has(failure.code)) {
+      requester.onStartRefused?.(failure.code);
+      const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+      const line = failure.code === "mcp-list-unavailable" || failure.code === "codex-version-mismatch" ? failure.message
+        : withDispatchDetail(agentCliRefusalLine(failure.code, message.nodeId), dispatch);
+      return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+        ? line : `${line}. ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+        dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    }
+    if (failure.code === "gateway_unreachable") {
+      return await this.gatewayUnreachable(message, createdPane, requester, dispatch);
+    }
+    if (failure.code === "stale-fence") {
+      return await this.staleFenceStart(message, createdPane, requester, failure.message, dispatch);
+    }
+    const resumeLine = resumeRefusalLine(failure.code, message.nodeId);
+    if (resumeLine !== undefined) {
+      return await this.resumeRefusalWithPaneCleanup(message, createdPane, requester, withDispatchDetail(resumeLine, dispatch), dispatch);
+    }
+    const failureMessage = failure.code === "agent_name_taken"
+      ? appendCandidatesLine(failure.message, failure.candidatesLine)
+      : failure.message;
+    const errorCode: ErrorMessage["code"] = failure.code === "agent_name_taken"
+      ? "agent-name-taken"
+      : "spawn-failed";
+    const startMessage = `Could not start agent ${message.name} on machine ${message.nodeId} in pane ${createdPane.paneId}: ${failureMessage}`;
+    if (failure.code !== "agent_name_taken" || failure.agentPresent !== undefined) {
+      return this.failureWithPaneCleanup(
+        message,
+        createdPane,
+        requester,
+        startMessage,
+        dispatch, failure.agentPresent,
+        errorCode,
+      );
+    }
+
+    const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
+    if (occupancy.status === "empty") {
+      return this.failureWithPaneCleanup(
+        message,
+        createdPane,
+        requester,
+        startMessage,
+        dispatch, false,
+        errorCode,
+      );
+    }
+    return this.errorMessage(
+      message,
+      errorCode,
+      `${startMessage}. Pane ${createdPane.paneId} was left open because occupancy is ${describePaneOccupancy(occupancy)}.`, dispatch,
+    );
+  }
+
+  // A fence refusal says the refused write never happened, not that the start wrote nothing earlier, so read the pane first.
+  private async staleFenceStart(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
+    failureMessage: string, dispatch: string): Promise<ErrorMessage> {
+    const line = `Could not start agent ${message.name} on machine ${message.nodeId} in pane ${createdPane.paneId}: ${failureMessage}`;
+    const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
+    if (occupancy.status !== "empty") {
+      return this.errorMessage(message, "spawn-failed",
+        `${line}. Pane ${createdPane.paneId} was left open because occupancy is ${describePaneOccupancy(occupancy)}.`, dispatch);
+    }
+    const closed = await this.closePaneWithTimeout(message.nodeId, createdPane, requester, undefined,
+      this.#conditionalCloseFor?.(message.nodeId) === true);
+    if (closed.kind !== "closed") {
+      return this.errorMessage(message, "spawn-failed", `${line}. ${describeCloseFailure(createdPane.paneId, closed, this.#daemonCallTimeoutMs)}`,
+        dispatch, undefined, { action: "agent.start", close: closed });
+    }
+    requester.onStartRefused?.("stale-fence");
+    return this.errorMessage(message, "spawn-failed", `${line}. Pane ${createdPane.paneId} was closed.`, dispatch);
+  }
+
+  // The connector refused before its daemon write, so the pane is empty and closing it is safe.
+  private async resumeRefusalWithPaneCleanup(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    line: string,
+    dispatch: string,
+  ): Promise<ErrorMessage> {
+    const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+    if (closeOutcome.kind === "closed") {
+      return this.errorMessage(message, "spawn-failed", line, dispatch, "resumeSessionId");
+    }
+    const closeFailure = describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs);
+    this.#onDiagnostic(`resume ${message.name} refused on ${message.nodeId}: ${closeFailure}`);
+    return this.errorMessage(message, "spawn-failed", `${line} ${closeFailure}`, dispatch, "resumeSessionId", { action: "agent.start", close: closeOutcome });
+  }
+
+  private async readPaneOccupancy(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+  ): Promise<PaneOccupancy> {
+    const occupancyResult = await this.runDaemonCall(
+      () => this.#port.getPaneOccupancy(nodeId, pane, requester),
+    );
+    if (occupancyResult.kind === "timed-out") {
+      return {
+        status: "unknown",
+        detail: `occupancy read timed out after ${this.#daemonCallTimeoutMs}ms`,
+      };
+    }
+    if (occupancyResult.kind === "rejected") {
+      return {
+        status: "unknown",
+        detail: `occupancy read failed: ${describeFailure(occupancyResult.error)}`,
+      };
+    }
+    return occupancyResult.value;
+  }
+
+  private async runDaemonCall<TValue>(
+    call: () => Promise<TValue>,
+  ): Promise<DeadlineOutcome<TValue>> {
+    return await withTimeout(
+      Promise.resolve().then(call),
+      this.#daemonCallTimeoutMs,
+      this.#clock,
+      this.#timer,
+    );
+  }
+
+  private executeStartOutcomePlan(
+    message: AgentSpawnMessage,
+    plan: StartOutcomePlan,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    dispatch: string,
+  ): ServerMessage {
+    if (plan.kind === "spawned") {
+      return this.spawnedMessage(message, plan.identity, parentResolution);
+    }
+
+    return this.errorMessage(message, "spawn-failed", plan.message, dispatch);
+  }
+
+  private assertCurrentLaunchFence(
+    pane: CreatedPane,
+    reservation: SpawnRequester["reservation"],
+    fencedStart: RecoveredAttempt,
+  ): asserts fencedStart is RecoveredAttempt & { isCurrent: () => boolean } {
+    const outcome = fencedStart.outcome;
+    if (reservation === undefined || outcome.kind !== "bound" || outcome.start !== "consumed"
+      || outcome.settlement?.kind !== "fenced" || outcome.settlement.attemptId !== reservation.id
+      || outcome.pane.paneId !== pane.paneId || outcome.pane.terminalId !== pane.terminalId
+      || outcome.pane.workspaceId !== pane.workspaceId || fencedStart.isCurrent?.() !== true) {
+      throw new Error("Launch fence is unconfirmed");
+    }
+  }
+
+  private async closePaneWithTimeout(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+    fencedStart?: RecoveredAttempt,
+    requireEmpty = false,
+  ): Promise<ClosePaneOutcome> {
+    const closeDeadline = Deadline.after(this.#daemonCallTimeoutMs, this.#clock);
+    let dispatch: string | undefined;
+    const close = async () => {
+      const reservation = requester.reservation;
+      let proof: RecoveredAttempt | undefined;
+      if (fencedStart !== undefined) {
+        this.assertCurrentLaunchFence(pane, reservation, fencedStart);
+        const occupancy = await this.readPaneOccupancy(nodeId, pane, requester);
+        if (occupancy.status !== "empty" || !fencedStart.isCurrent()) {
+          throw new Error("Empty launch pane is unconfirmed");
+        }
+        proof = fencedStart;
+      } else if (reservation?.canClose() === false) {
+        proof = await this.#readStartAttempt?.(nodeId, reservation.id, true);
+        const outcome = proof?.outcome;
+        if (proof?.isCurrent?.() !== true || outcome?.kind !== "bound" || outcome.pane.paneId !== pane.paneId
+          || outcome.pane.terminalId !== pane.terminalId || outcome.pane.workspaceId !== pane.workspaceId
+          || !(outcome.settlement?.kind === "no-write" && outcome.settlement.attemptId === reservation.id
+            || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true)) {
+          throw new Error("Managed start is unconfirmed");
+        }
+        if (outcome.settlement?.kind === "no-write") {
+          if (outcome.refusal === "source-held" || outcome.refusal === "busy") return { kind: "retained" } as const;
+          const occupancy = await this.readPaneOccupancy(nodeId, pane, requester);
+          if (occupancy.status !== "empty") throw new Error(`Pane occupancy is ${describePaneOccupancy(occupancy)}`);
+          if (!proof.isCurrent()) throw new Error("Managed start is unconfirmed");
+        }
+      }
+      if (closeDeadline.expired()) return { kind: "timed-out", dispatch: NOT_DISPATCHED } as const;
+      await this.#port.closePane(nodeId, pane, requester, requireEmpty || proof !== undefined,
+        requestId => { dispatch = `request=${requestId}`; }, closeDeadline);
+      return { kind: "closed", proof } as const;
+    };
+    const closeResult = await withDeadline(Promise.resolve().then(close), closeDeadline.atMs, this.#clock, this.#timer);
+    if (closeResult.kind === "timed-out") {
+      return { kind: "timed-out", dispatch: dispatch ?? NOT_DISPATCHED };
+    }
+    if (closeResult.kind === "rejected") {
+      return { kind: "failed", error: closeResult.error, dispatch: dispatchForFailure(closeResult.error, dispatch ?? NOT_DISPATCHED) };
+    }
+    if (closeResult.value.kind !== "closed") return closeResult.value;
+    if (closeResult.value.proof !== undefined) requester.reservation?.closed(closeResult.value.proof);
+    requester.onPaneClosed?.(pane);
+    return { kind: "closed" };
+  }
+
+  /** One builder, so the acknowledgement and the feed can never disagree about a launch. */
+  private launchFor(
+    message: AgentSpawnMessage,
+    observedKind?: SupportedAgentKind,
+  ): AgentLaunchRecord {
+    return {
+      agentName: message.name,
+      harness: observedKind ?? message.kind,
+      ...(message.model === undefined ? {} : { model: message.model }),
+      ...(message.effort === undefined ? {} : { effort: message.effort }),
+    };
+  }
+
+  private spawnedMessage(
+    message: AgentSpawnMessage,
+    identity: StartedAgent,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+  ): ServerMessage {
+    const { parentRef, ...fields } = this.spawnReplyFields(message, parentResolution);
+    const ungrouped = identity.groupingStatus === "ungrouped";
+    return {
+      ...fields,
+      type: "agent.spawned",
+      requestId: message.requestId,
+      nodeId: message.nodeId,
+      agentId: identity.agentId,
+      ...(identity.agentKind === undefined ? {} : { agentKind: identity.agentKind }),
+      ...(identity.role === undefined ? {} : { role: identity.role }),
+      harness: identity.agentKind ?? message.kind,
+      startedState: identity.startedState,
+      sessionId: identity.sessionId,
+      paneId: identity.paneId,
+      parentAgentId: ungrouped ? null : fields.parentAgentId,
+      ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
+      ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...cairnAgentIdentity(identity),
+      ...(identity.groupingStatus === "grouped" ? { groupingStatus: "grouped" as const } : {}),
+      ...(identity.groupingStatus === "ungrouped"
+        ? {
+            groupingStatus: "ungrouped" as const,
+            ...(identity.groupingReason === undefined ? {} : { groupingReason: identity.groupingReason }),
+          }
+        : {}),
+      occurrenceId: identity.occurrenceId,
+    };
+  }
+
+  private spawnReplyFields(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>): SpawnReplyFields {
+    const { agentName, harness, model, effort } = this.launchFor(message);
+    return {
+      name: agentName, harness, model: model ?? UNRECORDED_LAUNCH_VALUE,
+      effort: effort ?? UNRECORDED_LAUNCH_VALUE, role: roleForAgentName(agentName),
+      parentAgentId: parent.kind === "standalone" ? null : parent.parentAgentId,
+      ...(parent.kind === "standalone" ? {} : {
+        parentRef: fleetParentRefToWire({ kind: "name", node: parent.parentNode, name: parent.parentName }),
+      }),
+      ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" } : {}),
+    };
+  }
+
+  /** The connector refused before its daemon write, so the pane is empty and the form gets one line. */
+  private async gatewayUnreachable(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    dispatch: string,
+  ): Promise<ErrorMessage> {
+    const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+    const startFailure = withDispatchDetail(GATEWAY_UNREACHABLE_LINE,
+      closeOutcome.kind === "closed" ? dispatch : `agent.start ${dispatch}`);
+    return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+      ? startFailure
+      : `${startFailure}. ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      dispatch, undefined, { action: "agent.start", close: closeOutcome });
+  }
+
+  private async failureWithPaneCleanup(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    failureMessage: string,
+    dispatch: string,
+    agentPresent: boolean | undefined,
+    errorCode: ErrorMessage["code"] = "spawn-failed",
+  ): Promise<ErrorMessage> {
+    if (agentPresent !== false) {
+      const presenceMessage = agentPresent === true
+        ? "The daemon reports an agent present"
+        : "The daemon did not report whether an agent is present";
+      return this.errorMessage(
+        message,
+        errorCode,
+        `${failureMessage}. ${presenceMessage}, so pane ${createdPane.paneId} was left open.`, dispatch,
+      );
+    }
+    const closeOutcome = await this.closePaneWithTimeout(
+      message.nodeId,
+      createdPane,
+      requester,
+    );
+    if (closeOutcome.kind === "closed") {
+      return this.errorMessage(
+        message,
+        errorCode,
+        `${failureMessage}. Pane ${createdPane.paneId} was closed.`, dispatch,
+      );
+    }
+    return this.errorMessage(
+      message,
+      errorCode,
+      `${failureMessage}. ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      dispatch, undefined, { action: "agent.start", close: closeOutcome },
+    );
+  }
+
+  private preSendError(message: AgentSpawnMessage, code: ErrorMessage["code"], errorText: string, fieldPath?: string): ErrorMessage {
+    return this.errorMessage(message, code, errorText, NOT_DISPATCHED, fieldPath);
+  }
+
+  private errorMessage(message: AgentSpawnMessage, code: ErrorMessage["code"], errorText: string, dispatch: string,
+    fieldPath?: string, cleanup?: SpawnCleanup): ErrorMessage {
+    return spawnError(message.requestId, code, errorText, dispatch, fieldPath, cleanup);
+  }
+}
+
+function delayForMs(delayMs: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+}
+
+function readStartedState(value: unknown): StartedAgentState | undefined {
+  if (value === "interactive_ready" || value === "working" || value === "blocked") {
+    return value;
+  }
+  return undefined;
+}
+
+function readGroupingStatus(value: unknown): StartedAgent["groupingStatus"] {
+  if (value === "grouped" || value === "standalone" || value === "ungrouped") {
+    return value;
+  }
+  return undefined;
+}
+
+function readGrouping(record: Readonly<Record<string, unknown>> | undefined): Pick<
+  StartedAgent,
+  "groupingStatus" | "groupingReason"
+> {
+  const groupingStatus = readGroupingStatus(record?.groupingStatus);
+  const groupingReason = record?.groupingReason;
+  return {
+    ...(groupingStatus === undefined ? {} : { groupingStatus }),
+    ...(typeof groupingReason !== "string" || groupingReason.length === 0
+      ? {}
+      : { groupingReason }),
+  };
+}
+
+/**
+ * The selected parent is located by (node, id), never by id alone: terminal ids are minted per
+ * daemon, so a fleet-wide id match proves nothing (CAI-1828, D2). Every hop above it is followed
+ * through the contract's resolver, which only ever matches a name on the node that named it.
+ */
+function ungroupedConnectorRefusal(targetNodeId: string): SpawnParentResolution {
+  return {
+    kind: "refused",
+    message: `machine ${targetNodeId} runs a connector without cross-machine grouping; redeploy it`,
+  };
+}
+
+export function resolveSpawnParent(
+  roster: readonly SpawnParentRecord[],
+  parentNodeId: string,
+  parentAgentId: string,
+): SpawnParentResolution {
+  const walk = walkFleetGroupingParent(roster, parentNodeId, parentAgentId);
+  switch (walk.kind) {
+    case "orchestrator":
+      return {
+        kind: "grouped",
+        parentName: walk.orchestrator.name,
+        parentAgentId: walk.orchestrator.agentId,
+        parentNode: walk.orchestrator.nodeId,
+      };
+    case "absent":
+      return {
+        kind: "refused",
+        message: `Parent agent ${parentAgentId} is not live on machine ${parentNodeId}`,
+      };
+    case "cycle":
+      return { kind: "refused", message: `Parent chain for ${walk.selectedName} contains a cycle` };
+    case "broken":
+      return {
+        kind: "refused",
+        message: `Parent chain for ${walk.selectedName} breaks at ${describeParentRef(walk.brokenAt)}`,
+      };
+    // Answering standalone here caused CAI-1877: the spawn succeeded while the link quietly
+    // vanished. A chosen parent that reaches no orchestrator is refused instead.
+    case "no-orchestrator":
+      return { kind: "refused", message: unlinkableParentMessage(walk.selectedName) };
+  }
+}
+
+function unlinkableParentMessage(parentName: string): string {
+  return `Parent agent ${parentName} is ${UNLINKABLE_PARENT_REASON}, so nothing can group beneath it`;
+}
+
+function describeParentRef(parentRef: FleetParentRef): string {
+  return parentRef.kind === "name"
+    ? `${parentRef.node}/${parentRef.name}`
+    : `${parentRef.node}/${parentRef.id}`;
+}
+
+function timerForMs(callback: () => void, delayMs: number): () => void {
+  const timeoutHandle = setTimeout(callback, delayMs);
+  return () => clearTimeout(timeoutHandle);
+}
+
+type DeadlineOutcome<TValue> =
+  | Readonly<{ kind: "resolved"; value: TValue }>
+  | Readonly<{ kind: "rejected"; error: unknown }>
+  | Readonly<{ kind: "timed-out" }>;
+
+type ClosePaneOutcome =
+  | Readonly<{ kind: "closed" }>
+  | Readonly<{ kind: "retained" }>
+  | Readonly<{ kind: "failed"; error: unknown; dispatch: string }>
+  | Readonly<{ kind: "timed-out"; dispatch: string }>;
+
+async function withTimeout<TValue>(
+  promise: Promise<TValue>,
+  timeoutMs: number,
+  clock: SpawnClock,
+  timer: SpawnTimer,
+): Promise<DeadlineOutcome<TValue>> {
+  return await withDeadline(promise, clock() + timeoutMs, clock, timer);
+}
+
+function withDeadline<TValue>(
+  promise: Promise<TValue>,
+  deadline: number,
+  clock: SpawnClock,
+  timer: SpawnTimer,
+): Promise<DeadlineOutcome<TValue>> {
+  let cancelTimer: (() => void) | undefined;
+  let settled = false;
+  const outcomePromise = new Promise<DeadlineOutcome<TValue>>((resolve) => {
+    const settle = (outcome: DeadlineOutcome<TValue>): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (cancelTimer !== undefined) {
+        cancelTimer();
+      }
+      resolve(outcome);
+    };
+    const settleIfBeforeDeadline = (outcome: Exclude<DeadlineOutcome<TValue>, { kind: "timed-out" }>): void => {
+      if (clock() >= deadline) {
+        settle({ kind: "timed-out" });
+        return;
+      }
+      settle(outcome);
+    };
+    // Late settlement is consumed so a timed-out daemon call cannot trigger further handler actions.
+    Promise.resolve(promise).then(
+      (value) => settleIfBeforeDeadline({ kind: "resolved", value }),
+      (error: unknown) => settleIfBeforeDeadline({ kind: "rejected", error }),
+    );
+    const remainingMs = deadline - clock();
+    if (remainingMs <= 0) {
+      settle({ kind: "timed-out" });
+      return;
+    }
+    try {
+      cancelTimer = timer(() => settle({ kind: "timed-out" }), remainingMs);
+    } catch (error: unknown) {
+      settle({ kind: "rejected", error });
+    }
+  });
+  return outcomePromise;
+}
+
+// Internal test seam: direct tests exercise the shared timer contracts without copying them.
+export { withDeadline };
+
+function settleStartOutcome(input: SettleStartOutcomeInput): StartOutcomePlan {
+  const rawReportRecord = asRecord(input.rawReport);
+  const reportedPaneId = readString(rawReportRecord, "paneId") ?? input.parsedIdentity?.paneId;
+  const hasDivergentReportedPane = reportedPaneId !== undefined && reportedPaneId !== input.createdPaneId;
+  const identityFragments = mergeIdentityFragments(
+    readIdentityFragments(rawReportRecord),
+    input.parsedIdentity === undefined ? [] : readIdentityFragments(input.parsedIdentity),
+  );
+
+  if (input.parsedIdentity !== undefined) {
+    if (hasDivergentReportedPane) {
+      return {
+        kind: "failed",
+        message: `Daemon reported a live agent in pane ${input.parsedIdentity.paneId}, but the created pane ${input.createdPaneId} differs. ${describeStartedIdentity(input.parsedIdentity)} The created pane was not proven empty, so neither pane was closed.`,
+        panesPossiblyLive: [input.createdPaneId, input.parsedIdentity.paneId],
+        identityFragments,
+      };
+    }
+    return {
+      kind: "spawned",
+      identity: input.parsedIdentity,
+    };
+  }
+
+  const panesPossiblyLive = hasDivergentReportedPane && reportedPaneId !== undefined
+    ? [input.createdPaneId, reportedPaneId]
+    : [input.createdPaneId];
+  const identityDescription = describeIdentityFragments(rawReportRecord);
+  const livePaneDescription = hasDivergentReportedPane
+    ? `Daemon reported pane ${reportedPaneId}, but created pane ${input.createdPaneId} was not proven empty; both panes may hold a live agent, so neither pane was closed.`
+    : `Created pane ${input.createdPaneId} may hold a live agent because the daemon did not report a different pane.`;
+  return {
+    kind: "failed",
+    message: `Daemon returned an invalid started-agent identity: ${describeFailure(input.parseError)} ${identityDescription} ${livePaneDescription}`,
+    panesPossiblyLive,
+    identityFragments,
+  };
+}
+
+function describeStartedIdentity(identity: StartedAgent): string {
+  return `Daemon started live agent agentId=${identity.agentId}, sessionId=${identity.sessionId}, paneId=${identity.paneId}`;
+}
+
+function readIdentityFragments(record: Record<string, unknown> | undefined): readonly string[] {
+  const fragments: string[] = [];
+  for (const field of [
+    ["agentId", "agent_id"],
+    ["sessionId", "session_id"],
+    ["paneId", "pane_id"],
+  ] as const) {
+    const value = readString(record, field[0]) ?? readString(record, field[1]);
+    if (value !== undefined) {
+      fragments.push(value);
+    }
+  }
+  return fragments;
+}
+
+function mergeIdentityFragments(
+  firstFragments: readonly string[],
+  secondFragments: readonly string[],
+): readonly string[] {
+  return [...new Set([...firstFragments, ...secondFragments])];
+}
+
+function describeIdentityFragments(record: Record<string, unknown> | undefined): string {
+  const descriptions: string[] = [];
+  for (const field of [
+    ["agentId", "agent_id"],
+    ["sessionId", "session_id"],
+    ["paneId", "pane_id"],
+  ] as const) {
+    const value = readString(record, field[0]) ?? readString(record, field[1]);
+    if (value !== undefined) {
+      descriptions.push(`${field[0]}=${value}`);
+    }
+  }
+  if (descriptions.length === 0) {
+    return "No non-empty identity fragments were returned.";
+  }
+  return `Returned identity fragments: ${descriptions.join(", ")}.`;
+}
+
+function describeSpawnFailure(
+  failure: unknown,
+  spawn?: Readonly<{ name: string; nodeId: string }>,
+): SpawnFailureDetails {
+  const failureRecord = asRecord(failure);
+  const nestedErrorRecord = failureRecord === undefined
+    ? undefined
+    : asRecord(failureRecord.error);
+  const sourceRecord = nestedErrorRecord ?? failureRecord;
+  const code = readString(sourceRecord, "code");
+  const candidatesLine = readString(sourceRecord, "candidatesLine")
+    ?? readString(sourceRecord, "candidates_line")
+    ?? readString(sourceRecord, "candidates");
+  const fallbackMessage = readString(sourceRecord, "message")
+    ?? (failure instanceof Error ? failure.message : undefined)
+    ?? (typeof failure === "string" && failure.length > 0 ? failure : undefined)
+    ?? "Daemon spawn failed without a diagnostic";
+  const dispatch = failure instanceof SpawnAdapterFailure ? failure.dispatch : undefined;
+  const message = spawn !== undefined && code === "agent_name_taken"
+    ? withDispatchDetail(`An agent named ${spawn.name} already exists on ${spawn.nodeId}; pick another name`, dispatch)
+    : spawn !== undefined && code === "invalid_agent_name"
+      ? withDispatchDetail(`${spawn.name} is not a valid agent name`, dispatch)
+      : fallbackMessage;
+  const agentPresent = readBoolean(sourceRecord, "agentPresent")
+    ?? readBoolean(sourceRecord, "agent_present");
+  return { code, message, candidatesLine, agentPresent };
+}
+
+function isPaneBusyFailure(failure: unknown): boolean {
+  return describeSpawnFailure(failure).code === "agent_pane_busy";
+}
+
+function appendCandidatesLine(message: string, candidatesLine: string | undefined): string {
+  if (candidatesLine === undefined || message.includes(candidatesLine)) {
+    return message;
+  }
+  return `${message}\n${candidatesLine}`;
+}
+
+function describePaneOccupancy(occupancy: PaneOccupancy): string {
+  const detail = "detail" in occupancy ? occupancy.detail : undefined;
+  return detail === undefined
+    ? occupancy.status
+    : `${occupancy.status}: ${detail}`;
+}
+
+function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
+  switch (code) {
+    case "claude-signed-out": return `Claude Code is not signed in on ${nodeId}; run claude auth login`;
+    case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
+    case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
+    case "claude-cli-missing": return "Claude Code is not installed on this machine";
+    case "codex-app-server-start-timeout": return "Codex app-server startup timed out";
+    case "codex-cli-missing": return "Codex is not installed on this machine";
+    case "agent-cli-resolved-to-script": return "Agent CLI resolved to a script";
+    case "muse-cli-missing": return "Muse is not installed on this machine";
+    case "gemini-cli-missing": return "Antigravity CLI (agy) is not installed on this machine";
+    case "agent-presence-unavailable": return "Agent CLI presence is unavailable";
+    case "claude-home-folder": return "Claude lanes can't start in the home folder. Use a project folder.";
+    default: return "Codex path not set on this machine";
+  }
+}
+
+function resumeRefusalLine(code: string | undefined, nodeId: string): string | undefined {
+  if (code === "session-live") {
+    return `Already open on ${nodeId}.`;
+  }
+  return code === "session-not-found" ? `Conversation not found on ${nodeId}.` : undefined;
+}
+
+function describeCloseFailure(
+  paneId: string,
+  outcome: Exclude<ClosePaneOutcome, { kind: "closed" }>,
+  timeoutMs: number,
+): string {
+  if (outcome.kind === "retained") return `Pane ${paneId} was left open.`;
+  if (outcome.kind === "timed-out") {
+    if (outcome.dispatch === NOT_DISPATCHED) return `close unconfirmed, pane ${paneId} is possibly live (close timed out after ${timeoutMs}ms)`;
+    return `close unconfirmed, pane ${paneId} is possibly live: pane.close timed out after ${timeoutMs}ms (${outcome.dispatch})`;
+  }
+  const reason = describeFailure(outcome.error);
+  const detail = outcome.dispatch === NOT_DISPATCHED ? reason : relaySpawnFailureText(reason, `${PANE_CLOSE_ACTION} ${outcome.dispatch}`);
+  return `close unconfirmed, pane ${paneId} is possibly live: ${detail}`;
+}
+
+function describeFailure(failure: unknown): string {
+  return describeSpawnFailure(failure).message;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+function readString(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  const value = record?.[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function readBoolean(record: Record<string, unknown> | undefined, key: string): boolean | undefined {
+  const value = record?.[key];
+  return typeof value === "boolean" ? value : undefined;
+}

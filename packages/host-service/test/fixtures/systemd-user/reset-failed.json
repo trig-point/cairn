@@ -1,0 +1,13 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 42",
+  "call": [
+    "systemctl",
+    "--user",
+    "reset-failed",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "",
+  "stderr": ""
+}

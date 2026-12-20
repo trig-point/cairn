@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "generatedAt": "2026-09-16T00:00:00.000Z",
+  "root": "/source/corpus",
+  "fileCount": 1,
+  "files": [
+    {
+      "path": "alpha.md",
+      "bytes": 11,
+      "sha256": "feb679e83656b81740d7ec1238cc44ffe317decbdddf5bcf7127ca597b205d1e"
+    }
+  ],
+  "skipped": []
+}

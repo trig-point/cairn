@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import { parseServerMessage, type OperatorRulingRequestMessage, type OperatorRulingResultMessage } from "@cairn/contract";
+import { cardDigest, type OverrideEntry } from "@cairn/contract/operator-ruling";
+import WebSocket from "ws";
+import { openOperatorRulings } from "../src/operator-rulings.ts";
+import { operatorRulingDisposition } from "../src/operator-rulings-handler.ts";
+import { MessageRouter, type RouterDispositionTable } from "../src/router/router.ts";
+import type { SidecarConnection } from "../src/sidecar.ts";
+import { TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./helpers.mts";
+
+const at = "2026-12-12T12:00:00.000Z";
+const later = "2026-12-12T12:01:00.000Z";
+const until = "2026-12-13T12:00:00.000Z";
+const confirmation = { words: "yes", at, session: "terminal" };
+const list = { action: "list", includeEnded: true } as const;
+type Operation = OperatorRulingRequestMessage["operation"];
+type Result = OperatorRulingResultMessage["result"];
+type Authority = Pick<SidecarConnection, "laneNodeId" | "laneAskOwner" | "laneCredentialCurrent" | "revoked">;
+
+class TestSocket extends EventEmitter {
+  public readyState: number = WebSocket.OPEN;
+  public bufferedAmount = 0;
+
+  public send(data: string, callback?: (error?: Error) => void): void {
+    this.emit("reply", parseServerMessage(JSON.parse(data)));
+    callback?.();
+  }
+
+  public close(): void {
+    this.readyState = WebSocket.CLOSED;
+    this.emit("close");
+  }
+
+  public terminate(): void {
+    this.close();
+  }
+}
+
+function admitted(machine = "member-a", owner = "owner-a"): Authority {
+  return { laneNodeId: machine, laneAskOwner: owner, laneCredentialCurrent: () => true, revoked: new AbortController().signal };
+}
+
+function fixture(context: TestContext, host = true, openStore = openOperatorRulings) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-ruling-requests-"));
+  const statePath = join(directory, "fleet");
+  let monotonicAt = at;
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse(at) });
+  const disposition = operatorRulingDisposition(statePath, host, openStore);
+  const router = new MessageRouter({ nodeIdDefault: "host", diagnostics: () => undefined,
+    monotonicNow: () => Date.parse(monotonicAt) - performance.timeOrigin,
+    dispositions: { "operator.ruling.request": disposition } as RouterDispositionTable });
+  context.after(() => {
+    router.close();
+    disposition.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const connect = (authority: Authority = admitted(), version = 58) => {
+    const socket = new TestSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, ownerId: "connection-owner", version,
+      peerCapabilities: [], ...authority });
+    return async (operation: Operation) => {
+      const reply = once(socket, "reply");
+      socket.emit("message", Buffer.from(JSON.stringify({ type: "operator.ruling.request", requestId: "request", operation })), false);
+      const [message] = await reply as [ReturnType<typeof parseServerMessage>];
+      assert.ok("requestId" in message && message.requestId === "request");
+      return message;
+    };
+  };
+  return { connect, advance: () => { monotonicAt = later; context.mock.timers.setTime(Date.parse(later)); }, path: `${statePath}.operator-rulings` };
+}
+
+function ruling(id: string, kind: "standing" | "temporary" = "standing"): OverrideEntry {
+  const entry = { id, kind, rule: "Keep the report", raw: confirmation, setAt: at, setBy: "operator", ...(kind === "temporary" ? { until } : {}) };
+  return { ...entry, confirmed: { ...confirmation, card: cardDigest(entry) } };
+}
+
+function resultOf<TKind extends Result["kind"]>(reply: ReturnType<typeof parseServerMessage>, kind: TKind): Extract<Result, { kind: TKind }> {
+  assert.ok(reply.type === "operator.ruling.result" && reply.result.kind === kind, JSON.stringify(reply));
+  return reply.result as Extract<Result, { kind: TKind }>;
+}
+
+void test("admitted machines read and stamp ruling mutations across credential owners", { timeout: ceiling }, async context => {
+  const { connect, advance, path } = fixture(context);
+  const first = connect();
+  const second = connect(admitted("member-b", "owner-b"));
+  const standing = ruling("standing");
+  const temporary = ruling("temporary", "temporary");
+  const legacy: OverrideEntry = { id: "legacy", kind: "temporary", rule: "Keep the legacy report", raw: { ...confirmation, session: null },
+    setAt: at, setBy: "operator", until, legacy: true };
+  const created = resultOf(await first({ action: "add", entry: standing }), "entry");
+  assert.deepEqual(created.origin, { machine: "member-a", receivedAt: at });
+  assert.equal(resultOf(await first({ action: "add", entry: temporary }), "entry").changed, true);
+  assert.equal(resultOf(await first({ action: "import", entries: [legacy] }), "import").imported, 1);
+  const before = resultOf(await second(list), "list");
+  assert.equal(before.revision, 3);
+  assert.equal(before.entries.length, 3);
+  advance();
+  for (const operation of [
+    { action: "clear", id: temporary.id, setAt: at, clearedAt: later },
+    { action: "retire", id: standing.id, retired: { ...confirmation, at: later } },
+    { action: "scope", id: legacy.id, scope: ["crew-a"] },
+  ] satisfies Operation[]) {
+    const updated = resultOf(await second(operation), "entry");
+    assert.equal(updated.changed, true);
+    assert.deepEqual(updated.origin, { machine: "member-b", receivedAt: later });
+  }
+  const after = resultOf(await first(list), "list");
+  assert.equal(after.storeId, before.storeId);
+  assert.equal(after.revision, 6);
+  assert.deepEqual(after.entries.map(({ origin }) => origin), Array.from({ length: 3 }, () => ({ machine: "member-b", receivedAt: later })));
+  const database = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.deepEqual(database.prepare("SELECT DISTINCT owner FROM rulings").all().map(row => row.owner), ["owner-b"]);
+  } finally {
+    database.close();
+  }
+  context.mock.timers.setTime(Date.parse(until));
+  const resumed = { ...ruling("after-resume"), setAt: until };
+  const added = resultOf(await second({ action: "add", entry: resumed }), "entry");
+  assert.deepEqual(added.origin, { machine: "member-b", receivedAt: until });
+});
+
+void test("host ruling requests require a current lane credential and valid paging", { timeout: ceiling }, async context => {
+  const { connect, path } = fixture(context);
+  for (const authority of [{}, { ...admitted(), laneCredentialCurrent: () => false }]) {
+    const send = connect(authority);
+    for (const operation of [list, { action: "add", entry: ruling("refused") }] satisfies Operation[]) {
+      assert.equal(resultOf(await send(operation), "error").code, "unauthenticated");
+    }
+  }
+  for (const [send, operation, code] of [
+    [connect(), { ...list, cursor: { storeId: "invalid", revision: 0, offset: 0 } }, "validation-failed"],
+  ] as const) {
+    const reply = await send(operation);
+    assert.ok(reply.type === "error" && reply.code === code, JSON.stringify(reply));
+  }
+  assert.equal(existsSync(path), false);
+});
+
+void test("non-host rulings requests return not-host without opening a store", { timeout: ceiling }, async context => {
+  const { connect, path } = fixture(context, false);
+  assert.equal(resultOf(await connect()(list), "error").code, "not-host");
+  assert.equal(existsSync(path), false);
+});
+
+void test("ruling conflict details remove control characters from copied ids", { timeout: ceiling }, async context => {
+  const { connect } = fixture(context, true, statePath => ({
+    ...openOperatorRulings(statePath),
+    mutate: () => ({ kind: "error", code: "conflict", detail: "Import conflicts (1): bad\u001b[31m" }),
+  }));
+  assert.deepEqual(resultOf(await connect()({ action: "import", entries: [ruling("fixture")] }), "error"),
+    { kind: "error", code: "conflict", detail: "Import conflicts (1): bad[31m" });
+});
+
+void test("ruling writes report SQLite contention as busy and leave the store usable", { timeout: ceiling }, async context => {
+  const { connect, path } = fixture(context);
+  const send = connect();
+  assert.equal(resultOf(await send(list), "list").revision, 0);
+  const writer = new DatabaseSync(path);
+  const operation = { action: "add", entry: ruling("contended") } as const;
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    assert.deepEqual(resultOf(await send(operation), "error"),
+      { kind: "error", code: "busy", detail: "Rulings store busy. Retry." });
+  } finally {
+    writer.close();
+  }
+  assert.equal(resultOf(await send(operation), "entry").revision, 1);
+});
+
+void test("other SQLite failures return an internal error without closing the lane", { timeout: ceiling }, async context => {
+  const { connect, path } = fixture(context);
+  const send = connect();
+  assert.equal(resultOf(await send(list), "list").revision, 0);
+  const database = new DatabaseSync(path);
+  try {
+    database.exec("CREATE TRIGGER reject_ruling BEFORE INSERT ON rulings BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END");
+    const reply = await send({ action: "add", entry: ruling("refused") });
+    assert.ok(reply.type === "error" && reply.code === "internal", JSON.stringify(reply));
+    assert.equal(resultOf(await send(list), "list").revision, 0);
+  } finally {
+    database.close();
+  }
+});

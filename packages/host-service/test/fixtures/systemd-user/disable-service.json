@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 15",
+  "call": [
+    "systemctl",
+    "--user",
+    "disable",
+    "--now",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "",
+  "stderr": "Removed '/home/cairn-agent/.config/systemd/user/default.target.wants/cairn-lane-smoke-cai-2058.service'.\n"
+}

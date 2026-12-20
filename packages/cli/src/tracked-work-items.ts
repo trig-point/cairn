@@ -1,0 +1,122 @@
+import { randomUUID } from "node:crypto";
+import { TRACKED_WORK_SLICES_CAPABILITY } from "@cairn/contract";
+import {
+  decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
+} from "@cairn/contract/tracked-work-page";
+import { admissionClock } from "./admission-probe.ts";
+import { installWait, type ProgressContext } from "./install-progress.ts";
+import { escapeUnprintable } from "./setup/cloudflare-client.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection } from "./setup-plane-client.ts";
+
+export const TRACKED_WORK_ITEMS_USAGE = [
+  "  cairn tracked-work list [--json]",
+  "  cairn tracked-work show <item id> [--json]",
+].join("\n");
+
+const REQUEST_DEADLINE_MS = 10_000;
+const REGISTER_LINE = "Register projects with the Track form on the Tracked work page.";
+
+type ItemsContext = Pick<ProgressContext, "progress"> & Readonly<{ environment: NodeJS.ProcessEnv; print: (line: string) => void; warn: (line: string) => void }>;
+
+/** One summary read over the lane uplink, the connection `cairn ask post` uses; the host meters lane reads. */
+function readSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
+  const terminal = context.progress;
+  // The progress line owns the terminal line; stdout stays clean for the result.
+  const progress = terminal?.isTerminal === true ? { isTerminal: true, write: (text: string) => terminal.write(text === "\n" ? "\r\u001b[2K" : text) } : terminal;
+  return installWait({ progress, elapsed: true }, "Reading tracked work", admissionClock, () => fetchSummary(context, project));
+}
+
+async function fetchSummary(context: ItemsContext, project: string | null): Promise<TrackedWorkSummary> {
+  const request = encodeTrackedWorkPageRequest({ directors: { scope: "all" }, project });
+  if (!request.ok) throw new Error("Invalid item id");
+  const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+  const endpoint = await loadLanePlaneEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES)
+    .catch(() => { throw new Error("Could not load the Cairn connection"); });
+  const plane = await openPlaneConnection(endpoint, signal);
+  try {
+    const ack = plane.history().find(message => message.type === "hello.ack");
+    if (ack?.type !== "hello.ack" || !ack.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY)) throw new Error("Host does not support tracked work reads");
+    const requestId = randomUUID();
+    const fromIndex = plane.history().length;
+    plane.send({ type: "tracked-work.summary.get", requestId, version: "1", request: request.value });
+    const reply = await plane.waitFor(message => ("requestId" in message && message.requestId === requestId
+      && (message.type === "error" || message.type === "tracked-work.summary.snapshot") ? message : undefined), signal, fromIndex);
+    if (reply.type === "error") throw new Error(reply.code === "too-soon" ? "Busy, try again shortly" : reply.message);
+    if (reply.type !== "tracked-work.summary.snapshot") throw new Error("The host sent an unexpected reply");
+    const summary = decodeTrackedWorkSummaryTolerant(reply.summary);
+    if (!summary.ok) throw new Error("The host sent tracked work this cairn cannot read");
+    return summary.value;
+  } finally { plane.close("terminate"); }
+}
+
+/** Titles and names come from Linear and GitHub, where collaborators edit them, so every printed field is escaped. */
+const printable = escapeUnprintable;
+
+function statusText(status: ProjectStatus): string {
+  const word = status.word.replaceAll("-", " ");
+  if ("reason" in status) return `${word}: ${printable(status.reason)}`;
+  if (status.word === "in-progress" && (status.blocked > 0 || status.needYou > 0)) return `${word} (${status.blocked} blocked, ${status.needYou} need you)`;
+  return word;
+}
+
+function sourceText(source: SourceStatus): string {
+  const state = source.state.replaceAll("-", " ");
+  return source.failedOrUnread > 0 ? `${state} (${source.failedOrUnread} unread or failed)` : state;
+}
+
+const nameOf = (entry: RailEntry) => printable(entry.project?.name ?? entry.words);
+
+function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: SummaryDetail): string[] {
+  const { orchestrator } = entry;
+  const members = (detail.members ?? []).map(member =>
+    `  ${printable(member.identifier)}  ${printable(member.workflowStateName)}  ${member.stage}  ${printable(member.title)}`);
+  return [
+    `${entry.itemId}  ${statusText(entry.status)}`,
+    `${nameOf(entry)} (${printable(entry.tier)})`,
+    `Linear: ${sourceText(summary.sources.linear)}. GitHub: ${sourceText(summary.sources.github)}.`,
+    `Orchestrator: ${orchestrator === null ? "none" : `${printable(orchestrator.name)} on ${printable(orchestrator.node)}`}`,
+    ...(detail.nextStep === null ? [] : [`Next: ${printable(detail.nextStep.identifier)}`]),
+    ...(detail.members === null ? ["Members: not read yet"] : [`Members shown: ${detail.members.length}`, ...members]),
+    ...(detail.completed === null ? [] : [`Completed: ${detail.completed.count}`]),
+    ...(detail.pullRequests === null ? [] : [`Pull requests: ${detail.pullRequests.distinct}`]),
+  ];
+}
+
+async function listItems(context: ItemsContext, json: boolean): Promise<number> {
+  const summary = await readSummary(context, null);
+  if (json) context.print(escapeUnprintable(JSON.stringify({ readAt: summary.readAt, sources: summary.sources, items: summary.rail })));
+  else if (summary.rail.length === 0) context.print("No tracked items.");
+  else for (const entry of summary.rail) context.print(`${entry.itemId}  ${printable(entry.tier)}  ${statusText(entry.status)}  ${nameOf(entry)}`);
+  return 0;
+}
+
+async function showItem(context: ItemsContext, itemId: string, json: boolean): Promise<number> {
+  const summary = await readSummary(context, itemId);
+  const entry = summary.rail.find(candidate => candidate.itemId === itemId);
+  if (entry === undefined || summary.selection.kind === "missing" || summary.selection.kind === "none") throw new Error(`No tracked item ${printable(itemId)}`);
+  if (summary.selection.kind === "too-large") throw new Error(`Item ${printable(itemId)} is too large to show`);
+  const { detail } = summary.selection;
+  if (json) context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, detail })));
+  else for (const line of showLines(entry, summary, detail)) context.print(line);
+  return 0;
+}
+
+/** Runs list or show, or points register at the web form; undefined means the arguments are not one of them. */
+export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext): Promise<number | undefined> {
+  const [verb, ...rest] = args;
+  if (verb === "register") {
+    context.warn(REGISTER_LINE);
+    return 1;
+  }
+  if (verb !== "list" && verb !== "show") return undefined;
+  const json = rest.includes("--json");
+  const operands = rest.filter(argument => argument !== "--json");
+  if (rest.length - operands.length > 1 || operands.length !== (verb === "list" ? 0 : 1) || operands.some(operand => operand.startsWith("-"))) return undefined;
+  try {
+    return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
+  } catch (error) {
+    context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);
+    return 1;
+  }
+}

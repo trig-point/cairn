@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <meta name="description" content="Cairn web control plane" />
+    <meta name="theme-color" content="#f7f7f6" />
+    <!-- Runs before first paint so a chosen theme never flashes the other one; the key is THEME_STORAGE_KEY in src/features/settings/theme.ts. -->
+    <script>
+      (function () {
+        try {
+          var choice = "system";
+          try { choice = localStorage.getItem("cairn.ui.theme"); } catch (error) {}
+          if (choice === "light" || choice === "dark") document.documentElement.dataset.theme = choice;
+          var dark = choice === "dark" || (choice !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#131315" : "#f7f7f6");
+        } catch (error) {}
+      })();
+    </script>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Credentials let the manifest fetch carry the Cloudflare Access cookie instead of being redirected to login. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <title>Cairn</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

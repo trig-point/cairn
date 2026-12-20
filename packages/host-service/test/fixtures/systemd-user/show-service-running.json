@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 7, the read-back after register",
+  "call": [
+    "systemctl",
+    "--user",
+    "show",
+    "--property=LoadState,ActiveState,SubState,FragmentPath,UnitFileState,MainPID,Restart,RestartUSec,StartLimitIntervalUSec",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "LoadState=loaded\nActiveState=active\nSubState=running\nFragmentPath=/home/cairn-agent/.config/systemd/user/cairn-lane-smoke-cai-2058.service\nUnitFileState=enabled\nStartLimitIntervalUSec=0\nRestart=always\nRestartUSec=10s\nMainPID=3063764\n",
+  "stderr": ""
+}

@@ -1,0 +1,256 @@
+/* The tracked work page: the project rail and the selected project's header. */
+.tracked-work__scope {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-3);
+  min-width: 0;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.tracked-work__title {
+  color: var(--color-ink);
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+.tracked-work__empty {
+  margin: 0;
+  padding: var(--spacing-6) var(--spacing-5);
+  color: var(--color-ink-2);
+}
+
+.tracked-work__silent {
+  margin: 0;
+  padding: var(--spacing-3) var(--spacing-5);
+  list-style: none;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.tracked-work__silent-line {
+  padding-left: var(--spacing-3);
+  border-left: 3px solid var(--color-caution);
+}
+
+.tracked-work__silent-machine {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.tracked-work__status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-2);
+  min-width: 0;
+  font-size: var(--step--1);
+}
+
+.tracked-work__status-detail {
+  color: var(--color-ink-2);
+}
+
+.tracked-work-rail {
+  display: grid;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-3);
+}
+
+.tracked-work-rail__heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-2);
+  margin: 0;
+  font-size: var(--step-2);
+  font-weight: 600;
+}
+
+.tracked-work-rail__count,
+.tracked-work-rail__meta {
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.tracked-work-rail__tier-label {
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.tracked-work-rail__initiative {
+  display: grid;
+  gap: var(--spacing-1);
+  border-left: 2px solid var(--color-border-strong);
+  padding-left: var(--spacing-2);
+}
+
+.tracked-work-rail__initiative-label {
+  margin: 0;
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.tracked-work-rail__project {
+  display: grid;
+  gap: var(--spacing-1);
+  width: 100%;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  padding: var(--spacing-2);
+  color: var(--color-ink);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tracked-work-rail__project:hover {
+  background: var(--color-bg-sunk);
+}
+
+.tracked-work-rail__project[aria-current="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+}
+
+.tracked-work-rail__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tracked-work-rail__meta {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.tracked-work-project {
+  gap: var(--spacing-4);
+  padding: var(--spacing-6) var(--spacing-5);
+}
+
+.tracked-work-project__header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--spacing-2) var(--spacing-4);
+  align-items: start;
+}
+
+.tracked-work-project__title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.tracked-work-project__name {
+  margin: 0;
+  font-size: var(--step-3);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Give the link a box so the app's 44 px touch minimum applies. */
+.tracked-work-project__name a {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+.tracked-work-project__name a:hover {
+  text-decoration: underline;
+}
+
+.tracked-work-project__status {
+  height: auto;
+  min-height: 2rem;
+  white-space: normal;
+}
+
+.tracked-work-project__meta {
+  grid-column: 1;
+  margin: 0;
+  color: var(--color-ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+.tracked-work-project__views {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+/* Let the list grow past its fixed height so the 44 px touch tabs sit inside its padding. */
+@media (pointer: coarse) {
+  .tracked-work-project__views {
+    height: auto;
+  }
+}
+
+.tracked-work-rail__remove {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: 0 var(--spacing-2) var(--spacing-1);
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+/* Track a Linear project: one field, one button and the outcome line, under the rail. */
+.tracked-work-rail__track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: 0 var(--spacing-3) var(--spacing-4);
+}
+
+/* The global button rule is unlayered and beats utility classes, so the disabled state needs a selector here. */
+.tracked-work-rail__track-button:disabled,
+.tracked-work-rail__track-button:disabled:hover {
+  border-color: var(--color-border);
+  color: var(--color-ink-3);
+  background: transparent;
+  cursor: not-allowed;
+}
+
+.tracked-work-rail__track-line {
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.tracked-work-project__notes {
+  grid-column: 1 / -1;
+  color: var(--color-caution);
+  font-size: var(--step--1);
+  overflow-wrap: anywhere;
+}
+
+.tracked-work-project__notes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tracked-work-project__notes-title {
+  margin: 0;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.tracked-work-project__map-note {
+  grid-column: 2;
+  margin: 0;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  text-align: right;
+}

@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows 11, PowerShell 5.1) over ssh, smoke/windows-task.mts run 4, call 41-preflight",
+  "capturedAt": "2026-09-28T10:52:16.981Z",
+  "operation": "preflight",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"listed\",\"tasks\":[{\"triggerLimits\":[\"\"],\"restartCount\":999,\"actions\":[\"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \\\"C:\\\\fixture\\\\mavis\\\\winlanes\\\\cai-2041\\\\smoke\\\\launchers\\\\cairn-lane-smoke-cai-2041.ps1\\\"\"],\"restartInterval\":\"PT1M\",\"name\":\"cairn-lane-smoke-cai-2041\",\"timeLimit\":\"PT0S\",\"state\":\"Ready\",\"taskPath\":\"\\\\\"},{\"triggerLimits\":[\"\"],\"restartCount\":0,\"actions\":[\"cmd.exe /c exit 0\"],\"restartInterval\":\"\",\"name\":\"cairn-lane-smoke-cai-2041-limit\",\"timeLimit\":\"PT72H\",\"state\":\"Ready\",\"taskPath\":\"\\\\\"}]}\r\n",
+  "stderr": ""
+}

@@ -1,0 +1,26 @@
+[0m[38;2;255;193;7m⚠ 5 MCP servers need authentication[0m[38;2;153;153;153m · run /mcp[0m
+[0m[38;2;255;193;7m⚠ Your login expires in 2 days[0m[38;2;153;153;153m · run /login to renew[0m
+
+[0m[38;2;80;80;80m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse AskUserQuestion now. Ask exactly: Which environment should the probe target? Offer [0m[48;2;55;55;55m   [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mthese options: Staging with description Run the probe against staging. No production data[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mtouched.; Production with description Run the probe directly against production, no [0m[48;2;55;55;55m      [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mextra safeguards.; Production with backup + rollback plan with description Target [0m[48;2;55;55;55m        [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mproduction, but only after a full backup is taken and a rollback plan is documented in [0m[48;2;55;55;55m   [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mthe runbook before anything is touched.[0m[48;2;55;55;55m                                                   [0m
+[0m[38;2;153;153;153m────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;0;0;0m[48;2;177;185;249m ☐ Environment [0m
+
+[0m[1m[38;2;255;255;255mWhich environment should the probe target?[0m
+
+[0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mStaging[0m
+     [0m[38;2;153;153;153mRun the probe against staging. No production data touched.[0m
+  [0m[38;2;153;153;153m2. [0mProduction
+     [0m[38;2;153;153;153mRun the probe directly against production, no extra safeguards.[0m
+  [0m[38;2;153;153;153m3. [0mProduction with backup + rollback plan
+     [0m[38;2;153;153;153mTarget production, but only after a full backup is taken and a rollback plan is [0m
+     [0m[38;2;153;153;153mdocumented in the runbook before anything is touched.[0m
+  [0m[38;2;153;153;153m4. Type something.[0m
+[0m[38;2;153;153;153m────────────────────────────────────────────────────────────────────────────────────────────[0m
+  5. Chat about this
+
+[0m[38;2;153;153;153mEnter to select · ↑/↓ to navigate · Esc to cancel[0m

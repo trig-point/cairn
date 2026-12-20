@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { appendFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
+import { privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
+import { publish } from "../support/install-macos-host-guest.mts";
+import { journeySignInEvidence, signInSecrets } from "../support/journey-sign-in-evidence.mts";
+import { deployedSignInOutcome, journeySignIn, readSignInEvidenceHistory } from "../support/journey-sign-in.mts";
+import { captureSignInCommand, journeySignInStatus, SIGN_IN_PROBE_TIMEOUT_MS, type SignInOutput } from "../support/journey-sign-in-status.mts";
+import { claudeSettings, claudeState, codexConfig, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInFailures, standInReply } from "../support/stand-in-model.mts";
+
+void test("the agent config keeps the provisioned Codex line and Claude's other settings, and refuses a Codex config that already names a model", () => {
+  assert.equal(codexConfig('cli_auth_credentials_store = "file"\n[mcp_servers.other]\ncommand = "other"\n', 4000), 'model = "stand-in"\nmodel_provider = "standin"\ncli_auth_credentials_store = "file"\n'
+    + '[mcp_servers.other]\ncommand = "other"\n\n[model_providers.standin]\nname = "Stand-in"\nbase_url = "http://127.0.0.1:4000/v1"\nwire_api = "responses"\n');
+  assert.throws(() => codexConfig('model = "gpt"\n'), /already names a model/u);
+  assert.deepEqual(JSON.parse(claudeSettings('{"theme":"dark","env":{"KEEP":"1"}}', 4000)), { theme: "dark",
+    env: { KEEP: "1", ANTHROPIC_BASE_URL: "http://127.0.0.1:4000", ANTHROPIC_AUTH_TOKEN: STAND_IN_TOKEN, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } });
+  assert.equal((JSON.parse(claudeSettings(undefined)) as { env: Record<string, string> }).env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${STAND_IN_PORT}`);
+  assert.throws(() => claudeSettings("[]"), /not an object/u);
+  assert.deepEqual(JSON.parse(claudeState('{"projects":{"/w":{}},"hasCompletedOnboarding":false}')), { projects: { "/w": {} }, hasCompletedOnboarding: true });
+});
+
+void test("the stand-in fails visibly when it never answered or an agent the journey started never asked it", () => {
+  assert.deepEqual(standInFailures(false, undefined, [], {}), ["STAND_IN_UNAVAILABLE"]);
+  const counts = requestCounts(["/v1/messages?beta=true", "/v1/models"]);
+  assert.deepEqual(standInFailures(true, counts, ["claude"], {}), []);
+  assert.deepEqual(standInFailures(true, counts, ["codex"], {}), ["STAND_IN_NOT_CALLED codex"]);
+  assert.deepEqual(standInFailures(true, counts, ["claude"], requestCounts(["/v1/messages"])), ["STAND_IN_NOT_CALLED claude"]);
+  for (const [after, before] of [[undefined, {}], [counts, undefined]] as const) assert.deepEqual(standInFailures(true, after, ["claude"], before), ["STAND_IN_NOT_CALLED claude (request counts unreadable)"]);
+});
+
+void test("a second install reuses its complete Codex stand-in config", () => {
+  const provisioned = 'cli_auth_credentials_store = "file"\n[mcp_servers.other]\ncommand = "other"\n';
+  const previous = codexConfig(provisioned);
+  assert.equal(codexConfig(previous), previous);
+  const afterTrustSeed = previous + '\n[projects."/work/project"]\ntrust_level = "trusted"\n';
+  assert.equal(codexConfig(afterTrustSeed), afterTrustSeed);
+  const empty = codexConfig("");
+  assert.equal(codexConfig(empty), empty);
+
+  const conflicts = [
+    previous.replace("127.0.0.1", "localhost"),
+    previous.replace('wire_api = "responses"\n', ""),
+    previous + 'requires_openai_auth = true\n',
+    previous + '\n[profiles.work]\nmodel = "custom"\nmodel_provider = "openai"\n',
+    previous + '\n[profiles.work]\n"model" = "custom"\n"model_provider" = "openai"\n',
+    previous.replace('[mcp_servers.other]\n', 'profile = "work"\n[mcp_servers.other]\n'),
+    'model_provider = "custom"\n',
+    '"model" = "custom"\n',
+  ];
+  for (const config of conflicts) {
+    assert.throws(() => codexConfig(config), /already names a model/u);
+  }
+  const duplicate = previous.replace('[mcp_servers.other]\n', 'model = "custom"\n[mcp_servers.other]\n');
+  assert.throws(() => codexConfig(duplicate), /invalid TOML/u);
+  assert.throws(() => codexConfig('model_providers = { other = { name = "Unused" } }\n'), /invalid TOML/u);
+});
+
+void test("stand-in setup avoids rewriting reused or invalid Codex config", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-stand-in-"));
+  context.after(() => rm(folder, { recursive: true }));
+  const codexHome = join(folder, ".codex");
+  const configPath = join(codexHome, "config.toml");
+  const existing = Buffer.from(codexConfig(""));
+  await mkdir(codexHome);
+  await writeFile(configPath, existing);
+  await utimes(configPath, 946684800, 946684800);
+  const originalModifiedAt = (await stat(configPath)).mtimeMs;
+  await pointAgentsAtStandIn(folder, () => Promise.resolve(true));
+  assert.equal((await stat(configPath)).mtimeMs, originalModifiedAt);
+  assert.deepEqual(await readFile(configPath), existing);
+
+  const bytes = Buffer.concat([existing, Buffer.from([0x23, 0x20, 0xe9])]);
+  await writeFile(configPath, bytes);
+  await assert.rejects(pointAgentsAtStandIn(folder, () => Promise.resolve(true)), { code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
+  assert.deepEqual(await readFile(configPath), bytes);
+});
+
+void test("CAI-3918 a setup stage that called the model, or whose counts are unreadable, fails naming the agent", () => {
+  const counts = requestCounts(["/v1/messages", "/v1/models"]);
+  assert.deepEqual(standInFailures(true, counts, [], {}, ["claude", "codex"]), ["STAND_IN_CALLED_DURING_SETUP claude"]);
+  assert.deepEqual(standInFailures(true, counts, [], counts, ["claude", "codex"]), []);
+  assert.deepEqual(standInFailures(true, undefined, [], {}, ["codex"]), ["STAND_IN_CALLED_DURING_SETUP codex (request counts unreadable)"]);
+});
+
+void test("the stand-in answers a Reply with exactly ask with its token, whatever the token is", () => assert.equal(standInReply([{ role: "user", content: [{ type: "text", text: "Reply with exactly CAIRN_CHECK_0b6c. Do not use tools." }] }]), "CAIRN_CHECK_0b6c"));
+
+void test("the installed lane stops only after its endpoint records a new request", async () => {
+  const endpoint = "/v1/responses", nextRead = Promise.withResolvers<void>(), recorded = Promise.withResolvers<void>();
+  let reads = 0;
+  const stop = waitForInstalledModelRequest("nightly-codex", endpoint, 1, async () => {
+    if (++reads === 1) return requestCounts([endpoint, "/v1/messages"]);
+    nextRead.resolve();
+    await recorded.promise;
+    return requestCounts([endpoint, endpoint, "/v1/messages"]);
+  }).then(() => "stopped");
+  try {
+    assert.equal(await Promise.race([nextRead.promise.then(() => "waiting for journal"), stop]), "waiting for journal");
+  } finally { recorded.resolve(); }
+  assert.equal(await stop, "stopped");
+});
+
+const codexReady = { exitCode: 0, stdout: "", stderr: "Logged in using ChatGPT" };
+const codexConfigText = 'cli_auth_credentials_store = "file"\n[mcp_servers.cairn-corpus]\ncommand = "cairn"\n';
+const fakeCodexAuth = (input: string) => JSON.stringify({ OPENAI_API_KEY: input.trim() });
+const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+
+async function realSignInFixture(context: TestContext) {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "cairn-sign-in-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const codex = join(home, ".codex"), work = join(home, "private"), auth = join(codex, "auth.json"), config = join(codex, "config.toml");
+  await Promise.all([mkdir(codex), mkdir(work)]);
+  await writeFile(config, codexConfigText);
+  const account = "fixture-desktop", masks: string[] = [];
+  const keychain = '{"claudeAiOauth":{"accessToken":"synthetic-claude-keychain-token","refreshToken":"synthetic-refresh-keychain-token"}}';
+  const make = (output: SignInOutput = codexReady, agent: "claude" | "codex" = "codex", privateCodexAuthFile?: string) => journeySignIn({ agent, accountHome: home, account, privateRunDirectory: work,
+    environment: { [homeKey]: join(home, "foreign"), CODEX_HOME: codex, OPENAI_API_KEY: "synthetic-ambient-key" }, mask: line => masks.push(line),
+    ...(privateCodexAuthFile ? { privateCodexAuthFile } : {}),
+    readClaudeKeychain: () => Promise.resolve(keychain),
+    claude: (_args, environment) => {
+      assert.equal(environment[homeKey], home);
+      return Promise.resolve(cliSignInFixtures[0][1]);
+    },
+    codex: async (args, environment, input) => {
+      assert.equal(environment.OPENAI_API_KEY, undefined);
+      if (args[1] === "status") return output;
+      await writeFile(join(environment.CODEX_HOME!, "auth.json"), fakeCodexAuth(input!));
+      return { exitCode: 0, stdout: "", stderr: "" };
+    } });
+  return { make, account, auth, config, home, work };
+}
+
+void test("real auth and MCP config survive the stand-in stage", async context => {
+  const { make, account, auth, config, work } = await realSignInFixture(context);
+  const run = make(), real = { account, environment: run.environment.deployed }, isolated = run.environment["stand-in"];
+  const credential = fakeCodexAuth("synthetic-real-key");
+  await writeFile(auth, credential);
+  await run.prepareStandIn(real);
+  await assert.rejects(run.verifyStandIn(real), /installed-home/u);
+  await run.verifyStandIn({ account, environment: isolated });
+  assert.equal(await readFile(join(isolated.CODEX_HOME, "auth.json"), "utf8"), fakeCodexAuth(STAND_IN_TOKEN));
+  const restored = join(work, "agent-sign-in", "restored");
+  await writeFile(restored, "");
+  await make().restoreAfterStandIn(() => Promise.resolve());
+  assert.equal(await readFile(restored, "utf8"), account);
+  assert.equal(await readFile(auth, "utf8"), credential);
+  assert.equal(await readFile(config, "utf8"), codexConfigText);
+  await appendFile(join(isolated.CODEX_HOME, "config.toml"), '\n[mcp_servers.cairn-corpus]\ncommand = "cairn"\n');
+  await run.verifyCorpusRegistration(real, () => Promise.reject(new Error("Existing registration must be kept")));
+  assert.equal(await run.deployed(real, () => Promise.resolve(codexReady)), "complete");
+  await writeFile(auth, fakeCodexAuth("synthetic-rotated-key"));
+  await make().evidence.refresh();
+  assert.deepEqual(new Set(await readSignInEvidenceHistory(run.tokenHistory)), new Set(["synthetic-real-key", "synthetic-ambient-key", "synthetic-rotated-key"]));
+  await run.cleanStandIn();
+  await assert.rejects(readFile(join(isolated.CODEX_HOME, "auth.json")), { code: "ENOENT" });
+
+  const tart = await realSignInFixture(context);
+  const claude = tart.make(undefined, "claude");
+  const keychainCommand = context.mock.method(childProcess, "execFile", () => assert.fail("The injected reader must keep the real keychain closed"));
+  syncBuiltinESMExports();
+  context.after(() => { keychainCommand.mock.restore(); syncBuiltinESMExports(); });
+  const claudeLaunch = { account: tart.account, environment: { ...claude.environment.deployed, [homeKey]: tart.home } };
+  for (const home of [join(tart.home, "foreign"), "."]) {
+    await assert.rejects(claude.prepareStandIn({ ...claudeLaunch, environment: { ...claudeLaunch.environment, [homeKey]: home } }), /installed-home/u);
+  }
+  await claude.prepareStandIn(claudeLaunch);
+  assert.ok((await readSignInEvidenceHistory(claude.tokenHistory)).includes("synthetic-claude-keychain-token"));
+  const unexpected = join(tart.home, ".claude.json");
+  await writeFile(unexpected, '{"hasCompletedOnboarding":true}');
+  for (let attempt = 0; attempt < 2; attempt++) await assert.rejects(claude.restoreAfterStandIn(() => Promise.resolve()), /stand-in-changed-real-files/u);
+  await assert.rejects(readFile(unexpected), { code: "ENOENT" });
+  assert.equal(await readFile(tart.config, "utf8"), codexConfigText);
+  assert.equal(keychainCommand.mock.callCount(), 0);
+});
+
+void test("a temporary Codex seed leaves absent auth absent after refusal, interruption and use", async context => {
+  const { make, account, auth, work } = await realSignInFixture(context);
+  const seed = join(work, "seed.json"), pending = join(work, "agent-sign-in", "codex-seed.pending");
+  const refused = make({ exitCode: 1, stdout: "", stderr: "Not logged in" }, "codex", seed);
+  const credential = fakeCodexAuth("synthetic-private-seed");
+  await writePrivateNewFile(seed, Buffer.from(fakeCodexAuth(STAND_IN_TOKEN)));
+  await assert.rejects(refused.prepareStandIn({ account, environment: refused.environment.deployed }), /placement/u);
+  await assert.rejects(readFile(auth), { code: "ENOENT" });
+  await rm(seed);
+  await writePrivateNewFile(seed, Buffer.from(credential));
+  await assert.rejects(refused.prepareStandIn({ account, environment: refused.environment.deployed }), /absent/u);
+  await assert.rejects(readFile(auth), { code: "ENOENT" });
+  const run = make(codexReady, "codex", seed), real = { account, environment: run.environment.deployed };
+  await run.prepareStandIn(real);
+  await run.verifyStandIn({ account, environment: run.environment["stand-in"] });
+  await run.restoreAfterStandIn(() => Promise.resolve());
+  await appendFile(join(run.environment["stand-in"].CODEX_HOME, "config.toml"), '\n[mcp_servers.cairn-corpus]\ncommand = "cairn"\n');
+  await run.verifyCorpusRegistration(real, () => Promise.reject(new Error("Existing registration must be kept")));
+  await writePrivateNewFile(join(work, "agent-sign-in", "codex-seed.target"), Buffer.from(JSON.stringify({ account, runDirectory: work, authFile: auth })));
+  await writePrivateNewFile(pending, Buffer.from(credential));
+  await link(pending, auth);
+  assert.equal(await run.deployed(real, async () => {
+    assert.equal(await readFile(auth, "utf8"), credential);
+    await rm(auth);
+    await writeFile(auth, fakeCodexAuth("synthetic-private-rotation"));
+    return codexReady;
+  }), "complete");
+  assert.ok((await readSignInEvidenceHistory(run.tokenHistory)).includes("synthetic-private-rotation"));
+  await assert.rejects(readFile(auth), { code: "ENOENT" });
+  const legitimate = fakeCodexAuth("synthetic-unrelated-login");
+  const refusal = await run.deployed(real, async () => {
+    await rm(auth);
+    await writeFile(auth, legitimate);
+    throw new Error("Interrupted before the invocation could certify ownership");
+  }).catch((error: unknown) => error);
+  assert.equal(await readFile(auth, "utf8").catch(() => null), legitimate);
+  assert.match(String(refusal), /seed-ownership/u);
+  await assert.rejects(make(codexReady, "codex", seed).deployed(real, () => Promise.resolve(codexReady)), /seed-ownership/u);
+  assert.equal(await readFile(auth, "utf8"), legitimate);
+});
+
+void test("Claude checks the corpus override for the installed working directory", async context => {
+  const { make, account, home } = await realSignInFixture(context);
+  const run = make(codexReady, "claude"), isolated = run.environment["stand-in"];
+  const cwd = join(home, "project", "subfolder"), real = { account, cwd, environment: run.environment.deployed };
+  await mkdir(cwd, { recursive: true });
+  const root = await realpath(join(cwd, ".."));
+  await mkdir(join(root, ".git"));
+  const mcpServers = { "cairn-corpus": { command: "cairn" } };
+  await run.prepareStandIn(real);
+  await run.verifyStandIn({ account, environment: isolated });
+  await run.restoreAfterStandIn(() => Promise.resolve());
+  await writeFile(join(isolated.CLAUDE_CONFIG_DIR, ".claude.json"), JSON.stringify({ mcpServers }));
+  const state = join(home, ".claude.json");
+  const override = JSON.stringify({ mcpServers, projects: { [root]: { mcpServers: { "cairn-corpus": { command: "other" } } } } });
+  await writeFile(state, override);
+  await assert.rejects(run.verifyCorpusRegistration(real, () => Promise.resolve()), /corpus-registration/u);
+  await writeFile(state, JSON.stringify({ mcpServers }));
+  await run.verifyCorpusRegistration(real, () => Promise.resolve());
+  await writeFile(state, override);
+  await assert.rejects(run.deployed(real, () => Promise.resolve(codexReady)), /corpus-registration/u);
+});
+
+void test("absent, unreadable and stand-in sign-ins refuse before install, and a deployed CLI denial refuses", async context => {
+  const { make, account, auth, config } = await realSignInFixture(context);
+  for (const [stderr, reason] of [["Not logged in", /absent/u], ["ERROR: login status unreadable", /probe-failed/u]] as const) {
+    const run = make({ exitCode: 1, stdout: "", stderr });
+    await assert.rejects(run.prepareStandIn({ account, environment: run.environment.deployed }), reason);
+  }
+  const run = make();
+  await writeFile(auth, fakeCodexAuth(STAND_IN_TOKEN));
+  await assert.rejects(run.prepareStandIn({ account, environment: run.environment.deployed }), /stand-in-residue/u);
+  assert.equal(await readFile(config, "utf8"), codexConfigText);
+  assert.equal(deployedSignInOutcome("claude", { exitCode: 1, stderr: "", stdout: JSON.stringify({ type: "result", is_error: true, result: "Not logged in · Please run /login" }) }), "sign-in-refused");
+  assert.equal(deployedSignInOutcome("codex", { exitCode: 1, stdout: "", stderr: "ERROR: unexpected status 401 Unauthorized" }), "sign-in-refused");
+  for (const [status, expected] of [["401 Unauthorized", "sign-in-refused"], ["403 Forbidden", "failed"]] as const) {
+    const stdout = JSON.stringify({ type: "turn.failed", error: { message: `unexpected status ${status}: provider refused request` } });
+    assert.equal(deployedSignInOutcome("codex", { exitCode: 1, stdout, stderr: "" }), expected);
+  }
+  for (const [agent, output, expected] of cliSignInFixtures) assert.equal(journeySignInStatus(agent, output).status, expected);
+});
+
+void test("artifact and job output refuse every harvested token, including rotation and wrapped UTF-16", async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "cairn-sign-in-output-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const staging = join(root, "staging"), upload = join(root, "upload");
+  const previousSummary = process.env.GITHUB_STEP_SUMMARY, summary = join(root, "job-summary.md");
+  process.env.GITHUB_STEP_SUMMARY = summary;
+  context.after(() => {
+    if (previousSummary === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+    else process.env.GITHUB_STEP_SUMMARY = previousSummary;
+  });
+  await mkdir(staging);
+  const initial = "synthetic-initial-access-token", rotated = "synthetic-rotated-access-token";
+  let current = initial;
+  const masks: string[] = [];
+  const evidence = journeySignInEvidence(() => Promise.resolve([
+    ...signInSecrets("codex", JSON.stringify({ tokens: { access_token: current, refresh_token: "synthetic-refresh-token", id_token: "synthetic-id-token" } })),
+    ...signInSecrets("claude", '{"claudeAiOauth":{"accessToken":"synthetic-claude-access","refreshToken":"synthetic-claude-refresh"}}'),
+  ]), line => masks.push(line));
+  await evidence.refresh();
+  current = rotated;
+  const values = await evidence.refresh();
+  for (const [index, token] of [initial, rotated, "synthetic-refresh-token", "synthetic-id-token", "synthetic-claude-access", "synthetic-claude-refresh"].entries()) {
+    await writeFile(join(staging, `leak-${index}.log`), Buffer.from(`\ufeff${token.slice(0, 13)}\r\n\x1b[31m${token.slice(13)}`, "utf16le"));
+    await assert.rejects(evidence.publish(Buffer.from(token), () => Promise.reject(new Error("Leaked into job log"))), /EVIDENCE_REFUSED/u);
+  }
+  await writeFile(join(staging, "clean.log"), "journey passed\n");
+  await writeFile(join(staging, "archive.zip"), "opaque data");
+  await writeFile(join(staging, "summary.md"), rotated);
+  const historyDirectory = join(root, "private-history"), history = () => readSignInEvidenceHistory(historyDirectory);
+  const publishRun = () => publish(staging, upload, ["fixture-legacy-token"], { history });
+  assert.equal(await publish(staging, upload, []), undefined);
+  assert.equal(await publishRun(), undefined);
+  await privateDirectory(historyDirectory);
+  const initialBatch = join(historyDirectory, "ae729f07-0186-4a31-9eed-76339ec1a1d9.json");
+  const rotationBatch = join(historyDirectory, "ae729f07-0186-4a31-9eed-76339ec1a1da.json");
+  await writePrivateNewFile(initialBatch, Buffer.from("malformed"));
+  assert.equal(await publishRun(), undefined);
+  await rm(initialBatch);
+  await writePrivateNewFile(initialBatch, Buffer.from(JSON.stringify(values.filter(token => token !== rotated))));
+  await writePrivateNewFile(rotationBatch, Buffer.from(JSON.stringify([rotated])));
+  const pending = join(historyDirectory, "harvest-pending");
+  await writePrivateNewFile(pending, Buffer.alloc(0));
+  assert.equal(await publishRun(), undefined);
+  await assert.rejects(stat(upload), { code: "ENOENT" });
+  await rm(pending);
+  assert.equal((await publishRun())?.length, 8);
+  assert.equal(await readFile(join(upload, "clean.log"), "utf8"), "journey passed\n");
+  for (const name of ["leak-0.log", "leak-1.log", "summary.md"]) await assert.rejects(readFile(join(upload, name)), { code: "ENOENT" });
+  await assert.rejects(readFile(summary), { code: "ENOENT" });
+  assert.ok(masks.includes(`::add-mask::${initial}`) && masks.includes(`::add-mask::${rotated}`));
+});
+
+void test("CAI-6081 the sign-in probe waits 90 seconds for a slow agent, then fails as a probe failure", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let outcome = "pending";
+  const probe = captureSignInCommand(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], process.env)
+    .then(() => { outcome = "settled"; }, (error: unknown) => { outcome = error instanceof Error ? error.message : "rejected"; });
+  context.mock.timers.tick(89_999);
+  await nextTurn();
+  assert.equal(outcome, "pending");
+  context.mock.timers.tick(1);
+  await nextTurn();
+  assert.equal(outcome, "JOURNEY_SIGN_IN_PROBE_FAILED");
+  assert.equal(SIGN_IN_PROBE_TIMEOUT_MS, 90_000);
+  await probe;
+});
+
+void test("CAI-6081 a timed-out Windows sign-in probe stops the program cmd.exe started", { skip: process.platform !== "win32" }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "sign-in-probe-tree-"));
+  const pidPath = join(directory, "grandchild.pid"), script = join(directory, "idle.mjs"), batch = join(directory, "probe.cmd");
+  let grandchild: number | undefined;
+  context.after(async () => {
+    if (grandchild !== undefined) try { process.kill(grandchild); } catch { /* already stopped */ }
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(script, 'import { renameSync, writeFileSync } from "node:fs";\nwriteFileSync(`${process.argv[2]}.tmp`, String(process.pid));\nrenameSync(`${process.argv[2]}.tmp`, process.argv[2]);\nsetInterval(() => {}, 60_000);\n');
+  await writeFile(batch, `@"${process.execPath}" "${script}" "${pidPath}"\r\n`);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const probe = captureSignInCommand("cmd.exe", ["/d", "/c", batch], process.env, undefined, 5_000);
+  while (grandchild === undefined) grandchild = await readFile(pidPath, "utf8").then(Number, () => nextTurn().then(() => undefined));
+  context.mock.timers.tick(5_000);
+  await assert.rejects(probe, { message: "JOURNEY_SIGN_IN_PROBE_FAILED" });
+  while (processRunning(grandchild)) await nextTurn();
+});
+
+function processRunning(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}

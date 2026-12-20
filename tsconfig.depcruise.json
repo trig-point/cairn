@@ -1,0 +1,43 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["apps/web/src/*"],
+      "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
+      "@cairn/cli": ["packages/cli/src/bin.ts"],
+      "@cairn/connector": ["packages/connector/src/index.ts"],
+      "@cairn/contract": ["packages/contract/src/index.ts"],
+      "@cairn/contract/config": ["packages/contract/src/config.ts"],
+      "@cairn/contract/config-writer": ["packages/contract/src/config-writer.ts"],
+      "@cairn/contract/connect-retry": ["packages/contract/src/connect-retry.ts"],
+      "@cairn/contract/install-config": ["packages/contract/src/install-config.ts"],
+      "@cairn/contract/fleet": ["packages/contract/src/fleet.ts"],
+      "@cairn/contract/protocol": ["packages/contract/src/protocol.ts"],
+      "@cairn/contract/review-panel": ["packages/contract/src/review-panel.ts"],
+      "@cairn/contract/tracked-work-page/testing": ["packages/contract/src/tracked-work-page.testing.ts"],
+      "@cairn/core": ["packages/core/src/index.ts"],
+      "@cairn/corpus-core": ["packages/corpus-core/src/index.ts"],
+      "@cairn/corpus-core/aidb-root": ["packages/corpus-core/src/aidb-root.ts"],
+      "@cairn/corpus-core/corpus": ["packages/corpus-core/src/corpus.ts"],
+      "@cairn/corpus-core/errors": ["packages/corpus-core/src/errors.ts"],
+      "@cairn/corpus-core/inbox": ["packages/corpus-core/src/inbox/index.ts"],
+      "@cairn/corpus-core/inbox-publisher": ["packages/corpus-core/src/inbox-publisher.ts"],
+      "@cairn/corpus-core/corpus-write-guard": ["packages/corpus-core/src/corpus-write-guard.ts"],
+      "@cairn/corpus-core/inbox/testing": ["packages/corpus-core/src/inbox/corpus-replace.testing.ts"],
+      "@cairn/corpus-core/read": ["packages/corpus-core/src/read.ts"],
+      "@cairn/corpus-core/read-path": ["packages/corpus-core/src/read-path.ts"],
+      "@cairn/corpus-core/backup-inputs": ["packages/corpus-core/src/backup-inputs.ts"],
+      "@cairn/critic-harness": ["packages/critic-harness/src/index.ts"],
+      "@cairn/herdr-client": ["packages/herdr-client/src/index.ts"],
+      "@cairn/host-service": ["packages/host-service/src/index.ts"],
+      "@cairn/host-service/cliproxy-install": ["packages/host-service/src/cliproxy-install.ts"],
+      "@cairn/host-service/cliproxy-management": ["packages/host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/access-assertion": ["packages/host-service/src/access-assertion.ts"],
+      "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
+      "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
+      "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
+      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
+    }
+  }
+}

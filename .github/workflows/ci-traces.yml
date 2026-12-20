@@ -1,0 +1,39 @@
+name: Export CI traces
+
+on:
+  workflow_run:
+    # Export CI and Nightly traces only.
+    workflows:
+      - CI
+      - Nightly
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  export:
+    if: ${{ !cancelled() && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Export the run as a trace
+        id: export
+        uses: dash0hq/otel-cicd-action@4826b79d63662fa91657272e7711420cb6aea543 # v4.2.0
+        with:
+          otlpEndpoint: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          otlpHeaders: ${{ secrets.OTLP_HEADERS }}
+          githubToken: ${{ github.token }}
+          runId: ${{ github.event.workflow_run.id }}
+      - name: Report the trace
+        env:
+          TRACE_ID: ${{ steps.export.outputs.traceId }}
+          OBSERVED: ${{ github.event.workflow_run.name }} run ${{ github.event.workflow_run.id }}
+        # The exporter does not fail on a rejected send, so this line reports the id, not delivery.
+        run: |
+          if [ -z "$TRACE_ID" ]; then
+            echo "::error::$OBSERVED produced no trace id"
+            exit 1
+          fi
+          echo "$OBSERVED sent as trace $TRACE_ID; look it up in Grafana to confirm delivery" >> "$GITHUB_STEP_SUMMARY"

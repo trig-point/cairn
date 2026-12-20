@@ -1,0 +1,175 @@
+# Day two
+
+[Install overview](../onboarding.md)
+
+## Check the fleet
+
+On the host, run:
+
+```text
+cairn setup check
+```
+
+It checks each machine and agent kind, then asks you to check the web app.
+[Final check](final-check.md) covers what to look for. To run just the machine checks,
+use `cairn setup check --machine-only`.
+
+For a quick browser check, open `https://<browser hostname>/healthz` in the browser you
+signed in with. It should show `"status":"ok"` and `"accessVerification":"on"`.
+Run `cairn --version` on the host to check its build. Then check that each machine is live in the fleet.
+If a machine or agent is missing,
+see [Fleet and service checks](troubleshooting.md#fleet-and-service-checks).
+
+## Restart the connector
+
+After herdr restarts, restart the connector on that same machine:
+
+```text
+cairn-connector restart
+```
+
+It should print `restart requested through the configured machine supervisor`.
+Wait for the machine's row in the web app to come back before you start more work.
+If your shell can't find `cairn-connector`, see
+[Connector restart](troubleshooting.md#connector-restart).
+
+herdr may restore panes without their agent names. If the machine looks empty, see
+[Recover panes after a herdr restart](troubleshooting.md#recover-panes-after-a-herdr-restart).
+
+## Upgrade
+
+Download the new installer bundle and checksum, verify the bundle and unpack it as on the
+[macOS](macos.md#get-the-bootstrap) or [Windows](windows.md#get-the-bootstrap) page.
+Before you start, make sure no terminal or agent pane is sitting inside the old Cairn folder.
+Run the bootstrap from the unpacked bundle folder:
+
+```bash
+sh install.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Upgrade the host first, then each member. Setup offers your saved answers; confirm the
+summary and let it finish updating the services. You don't need a separate install command.
+On Windows, stay signed in as the installing user. After a herdr upgrade on macOS,
+[sign herdr again](sign-herdr.md) if your agents need Screen Recording.
+
+When it's done, run `cairn setup check` on the host. If setup stops partway, run it again;
+don't restart services by hand first. If it stops because herdr would restart, which ends its
+panes, rerun with `--restart-herdr` once your agents can stop. [Upgrade recovery](troubleshooting.md#upgrade-recovery)
+covers the errors you might see, and [Rollback](reference.md#rollback) covers going back a version.
+
+If the host's upgrade ends with `No model gateway. To add one: cairn setup --add-gateway`, your
+fleet uses each machine's own logins. To change that, see [Add a model gateway](#add-a-model-gateway).
+
+## Uninstall
+
+Preview on the machine you want to remove:
+
+```text
+cairn uninstall
+```
+
+The preview lists what Cairn would remove and leave. In a terminal it then asks
+`Uninstall now? [y/N]`. Answer `y` to go ahead; anything else changes nothing.
+To skip the question, run this as the user who installed Cairn:
+
+```text
+cairn uninstall --yes
+```
+
+A clean run ends with `Cairn uninstall completed.` It removes Cairn's config, state and
+saved rollback copies, so [back up](backup.md) what you want to keep first.
+It leaves your corpus folder, Git checkouts, worktrees and agent logins.
+
+Read the output for things to delete yourself: Cloudflare resources it kept, supplied
+credentials files, shared folders and OS permissions. On Windows, it also names the
+agent MCP registrations to remove. [Uninstall details](reference.md#uninstall-details)
+covers shared tools, optional CLI removal and incomplete cleanup.
+
+On a member, uninstall asks the host to revoke it. Run the host command it prints to
+check cleanup. If the host refuses or doesn't answer, uninstall still cleans up this machine
+and exits 1 with the revoke command to run on the host yourself.
+A reinstalled member needs a new node ID.
+
+## Revoke a member
+
+On the host:
+
+```text
+cairn revoke <node>
+```
+
+You should see `Registry revoked`, `Live teardown confirmed` and either
+`Balancer cleanup confirmed` or `Balancer cleanup not configured`.
+The other members drop for a moment and reconnect. You can't revoke the host or gateway machine.
+
+From the member, `cairn revoke` asks the host to revoke that member and prints the host
+command to finish checking cleanup. Revocation doesn't uninstall the member's services.
+If cleanup is unconfirmed, follow [Revoke recovery](troubleshooting.md#revoke-recovery).
+
+## Answer Claude Code's folder trust prompt
+
+Claude Code asks whether to trust a folder the first time an agent starts there, and
+the agent waits until someone answers. Cairn tries to answer for folders inside your home
+folder, unless you've changed which folders agents may use. Check the agent's pane if
+it still asks, or if you started in the home folder itself or outside the allowed folders.
+
+Open the agent in the web app. Typing in the pane takes control of the session.
+**No, exit** starts selected, so Enter alone ends the agent. If you trust the folder,
+press the Down arrow once, check that **Yes, I trust this folder** is selected, then press Enter.
+
+## Start an agent on another machine
+
+In the web app, open the spawn form, choose the target machine, agent kind and working
+folder, then start the agent. Check its pane for any first-run questions.
+
+From a terminal on a connected host or member, you can also run:
+
+```text
+cairn lane start my-lane --machine <node> --kind codex --cwd <target-directory> --model <model> --effort <effort> --brief <local-file>
+```
+
+The brief is on the machine running the command; the working folder is on the target.
+Without `--model` and `--effort`, or a `--template` that sets both, the command stops and names them.
+Use `--kind claude` for Claude Code; `muse` and `gemini` also work. `agy` is an alias for `gemini`. Success ends with `brief submitted`.
+To start a lane for an approved ticket, see [Managed lanes](../features.md#managed-lanes). If lanes contribute to a GitHub repo, you can [protect its default branch](protect-default-branch.md).
+[Lane options and recovery](reference.md#lane-options-and-recovery) covers parents,
+models, bypass and delivery errors. If the command ends with `do not retry`, look at the pane it
+names before you run it again.
+
+## Add a model gateway
+
+If you set up without a model gateway, add one from the host:
+
+```text
+cairn setup --add-gateway
+```
+
+Setup asks which agents use the gateway, which machine runs it and the relay hostname. Your
+other answers stay as they are. It also needs a new [Cloudflare token](cloudflare.md#the-token),
+as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
+
+- If the host runs the gateway, Docker must be running on it. Setup starts the balancers and
+  asks for the [gateway sign-in](reference.md#gateway-sign-in).
+- If a member runs it, Docker must be running on that member. Setup prints the host's address
+  and waits. On that member, run `cairn setup --join <address>` and complete the gateway sign-in
+  there.
+
+The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
+agents on the host can't start until the gateway sign-in finishes. After that, run
+`cairn setup` on each other member. Until a member does, its agents keep using that machine's
+own logins. A member's setup summary still shows `Gateway machine: none`; the host decides its
+route. Wait for the gateway sign-in before you run members: a member run earlier can stop,
+or can switch to a gateway that isn't ready yet.
+
+If setup stops partway, run `cairn setup` again. The only way back to each machine's own logins
+is to uninstall and install again.
+
+## Add a member later
+
+Run the member steps for [macOS](macos.md#member) or [Windows](windows.md#member),
+using the host's uplink address. Approve its matching code in the web app, then run
+`cairn setup check` on the host again.

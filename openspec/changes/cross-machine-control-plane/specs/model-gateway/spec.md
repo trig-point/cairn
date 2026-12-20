@@ -1,0 +1,157 @@
+## ADDED Requirements
+
+### Requirement: The gateway is chosen at install for the whole fleet
+The user SHALL choose at install, once for the whole fleet, whether the fleet uses the model gateway. With the gateway, every requirement below SHALL apply. Without a gateway, install SHALL create no balancer containers. Connectors SHALL open no gateway ports, keep no relay streams and run no gateway probes. Claude Code and Codex launches SHALL use the target machine's own login for that CLI. The install-wide routing choice SHALL continue to apply to Claude and Codex. After Migration M, Gemini CLI mode SHALL use the target machine's own qualified Google sign-in, including on members without a Gemini gateway route. Gemini API mode SHALL refuse when the target has no usable Gemini gateway route. Before the user chooses, the runbook SHALL state the cost of each mode: the gateway needs Docker on the gateway machine and a gateway machine that stays awake; own logins need a login on every machine (design decision 17, operator re-ruling 2026-10-09).
+
+#### Scenario: A fleet installed with the gateway
+- **WHEN** the user chooses the gateway at install and later spawns an agent on any fleet machine
+- **THEN** a Claude or Codex agent is launched with the gateway route, and the spawn refuses when the gateway cannot be reached
+
+#### Scenario: A fleet installed without the gateway
+- **WHEN** the user installs without the gateway and spawns an agent on any fleet machine
+- **THEN** no gateway probe runs, the spawn form names the machine's own CLI login as the route before anything is sent, and the agent is launched on that login
+
+#### Scenario: The runbook states the cost before the choice
+- **WHEN** a tester reaches the gateway choice in the runbook
+- **THEN** the runbook names Docker and an always-awake gateway machine as the gateway's cost, and a login on every machine as the cost of own logins
+
+### Requirement: One gateway machine runs the balancers as containers
+One fleet machine, named by a setting (the gateway machine), SHALL run the model gateway: TeamClaude for Claude Code and codex-lb for Codex. After Migration M, a gateway install that explicitly selects Gemini SHALL also run CLIProxyAPI v8.1.23 for Gemini and Antigravity CLI on the same gateway machine. The existing Claude and Codex selection remains the default. The install SHALL run its selected balancers as containers with their account stores on named volumes, under a restart policy, with ports bound to loopback only, the same way on Windows (WSL), macOS and Linux; its only per-OS check SHALL be that Docker is present, and it MUST stop with a message naming Docker when it is not. This requirement and those below SHALL apply only to a fleet installed with the gateway. A pool of one logged-in account SHALL be valid, so a single-account user who chooses the gateway is served through it like everyone else. Cairn SHALL make no routing decisions: it SHALL NOT add a routing policy, an account exclusion or a per-agent account pin, and which account serves a request SHALL stay the balancer's own rule (design decision 17).
+
+#### Scenario: Docker is missing
+- **WHEN** the install runs with the gateway option on a machine without Docker
+- **THEN** it stops with a message naming Docker and creates no container
+
+#### Scenario: The balancers survive a Docker restart
+- **WHEN** Docker restarts on the gateway machine
+- **THEN** the configured balancer containers come back with their credential stores, and their ports are reachable only on loopback
+
+#### Scenario: A pool of one account
+- **WHEN** the user chooses the gateway at install and logs in a single account on the gateway machine
+- **THEN** agents on every fleet machine are served through the gateway by that account
+
+### Requirement: CLIProxyAPI holds the Gemini upstream pool on the gateway machine
+
+The configured Gemini V1 gateway machine SHALL run CLIProxyAPI as a Docker container like TeamClaude and codex-lb, through WSL Docker on a Windows gateway machine. Its upstream Gemini API keys SHALL be stored in a named Docker volume dedicated to CLIProxyAPI and SHALL be managed through its gateway-local authenticated management API. Management operations and the management credential SHALL stay off the member listener and inference relay. API keys SHALL be the only production upstream credentials. At most one expendable Google AI Ultra OAuth account MAY be used in a separate test harness. It SHALL NOT enter the production pool. The CAI-5241 key store and CAI-5247 owner account SHALL remain outside the Gemini V1 path. The operator accepts that a lane with Docker daemon access can read the volume, the same exposure as TeamClaude and codex-lb.
+
+The Dec 12 image probe used the digest-pinned CLIProxyAPI v8.1.23 image. Because an empty client key list permits keyless requests, install SHALL generate a random placeholder before the listener comes up. The placeholder SHALL stay unissued and remain in the list after the last machine key is revoked. The list SHALL never be empty while the listener is up. Install SHALL disable the control panel to prevent downloading an unpinned management page.
+
+Management SHALL run only through a digest-pinned helper sharing the CLIProxyAPI container's network namespace, with `allow-remote` disabled. The helper SHALL receive the management secret and request bodies on stdin. The gateway SHALL keep the plaintext secret in a separate owner-only file and SHALL never send it to members. CLIProxyAPI SHALL keep a bcrypt hash in `config.yaml`. Client and upstream key PUTs SHALL take effect without restarting the balancer and SHALL leave open streams for still-authorized machines running. Revocation SHALL close the revoked machine's relay streams.
+
+#### Scenario: No machine key is enrolled
+
+- **WHEN** the listener is up with an upstream key configured, before the first enrollment or after the last machine key is revoked
+- **THEN** the placeholder remains in the client key list and a keyless `GET /v1beta/models` returns HTTP 401
+
+#### Scenario: Management stays inside the container namespace
+
+- **WHEN** the operator sends a management request through the published port and through the helper
+- **THEN** the published port returns HTTP 403 and the helper succeeds
+- **AND** `config.yaml` holds a bcrypt hash after startup and after a PUT, and the original plaintext still authenticates after restart
+
+#### Scenario: The balancer starts with the control panel disabled
+
+- **WHEN** the balancer starts or restarts
+- **THEN** it downloads no management page and serves no control panel
+
+#### Scenario: Keys change while a stream is open
+
+- **WHEN** management updates the client and upstream key lists without revoking the machine using an open stream
+- **THEN** both updates take effect without a restart and the open stream survives
+
+#### Scenario: The Gemini balancer is recreated
+- **WHEN** an authorized gateway operator recreates the Gemini balancer with its named volume after Migration M
+- **THEN** CLIProxyAPI retains its production API-key pool and no member receives an upstream key
+
+#### Scenario: A machine client attempts a management operation
+- **WHEN** a member uses its Gemini client key on the inference path to attempt a management operation
+- **THEN** it cannot read or change the pool
+
+### Requirement: Gemini rolls out only after every member can parse it
+
+Before recording or advertising the Gemini balancer in live configuration or fleet messages, the host SHALL verify a current capability declaration from itself and every enrolled member. The capability SHALL cover the Gemini balancer ID, route and capability data, health and key receipts. The install SHALL refuse Gemini and name the lagging nodes if any declaration is missing, unreadable or incompatible. An installed Gemini route SHALL require the same capability when admitting a member. Before switching any node to a build without the parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
+
+Live Gemini Docker, config and service changes SHALL wait for Migration M. Each live Gemini probe before Migration M SHALL use an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. It SHALL leave the live install, relay config and the Claude and Codex containers untouched.
+
+#### Scenario: A member has an older parser
+- **WHEN** the operator selects Gemini and an enrolled member lacks the declared capability
+- **THEN** install names the member and leaves Gemini absent from live configuration and advertisements
+
+#### Scenario: Rollback targets a build with older parsers
+- **WHEN** the operator requests a flip-back to a build that cannot parse Gemini
+- **THEN** Cairn verifies that the Gemini balancer has been removed from host and member configurations before switching, or refuses the rollback
+
+### Requirement: A relay on the host carries each connection to the gateway machine
+A relay process on the host, separate from the sidecar, under its own supervisor entry and its own tunnel hostname, SHALL accept one WebSocket per forwarded TCP connection from a fleet machine's connector, with no multiplexer, and SHALL check that machine's credential against the host's registry without calling the sidecar. It SHALL pair each client stream with one of the streams the gateway machine's connector keeps open outbound to the relay, so no machine opens an inbound port, and SHALL forward only to the configured balancer ports. It SHALL pipe bytes full duplex with bounded buffers, passing CONNECT and the Codex WebSocket upgrade through as bytes, and SHALL send WebSocket pings well inside 125 s, outside the forwarded bytes. While the gateway machine has no stream open, it SHALL refuse a client stream at once rather than queue it. While the gateway machine has streams open but none idle, it SHALL hold a client stream for a short bound (2 s by default) for the next idle stream, oldest first, and SHALL refuse it with its reason once the bound passes.
+
+#### Scenario: A silent request survives the tunnel
+- **WHEN** a model request stays silent for longer than 125 s through the real Cloudflare tunnel
+- **THEN** the stream stays open and the reply arrives
+
+#### Scenario: A non-gateway port
+- **WHEN** a client stream asks for a port other than the configured balancer ports
+- **THEN** the relay refuses it and forwards nothing
+
+#### Scenario: The sidecar is down
+- **WHEN** the sidecar is stopped and a registered machine opens a client stream
+- **THEN** the relay checks the credential and serves the stream
+
+#### Scenario: The gateway machine is offline
+- **WHEN** a client stream arrives while the gateway machine has no stream open to the relay
+- **THEN** the relay refuses it at once
+
+#### Scenario: A burst larger than the idle pool
+- **WHEN** a fleet machine opens 8 client streams at once against a gateway pool of 4 idle streams
+- **THEN** every stream is served as the gateway machine replaces the streams it used, and none is refused
+
+#### Scenario: No idle stream arrives in time
+- **WHEN** a client stream waits longer than the bound with no idle stream arriving
+- **THEN** the relay refuses it as `pool-empty` and logs the refusal with that reason
+
+#### Scenario: Bytes are carried unchanged
+- **WHEN** a random payload is echoed through the relay in both directions
+- **THEN** the bytes out equal the bytes in for every stream
+
+### Requirement: Revoking a machine cuts its model traffic
+Revoking a machine SHALL close that machine's live relay streams as well as refusing its new ones, and SHALL invalidate its gateway client key, within a stated bound.
+
+#### Scenario: A live stream at revocation
+- **WHEN** a machine is revoked while one of its model streams is open
+- **THEN** the relay closes that stream within the stated bound, refuses the machine's next stream, and its gateway client key is no longer accepted
+
+### Requirement: Each connector serves local gateway ports and builds the launch route
+On every machine other than the gateway machine, the connector SHALL listen on a loopback port per balancer and carry each accepted connection to the relay over its own WebSocket, using the machine credential; a closed relay connection SHALL close the local socket. On the gateway machine, the connector SHALL also keep streams open outbound to the relay and deliver each paired stream to its loopback balancer ports, and SHALL NOT require that machine's own agents to go through the relay. The connector SHALL build each agent's launch route on the spawned process only, never in its own environment: for Claude Code, `HTTPS_PROXY` set to its local port and TeamClaude's CA in `NODE_EXTRA_CA_CERTS`; for Codex, a `model_providers` entry whose `base_url` is its local port, with WebSocket support. For Gemini on the gateway route, the connector SHALL set `GOOGLE_GEMINI_BASE_URL` to the Gemini inference listener and `GEMINI_API_KEY` to the member's Gemini client key. Gemini uses no TLS interception or CA. No upstream provider credential SHALL be read, stored or logged on the way.
+
+#### Scenario: Requests from another machine reach the gateway
+- **WHEN** an agent on a fleet machine other than the gateway machine sends one Claude Code request and one Codex request over WebSocket
+- **THEN** both are served through the relay by the gateway machine's balancers, and each balancer attributes its request to that machine's client
+
+#### Scenario: The route stays on the spawned process
+- **WHEN** the connector spawns an agent
+- **THEN** the agent's process carries the launch route, and the connector's own environment does not
+
+### Requirement: Every client presents its own gateway client key
+Every client of the gateway SHALL present a gateway client key, because Docker's port publish hides the loopback peer from the balancer. Claude and Codex requests SHALL be attributed to each machine's own key in their respective balancers, and a request without a valid key SHALL be refused. A gateway client key SHALL never travel in fleet settings. Whether a machine holds its key, delivered at enrollment, or keys stay on the host and the relay adds them, is decided at task 14.1's approach gate for those balancers. Gemini SHALL authenticate with a separate client key per machine. Gemini is an explicit exception to per-machine usage attribution. Its gateway-local usage command SHALL report only by upstream credential and SHALL redact upstream keys before output or logging.
+
+#### Scenario: Per-machine attribution
+- **WHEN** two fleet machines each send a request through the gateway
+- **THEN** the Claude or Codex balancer attributes each request to that machine's own key
+
+#### Scenario: Two Gemini clients use the same upstream credential
+- **WHEN** two fleet machines authenticate with separate Gemini client keys and CLIProxyAPI serves both through the same upstream key
+- **THEN** the gateway-local usage command reports both requests under that upstream credential using a safe label without breaking usage down by machine
+
+#### Scenario: A request without a key
+- **WHEN** a request reaches a balancer with no gateway client key or an unknown one
+- **THEN** the balancer refuses it
+
+### Requirement: A spawn refuses when the gateway cannot be reached
+Before launching an agent on a gateway route, the connector SHALL probe each hop between its local gateway port and the gateway: the relay, the gateway machine's outbound stream and the balancer. When any hop is down, the spawn SHALL refuse with one short line ("Model gateway unreachable"), and no agent process SHALL start. The probe SHALL NOT depend on the sidecar and SHALL NOT send a model request. A machine installed without the gateway SHALL run no probe. A Gemini Own-login launch SHALL run no Gemini gateway probe.
+
+#### Scenario: One hop is down
+- **WHEN** the relay is stopped, or the gateway machine's outbound stream is down, or the balancer container is stopped, and the operator spawns an agent from the web
+- **THEN** the spawn form shows "Model gateway unreachable" and no agent process starts
+
+#### Scenario: Every hop is up
+- **WHEN** the relay, the gateway machine's stream and the balancer are all up
+- **THEN** the spawn starts the agent with the gateway route

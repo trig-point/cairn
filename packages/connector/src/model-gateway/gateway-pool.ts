@@ -1,0 +1,190 @@
+import { connect, type LookupFunction, type Socket } from "node:net";
+import type { IncomingMessage } from "node:http";
+import { WebSocket, type RawData } from "ws";
+import type { ModelBalancerId } from "@cairn/contract/config";
+import { DEFAULT_RELAY_TIMINGS, MODEL_RELAY_CONNECTION_IDS_PARAMETER, MODEL_RELAY_POOL_PATH, MODEL_RELAY_REVIEW_POOL_PATH, parseControlFrame, parseReviewControlFrame, refusalOf, sendControl, toBuffer, type ControlFrame, type ModelOpenFrame, type PoolConnectionIds, type RelayClock, type ReviewControlFrame } from "@cairn/model-relay";
+import { bridgeRelayLeg, RelayDialLog, relayWebSocket, terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
+import { probeBalancerPort } from "./probe.ts";
+import { bridgeCounts } from "./client-ports.ts";
+
+/** First redial delay after a refused or failed pool dial; it doubles up to the ceiling. */
+export const POOL_REDIAL_INITIAL_MILLISECONDS = 1_000;
+const POOL_REDIAL_MAX_MILLISECONDS = 30_000;
+
+/**
+ * The balancer probe behind an open settles at three quarters of the relay's open deadline, so a
+ * refusal has the last quarter to cross the relay before it drops this leg as stale and retries.
+ */
+export const POOL_BALANCER_PROBE_MILLISECONDS = DEFAULT_RELAY_TIMINGS.openDeadlineMilliseconds * 3 / 4;
+
+export type BalancerDial = (port: number) => Socket;
+
+export type GatewayStreamPoolOptions = Readonly<{
+  relayUrl: string;
+  secret: string;
+  /** The fixed loopback port per balancer from trusted config; an open naming any other id is refused. */
+  ports: Readonly<Partial<Record<ModelBalancerId, number>>>;
+  reviewAdapterPort?: number;
+  clock: RelayClock;
+  /** Idle sockets to hold until the relay's welcome names its own target. */
+  initialTarget?: number;
+  onRefusal?: (refusal: RelayRefusal) => void;
+  /** Receives a line for the first failed dial in a series and for the open that ends it. */
+  onDiagnostic?: (message: string) => void;
+  dial?: BalancerDial;
+  /** Resolves the relay hostname in place of the system resolver, so a test runs without DNS. */
+  lookup?: LookupFunction;
+}>;
+
+function isModelOpen(frame: ControlFrame | ReviewControlFrame): frame is ModelOpenFrame {
+  return frame.type === "open" && "balancer" in frame;
+}
+
+const dialLoopback: BalancerDial = (port) => connect({ host: "127.0.0.1", port, allowHalfOpen: true });
+
+/**
+ * The gateway machine's side: keeps the relay's target of idle sockets open, replenishing in
+ * parallel as each is consumed, and serves each open by connecting to the balancer's loopback port
+ * before it answers `ready`, so no byte flows toward a balancer that is not there.
+ */
+export class GatewayStreamPool {
+  private readonly options: GatewayStreamPoolOptions;
+  private readonly dial: BalancerDial;
+  private readonly dialLog: RelayDialLog;
+  private readonly idle = new Set<WebSocket>();
+  private readonly dialing = new Set<WebSocket>();
+  private readonly serving = new Set<WebSocket>();
+  private readonly bridges = new Set<BridgeState>();
+  private target: number;
+  private redialTimer: unknown;
+  private redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
+  private stopped = false;
+
+  public constructor(options: GatewayStreamPoolOptions) {
+    this.options = options;
+    this.dial = options.dial ?? dialLoopback;
+    this.dialLog = new RelayDialLog(options.relayUrl, options.onDiagnostic, options.reviewAdapterPort !== undefined);
+    this.target = options.initialTarget ?? 1;
+  }
+
+  public start(): void {
+    this.replenish();
+  }
+
+  public counts(): Readonly<{ idle: number; dialing: number; serving: number; relayPaused: number; heldBytes: number }> {
+    let relayPaused = 0;
+    for (const bridge of this.bridges) if (bridge.relayPaused()) relayPaused += 1;
+    return { idle: this.idle.size, dialing: this.dialing.size, serving: this.serving.size, relayPaused, heldBytes: bridgeCounts(this.bridges).heldBytes };
+  }
+
+  public async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.redialTimer !== undefined) this.options.clock.clearTimeout(this.redialTimer);
+    await terminateRelaySockets([...this.idle, ...this.dialing, ...this.serving]);
+  }
+
+  private replenish(): void {
+    if (this.stopped || this.redialTimer !== undefined) return;
+    const missing = this.target - this.idle.size - this.dialing.size;
+    for (let dialed = 0; dialed < missing; dialed += 1) this.openPoolSocket();
+  }
+
+  private scheduleRedial(): void {
+    if (this.stopped || this.redialTimer !== undefined) return;
+    const delay = this.redialDelay;
+    this.redialDelay = Math.min(delay * 2, POOL_REDIAL_MAX_MILLISECONDS);
+    this.redialTimer = this.options.clock.setTimeout(() => {
+      this.redialTimer = undefined;
+      this.replenish();
+    }, delay);
+  }
+
+  private openPoolSocket(): void {
+    const review = this.options.reviewAdapterPort !== undefined;
+    const url = new URL(review ? MODEL_RELAY_REVIEW_POOL_PATH : MODEL_RELAY_POOL_PATH, this.options.relayUrl);
+    // The review route takes no query, so only model pools ask the relay to tag their frames.
+    if (!review) url.searchParams.set(MODEL_RELAY_CONNECTION_IDS_PARAMETER, "1");
+    const socket = relayWebSocket(url, this.options.secret, this.options.clock, this.options.lookup);
+    this.dialing.add(socket);
+    this.dialLog.watch(socket, "pool");
+    socket.once("unexpected-response", (_request, response: IncomingMessage) => {
+      this.options.onRefusal?.(refusalOf(response));
+      response.resume();
+      socket.terminate();
+    });
+    socket.once("open", () => {
+      this.dialing.delete(socket);
+      this.idle.add(socket);
+      this.redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
+      watchHeartbeats(socket, this.options.clock);
+    });
+    socket.on("close", () => {
+      const failedDial = this.dialing.delete(socket);
+      this.idle.delete(socket);
+      this.serving.delete(socket);
+      if (failedDial) this.scheduleRedial();
+      else this.replenish();
+    });
+    const parse: (text: string) => ControlFrame | ReviewControlFrame | undefined = review ? parseReviewControlFrame : parseControlFrame;
+    socket.on("message", (data: RawData, isBinary: boolean) => {
+      if (!this.idle.has(socket)) return;
+      // An idle socket carries no bytes, so anything but a known frame is a broken relay.
+      const frame = isBinary ? undefined : parse(toBuffer(data).toString("utf8"));
+      if (frame === undefined) return socket.terminate();
+      if (frame.type === "welcome" && frame.poolTarget !== this.target) {
+        this.target = frame.poolTarget;
+        this.replenish();
+      } else if (frame.type === "open") {
+        this.idle.delete(socket);
+        this.serving.add(socket);
+        this.replenish();
+        if (!isModelOpen(frame)) return this.serve(socket, this.options.reviewAdapterPort);
+        const { balancer, streamId, balancerConnectionId } = frame;
+        this.admit(socket, balancer, streamId === undefined ? undefined : { streamId, balancerConnectionId });
+      }
+    });
+  }
+
+  /** Sends "ready" only once the balancer itself answers, so a forward that accepts TCP for a dead balancer is refused. */
+  private admit(socket: WebSocket, balancer: ModelBalancerId, tagged?: PoolConnectionIds): void {
+    const port = this.options.ports[balancer];
+    if (port === undefined) return this.serve(socket, port);
+    void probeBalancerPort(balancer, port, this.options.clock, POOL_BALANCER_PROBE_MILLISECONDS).then((reach) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (reach.reachable) return this.serve(socket, port, tagged);
+      sendControl(socket, { type: "refused", reason: "balancer-unreachable" });
+      socket.close(1000, "refused");
+    });
+  }
+
+  private serve(socket: WebSocket, port: number | undefined, tagged?: PoolConnectionIds): void {
+    if (port === undefined) {
+      sendControl(socket, { type: "refused", reason: "unknown-balancer" });
+      socket.close(1000, "refused");
+      return;
+    }
+    const connection = this.dial(port);
+    let connected = false;
+    const dropUnpaired = (): void => {
+      if (!connected) connection.destroy();
+    };
+    socket.once("close", dropUnpaired);
+    connection.on("error", () => {
+      if (connected) return;
+      sendControl(socket, { type: "refused", reason: "balancer-unreachable" });
+      socket.close(1000, "refused");
+    });
+    connection.once("connect", () => {
+      connected = true;
+      socket.off("close", dropUnpaired);
+      if (socket.readyState !== WebSocket.OPEN) {
+        connection.destroy();
+        return;
+      }
+      sendControl(socket, tagged === undefined ? { type: "ready" } : { type: "ready", ...tagged });
+      const bridge = bridgeRelayLeg(socket, connection);
+      this.bridges.add(bridge);
+      socket.once("close", () => this.bridges.delete(bridge));
+    });
+  }
+}

@@ -1,0 +1,222 @@
+import type { AgentPermissionMode, SupportedAgentKind } from "@cairn/contract";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+
+import { useLeaseKeepalive, useLeaseTransport, type LeaseKey, type LeaseTransportContextValue } from "../../lease/index.ts";
+import { renameLeaseStep } from "../../rename/index.ts";
+import {
+  restartDetail,
+  restartInFlight,
+  restartNotice,
+  RestartStateStore,
+  type RestartRecord,
+  type RestartTarget,
+} from "../state.ts";
+
+export interface RestartTransportContextValue {
+  readonly store: RestartStateStore;
+  /** False when the frame could not be sent; the store already records why. */
+  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
+  /** Whether this page's sidecar speaks the restart; false until the handshake says so. */
+  readonly restartAvailable: () => boolean;
+}
+
+const restartTransportContext = createContext<RestartTransportContextValue | null>(null);
+
+export function RestartProvider({
+  value,
+  children,
+}: Readonly<{ value: RestartTransportContextValue; children: ReactNode }>): React.JSX.Element {
+  return createElement(restartTransportContext.Provider, { value }, children, createElement(RestartLeaseDriver, { value }));
+}
+
+/** One step for a switch waiting on its lease: send under a granted lease, claim a free one once, or fail. */
+function advanceSwitch(
+  record: RestartRecord,
+  restartTransport: RestartTransportContextValue,
+  leaseTransport: LeaseTransportContextValue,
+): void {
+  const { store } = restartTransport;
+  const lease = record.lease;
+  if (record.status !== "claiming" || lease === undefined) {
+    return;
+  }
+  const step = renameLeaseStep(leaseTransport.store.get(lease), record.claimSent === true);
+  switch (step.kind) {
+    case "send":
+      restartTransport.sendRestart(
+        { nodeId: record.nodeId, agentId: record.agentId, occurrenceId: record.occurrenceId },
+        step.epoch,
+        record.permissionMode,
+      );
+      return;
+    case "claim":
+      store.markClaimSent(record);
+      if (!leaseTransport.claimLease(lease)) {
+        store.fail(record, "not-sent");
+      }
+      return;
+    case "wait":
+      return;
+    case "fail":
+      store.fail(record, step.errorCode);
+  }
+}
+
+/**
+ * Advances every switch waiting on its lease from beside the provider, so a switch asked for on
+ * one page still goes out after the operator moves to a page or layout without that agent's row.
+ */
+function RestartLeaseDriver({ value }: Readonly<{ value: RestartTransportContextValue }>): ReactNode {
+  const leaseTransport = useLeaseTransport();
+  const { store } = value;
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const records = useSyncExternalStore(subscribe, store.list, store.list);
+  useEffect(() => {
+    const { store } = value;
+    // A step publishes before its claim goes out; a pass started inside it would read the claim as
+    // refused, so it waits and runs once the step returns.
+    let advancing = false;
+    let changedMeanwhile = false;
+    const advanceAll = (): void => {
+      if (advancing) {
+        changedMeanwhile = true;
+        return;
+      }
+      advancing = true;
+      try {
+        do {
+          changedMeanwhile = false;
+          for (const listed of store.list()) {
+            const record = store.get(listed);
+            if (record !== undefined) {
+              advanceSwitch(record, value, leaseTransport);
+            }
+          }
+        } while (changedMeanwhile);
+      } finally {
+        advancing = false;
+      }
+    };
+    // Subscribed first, so a grant that lands inside a claim call still advances the switch.
+    const unsubscribeLease = leaseTransport.store.subscribe(advanceAll);
+    const unsubscribeRestart = store.subscribe(advanceAll);
+    advanceAll();
+    return () => {
+      unsubscribeLease();
+      unsubscribeRestart();
+    };
+  }, [leaseTransport, value]);
+  return records.map((record) => record.status === "sending" && record.lease !== undefined
+    ? createElement(RestartLeaseKeepalive, { key: record.requestId, lease: record.lease })
+    : null);
+}
+
+function RestartLeaseKeepalive({ lease }: Readonly<{ lease: LeaseKey }>): null {
+  // A permission switch can outlive its screen while the agent wraps up.
+  useLeaseKeepalive(lease, true);
+  return null;
+}
+
+export function useRestartTransport(): RestartTransportContextValue {
+  const value = useContext(restartTransportContext);
+  if (value === null) {
+    throw new Error("RestartProvider is required before reading restart state");
+  }
+  return value;
+}
+
+/** The agent a switch names: its launch and its session, which picks the lease. */
+export interface RestartSubject {
+  readonly machine: string;
+  readonly id: string;
+  readonly occurrenceId?: string | undefined;
+  readonly sessionId: string | null;
+  readonly agentKind?: SupportedAgentKind | undefined;
+  readonly name: string;
+}
+
+export interface AgentRestartControl {
+  readonly record: RestartRecord | undefined;
+  readonly notice: string | null;
+  readonly detail: string | undefined;
+  readonly busy: boolean;
+  readonly submit: (permissionMode: AgentPermissionMode) => void;
+  readonly reset: () => void;
+}
+
+/**
+ * Switches an agent's permission mode under the session's input lease, claiming it first like any
+ * other write. The lease ends while the agent is stopped, so a switch that worked claims it back
+ * for this page, unless someone else took it meanwhile.
+ */
+export function useAgentRestart(subject: RestartSubject | undefined): AgentRestartControl {
+  const restartTransport = useRestartTransport();
+  const leaseTransport = useLeaseTransport();
+  const store = restartTransport.store;
+  const machine = subject?.machine;
+  const agentId = subject?.id;
+  const occurrenceId = subject?.occurrenceId;
+  const sessionId = subject?.sessionId ?? null;
+  const agentKind = subject?.agentKind;
+  const agentName = subject?.name ?? "";
+  const target = useMemo((): RestartTarget | undefined => (
+    machine === undefined || agentId === undefined || occurrenceId === undefined
+      ? undefined
+      : { nodeId: machine, agentId, occurrenceId }
+  ), [agentId, machine, occurrenceId]);
+  const leaseKey = useMemo((): LeaseKey | undefined => (
+    machine === undefined || sessionId === null ? undefined : { nodeId: machine, sessionId }
+  ), [machine, sessionId]);
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const getSnapshot = useCallback(
+    (): RestartRecord | undefined => (machine === undefined || agentId === undefined ? undefined : store.get({ nodeId: machine, agentId })),
+    [agentId, machine, store],
+  );
+  const record = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // The row remounts on the relaunch, so what to claim back lives in the store, not in this hook.
+  useEffect(() => {
+    if (machine === undefined || agentId === undefined || record?.status !== "restarted") {
+      return;
+    }
+    const key = store.takeLeaseToReclaim({ nodeId: machine, agentId }, { occurrenceId, sessionId });
+    if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
+      leaseTransport.claimLease(key);
+    }
+  }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
+
+  const submit = useCallback((permissionMode: AgentPermissionMode): void => {
+    if (target === undefined || leaseKey === undefined) {
+      return;
+    }
+    if (!restartTransport.restartAvailable()) {
+      store.begin(target, permissionMode, agentKind, agentName);
+      store.fail(target, "sidecar-too-old");
+      return;
+    }
+    store.begin(target, permissionMode, agentKind, agentName, leaseKey);
+  }, [agentKind, agentName, leaseKey, restartTransport, store, target]);
+
+  const reset = useCallback((): void => {
+    if (target !== undefined && !restartInFlight(record)) {
+      store.clear(target);
+    }
+  }, [record, store, target]);
+
+  return {
+    record,
+    notice: restartNotice(record),
+    detail: restartDetail(record),
+    busy: restartInFlight(record),
+    submit,
+    reset,
+  };
+}

@@ -1,0 +1,33 @@
+# Final check
+
+[Install overview](../onboarding.md)
+
+Setup ends without starting any agents, so it can't tell you the fleet actually works. The final check does that. Run it on the host once every member has joined, in a terminal there:
+
+```text
+cairn setup check
+```
+
+It needs setup's install, connect and agents parts finished on the host, and tells you which one to run if any hasn't.
+
+## The machines
+
+First it checks every machine in the fleet. On each one it starts a throwaway agent of each kind installed there, sends it a prompt, reads the reply and stops it. If anything fails, it names the machine, the agent kind and the stage it got to, prints where it saved the output, and stops.
+
+An agent doing the install for you can run this half on its own, with no browser and no question:
+
+```text
+cairn setup check --machine-only
+```
+
+This half needs the install and agents parts finished; it doesn't need connect. It exits 0 when every machine passes and the output is saved.
+
+## The browser
+
+Then it opens the web app and lists what to look at: sign in through Access, check that `/healthz` on your browser hostname shows status ok with `accessVerification` on, check that every machine shows as live, and open a document in Corpus. It ends by asking `Did each check pass?`
+
+That question is yours. An agent can't answer it for you. When you say yes it prints `check: confirmed`, and the install is done.
+
+Running `cairn setup` again later clears that confirmation, so run the check again afterwards.
+
+If something fails, see [Day two](day-two.md) and [Troubleshooting](troubleshooting.md).

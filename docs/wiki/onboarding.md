@@ -1,0 +1,40 @@
+# Install Cairn
+
+The installer supports Apple Silicon and Intel Macs and Windows x64 PCs. The bootstrap does not support Windows ARM64 or Linux.
+
+One Mac is enough to start and control agents from your phone. Add member machines only if you want to run agents on them.
+
+## Before you start
+
+- [Git](https://git-scm.com/downloads) on every machine. On Mac, install Xcode Command Line Tools with `xcode-select --install`.
+- A Cloudflare account and a domain you own. If the domain isn't on Cloudflare yet, setup opens Cloudflare's page for adding it.
+- For a new Cloudflare account, turn on Zero Trust before running setup. In the Cloudflare dashboard, open Zero Trust, select your account, choose a team name and the Free plan, and finish onboarding.
+- The email address you'll sign in to the web app with.
+- [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli/), or both, on each machine where you want to use them. On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon and Claude Code 2.1.302 or newer. Managed Codex launches require Codex 0.177.3 or newer. With local logins, sign in to each agent you use.
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) on the machine running a model gateway.
+- No `AIDB_` environment variables set. Setup refuses to go on while one is.
+- Ports 8420 and 8422 free on the host, and 8424 as well with a gateway.
+
+Agents either use each machine's own logins or reach models through a gateway on one machine. You decide once for the whole fleet. With a gateway, only that machine needs Docker and an agent account, and it has to stay awake. [Model routes](install/reference.md#member-model-routes) has the details.
+
+## Install in order
+
+1. Install the host. Download the installer bundle and its checksum from the [Cairn downloads page](https://cairn-downloads.pages.dev), check the checksum, unpack the bundle and run `sh install.sh` on macOS or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. The exact commands are on the [macOS](install/macos.md) and [Windows](install/windows.md) pages. The host's run includes [Cloudflare](install/cloudflare.md) and makes the [corpus](install/corpus.md).
+2. To run agents on another machine, add a member: [macOS](install/macos.md#member) or [Windows](install/windows.md#member). Run the same script with `--join` and the host's uplink hostname, which the host prints at the end. Start once the host's run has finished, because each member checks that it can read the corpus through the host.
+3. Run the [final check](install/final-check.md) on the host.
+
+If a member runs the gateway, the host's run waits partway through for that member to sign in. Set that member up then. If the host gives up waiting before setup finishes, rerun the installer from the unpacked bundle on the host with the same options.
+
+## After `Setup complete.`
+
+On your phone or computer, open the HTTPS address you entered at **Browser hostname?**. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
+
+## More
+
+- [Install Cairn with an agent](../install-with-an-agent.md).
+
+- [Setup questions](install/setup-questions.md): what each question means.
+- [Reference](install/reference.md): [the parts of setup](install/reference.md#the-parts-of-setup), [gateway sign-in](install/reference.md#gateway-sign-in), flags and output.
+- [Day two](install/day-two.md), [Troubleshooting](install/troubleshooting.md) and [Back up and restore](install/backup.md).
+- [GitHub tokens for lane machines](install/lane-github-tokens.md).
+- [Features](features.md): what you can do once the fleet is up.

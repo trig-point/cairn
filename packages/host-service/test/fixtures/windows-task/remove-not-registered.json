@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts first fix-1 run, call 103-remove-check",
+  "capturedAt": "2026-09-28T12:07:34.526Z",
+  "operation": "remove-check",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"not-registered\"}\r\n",
+  "stderr": ""
+}

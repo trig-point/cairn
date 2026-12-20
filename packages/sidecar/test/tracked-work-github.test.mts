@@ -1,0 +1,494 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import type { ExternalRef } from "@cairn/contract/tracked-work";
+import type { OwnerAccess } from "../src/github-access.ts";
+import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
+import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
+import { refKey } from "../src/tracked-work-state.ts";
+import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
+
+type Fields = Record<string, unknown>;
+type Pull = { number: number; title?: unknown; state: string; merged: boolean; mergedAt: string | null; closedAt: string | null; mergeCommit: { oid: string } | null };
+type Entry = { nameWithOwner: string; pullRequest: Pull | null };
+type ApiError = { type: string; path: string[]; message: string };
+type Reply = { data: Record<string, unknown>; errors?: ApiError[] };
+const repo = (body: Reply, alias = "pr0"): Entry => body.data[alias] as Entry;
+const pull = (body: Reply, alias = "pr0"): Pull => repo(body, alias).pullRequest as Pull;
+type Call = Readonly<{ url: string; authorization: string | null; query: string; variables: Fields }>;
+
+/** Recorded from GitHub's GraphQL endpoint for trig-point/cairn: PR 2708 merged, 2710 open, 2660 closed, 99999999 missing, and a missing repository. */
+const captured = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as Reply & { errors: ApiError[] };
+const CAPTURED_ENTRIES: Record<number, { entry: unknown; errors: ApiError[] }> = {
+  2708: { entry: captured.data.pr0, errors: [] },
+  2710: { entry: captured.data.pr1, errors: [] },
+  2660: { entry: captured.data.pr2, errors: [] },
+  99999999: { entry: captured.data.pr3, errors: [{ ...captured.errors[1], path: ["ALIAS", "pullRequest"] }] },
+  1: { entry: captured.data.pr4, errors: [{ ...captured.errors[0], path: ["ALIAS"] }] },
+};
+const START = Date.parse("2026-12-08T00:00:00.000Z");
+const ref = (externalId: string): ExternalRef => ({ connectionId: "github-work", externalId });
+const cairn = (number: number) => ref(`trig-point/cairn#${number}`);
+const TOKEN = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5);
+const ready: OwnerAccess = { kind: "ready", token: TOKEN, generation: "generation-1" };
+
+/** Answers each alias from the captured entries, as GitHub does; unknown PR numbers read as missing. */
+function answer(call: Call, change: (body: Reply) => Reply = (body) => body, limit: Fields = {}): Reply {
+  const data: Fields = { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-08T01:00:00Z", ...limit } };
+  const errors: ApiError[] = [];
+  for (const name of Object.keys(call.variables).filter((key) => key.startsWith("number"))) {
+    const alias = `pr${name.slice(6)}`;
+    const known = CAPTURED_ENTRIES[call.variables[name] as number] ?? CAPTURED_ENTRIES[99999999]!;
+    data[alias] = structuredClone(known.entry);
+    errors.push(...known.errors.map((error) => ({ ...error, path: [alias, ...error.path.slice(1)] })));
+  }
+  return change({ data, ...errors.length === 0 ? {} : { errors } });
+}
+
+function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (call: Call, count: number) => Response | Promise<Response>; caps?: Partial<MergeReadCaps>; sendsPerRead?: number; readyOwners?: readonly string[] } = {}) {
+  const calls: Call[] = [];
+  const clock = { now: START };
+  const lookups = { access: 0, owners: 0 };
+  let inFlight = 0;
+  let concurrent = 0;
+  const reader = new GitHubMergeReader({
+    access: (owner) => { lookups.access++; return Promise.resolve(options.access?.(owner) ?? ready); },
+    readyOwners: () => { lookups.owners++; return Promise.resolve(options.readyOwners ?? []); },
+    now: () => new Date(clock.now),
+    refreshIntervalMs: (options.sendsPerRead ?? 10) * REQUEST_TIMEOUT_MS,
+    caps: options.caps,
+    fetchRequest: async (input, init) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Fields };
+      const call = { url: input instanceof URL ? input.href : typeof input === "string" ? input : input.url, authorization: new Headers(init?.headers).get("authorization"), ...body };
+      calls.push(call);
+      concurrent = Math.max(concurrent, ++inFlight);
+      try { return await (options.respond?.(call, calls.length) ?? Response.json(answer(call))); } finally { inFlight--; }
+    },
+  });
+  const read = async (refs: readonly ExternalRef[]) => (await reader.readMerges(refs, new AbortController().signal));
+  return { reader, calls, clock, read, lookups, concurrent: () => concurrent };
+}
+
+const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => {
+  const { terminal, result } = reads.reads.get(refKey(target))!;
+  return { terminal, result };
+};
+
+void test("one aliased call reads a merged, an open, a closed and a missing PR, with the delivered revision and GitHub's own times", async () => {
+  const { read, calls } = setup();
+  const result = await read([cairn(2708), cairn(2710), cairn(2660), cairn(99999999)]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, GITHUB_GRAPHQL_ENDPOINT);
+  assert.deepEqual(result.sends, [{ owner: "trig-point", aliases: 4, cost: 1, remaining: 4000, limit: 5000, resetsAt: Date.parse("2026-12-08T01:00:00Z") }]);
+  const repositoryRef = { connectionId: "github-work", externalId: "trig-point/cairn" };
+  assert.deepEqual(outcomeOf(result, cairn(2708)), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-07T23:35:06.000Z",
+    snapshot: { repositoryRef, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7" } } });
+  assert.deepEqual(outcomeOf(result, cairn(2710)), { terminal: false, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: { repositoryRef, state: "open" } } });
+  assert.deepEqual(outcomeOf(result, cairn(2660)), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-06T22:09:21.000Z", snapshot: { repositoryRef, state: "closed-unmerged" } } });
+  assert.deepEqual(outcomeOf(result, cairn(99999999)), { terminal: false, result: { outcome: "absent", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null } });
+});
+
+void test("the PR title is stored with the merge fields, and a title that fails validation is left out without failing the read", async () => {
+  const titles: readonly (readonly [unknown, string | undefined])[] = [["  Wire the merge phase  ", "Wire the merge phase"], ["two\nlines", undefined], ["", undefined], ["x".repeat(1001), undefined], [7, undefined]];
+  for (const [title, stored] of titles) {
+    const { read } = setup({ respond: (call) => Response.json(answer(call, (body) => { pull(body).title = title; return body; })) });
+    const { result } = outcomeOf(await read([cairn(2708)]), cairn(2708));
+    assert.ok(result.outcome === "read" && result.snapshot.state === "merged");
+    assert.equal(result.snapshot.title, stored);
+  }
+});
+
+void test("a read says whether a GitHub call carried the PR, so a refusal is told from a failed read", async () => {
+  const { read } = setup({ access: (owner) => (owner === "contoso" ? { kind: "no-access", reason: "denied" } : ready) });
+  const { reads } = await read([cairn(2708), ref("contoso/app#3")]);
+  assert.deepEqual([...reads.values()].map(({ sent }) => sent), [true, false]);
+});
+
+const unreadable: readonly (readonly [string, (body: Reply) => Reply, string])[] = [
+  ["merged without a delivered revision", (body) => { pull(body).mergeCommit = null; return body; }, "no-delivered-revision"],
+  ["merged with an unusable merge time", (body) => { pull(body).mergedAt = "yesterday"; return body; }, "malformed-response"],
+  ["merged flag against an open state", (body) => { pull(body).state = "OPEN"; return body; }, "malformed-response"],
+  ["another repository's PR", (body) => { repo(body).nameWithOwner = "trig-point/other"; return body; }, "repository-mismatch"],
+  ["a null PR with no error", (body) => { repo(body).pullRequest = null; return body; }, "malformed-response"],
+  ["a missing PR in a repository with no PR read yet", (body) => { repo(body).pullRequest = null; body.errors = [{ ...captured.errors[1]!, path: ["pr0", "pullRequest"] }]; return body; }, "absence-unconfirmed"],
+  ["a closed PR with an unusable close time", (body) => { Object.assign(pull(body), { state: "CLOSED", merged: false, mergedAt: null, mergeCommit: null, closedAt: "soon" }); return body; }, "malformed-response"],
+  ["a null PR with a permission error", (body) => { repo(body).pullRequest = null; body.errors = [{ type: "FORBIDDEN", path: ["pr0", "pullRequest"], message: "Resource not accessible by personal access token" }]; return body; }, "forbidden"],
+  ["a repository GitHub cannot show", (body) => { body.data.pr0 = null; body.errors = [{ type: "NOT_FOUND", path: ["pr0"], message: "Could not resolve to a Repository" }]; return body; }, "repository-unreadable"],
+];
+for (const [name, change, reason] of unreadable) {
+  void test(`${name} is a failed read, never absent or not merged`, async () => {
+    const { read } = setup({ respond: (call) => Response.json(answer(call, change)) });
+    assert.deepEqual(outcomeOf(await read([cairn(2708)]), cairn(2708)), { terminal: false, result: { outcome: "failed", failure: reason, readAt: "2026-12-08T00:00:00.000Z" } });
+  });
+}
+
+void test("a reply that is not usable fails every PR it was asked about", async () => {
+  const replies: readonly (readonly [string, () => Response | Promise<Response>])[] = [
+    ["http-500", () => new Response("down", { status: 500 })],
+    ["http-503", () => new Response("down", { status: 503, headers: { "retry-after": "120" } })],
+    ["no-access", () => new Response("{}", { status: 401, headers: { "retry-after": "120" } })],
+    ["malformed-response", () => new Response("<html>", { status: 200 })],
+    ["unreachable", () => Promise.reject(new TypeError("fetch failed"))],
+  ];
+  for (const [reason, respond] of replies) {
+    const { read } = setup({ respond });
+    const result = await read([cairn(2708), cairn(2710)]);
+    assert.deepEqual([cairn(2708), cairn(2710)].map((target) => outcomeOf(result, target).result), Array(2).fill({ outcome: "failed", failure: reason, readAt: "2026-12-08T00:00:00.000Z" }));
+  }
+});
+
+void test("one alias failing keeps its healthy siblings", async () => {
+  const { read } = setup({ respond: (call) => Response.json(answer(call, (body) => { pull(body, "pr1").number = 9; return body; })) });
+  const result = await read([cairn(2708), cairn(2710)]);
+  assert.equal(outcomeOf(result, cairn(2708)).result.outcome, "read");
+  assert.equal((outcomeOf(result, cairn(2710)).result as Fields).failure, "number-mismatch");
+});
+
+void test("a missing, denied or unchecked vault row makes zero GitHub calls for its owner, and the other owners still read", async () => {
+  const rows = new Map<string, OwnerAccess>([["other-owner", { kind: "no-access", reason: "denied" }], ["contoso", { kind: "no-access", reason: "missing" }], ["unchecked-owner", { kind: "unchecked" }]]);
+  const { read, calls } = setup({ access: (owner) => rows.get(owner) ?? ready });
+  const result = await read([ref("other-owner/tool#1"), ref("contoso/app#3"), ref("unchecked-owner/app#4"), cairn(2708)]);
+  assert.deepEqual([...result.reads.values()].map(({ result: item }) => item.outcome === "failed" ? item.failure : item.outcome), ["no-access", "no-access", "access-unchecked", "read"]);
+  assert.deepEqual(calls.map((call) => call.variables.owner), ["trig-point"]);
+});
+
+void test("an unreadable vault fails with its own reason, and a rejected credential or a rate limit stops its owner's later calls in the same read", async () => {
+  const unreadable = setup({ access: () => ({ kind: "unreadable" }) });
+  assert.equal((outcomeOf(await unreadable.read([cairn(2708)]), cairn(2708)).result as Fields).failure, "access-unreadable");
+  assert.equal(unreadable.calls.length, 0);
+  let access: OwnerAccess = ready;
+  let status = 401;
+  const { read, calls } = setup({ access: () => access, caps: { aliasesPerCall: 1 },
+    respond: (call) => status === 401 && call.variables.owner === "trig-point" ? new Response("{}", { status }) : Response.json(answer(call)) });
+  const first = await read([cairn(2708), cairn(2710), ref("other-owner/tool#1")]);
+  assert.deepEqual([cairn(2708), cairn(2710)].map((target) => (outcomeOf(first, target).result as Fields).failure), ["no-access", "no-access"]);
+  assert.deepEqual(calls.map((call) => call.variables.owner), ["trig-point", "other-owner"]);
+  await read([cairn(2708)]);
+  assert.equal(calls.length, 2);
+  status = 200;
+  access = { ...ready, generation: "generation-2" };
+  assert.equal(outcomeOf(await read([cairn(2708)]), cairn(2708)).result.outcome, "read");
+  assert.equal(calls.length, 3);
+  const limited = setup({ caps: { aliasesPerCall: 1 }, respond: (call, count) => {
+    if (call.variables.owner === "other-owner") limited.clock.now += SECONDARY_LIMIT_MINIMUM_MS * 2;
+    return count === 2 || count === 4 ? new Response("{}", { status: 429, headers: { "retry-after": "1" } }) : Response.json(answer(call));
+  } });
+  await limited.read([cairn(2708), cairn(2660), ref("other-owner/tool#1"), cairn(2710)]);
+  assert.deepEqual(limited.calls.map((call) => call.variables.owner), ["trig-point", "trig-point", "other-owner"]);
+  await limited.read([cairn(1000)]);
+  await limited.read([cairn(2710), ref("other-owner/tool#1"), cairn(1001)]);
+  assert.deepEqual(limited.calls.slice(3).map((call) => call.variables.owner), ["trig-point", "other-owner"]);
+  await limited.read([cairn(2710)]);
+  assert.equal(limited.calls.length, 6);
+});
+
+void test("a PR ref that is not owner/repo#number, or whose number GraphQL cannot carry, is never sent", async () => {
+  const { read, calls } = setup();
+  const refs = [ref("not-a-pr"), ref("trig-point/cairn#9999999999")];
+  const result = await read(refs);
+  assert.deepEqual(refs.map((target) => (outcomeOf(result, target).result as Fields).failure), ["ref-unreadable", "ref-unreadable"]);
+  assert.equal(calls.length, 0);
+});
+
+void test("calls hold fifty aliases, and higher-priority PRs go first across owners", async () => {
+  const { read, calls } = setup();
+  await read(Array.from({ length: 120 }, (_, index) => ref(`trig-point/cairn#${1000 + index}`)));
+  assert.deepEqual(calls.map((call) => Object.keys(call.variables).filter((key) => key.startsWith("number")).length), [50, 50, 20]);
+  const ordered = setup({ caps: { aliasesPerCall: 2 } });
+  await ordered.read([ref("trig-point/cairn#1"), ref("trig-point/cairn#2"), ref("other-owner/tool#1"), ref("trig-point/cairn#3")]);
+  assert.deepEqual(ordered.calls.map((call) => call.variables.owner), ["trig-point", "other-owner", "trig-point"]);
+});
+
+void test("a read sends only as many calls as its request timeout fits into the poll interval, and the rest comes back failed with the cap's reason", async () => {
+  const { read, calls } = setup({ sendsPerRead: 3, caps: { aliasesPerCall: 2 } });
+  const result = await read(Array.from({ length: 8 }, (_, index) => ref(`trig-point/cairn#${1000 + index}`)));
+  assert.equal(calls.length, 3);
+  assert.deepEqual([...result.reads.values()].slice(6).map(({ result: item }) => item.outcome === "failed" ? item.failure : item.outcome), ["request-budget", "request-budget"]);
+});
+
+void test("the points share of each reply's own limit bounds the sends by measured cost, and spend counts in the window its reply names", async () => {
+  const { read, calls, clock } = setup({ respond: (call) => Response.json(answer(call, (body) => body, { cost: 200 })), caps: { aliasesPerCall: 1 } });
+  const refs = [1000, 1001, 1002].map((number) => ref(`trig-point/cairn#${number}`));
+  const first = await read(refs);
+  assert.equal(calls.length, 2);
+  assert.equal((outcomeOf(first, refs[2]!).result as Fields).failure, "points-budget");
+  clock.now += 60 * 60_000 + 1;
+  await read([refs[2]!]);
+  assert.equal(calls.length, 3);
+  const small = setup({ respond: (call) => Response.json(answer(call, (body) => body, { cost: 60, limit: 1000, remaining: 900 })), caps: { aliasesPerCall: 1 } });
+  assert.equal((outcomeOf(await small.read(refs.slice(0, 2)), refs[1]!).result as Fields).failure, "points-budget");
+  const rolled = setup({ caps: { aliasesPerCall: 1 },
+    respond: (call, count) => Response.json(answer(call, (body) => body, { cost: 200, resetAt: count === 1 ? "2026-12-08T01:00:00Z" : "2026-12-08T02:00:00Z" })) });
+  await rolled.read([refs[0]!]);
+  rolled.clock.now = Date.parse("2026-12-08T00:59:59Z");
+  await rolled.read(refs);
+  assert.equal(rolled.calls.length, 3);
+});
+
+const limits: readonly (readonly [string, () => Response, number])[] = [
+  ["a 429 with Retry-After", () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }), 120_000],
+  ["a rate-limit error inside a 200 reply", () => Response.json({ data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }), SECONDARY_LIMIT_MINIMUM_MS],
+  ["points left under the reserve", () => Response.json(answer({ url: "", authorization: null, query: "", variables: { number0: 2708 } }, (body) => body, { remaining: 900, resetAt: "2026-12-08T00:10:00Z" })), 10 * 60_000],
+  ["a secondary-limit 403 named only in its message, beside an earlier primary reset", () => Response.json({ message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." },
+    { status: 403, headers: { "x-ratelimit-remaining": "4000", "x-ratelimit-reset": String(START / 1000 + 6) } }), SECONDARY_LIMIT_MINIMUM_MS],
+  ["an exhausted primary limit whose reset time has already passed", () => Response.json(answer({ url: "", authorization: null, query: "", variables: { number0: 2708 } }),
+    { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(START / 1000 - 60) } }), RATE_LIMIT_FALLBACK_MS],
+  ["an exhausted primary limit on HTTP 200 whose body cannot be read", () => new Response("<html>", { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(START / 1000 + 600) } }), 600_000],
+  ["a Retry-After on HTTP 200 whose body is interrupted", () => new Response(new ReadableStream({ start: (stream) => stream.error(new Error("connection reset")) }), { headers: { "retry-after": "120" } }), 120_000],
+];
+for (const [name, respond, cooldownMs] of limits) {
+  void test(`${name} starts a cooldown before the next send`, async () => {
+    const { read, calls, clock } = setup({ respond, caps: { aliasesPerCall: 1 } });
+    await read([cairn(2708), cairn(2710)]);
+    assert.equal(calls.length, 1);
+    clock.now += cooldownMs - 1;
+    assert.equal((outcomeOf(await read([cairn(2708)]), cairn(2708)).result as Fields).failure, "rate-limited");
+    assert.equal(calls.length, 1);
+    clock.now += 2;
+    await read([cairn(2708)]);
+    assert.equal(calls.length, 2);
+  });
+}
+
+void test("reads queue behind each other, so one GitHub call is in flight at a time", async () => {
+  const release = Promise.withResolvers<void>();
+  const { reader, calls, concurrent } = setup({ respond: async (call, count) => { if (count === 1) await release.promise; return Response.json(answer(call)); } });
+  const signal = new AbortController().signal;
+  const first = reader.readMerges([cairn(2708)], signal);
+  const second = reader.readMerges([cairn(2710)], signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.equal(calls.length, 2);
+  assert.equal(concurrent(), 1);
+});
+
+void test("CAI-5821: a merge read and a keel read queued behind another settle as aborted once their item is aborted, before the read ahead ends", async () => {
+  const release = Promise.withResolvers<void>();
+  const { reader } = setup({ respond: async (call) => { await release.promise; return Response.json(answer(call)); } });
+  let aheadEnded = false;
+  const ahead = reader.readMerges([cairn(2708)], new AbortController().signal).finally(() => { aheadEnded = true; });
+  const removal = new AbortController();
+  const queued = reader.readMerges([cairn(2710)], removal.signal);
+  const keel = reader.readKeelFile(KEEL_SOURCE, removal.signal);
+  removal.abort();
+  const settled = [(await queued).reads.get(refKey(cairn(2710)))?.result, await keel];
+  assert.deepEqual([settled, aheadEnded], [[failedKeel("aborted"), { result: failedKeel("aborted"), record: false }], false]);
+  release.resolve();
+  await ahead;
+});
+
+void test("a reply without the token's limit allows a single probe call per owner in a read", async () => {
+  const refs = [1000, 1001].map((number) => ref(`trig-point/cairn#${number}`));
+  const unknown = setup({ respond: (call) => Response.json(answer(call, (body) => { delete body.data.rateLimit; return body; })), caps: { aliasesPerCall: 1 } });
+  await unknown.read(refs);
+  assert.equal(unknown.calls.length, 1);
+});
+
+void test("a known-window read queued behind another sends nothing once its owner's window has reset", async () => {
+  const release = Promise.withResolvers<void>();
+  const { reader, calls, clock, read } = setup({ respond: async (call, count) => { if (count === 2) await release.promise; return Response.json(answer(call)); } });
+  await read([cairn(2708)]);
+  const signal = new AbortController().signal;
+  const holding = reader.readMerges([cairn(2710)], signal);
+  const targeted = reader.readMerges([cairn(2660)], signal, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  clock.now = Date.parse("2026-12-08T01:00:01Z");
+  release.resolve();
+  const { reads } = await targeted;
+  await holding;
+  const refused = reads.get(refKey(cairn(2660)));
+  assert.deepEqual([calls.length, refused?.sent, refused?.result.outcome === "failed" ? refused.result.failure : null], [2, false, "points-window-unknown"]);
+});
+
+const readKeelFile = (reader: GitHubMergeReader) => reader.readKeelFile(KEEL_SOURCE, new AbortController().signal);
+const failedKeel = (failure: string) => ({ outcome: "failed", failure, readAt: "2026-12-08T00:00:00.000Z" });
+
+void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the default branch and keeps the file's facts only", async () => {
+  const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
+  const { result, record } = await readKeelFile(reader);
+  assert.equal(calls.length, 1);
+  assert.deepEqual([calls[0]!.url, calls[0]!.authorization, calls[0]!.variables], [GITHUB_GRAPHQL_ENDPOINT, `Bearer ${TOKEN}`, { owner: "trig-point", name: "cairn", expression: KEEL_EXPRESSION }]);
+  assert.match(calls[0]!.query, /\.\.\. on Blob \{ text isTruncated \}/u);
+  assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
+});
+
+void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, and one with no ref reads HEAD", async () => {
+  const asked = async (source: typeof KEEL_SOURCE) => {
+    const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
+    await reader.readKeelFile(source, new AbortController().signal);
+    return calls[0]!.variables.expression;
+  };
+  const path = `openspec/changes/${KEEL_SOURCE.changeId}/tasks.md`;
+  assert.deepEqual([await asked(KEEL_SOURCE), await asked({ ...KEEL_SOURCE, ref: "agent/CAI-5424-keel-parser" }), await asked({ ...KEEL_SOURCE, ref: "0f3a9c1d5e7b" })],
+    [`HEAD:${path}`, `agent/CAI-5424-keel-parser:${path}`, `0f3a9c1d5e7b:${path}`]);
+});
+
+const unusableKeel: readonly (readonly [string, unknown, string])[] = [
+  ["no such file", keelReply(null), "keel-not-found"],
+  ["a directory in its place", keelReply({}), "keel-not-found"],
+  ["a truncated blob", keelReply(blob("# Tasks", true)), "keel-truncated"],
+  ["a blob with no text", keelReply(blob(null)), "keel-truncated"],
+  ["a file with no keel block", keelReply(blob("# Tasks\n")), "keel-unavailable"],
+  ["a keel the reader rejects", keelReply(blob(tasksFile([{ task: "1.1", ticket: null, dependsOn: ["9.9"] }]))), "keel-rejected:unknown-dependency"],
+  ["a keel naming one ticket in two tasks", keelReply(blob(tasksFile([{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-1" }]))), "keel-rejected:duplicate-ticket"],
+  ["a task number longer than the page carries", keelReply(blob(tasksFile([{ task: Array.from({ length: 20 }, (_, index) => index + 1).join("."), ticket: null }]))), "keel-out-of-limits"],
+  ["another repository's file", keelReply(blob(), "trig-point/other"), "repository-mismatch"],
+  ["a repository GitHub cannot show", { data: { rateLimit: {}, repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository" }] }, "repository-unreadable"],
+  ["a repository the token may not read", { data: { rateLimit: {}, repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"], message: "Resource not accessible by personal access token" }] }, "forbidden"],
+];
+for (const [name, reply, reason] of unusableKeel) {
+  void test(`CAI-5426: ${name} is a failed keel read, never a keel with fewer tasks`, async () => {
+    const { reader } = setup({ respond: () => Response.json(reply) });
+    assert.deepEqual(await readKeelFile(reader), { result: failedKeel(reason), record: true });
+  });
+}
+
+void test("CAI-5426: a keel 401, 403 or 404 fails that read only, and only a 401 stops the owner's merge reads", async () => {
+  const notFound = { data: { rateLimit: {}, repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository" }] };
+  const refusals: readonly (readonly [string, () => Response, string, boolean])[] = [
+    ["403", () => new Response("no", { status: 403 }), "http-403", true],
+    ["404", () => new Response("gone", { status: 404 }), "http-404", true],
+    ["NOT_FOUND in a 200", () => Response.json(notFound), "repository-unreadable", true],
+    ["401", () => new Response("bad credentials", { status: 401 }), "no-access", false],
+  ];
+  for (const [name, refuse, failure, mergesRun] of refusals) {
+    const { reader, read, calls } = setup({ respond: (call, count) => (count === 1 ? refuse() : Response.json(answer(call))) });
+    assert.deepEqual(await readKeelFile(reader), { result: failedKeel(failure), record: true }, name);
+    const merges = await read([cairn(2708)]);
+    assert.equal(calls.length, mergesRun ? 2 : 1, name);
+    assert.equal(outcomeOf(merges, cairn(2708)).result.outcome, mergesRun ? "read" : "failed", name);
+  }
+});
+
+void test("CAI-5426: a keel read waits out the owner's cooldown with no send, and a refused or unchecked owner is told from a failed file", async () => {
+  const limited = setup({ respond: () => new Response("slow down", { status: 429, headers: { "retry-after": "120" } }) });
+  assert.deepEqual(await readKeelFile(limited.reader), { result: failedKeel("rate-limited-sent"), record: true });
+  assert.deepEqual(await readKeelFile(limited.reader), { result: failedKeel("rate-limited"), record: false });
+  assert.equal(limited.calls.length, 1);
+  for (const [access, failure, record] of [[{ kind: "no-access", reason: "denied" }, "no-access", true], [{ kind: "unchecked" }, "access-unchecked", false]] as const) {
+    const { reader, calls } = setup({ access: () => access });
+    assert.deepEqual(await readKeelFile(reader), { result: failedKeel(failure), record });
+    assert.equal(calls.length, 0);
+  }
+});
+
+const NOT_VISIBLE: Reply = { data: { pr0: null }, errors: [{ type: "NOT_FOUND", path: ["pr0"], message: "Could not resolve to a Repository" }] };
+const MOVED_REF = ref("old-owner/cairn#2708");
+const MOVED_OWNERS = ["old-owner", "trig-point"];
+const tokenOf = (owner: string): string => `token-${owner}`;
+/** Whose token a call carried: a retry still queries the URL owner's name, so `variables.owner` cannot say. */
+const askedAs = (call: Call): string => call.authorization!.slice("Bearer token-".length);
+const ownerTokens = (generation = () => "generation-1") => (owner: string): OwnerAccess => ({ kind: "ready", token: tokenOf(owner), generation: generation() });
+/** `old-owner` is the URL owner whose token cannot see the repository; GraphQL follows its transfer to `trig-point` for a token that sees it. */
+const movedRespond = (visibleTo: readonly string[], change: (body: Reply) => Reply = (body) => body) => (call: Call): Response =>
+  Response.json(visibleTo.includes(askedAs(call)) ? answer(call, change) : { ...NOT_VISIBLE, data: { ...NOT_VISIBLE.data, rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-08T01:00:00Z" } } });
+const failureOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => (outcomeOf(reads, target).result as Fields).failure;
+
+void test("CAI-6013: a PR whose repository moved to another owner is read under the owner whose token sees it, with the canonical repository", async () => {
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens() });
+  const reads = await read([MOVED_REF]);
+  assert.deepEqual(calls.map((call) => [askedAs(call), call.variables.owner]), [["old-owner", "old-owner"], ["trig-point", "old-owner"]]);
+  assert.deepEqual(outcomeOf(reads, MOVED_REF), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-07T23:35:06.000Z",
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7" } } });
+  assert.equal(reads.reads.get(refKey(MOVED_REF))?.sent, true);
+});
+
+void test("CAI-6013: a retry asks for the URL owner's repository, so another owner's same-named repository is never read as the moved one", async () => {
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, access: ownerTokens(),
+    respond: (call) => Response.json(askedAs(call) === "trig-point" && call.variables.owner === "trig-point" ? answer(call) : { ...NOT_VISIBLE, data: { ...NOT_VISIBLE.data, rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-08T01:00:00Z" } } }) });
+  assert.equal(failureOf(await read([MOVED_REF]), MOVED_REF), "repository-unreadable");
+  assert.deepEqual(calls.map((call) => call.variables.owner), ["old-owner", "old-owner"]);
+});
+
+void test("CAI-6013: a repository no ready owner can see stays repository-unreadable, and an owner without access is never tried", async () => {
+  const { read, calls } = setup({ readyOwners: [...MOVED_OWNERS, "third-owner", "denied-owner"], respond: movedRespond([]),
+    access: (owner) => (owner === "denied-owner" ? { kind: "no-access", reason: "denied" } : ownerTokens()(owner)) });
+  assert.equal(failureOf(await read([MOVED_REF]), MOVED_REF), "repository-unreadable");
+  assert.deepEqual(calls.map(askedAs), ["old-owner", "trig-point", "third-owner"]);
+  const refused = setup({ readyOwners: MOVED_OWNERS, access: ownerTokens(), respond: (call) => askedAs(call) === "old-owner" ? movedRespond([])(call)
+    : Response.json(answer(call, (body) => { body.data.pr0 = null; body.errors = [{ type: "FORBIDDEN", path: ["pr0"], message: "Resource not accessible by personal access token" }]; return body; })) });
+  assert.equal(failureOf(await refused.read([MOVED_REF]), MOVED_REF), "repository-unreadable");
+});
+
+void test("CAI-6013: a reply that names a third owner is repository-mismatch, and a permission error is never retried under another owner", async () => {
+  const third = setup({ readyOwners: MOVED_OWNERS, access: ownerTokens(), respond: movedRespond(["trig-point"], (body) => { repo(body).nameWithOwner = "third-owner/cairn"; return body; }) });
+  assert.equal(failureOf(await third.read([MOVED_REF]), MOVED_REF), "repository-mismatch");
+  const forbidden = setup({ readyOwners: MOVED_OWNERS, access: ownerTokens(), respond: (call) => Response.json(answer(call, (body) => {
+    body.data.pr0 = null; body.errors = [{ type: "FORBIDDEN", path: ["pr0"], message: "Resource not accessible by personal access token" }]; return body; })) });
+  assert.equal(failureOf(await forbidden.read([MOVED_REF]), MOVED_REF), "forbidden");
+  assert.equal(forbidden.calls.length, 1);
+});
+
+void test("CAI-6013: a learned move is read first on later polls until that credential generation changes", async () => {
+  let generation = "generation-1";
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]),
+    access: (owner) => (owner === "trig-point" ? ownerTokens(() => generation)(owner) : ownerTokens()(owner)) });
+  await read([MOVED_REF]);
+  assert.deepEqual(calls.map(askedAs), ["old-owner", "trig-point"]);
+  assert.equal(outcomeOf(await read([MOVED_REF]), MOVED_REF).result.outcome, "read");
+  assert.deepEqual(calls.slice(2).map(askedAs), ["trig-point"]);
+  generation = "generation-2";
+  await read([MOVED_REF]);
+  assert.deepEqual(calls.slice(3).map(askedAs), ["old-owner", "trig-point"]);
+});
+
+void test("CAI-6013: a retry spends the read's request budget, so an over-budget retry leaves the first failure", async () => {
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens(), sendsPerRead: 1 });
+  assert.equal(failureOf(await read([MOVED_REF]), MOVED_REF), "repository-unreadable");
+  assert.deepEqual(calls.map(askedAs), ["old-owner"]);
+  const room = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens(), sendsPerRead: 2 });
+  assert.equal(outcomeOf(await room.read([MOVED_REF]), MOVED_REF).result.outcome, "read");
+});
+
+void test("CAI-6013: PRs of two URL owners read under one token go out in separate calls, each querying its own URL owner, on a retry and on a learned move", async () => {
+  const other = ref("older-owner/cairn#2710");
+  const { read, calls } = setup({ readyOwners: ["old-owner", "older-owner", "trig-point"], respond: movedRespond(["trig-point"]), access: ownerTokens() });
+  const reads = await read([MOVED_REF, other]);
+  assert.deepEqual([MOVED_REF, other].map((target) => outcomeOf(reads, target).result.outcome), ["read", "read"]);
+  assert.deepEqual(calls.filter((call) => askedAs(call) === "trig-point").map((call) => call.variables.owner), ["old-owner", "older-owner"]);
+  const seen = calls.length;
+  const again = await read([MOVED_REF, other]);
+  assert.deepEqual([MOVED_REF, other].map((target) => outcomeOf(again, target).result.outcome), ["read", "read"]);
+  assert.deepEqual(calls.slice(seen).map((call) => [askedAs(call), call.variables.owner]), [["trig-point", "old-owner"], ["trig-point", "older-owner"]]);
+});
+
+void test("CAI-6013: a read looks up the ready owners once and each owner's access once, however many PRs moved", async () => {
+  const refs = [2708, 2710, 2660].map((number) => ref(`old-owner/cairn#${number}`));
+  const { read, lookups } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens() });
+  await read(refs);
+  assert.deepEqual([lookups.owners, lookups.access], [1, 2]);
+  const learned = lookups.access;
+  await read(refs);
+  assert.equal(lookups.access - learned, 1);
+});
+
+void test("CAI-6013: an owner the gate refuses does not stop the retry from reaching the next ready owner", async () => {
+  const limited = ref("alpha-org/tool#1");
+  const { read, calls } = setup({ readyOwners: ["alpha-org", "old-owner", "trig-point"], access: ownerTokens(), caps: { aliasesPerCall: 1 },
+    respond: (call) => askedAs(call) === "alpha-org" ? new Response("{}", { status: 429, headers: { "retry-after": "120" } }) : movedRespond(["trig-point"])(call) });
+  await read([limited]);
+  const reads = await read([MOVED_REF]);
+  assert.equal(outcomeOf(reads, MOVED_REF).result.outcome, "read");
+  assert.deepEqual(calls.map(askedAs), ["alpha-org", "old-owner", "trig-point"]);
+});
+
+void test("CAI-6013: a later PR of the URL owner that is still unreadable does not drop the move another PR just learned", async () => {
+  const first = ref("old-owner/cairn#2708");
+  const second = ref("old-owner/cairn#2710");
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens(), caps: { aliasesPerCall: 1 }, sendsPerRead: 3 });
+  const reads = await read([first, second]);
+  assert.deepEqual([outcomeOf(reads, first).result.outcome, failureOf(reads, second)], ["read", "repository-unreadable"]);
+  const seen = calls.length;
+  await read([second]);
+  assert.deepEqual(calls.slice(seen).map(askedAs), ["trig-point"]);
+});
+
+void test("CAI-6013: a retried PR keeps its priority against the later PRs already waiting for the retrying owner", async () => {
+  const waiting = cairn(2710);
+  const { read } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens(), caps: { aliasesPerCall: 1 }, sendsPerRead: 2 });
+  const reads = await read([MOVED_REF, waiting]);
+  assert.deepEqual([outcomeOf(reads, MOVED_REF).result.outcome, failureOf(reads, waiting)], ["read", "request-budget"]);
+});

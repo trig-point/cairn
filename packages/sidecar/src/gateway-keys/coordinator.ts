@@ -1,0 +1,270 @@
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
+import type {
+  GatewayBalancerListing,
+  GatewayKeyIssueActionPayload,
+  GatewayKeyIssueActionResult,
+  GatewayKeyReport,
+  GatewayKeyStoreActionResult,
+  GatewayKeysReconcileActionResult,
+  GatewayCleanupPass,
+} from "@cairn/contract/fleet";
+
+/*
+ * Gateway key contract (CAI-2412). A key is known by its fingerprint, the SHA-256 of its value, and
+ * nothing else: no counter, no order between stores. Every decision is made again on every pass
+ * from two things read fresh, so a crash, a late write or a restart only delays the next pass.
+ *
+ * - What each machine reports, on every hello and heartbeat: its key file's fingerprint, or missing
+ *   or unsafe.
+ * - What the balancers hold, listed by the gateway machine on every pass.
+ *
+ * A pass names the admitted machines. The gateway machine deletes every key of a machine not among
+ * them, then lists what is left. Claude and Codex are judged together. Gemini has its own
+ * retry interval and replaces a member's previous entry after adoption of the new key.
+ * A member whose legacy key still works keeps it until every balancer accepts the replacement.
+ * The gateway retains an unadopted key for delivery retries.
+ *
+ * Passes run on a hello, a changed report, a registry change, a machine becoming ready, and every
+ * PASS_INTERVAL; they never overlap. No key or fingerprint reaches a diagnostic.
+ */
+
+type GatewayKeyResults = {
+  "gateway.key.issue": GatewayKeyIssueActionResult;
+  "gateway.key.store": GatewayKeyStoreActionResult;
+  "gateway.keys.reconcile": GatewayKeysReconcileActionResult;
+};
+type GatewayKeyPayloads = {
+  "gateway.key.issue": GatewayKeyIssueActionPayload;
+  "gateway.key.store": Readonly<{ key: string }>;
+  "gateway.keys.reconcile": Readonly<{ admitted: readonly string[]; generation?: number }>;
+};
+export type GatewayKeyAction = keyof GatewayKeyResults;
+
+/** A failure names a refusal code or a dispatch cause, never anything from the payload. */
+export type GatewayKeyDispatchResult<TAction extends GatewayKeyAction> =
+  | Readonly<{ kind: "ok"; result: GatewayKeyResults[TAction] }>
+  | Readonly<{ kind: "failed"; reason: string }>;
+
+export type GatewayKeyDispatch = <TAction extends GatewayKeyAction>(
+  nodeId: string,
+  action: TAction,
+  payload: GatewayKeyPayloads[TAction],
+) => Promise<GatewayKeyDispatchResult<TAction>>;
+
+export type GatewayKeyTimer = Readonly<{
+  setTimeout(callback: () => void, delayMilliseconds: number): unknown;
+  clearTimeout(timer: unknown): void;
+  /** Monotonic milliseconds, for the issue interval. */
+  now(): number;
+}>;
+
+export type GatewayKeyCoordinatorOptions = Readonly<{
+  gatewayNodeId: string;
+  dispatch: GatewayKeyDispatch;
+  /** The committed registry's admitted node ids, or undefined while it is not loaded. */
+  admittedNodeIds(): readonly string[] | undefined;
+  admissionSnapshot?(): Readonly<{ generation: number; admitted: readonly string[] }> | undefined;
+  /** Whether a machine's control leg can take an action now. */
+  isReady(nodeId: string): boolean;
+  timer: GatewayKeyTimer;
+  onDiagnostic(message: string): void;
+  onPass?(pass: GatewayCleanupPass): Promise<void>;
+}>;
+
+const PASS_INTERVAL_MILLISECONDS = 60_000;
+const ISSUE_INTERVAL_MILLISECONDS = 60_000;
+
+/** Reconciles admitted machines against the legacy balancers and Gemini. */
+export class GatewayKeyCoordinator {
+  readonly #options: GatewayKeyCoordinatorOptions;
+  readonly #reports = new Map<string, GatewayKeyReport>();
+  readonly #issuing = new Set<string>();
+  readonly #lastIssue = new Map<string, number>();
+  readonly #geminiIssuing = new Set<string>();
+  readonly #lastGeminiIssue = new Map<string, { at: number; fingerprint: string | undefined; recoveryAt?: number }>();
+  #running: Promise<void> | undefined;
+  #wanted = false;
+  #periodic: unknown;
+  #stopped = false;
+
+  public constructor(options: GatewayKeyCoordinatorOptions) {
+    this.#options = options;
+    this.#armPeriodicPass();
+  }
+
+  /** From a hello: what that machine reports, or undefined for a machine with no gateway. */
+  public helloReceived(nodeId: string, report: GatewayKeyReport | undefined): void {
+    if (report === undefined) this.#reports.delete(nodeId);
+    else this.#reports.set(nodeId, report);
+    this.requestPass();
+  }
+
+  /** From a heartbeat: a pass runs only when the report changed. */
+  public reportReceived(nodeId: string, report: GatewayKeyReport): void {
+    const previous = this.#reports.get(nodeId);
+    this.#reports.set(nodeId, report);
+    if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(report)) this.requestPass();
+  }
+
+  /** A machine's control leg can take actions now, so a key it needs can be delivered. */
+  public machineReady(): void {
+    this.requestPass();
+  }
+
+  public registryChanged(): void {
+    this.requestPass();
+  }
+
+  public stop(): void {
+    this.#stopped = true;
+    if (this.#periodic !== undefined) this.#options.timer.clearTimeout(this.#periodic);
+    this.#periodic = undefined;
+  }
+
+  /** Coalesces: a pass asked for while one runs runs once more after it. */
+  public requestPass(): void {
+    if (this.#stopped) return;
+    this.#wanted = true;
+    if (this.#running !== undefined) return;
+    this.#running = this.#passLoop().finally(() => {
+      this.#running = undefined;
+      if (this.#wanted) this.requestPass();
+    });
+  }
+
+  async #passLoop(): Promise<void> {
+    while (this.#wanted && !this.#stopped) {
+      this.#wanted = false;
+      await this.#pass();
+    }
+  }
+
+  #armPeriodicPass(): void {
+    this.#periodic = this.#options.timer.setTimeout(() => {
+      if (this.#stopped) return;
+      this.requestPass();
+      this.#armPeriodicPass();
+    }, PASS_INTERVAL_MILLISECONDS);
+  }
+
+  async #pass(): Promise<void> {
+    const gateway = this.#options.gatewayNodeId;
+    const snapshot = this.#options.admissionSnapshot?.();
+    const admitted = this.#options.admissionSnapshot === undefined ? this.#options.admittedNodeIds() : snapshot?.admitted;
+    // A registry that is unread, empty or missing the gateway itself would read as "delete everything".
+    if (admitted === undefined || !admitted.includes(gateway)) {
+      this.#options.onDiagnostic("gateway key pass skipped: the registry does not name the gateway machine");
+      return;
+    }
+    for (const nodeId of this.#lastGeminiIssue.keys()) if (!admitted.includes(nodeId)) this.#lastGeminiIssue.delete(nodeId);
+    if (!this.#options.isReady(gateway)) return;
+    const listed = await this.#options.dispatch(gateway, "gateway.keys.reconcile", { admitted: [...admitted], ...(snapshot === undefined ? {} : { generation: snapshot.generation }) });
+    if (listed.kind === "failed") {
+      this.#options.onDiagnostic(`gateway key pass incomplete (${listed.reason}); the next pass retries`);
+      return;
+    }
+    if (snapshot !== undefined && !this.#stopped) {
+      try { await this.#options.onPass?.({ ...snapshot, result: listed.result }); }
+      catch (error) { this.#options.onDiagnostic(`Gateway cleanup status unavailable: ${String(error)}; restore sidecar state access`); }
+    }
+    for (const nodeId of admitted) this.#judge(nodeId, listed.result);
+  }
+
+  #judge(nodeId: string, listing: GatewayKeysReconcileActionResult): void {
+    const report = this.#reports.get(nodeId);
+    if (report === undefined) return;
+    if (report.state === "unsafe") {
+      this.#options.onDiagnostic(`gateway key file on ${nodeId} is unsafe; fix its owner and mode`);
+      return;
+    }
+    const served = [listing.claude, listing.codex].filter((balancer): balancer is GatewayBalancerListing => balancer !== undefined);
+    const accepts = (balancer: GatewayBalancerListing): boolean => balancer.available && report.state === "present"
+      && balancer.keys.some((key) => key.nodeId === nodeId && key.fingerprint === report.fingerprint && key.accepted);
+    const mixed = served.length > 0;
+    const legacyReady = mixed && served.every((balancer) => balancer.available);
+    const needsLegacy = legacyReady && !served.every(accepts);
+    const needsGemini = listing.gemini?.available === true && !accepts(listing.gemini);
+    if (!this.#options.isReady(nodeId) || this.#issuing.has(nodeId)) return;
+    const fingerprint = report.state === "present" ? report.fingerprint : undefined;
+    const now = this.#options.timer.now();
+    const last = this.#lastGeminiIssue.get(nodeId);
+    const recovery = mixed && last?.recoveryAt !== undefined && last.fingerprint === fingerprint;
+    const canRecover = recovery && needsGemini && legacyReady;
+    if (needsLegacy || canRecover) {
+      const lastLegacy = this.#lastIssue.get(nodeId) ?? -Infinity;
+      const lastAttempt = needsLegacy ? lastLegacy : Math.max(lastLegacy, last?.recoveryAt ?? -Infinity);
+      if (now - lastAttempt >= ISSUE_INTERVAL_MILLISECONDS) {
+        void this.#issue(nodeId, fingerprint, needsLegacy ? "legacy" : "recovery", mixed);
+      }
+      return;
+    }
+    if (needsGemini && !recovery && !this.#geminiIssuing.has(nodeId) &&
+      (last === undefined || last.fingerprint !== fingerprint || now - last.at >= ISSUE_INTERVAL_MILLISECONDS)) {
+      void this.#issue(nodeId, fingerprint, "gemini", mixed);
+    }
+  }
+
+  #dispatchIssue(nodeId: string, inUseFingerprint: string | undefined, only?: "gemini"): Promise<GatewayKeyDispatchResult<"gateway.key.issue">> {
+    return this.#options.dispatch(this.#options.gatewayNodeId, "gateway.key.issue", { nodeId,
+      ...(inUseFingerprint === undefined ? {} : { inUseFingerprint }), ...(only === undefined ? {} : { only }) });
+  }
+
+  async #enrollReplacement(nodeId: string, key: string, reportedFingerprint: string | undefined): Promise<boolean> {
+    if (!this.#canDeliver(nodeId)) return false;
+    const reportMatches = () => {
+      const report = this.#reports.get(nodeId);
+      return report?.state === "present" && report.fingerprint === reportedFingerprint;
+    };
+    const enrolled = reportMatches() ? await this.#dispatchIssue(nodeId, machineSecretHash(key), "gemini") : undefined;
+    if (enrolled?.kind === "ok" && enrolled.result.key === key && reportMatches()) return true;
+    const reason = enrolled?.kind === "failed" ? enrolled.reason
+      : reportMatches() ? "gateway-key-not-accepted" : "gateway-key-report-changed";
+    this.#options.onDiagnostic(`Gemini recovery for ${nodeId} deferred (${reason})`);
+    return false;
+  }
+
+  #canDeliver(nodeId: string): boolean {
+    return !this.#stopped && this.#options.admittedNodeIds()?.includes(nodeId) === true;
+  }
+
+  #requestPassAfterIssue(nodeId: string, mode: "legacy" | "gemini" | "recovery", fingerprint: string | undefined): void {
+    const report = this.#reports.get(nodeId);
+    if (mode === "recovery" || (mode === "gemini" && report?.state === "present" && report.fingerprint !== fingerprint)) this.requestPass();
+  }
+
+  async #issue(nodeId: string, inUseFingerprint: string | undefined, mode: "legacy" | "gemini" | "recovery", mixed: boolean): Promise<void> {
+    const only = mode === "gemini" ? mode : undefined;
+    const issuing = only === "gemini" ? this.#geminiIssuing : this.#issuing;
+    const legacyIssue = this.#lastIssue.get(nodeId);
+    const at = this.#options.timer.now();
+    issuing.add(nodeId);
+    if (only === "gemini") this.#lastGeminiIssue.set(nodeId, { at, fingerprint: inUseFingerprint });
+    else if (mode === "recovery") this.#lastGeminiIssue.set(nodeId, { at, fingerprint: inUseFingerprint, recoveryAt: at });
+    else this.#lastIssue.set(nodeId, at);
+    try {
+      const issued = await this.#dispatchIssue(nodeId, inUseFingerprint, only);
+      if (issued.kind === "failed") {
+        if (only === "gemini" && mixed && inUseFingerprint !== undefined && issued.reason === "gateway-key-unwritable") {
+          this.#lastGeminiIssue.set(nodeId, { at, fingerprint: inUseFingerprint, recoveryAt: -Infinity });
+          this.requestPass();
+          return;
+        }
+        this.#options.onDiagnostic(`gateway key for ${nodeId} not issued (${issued.reason}); the next pass retries`);
+        return;
+      }
+      const { key } = issued.result;
+      const report = this.#reports.get(nodeId);
+      const current = report?.state === "present" ? report.fingerprint : undefined;
+      if (machineSecretHash(key) === current) return;
+      if (only === "gemini" && (current !== inUseFingerprint || this.#issuing.has(nodeId) || this.#lastIssue.get(nodeId) !== legacyIssue)) return;
+      if (only === "gemini" && mixed && current !== undefined) return;
+      if (mode === "recovery" && !await this.#enrollReplacement(nodeId, key, inUseFingerprint)) return;
+      if (!this.#canDeliver(nodeId)) return;
+      const stored = await this.#options.dispatch(nodeId, "gateway.key.store", { key });
+      if (stored.kind === "failed") this.#options.onDiagnostic(`gateway key for ${nodeId} not stored (${stored.reason}); the next pass retries`);
+    } finally {
+      issuing.delete(nodeId);
+      this.#requestPassAfterIssue(nodeId, mode, inUseFingerprint);
+    }
+  }
+}

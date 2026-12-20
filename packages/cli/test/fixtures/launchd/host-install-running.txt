@@ -1,0 +1,77 @@
+gui/501/cairn-smoke-2055.sidecar = {
+	active count = 1
+	path = <SCRATCH>/agents/cairn-smoke-2055.sidecar.plist
+	type = LaunchAgent
+	state = running
+
+	program = <USER>/.nvm/versions/node/v22.22.2/bin/node
+	arguments = {
+		<USER>/.nvm/versions/node/v22.22.2/bin/node
+		<USER>/.herdr/worktrees/cairn/agent-cai-2055-host-install/packages/sidecar/dist/bin.js
+	}
+
+	working directory = <SCRATCH>/h
+
+	stdout path = <SCRATCH>/s/cairn/logs/sidecar.log
+	stderr path = <SCRATCH>/s/cairn/logs/sidecar.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.r43GTUYGBm/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XDG_STATE_HOME => <SCRATCH>/s
+		PATH => <USER>/.nvm/versions/node/v22.22.2/bin:/usr/bin:/bin:/usr/sbin:/sbin
+		HOME => <SCRATCH>/h
+		XDG_CONFIG_HOME => <SCRATCH>/c
+		XPC_SERVICE_NAME => cairn-smoke-2055.sidecar
+	}
+
+	domain = gui/501 [100025]
+	asid = 100025
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	pid = 22230
+	immediate reason = speculative
+	forks = 0
+	execs = 1
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = (never exited)
+
+	resource coalition = {
+		ID = 9900
+		type = resource
+		state = active
+		active count = 1
+		name = cairn-smoke-2055.sidecar
+	}
+
+	jetsam coalition = {
+		ID = 9901
+		type = jetsam
+		state = active
+		active count = 1
+		name = cairn-smoke-2055.sidecar
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = keepalive | runatload | inferred program
+}

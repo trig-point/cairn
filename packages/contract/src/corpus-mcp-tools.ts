@@ -1,0 +1,85 @@
+import { z } from "zod";
+
+export const CORPUS_READER_MCP_CLIENT_NAME = "cairn-corpus-reader";
+
+/**
+ * Every tool the corpus MCP host registers (`registerCorpusTools` in @cairn/corpus-core). A lane
+ * hides these on any other server that offers them, so one server answers for the corpus (12.8).
+ */
+export const CORPUS_MCP_TOOL_NAMES = [
+  "aidb_backlinks",
+  "aidb_conventions",
+  "aidb_disposition_lookup",
+  "aidb_find_duplicates",
+  "aidb_get",
+  "aidb_graph",
+  "aidb_propose_topic",
+  "aidb_recurrence",
+  "aidb_search",
+  "aidb_suggest_bridges",
+  "aidb_suggest_labels",
+  "aidb_topics",
+  "aidb_update",
+  "aidb_write",
+  "cockpit_handoff",
+  "create_handoff",
+  "index_status",
+] as const;
+
+/**
+ * The corpus tools a member forwards to the host as reads. The four relayed writes and
+ * `cockpit_handoff`, which writes a local pickup file, make up the rest of the list above.
+ */
+export const CORPUS_READ_TOOL_NAMES = [
+  "aidb_backlinks",
+  "aidb_conventions",
+  "aidb_disposition_lookup",
+  "aidb_find_duplicates",
+  "aidb_get",
+  "aidb_graph",
+  "aidb_recurrence",
+  "aidb_search",
+  "aidb_suggest_bridges",
+  "aidb_suggest_labels",
+  "aidb_topics",
+  "index_status",
+] as const satisfies readonly (typeof CORPUS_MCP_TOOL_NAMES)[number][];
+
+export type CorpusReadToolName = (typeof CORPUS_READ_TOOL_NAMES)[number];
+
+const provenanceText = z.string().min(1).max(4_096);
+const attributedValue = z.strictObject({ value: provenanceText, basis: provenanceText });
+const missingAuthor = z.strictObject({
+  value: z.null(),
+  reason: z.enum(["no author field", "conflicting author fields", "not a single value"]),
+});
+const missingSource = z.strictObject({
+  value: z.null(),
+  reason: z.enum(["no provenance stamp", "provenance stamp unreadable"]),
+});
+const typedCorpusDocumentMaxBytes = 768 * 1024;
+
+export const typedCorpusDocumentSchema = z.strictObject({
+  path: z.string().min(1).max(4_096),
+  content: z.string().max(typedCorpusDocumentMaxBytes),
+  provenance: z.strictObject({
+    review: z.strictObject({ state: z.enum(["reviewed", "unreviewed", "unknown"]), basis: provenanceText }),
+    // The corpus has no stamp that proves a human authored a document.
+    agentWritten: z.strictObject({ value: z.enum(["yes", "unknown"]), basis: provenanceText }),
+    author: z.union([attributedValue, missingAuthor]),
+    source: z.union([attributedValue, missingSource]),
+  }),
+  redactions: z.number().int().nonnegative(),
+}).refine((document) => new TextEncoder().encode(JSON.stringify(document)).byteLength <= typedCorpusDocumentMaxBytes);
+
+export type TypedCorpusDocument = z.infer<typeof typedCorpusDocumentSchema>;
+
+export function wantsTypedCorpusRead(tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>): boolean {
+  return tool === "aidb_get" && args.include_typed === true;
+}
+
+/**
+ * MCP servers the installer registers that serve the corpus tools beside the review and research
+ * tools. A lane keeps these servers for review and research and hides their corpus tools.
+ */
+export const INSTALLED_CORPUS_MCP_SERVER_NAMES = ["cairn-aidb"] as const;

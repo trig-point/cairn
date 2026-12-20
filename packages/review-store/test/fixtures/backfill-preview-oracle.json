@@ -1,0 +1,117 @@
+{
+  "pin": "b86e568e32b09d814bced5e26683ff984d39d2cd",
+  "cases": [
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/scorecard-v3-preview.md"
+        ]
+      },
+      "paths": [
+        "_global/scorecard-v3-preview.md"
+      ],
+      "isError": false,
+      "sha256": "273d8809af44351e24e2f45232b09d15ca1a2c7076f1cf433e4de680a1ae068a"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/scorecard-v3-preview.md",
+          "./_global/scorecard-v2-preview.md"
+        ]
+      },
+      "paths": [
+        "_global/scorecard-v3-preview.md",
+        "./_global/scorecard-v2-preview.md"
+      ],
+      "isError": false,
+      "sha256": "1ac0026f22ea742a994a0b5326b21fcd3313c547015c40767360746168a059b1"
+    },
+    {
+      "args": {},
+      "paths": [
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-analysis.md",
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-v2-analysis.md",
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-v3-analysis.md",
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-v4-analysis.md",
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-v5-analysis.md",
+        "_global/personal/agent-orchestration/pr-review-model-scorecard-v6-analysis.md"
+      ],
+      "isError": false,
+      "sha256": "2f56781fd594cbb4e0c9109bbf1fc21707bfb574181483f48115551857c5f3b2"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/invalid-preview.md"
+        ]
+      },
+      "paths": [
+        "_global/invalid-preview.md"
+      ],
+      "isError": true,
+      "sha256": "928a001c820a96c2a5a9b0b9e2d1299c497e143a798d08513ac7b0b050ba72df"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/scorecard-v3-preview.md"
+        ],
+        "supersede": 4292
+      },
+      "paths": [
+        "_global/scorecard-v3-preview.md"
+      ],
+      "isError": false,
+      "sha256": "024ca43eaab626c302a4767d24357f3bf550f9f2d4dc6b5dce540ad910953ec4"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/scorecard-v3-preview.md"
+        ],
+        "supersede": 4291,
+        "acceptWidening": [
+          "gemini"
+        ],
+        "acceptShortfall": [
+          {
+            "seat": "gemini",
+            "reason": "synthetic fixture"
+          }
+        ]
+      },
+      "paths": [
+        "_global/scorecard-v3-preview.md"
+      ],
+      "isError": false,
+      "sha256": "1495aa0d5909b01059e9e3945dbd597021dd8dae6d04775ec88485d6fe46b5d4"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/invalid-preview.md"
+        ],
+        "supersede": 4292
+      },
+      "paths": [
+        "_global/invalid-preview.md"
+      ],
+      "isError": false,
+      "sha256": "d8b6d948c12615b57013dc9b43fa3d117e42c930a23ffb0b2ac588f3a9155dc4"
+    },
+    {
+      "args": {
+        "sourcePaths": [
+          "_global/redacted-preview.md"
+        ],
+        "supersede": 4292
+      },
+      "paths": [
+        "_global/redacted-preview.md"
+      ],
+      "isError": true,
+      "sha256": "520ca989ab51f79eb442d3b82cae49605c2b13c7c7a2f8dbe416e9fee341bedf"
+    }
+  ]
+}

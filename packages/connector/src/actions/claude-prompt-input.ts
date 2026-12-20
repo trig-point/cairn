@@ -1,0 +1,279 @@
+import { ATTACHMENT_LINE_PREFIX } from "@cairn/contract";
+
+/** The image prompt the connector typed: the operator's text and the paths it appended. */
+export type ClaudeImagePrompt = Readonly<{
+  text: string;
+  imagePaths: readonly string[];
+}>;
+
+/** What the screen read just before the paste proves, so later reads can tell new from old. */
+export type PromptBaseline = Readonly<{
+  /** The composer showed nothing the operator typed, so a matching draft can only be this send. */
+  composerEmpty: boolean;
+  imageNumbers: ReadonlySet<number>;
+}>;
+
+/**
+ * held: Claude Code's composer, with no menu anywhere, holds exactly this prompt. submitted: the
+ * newest user turn is this prompt and is new since the baseline. unclear: anything else.
+ */
+export type PromptScreenReading = "held" | "submitted" | "unclear";
+
+const RULE_PATTERN = /^─{10,}\s*$/u;
+const UPPER_RULE_PATTERN = /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u;
+// Claude Code 2.1.293 puts a no-break space after the composer's marker and a plain space after a
+// user turn's, menu cursors included; a version that changes this reads as no composer at all.
+const COMPOSER_FIRST_LINE = /^❯(?:\u00a0|$)/u;
+const USER_TURN_LINE = /^❯ (?!\s*\d+\.\s)/u;
+const NUMBERED_OPTION = /^❯\s*\d+\.\s/u;
+const CONTINUATION_INDENT = "  ";
+const RESULT_MARKER = /^\s*⎿/u;
+// Selection cursors, option lists and their key hints belong to permission prompts, questions and
+// autocomplete lists, where Enter picks an option instead of submitting.
+const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
+const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
+const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
+const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
+const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
+const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
+
+type Composer = Readonly<{ topRuleIndex: number; contentLines: readonly string[] }>;
+
+export function promptBaseline(screen: string): PromptBaseline {
+  const lines = screenLines(screen);
+  const composer = composerOf(lines);
+  const content = composer?.contentLines.join("\n").trim();
+  const composerEmpty = composer !== undefined
+    && !menuOpen(lines, composer)
+    && content !== undefined
+    && (content.length === 0 || PLACEHOLDERS.some((placeholder) => placeholder.test(content)));
+  return { composerEmpty, imageNumbers: new Set(imageNumbersIn(withoutWhitespace(screen))) };
+}
+
+/** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
+export type ComposerReading = "ready" | "menu" | "unconfirmed";
+
+/** A permission prompt or question replaces the composer, so with none on screen only the bottom lines can be the menu. */
+const MAX_ACTIVE_LINES_WITHOUT_COMPOSER = 24;
+
+/**
+ * Reads only the active input area: the composer, what sits below it, and the list block directly
+ * above it. Menu words in the conversation history never count.
+ */
+export function readComposer(screen: string): ComposerReading {
+  const lines = screenLines(screen);
+  const composer = composerOf(lines);
+  if (composer === undefined) {
+    const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
+    return bottom.some((line) => MENU_MARKERS.some((marker) => marker.test(line))) ? "menu" : "unconfirmed";
+  }
+  const listBlock = blockAbove(lines, composer.topRuleIndex);
+  const activeLines = [...listBlock, ...lines.slice(composer.topRuleIndex)];
+  if (activeLines.some((line) => MENU_MARKERS.some((marker) => marker.test(line)))) {
+    return "menu";
+  }
+  return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";
+}
+
+/** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
+function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
+  const block: string[] = [];
+  for (let index = topRuleIndex - 1; index >= Math.max(0, topRuleIndex - MAX_LIST_LINES_ABOVE_COMPOSER); index -= 1) {
+    const line = lines[index] ?? "";
+    if (line.trim().length === 0) {
+      break;
+    }
+    block.unshift(line);
+  }
+  return block;
+}
+
+/** herdr 0.9.1's agent kinds (`herdr agent start --help`), less claude. */
+const KNOWN_NON_CLAUDE_KINDS: ReadonlySet<string> = new Set([
+  "pi", "codex", "gemini", "cursor", "devin", "agy", "cline", "omp", "mastracode", "opencode", "copilot", "kimi",
+  "kiro", "droid", "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "letta", "maki", "muse",
+]);
+
+/**
+ * claude and other only for an exact, known kind whose session record, when present, names the
+ * same agent; anything else is unverified.
+ */
+export function classifyPaneAgent(agent: unknown): "claude" | "other" | "unverified" {
+  if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
+    return "unverified";
+  }
+  const record = agent as Readonly<Record<string, unknown>>;
+  const kind = record.agent;
+  const session = record.agent_session;
+  if (typeof kind !== "string") {
+    return "unverified";
+  }
+  if (session !== undefined && session !== null) {
+    const sessionAgent = typeof session === "object" && !Array.isArray(session)
+      ? (session as Readonly<Record<string, unknown>>).agent
+      : undefined;
+    if (sessionAgent !== kind) {
+      return "unverified";
+    }
+  }
+  if (kind === "claude") {
+    return "claude";
+  }
+  return KNOWN_NON_CLAUDE_KINDS.has(kind) ? "other" : "unverified";
+}
+
+export function readPromptScreen(screen: string, prompt: ClaudeImagePrompt, baseline: PromptBaseline): PromptScreenReading {
+  const lines = screenLines(screen);
+  const composer = composerOf(lines);
+  const transcriptEnd = transcriptEndOf(lines, composer);
+  if (transcriptEnd !== -1 && newestTurnIsThisSend(lines.slice(0, transcriptEnd), prompt, baseline)) {
+    return "submitted";
+  }
+  if (composer === undefined || menuOpen(lines, composer) || !baseline.composerEmpty) {
+    return "unclear";
+  }
+  return sameSend(composer.contentLines, prompt) === undefined ? "unclear" : "held";
+}
+
+export function latestTextTurn(screen: string): string | null {
+  const lines = screenLines(screen);
+  const transcriptEnd = transcriptEndOf(lines, composerOf(lines));
+  const turn = transcriptEnd < 0 ? undefined : newestTurnLines(lines.slice(0, transcriptEnd));
+  return turn === undefined ? null : normalizePromptWords(turn.join("\n"));
+}
+
+/** An empty composer cannot distinguish a submitted prompt from a dropped write. */
+export function readTextPromptScreen(screen: string, text: string, previousTurn: string | null): PromptScreenReading {
+  const expected = normalizePromptWords(text);
+  if (!expected) return "unclear";
+  const composer = composerOf(screenLines(screen));
+  if (composer !== undefined && readComposer(screen) === "ready") {
+    if (endsWithPromptWords(normalizePromptWords(composer.contentLines.join("\n")), expected)) return "held";
+  }
+  const latest = latestTextTurn(screen);
+  return latest !== null && latest !== previousTurn && endsWithPromptWords(latest, expected) ? "submitted" : "unclear";
+}
+
+function normalizePromptWords(text: string): string {
+  return text.trim().replace(/\s+/gu, " ");
+}
+
+function endsWithPromptWords(actual: string, expected: string): boolean {
+  return actual === expected || actual.endsWith(` ${expected}`);
+}
+
+/** The file's final line ending can disappear in the composer. All other whitespace must match. */
+export function holdsFirstBrief(screen: string, brief: string): PromptScreenReading {
+  const lines = screenLines(screen);
+  const composer = composerOf(lines);
+  if (composer === undefined || menuOpen(lines, composer)) return "unclear";
+  if (lines.slice(0, composer.topRuleIndex).some(line => USER_TURN_LINE.test(line))) return "unclear";
+  const content = composer.contentLines.join("\n");
+  const expected = brief.replaceAll("\r\n", "\n");
+  return content === expected || content === expected.replace(/\n$/u, "") ? "held" : "unclear";
+}
+
+/** A badge can bound the transcript only after the composer is confirmed. */
+function transcriptEndOf(lines: readonly string[], composer: Composer | undefined): number {
+  if (composer !== undefined) return composer.topRuleIndex;
+  const bottomRuleIndex = lines.findLastIndex((line) => RULE_PATTERN.test(line));
+  const topRuleIndex = lines.slice(0, Math.max(0, bottomRuleIndex)).findLastIndex((line) => RULE_PATTERN.test(line));
+  return topRuleIndex === -1 ? bottomRuleIndex : topRuleIndex;
+}
+
+/** Both rules, the composer's marker first, and only indented continuation lines between them. */
+function composerOf(lines: readonly string[]): Composer | undefined {
+  const bottomRuleIndex = lines.findLastIndex((line) => RULE_PATTERN.test(line));
+  const topRuleIndex = lines.slice(0, Math.max(0, bottomRuleIndex)).findLastIndex((line) => UPPER_RULE_PATTERN.test(line));
+  if (bottomRuleIndex === -1 || topRuleIndex === -1) {
+    return undefined;
+  }
+  const [firstLine, ...continuation] = lines.slice(topRuleIndex + 1, bottomRuleIndex);
+  if (firstLine === undefined || !COMPOSER_FIRST_LINE.test(firstLine)) {
+    return undefined;
+  }
+  if (!continuation.every((line) => line.trim().length === 0 || line.startsWith(CONTINUATION_INDENT))) {
+    return undefined;
+  }
+  return {
+    topRuleIndex,
+    contentLines: [firstLine.replace(COMPOSER_FIRST_LINE, ""), ...continuation.map((line) => line.slice(CONTINUATION_INDENT.length))],
+  };
+}
+
+function menuOpen(lines: readonly string[], composer: Composer): boolean {
+  if (lines.some((line) => MENU_MARKERS.some((marker) => marker.test(line)))) {
+    return true;
+  }
+  const lowestListLine = Math.max(0, composer.topRuleIndex - MAX_LIST_LINES_ABOVE_COMPOSER);
+  for (let index = composer.topRuleIndex - 1; index >= lowestListLine; index -= 1) {
+    const line = lines[index] ?? "";
+    if (line.trim().length === 0) {
+      return false;
+    }
+    if (LIST_ITEM_ABOVE_COMPOSER.test(line)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The newest user turn is the last unindented marker line and its indented continuation, up to
+ * the first blank or result line, so assistant output is never part of it.
+ */
+function newestTurnIsThisSend(transcript: readonly string[], prompt: ClaudeImagePrompt, baseline: PromptBaseline): boolean {
+  const turnLines = newestTurnLines(transcript);
+  if (turnLines === undefined) return false;
+  const match = sameSend(turnLines, prompt);
+  return match !== undefined
+    && (match.namesPath || match.imageNumbers.some((imageNumber) => !baseline.imageNumbers.has(imageNumber)));
+}
+
+function newestTurnLines(transcript: readonly string[]): string[] | undefined {
+  const turnIndex = transcript.findLastIndex((line) => USER_TURN_LINE.test(line));
+  if (turnIndex === -1) {
+    return undefined;
+  }
+  const turnLines = [(transcript[turnIndex] ?? "").replace(USER_TURN_LINE, "")];
+  for (const line of transcript.slice(turnIndex + 1)) {
+    if (line.trim().length === 0 || RESULT_MARKER.test(line) || !line.startsWith(CONTINUATION_INDENT)) {
+      break;
+    }
+    turnLines.push(line.slice(CONTINUATION_INDENT.length));
+  }
+  return turnLines;
+}
+
+/**
+ * Whole-content equality with this send: the same text before the attachment lines, one
+ * attachment line per image, each empty (Claude Code took the path) or naming this send's path.
+ */
+function sameSend(
+  contentLines: readonly string[],
+  prompt: ClaudeImagePrompt,
+): Readonly<{ imageNumbers: readonly number[]; namesPath: boolean }> | undefined {
+  const content = withoutWhitespace(contentLines.join(""));
+  const imageNumbers = imageNumbersIn(content);
+  const [text, ...attachmentTails] = content.replace(IMAGE_TOKEN, "").split(ATTACHMENT_LINE);
+  if (text !== withoutWhitespace(prompt.text) || attachmentTails.length !== prompt.imagePaths.length) {
+    return undefined;
+  }
+  const tailsMatch = attachmentTails.every((tail, index) => tail.length === 0 || tail === withoutWhitespace(prompt.imagePaths[index] ?? ""));
+  if (!tailsMatch || imageNumbers.length > prompt.imagePaths.length) {
+    return undefined;
+  }
+  return { imageNumbers, namesPath: attachmentTails.some((tail) => tail.length > 0) };
+}
+
+function imageNumbersIn(compactText: string): number[] {
+  return [...compactText.matchAll(IMAGE_TOKEN)].map((match) => Number(match[1]));
+}
+
+function screenLines(screen: string): string[] {
+  return screen.split(/\r?\n/u);
+}
+
+function withoutWhitespace(text: string): string {
+  return text.replace(/\s+/gu, "");
+}

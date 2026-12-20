@@ -1,0 +1,217 @@
+{
+	"adapter": "qwen3-embedding-0.6b",
+	"adapterDigest": "sha256:1686459f97e5c3f3d6e802a21027db96d55eeb35d5c40a509ac322ac5fff00f3",
+	"request": {
+		"path": "/tokenize",
+		"body": {
+			"inputs": [
+				"Which embedding runtime runs on an RTX 5090?",
+				"The vector cache lives in SQLite, keyed by content hash."
+			],
+			"add_special_tokens": true
+		}
+	},
+	"status": 200,
+	"body": [
+		[
+			{
+				"id": 23085,
+				"text": "Which",
+				"special": false,
+				"start": 0,
+				"stop": 5
+			},
+			{
+				"id": 39088,
+				"text": " embedding",
+				"special": false,
+				"start": 5,
+				"stop": 15
+			},
+			{
+				"id": 15592,
+				"text": " runtime",
+				"special": false,
+				"start": 15,
+				"stop": 23
+			},
+			{
+				"id": 8473,
+				"text": " runs",
+				"special": false,
+				"start": 23,
+				"stop": 28
+			},
+			{
+				"id": 389,
+				"text": " on",
+				"special": false,
+				"start": 28,
+				"stop": 31
+			},
+			{
+				"id": 458,
+				"text": " an",
+				"special": false,
+				"start": 31,
+				"stop": 34
+			},
+			{
+				"id": 10635,
+				"text": " RT",
+				"special": false,
+				"start": 34,
+				"stop": 37
+			},
+			{
+				"id": 55,
+				"text": "X",
+				"special": false,
+				"start": 37,
+				"stop": 38
+			},
+			{
+				"id": 220,
+				"text": " ",
+				"special": false,
+				"start": 38,
+				"stop": 39
+			},
+			{
+				"id": 20,
+				"text": "5",
+				"special": false,
+				"start": 39,
+				"stop": 40
+			},
+			{
+				"id": 15,
+				"text": "0",
+				"special": false,
+				"start": 40,
+				"stop": 41
+			},
+			{
+				"id": 24,
+				"text": "9",
+				"special": false,
+				"start": 41,
+				"stop": 42
+			},
+			{
+				"id": 15,
+				"text": "0",
+				"special": false,
+				"start": 42,
+				"stop": 43
+			},
+			{
+				"id": 30,
+				"text": "?",
+				"special": false,
+				"start": 43,
+				"stop": 44
+			},
+			{
+				"id": 151643,
+				"text": "<|endoftext|>",
+				"special": true,
+				"start": null,
+				"stop": null
+			}
+		],
+		[
+			{
+				"id": 785,
+				"text": "The",
+				"special": false,
+				"start": 0,
+				"stop": 3
+			},
+			{
+				"id": 4621,
+				"text": " vector",
+				"special": false,
+				"start": 3,
+				"stop": 10
+			},
+			{
+				"id": 6500,
+				"text": " cache",
+				"special": false,
+				"start": 10,
+				"stop": 16
+			},
+			{
+				"id": 6305,
+				"text": " lives",
+				"special": false,
+				"start": 16,
+				"stop": 22
+			},
+			{
+				"id": 304,
+				"text": " in",
+				"special": false,
+				"start": 22,
+				"stop": 25
+			},
+			{
+				"id": 28334,
+				"text": " SQLite",
+				"special": false,
+				"start": 25,
+				"stop": 32
+			},
+			{
+				"id": 11,
+				"text": ",",
+				"special": false,
+				"start": 32,
+				"stop": 33
+			},
+			{
+				"id": 90529,
+				"text": " keyed",
+				"special": false,
+				"start": 33,
+				"stop": 39
+			},
+			{
+				"id": 553,
+				"text": " by",
+				"special": false,
+				"start": 39,
+				"stop": 42
+			},
+			{
+				"id": 2213,
+				"text": " content",
+				"special": false,
+				"start": 42,
+				"stop": 50
+			},
+			{
+				"id": 5175,
+				"text": " hash",
+				"special": false,
+				"start": 50,
+				"stop": 55
+			},
+			{
+				"id": 13,
+				"text": ".",
+				"special": false,
+				"start": 55,
+				"stop": 56
+			},
+			{
+				"id": 151643,
+				"text": "<|endoftext|>",
+				"special": true,
+				"start": null,
+				"stop": null
+			}
+		]
+	]
+}

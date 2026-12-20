@@ -1,0 +1,2308 @@
+/**
+ * Lease-fenced session input uses raw text for `session.input` and raw terminal bytes for
+ * `session.keys`. Delivery confirmation counts non-overlapping occurrences of normalized delivery
+ * text across an initial pre-send pane read and subsequent reads from the same source. A redraw or
+ * scroll, including a changed header, normally lowers or preserves the count. A tail window that
+ * shrinks by a line can expose an older copy. That residual is a known limit: the observer cannot
+ * distinguish this delivery from history already inside the window. A repeated delivery with an
+ * earlier visible copy is unconfirmed until a new occurrence appears.
+ *
+ * False negatives are intentional. A delivery longer than the observation window, masked echo such
+ * as a password prompt, a TUI that consumes input without echo, and an alternate-screen application
+ * Each report is delivery-unconfirmed by design. Slash prompts use daemon acknowledgment as
+ * delivery evidence because the agent can replace command text before it appears in pane
+ * output. For tasks 2.13 and 2.10, delivery-unconfirmed does not mean delivery failed.
+ * CSI sequences, OSC strings, and single-character escapes
+ * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
+ */
+import {
+  checkEncodedPromptAttachments,
+  errorSchema,
+  inputAcceptedSchema,
+  isSlashPrompt,
+  prependPromptSenderLine,
+  promptAttachmentProblemText,
+  type EncodedPromptAttachment,
+  keysAcceptedSchema,
+  type AgentStateMessage,
+  type PromptSender,
+  promptAcceptedSchema,
+  promptDeliveredSchema,
+  promptPendingSchema,
+  type ErrorMessage,
+  type InputAcceptedMessage,
+  type KeysAcceptedMessage,
+  type OccurrenceKeysMessage,
+  type PromptAcceptedMessage,
+  type PromptDeliveredMessage,
+  type PromptPendingMessage,
+  type ServerMessage,
+  type SessionKeysMessage,
+  type SessionInputMessage,
+  type SessionPromptMessage,
+} from "@cairn/contract";
+import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
+import { readComposer } from "@cairn/connector";
+import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
+import {
+  LeaseRegistry,
+  occurrenceLeaseKey,
+  type LeaseKey,
+  type LeaseTransitionEvent,
+} from "../lease/index.ts";
+
+const ANSI_ESCAPE_CHARACTER = String.fromCharCode(27);
+const ANSI_BELL_CHARACTER = String.fromCharCode(7);
+const ANSI_ESCAPE_SEQUENCE_PATTERN = new RegExp(
+  `${ANSI_ESCAPE_CHARACTER}(?:\\[[0-?]*[ -/]*[@-~]|\\][\\s\\S]*?(?:${ANSI_BELL_CHARACTER}|${ANSI_ESCAPE_CHARACTER}\\\\)|[@-_])`,
+  "gu",
+);
+const C1_CSI_SEQUENCE_PATTERN = new RegExp(
+  `${String.fromCharCode(155)}[0-?]*[ -/]*[@-~]`,
+  "gu",
+);
+const TERMINAL_ESCAPE_SEQUENCE_PATTERN = new RegExp(
+  `^${ANSI_ESCAPE_CHARACTER}(?:O.|\\[[0-?]*[ -/]*[@-~])`,
+  "u",
+);
+const TERMINAL_FUNCTION_KEY_PATTERN = new RegExp(
+  `^${ANSI_ESCAPE_CHARACTER}(?:O([P-S])|\\[(?:1;([2-8]))?([P-S])|\\[(\\d+)(?:;([2-8]))?~)$`,
+  "u",
+);
+const TERMINAL_ARROW_KEY_PATTERN = new RegExp(
+  `^${ANSI_ESCAPE_CHARACTER}(?:O|\\[(?:1;([2-8]))?)([A-D])$`,
+  "u",
+);
+const BRACKETED_PASTE_START = `${ANSI_ESCAPE_CHARACTER}[200~`;
+const BRACKETED_PASTE_END = `${ANSI_ESCAPE_CHARACTER}[201~`;
+export const MAX_SESSION_KEYS_BYTES = 64 * 1024;
+const OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS = 1_000;
+const OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS = 8_000;
+export const MAX_IN_FLIGHT_FRAMES_PER_SESSION = 64;
+
+export interface SessionLocator {
+  locate(nodeId: string, sessionId: string): { paneId: string; occurrenceId?: string } | undefined;
+}
+
+export interface OccurrenceLocator {
+  locateOccurrence(
+    nodeId: string,
+    occurrenceId: string,
+  ): {
+    paneId: string;
+    agentId: string;
+    sessionId: string | null;
+    agentStatus?: string;
+  } | undefined;
+}
+
+type LocatedOccurrence = NonNullable<ReturnType<OccurrenceLocator["locateOccurrence"]>>;
+
+function canConfirmOccurrencePrompt(
+  occurrence: LocatedOccurrence | undefined,
+  message: OccurrenceKeysMessage,
+  paneId: string,
+): boolean {
+  return occurrence !== undefined
+    && occurrence.agentId === message.agentId
+    && occurrence.paneId === paneId
+    && occurrence.sessionId === null
+    && (occurrence.agentStatus === "idle" || occurrence.agentStatus === "done");
+}
+
+/** Set from the connection the sidecar authenticated; absent means automation. */
+export type InputOrigin = "operator" | "automation" | Readonly<{ firstClaudeTerminalId: string }>;
+
+export type InputAdmission = Readonly<{
+  nodeId: string;
+  sessionId: string;
+  paneId: string;
+  /** The occurrence the write named; its pane is the target even when another pane shares the session. */
+  occurrenceId?: string;
+  ownerId: string;
+  epoch: number;
+  origin?: InputOrigin;
+  sender?: PromptSender | undefined;
+}>;
+
+export type InputAdmissionVerdict =
+  | DaemonAdmissionVerdict
+  | { readonly kind: "operator-session-required" }
+  | { readonly kind: "unauthorized" };
+
+export type InputAdmissionValidator = Readonly<{
+  admit(): InputAdmissionVerdict;
+  beforeDispatch?(): void;
+  expectedTerminalId?: string;
+  dispatchSignal?: AbortSignal;
+  onLateNotTyped?: () => void;
+  inputAdmission: InputAdmission;
+  onWriteSent?: (() => void) | undefined;
+}>;
+
+export interface DaemonInputPort {
+  sendText(
+    nodeId: string,
+    paneId: string,
+    text: string,
+    admission: InputAdmissionValidator,
+  ): Promise<void>;
+  sendKeys(
+    nodeId: string,
+    paneId: string,
+    keys: readonly string[],
+    admission: InputAdmissionValidator,
+  ): Promise<void>;
+  /**
+   * With attachments, resolves only once the machine reports a path for every image. composerGuard
+   * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
+   * A rejection carrying `nothingTyped: true` proves the prompt never reached the pane.
+   */
+  submitPrompt(
+    nodeId: string,
+    paneId: string,
+    prompt: string,
+    admission: InputAdmissionValidator,
+    onLateAccepted?: () => void,
+    attachments?: readonly EncodedPromptAttachment[],
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string }>,
+  ): Promise<void>;
+}
+
+export interface PaneObserver {
+  readRecent(nodeId: string, paneId: string, lines: number): Promise<string>;
+}
+
+/**
+ * The feed's view of one agent: the listener hears whether each record shows it working, starting
+ * with the record the feed holds now. It is how a prompt is seen started when its text never shows
+ * in the pane. watchAgent follows the terminal, because a starting agent has no session to follow.
+ */
+export type SessionActivityOccurrence = Readonly<{
+  occurrenceId: string;
+  onDeparted: () => void;
+}>;
+
+export interface SessionActivitySource {
+  /** With an occurrence, only its records count and its departure is reported: two panes can share a session. */
+  watchSession(
+    nodeId: string,
+    sessionId: string,
+    listener: (working: boolean, waiting?: boolean) => void,
+    occurrence?: SessionActivityOccurrence,
+  ): () => void;
+  watchAgent(nodeId: string, agentId: string, listener: (working: boolean) => void): () => void;
+}
+
+/** Schedules the callback after delayMs and returns a function that cancels it. */
+export type InputTimer = (callback: () => void, delayMs: number) => () => void;
+
+/**
+ * Runs first inside a frame's queued turn: moves the agent to the sender when its input takes
+ * control, and names the epoch to deliver at, or refuses the frame with the returned reply.
+ */
+export type TakeoverStep = () => Readonly<{ epoch: number }> | ServerMessage;
+
+type TakeoverOutcome<Message> = Readonly<{ deliver: Message }> | Readonly<{ refused: ServerMessage }>;
+
+function takenOver<Message extends { readonly epoch: number }>(
+  message: Message,
+  takeover: TakeoverStep | undefined,
+): TakeoverOutcome<Message> {
+  if (takeover === undefined) {
+    return { deliver: message };
+  }
+  const step = takeover();
+  return "type" in step ? { refused: step } : { deliver: { ...message, epoch: step.epoch } };
+}
+
+const realInputTimer: InputTimer = (callback, delayMs) => {
+  const handle = setTimeout(callback, delayMs);
+  return () => clearTimeout(handle);
+};
+
+export type PromptStartedBy = PromptAcceptedMessage["startedBy"];
+
+/**
+ * Hears the session's working state around one prompt. Only a change into working that follows a
+ * non-working record and comes after the write began counts: an agent already busy, or one that
+ * went busy before the write, has not been seen acting on this prompt.
+ */
+class PromptStartWatch {
+  #writeIssued = false;
+  #lastWorking: boolean | undefined;
+  #started = false;
+  #cancelNote: string | undefined;
+  readonly #wakers = new Set<() => void>();
+
+  public readonly observe = (working: boolean): void => {
+    if (this.#cancelNote !== undefined) {
+      return;
+    }
+    if (working && this.#lastWorking === false && this.#writeIssued) {
+      this.#started = true;
+      this.#wake();
+    }
+    this.#lastWorking = working;
+  };
+
+  public get started(): boolean {
+    return this.#started;
+  }
+
+  /** Why the watch stopped listening before a start; a cancelled watch never becomes started. */
+  public get cancelNote(): string | undefined {
+    return this.#cancelNote;
+  }
+
+  public get settled(): boolean {
+    return this.#started || this.#cancelNote !== undefined;
+  }
+
+  public markWriteIssued(): void {
+    this.#writeIssued = true;
+  }
+
+  public cancel(note: string): void {
+    if (this.settled) {
+      return;
+    }
+    this.#cancelNote = note;
+    this.#wake();
+  }
+
+  public onSettled(wake: () => void): () => void {
+    this.#wakers.add(wake);
+    return () => this.#wakers.delete(wake);
+  }
+
+  #wake(): void {
+    for (const wake of [...this.#wakers]) {
+      wake();
+    }
+  }
+}
+
+type SessionPromptContext = Readonly<{
+  reconnectDeadline: number;
+  sequence: number | undefined;
+  onLatePromptSettled: ((message: PromptPendingMessage) => void) | undefined;
+  onPromptDelivered: ((message: PromptDeliveredMessage) => void) | undefined;
+  signal: AbortSignal | undefined;
+  current?: (() => boolean) | undefined;
+  onPromptWriteIssued?: (() => void) | undefined;
+  onPromptNotTyped?: ((composerBusy: boolean) => void) | undefined;
+  receiptOnly?: boolean;
+  kickoff?: boolean;
+  canDispatch?: () => boolean;
+  beforeDispatch?: () => void;
+  expectedTerminalId?: string;
+  onWriteSent?: (() => void) | undefined;
+  sender?: PromptSender | undefined;
+}>;
+
+type OccurrencePromptContext = Readonly<{
+  sequence: number | undefined;
+  onPromptDelivered: ((message: KeysAcceptedMessage) => void) | undefined;
+  onLatePromptSettled: ((message: PromptPendingMessage) => void) | undefined;
+  signal: AbortSignal | undefined;
+  current?: (() => boolean) | undefined;
+  onPromptWriteIssued?: (() => void) | undefined;
+}>;
+
+type PromptWatchTracking = Readonly<{
+  leaseKey: LeaseKey;
+  ownerId: string;
+  paneId: string;
+  signal: AbortSignal | undefined;
+  stopFeed: (() => void) | undefined;
+}>;
+
+/**
+ * leaseKey is the one field that changes: a same-owner transfer moves the prompt onto the new key.
+ * sequence orders prompts across both routes, so a confirmation only ever supersedes older ones.
+ */
+/** What a confirmed write needs to supersede the prompts issued before it; a tracked watch is one. */
+type ConfirmedPromptWrite = Readonly<{ sequence: number; paneId: string; leaseKey: LeaseKey }>;
+
+type TrackedPromptWatch = Omit<PromptWatchTracking, "leaseKey"> & {
+  leaseKey: LeaseKey;
+  readonly watch: PromptStartWatch;
+  readonly sequence: number;
+  readonly onAbort: () => void;
+};
+
+type PromptStartOutcome =
+  | Readonly<{ kind: "started"; startedBy: PromptStartedBy }>
+  | Readonly<{ kind: "pending"; note?: string | undefined }>;
+
+type PromptTextObservation = {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly normalizedPrompt: string;
+  readonly baselineCount: number;
+  readonly requireSubmitted?: boolean;
+  active: boolean;
+  note?: string;
+  pendingRead: PendingPaneRead | undefined;
+};
+
+function sameLeaseKey(left: LeaseKey, right: LeaseKey): boolean {
+  return left.nodeId === right.nodeId && left.sessionId === right.sessionId;
+}
+
+/**
+ * What a lease event does to a watch on its current key: a release or another owner ends it, and
+ * a same-owner transfer away from its key moves it to the destination so later events still find it.
+ */
+function leaseEventEffect(
+  event: LeaseTransitionEvent,
+  tracking: Readonly<{ leaseKey: LeaseKey; ownerId: string }>,
+): "cancel" | "follow" | "none" {
+  if (event.kind !== "transferred") {
+    if (!sameLeaseKey(event.key, tracking.leaseKey)) {
+      return "none";
+    }
+    return event.kind === "released" || event.ownerId !== tracking.ownerId ? "cancel" : "none";
+  }
+  const fromTracked = sameLeaseKey(event.fromKey, tracking.leaseKey);
+  if (!fromTracked && !sameLeaseKey(event.toKey, tracking.leaseKey)) {
+    return "none";
+  }
+  if (event.ownerId !== tracking.ownerId) {
+    return "cancel";
+  }
+  return fromTracked ? "follow" : "none";
+}
+
+function promptTextObservation(
+  message: Pick<SessionPromptMessage, "nodeId" | "prompt">,
+  paneId: string,
+  baselineCount: number | undefined,
+): PromptTextObservation | undefined {
+  const normalizedPrompt = normalizePaneText(message.prompt);
+  return baselineCount === undefined || normalizedPrompt.length === 0
+    ? undefined
+    : { nodeId: message.nodeId, paneId, normalizedPrompt, baselineCount, active: true, pendingRead: undefined };
+}
+
+function watchOutcome(watch: PromptStartWatch): PromptStartOutcome | undefined {
+  if (watch.started) {
+    return { kind: "started", startedBy: "working" };
+  }
+  return watch.cancelNote === undefined ? undefined : { kind: "pending", note: watch.cancelNote };
+}
+
+function pendingOutcome(text: PromptTextObservation | undefined): PromptStartOutcome {
+  return text?.note === undefined ? { kind: "pending" } : { kind: "pending", note: text.note };
+}
+
+export type PromptSenderRecorder = Readonly<{
+  mintDeliveryId(): string;
+  recordDelivery(record: Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>): boolean;
+  deleteDelivery(deliveryId: string): void;
+}>;
+
+export interface SessionInputHandlerOptions {
+  readonly questionNeedsOpen?: (nodeId: string, sessionId: string, agentId?: string) => boolean;
+  readonly onFollowUpWritten?: (nodeId: string, occurrenceId: string, startedAfterWrite?: boolean) => void;
+  readonly promptSender?: PromptSenderRecorder | undefined;
+  readonly leases: LeaseRegistry;
+  readonly locator: SessionLocator;
+  readonly isConnectedFor?: (nodeId: string) => boolean;
+  readonly isReadyForPrompt?: (nodeId: string) => boolean;
+  readonly onReconnect?: (nodeId: string, listener: () => void) => () => void;
+  readonly occurrenceLocator?: OccurrenceLocator;
+  readonly port: DaemonInputPort;
+  /**
+   * The input state the feed last published for a session's agent. Automation input is refused
+   * while it is unknown or not known at all; absent means this handler has no feed to ask.
+   */
+  readonly inputStateFor?: (nodeId: string, sessionId: string) => AgentStateMessage["state"] | undefined;
+  /** The same, for an agent addressed by its occurrence before it has a session. */
+  readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
+  readonly observer: PaneObserver;
+  readonly deliveryTimeoutMs: number;
+  readonly pollIntervalMs: number;
+  readonly observationLines: number;
+  readonly now?: () => number;
+  /** Absent means a prompt can be seen started only by its text in the pane. */
+  readonly activity?: SessionActivitySource;
+  readonly timer?: InputTimer;
+}
+
+type PaneReadOutcome =
+  | { readonly kind: "fulfilled"; readonly text: string }
+  | { readonly kind: "rejected"; readonly failure: unknown };
+
+interface PendingPaneRead {
+  readonly outcome: Promise<PaneReadOutcome>;
+  timedOut: boolean;
+}
+
+interface TimedPaneReadResult {
+  readonly text: string | undefined;
+  readonly timedOut: boolean;
+  readonly lateFailure: boolean;
+}
+
+function assertPositiveFinite(value: number, fieldName: string): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${fieldName} must be a positive finite number`);
+  }
+}
+
+function assertPositiveInteger(value: number, fieldName: string): void {
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new RangeError(`${fieldName} must be a positive integer`);
+  }
+}
+
+function normalizePaneText(text: string): string {
+  return text
+    .replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "")
+    .replace(C1_CSI_SEQUENCE_PATTERN, "")
+    .replace(/[\u2800-\u28ff]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function paneInputContainsPrompt(paneText: string, promptText: string): boolean {
+  const normalizedPrompt = normalizePaneText(promptText);
+  if (normalizedPrompt.length === 0) {
+    return false;
+  }
+  const lines = paneText
+    .replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "")
+    .replace(C1_CSI_SEQUENCE_PATTERN, "")
+    .split(/\r?\n/u);
+  const footerIndex = lines.findLastIndex((line) => /\bContext\s+\d+%\s+used\b/u.test(line));
+  if (footerIndex === -1 || lines.some((line) => /^\s*Select\b/iu.test(line))) {
+    return false;
+  }
+  const markerRows = lines.flatMap((line, lineIndex) => {
+    const cursorMatch = /^\s*[›❯>]\s?(.*)$/u.exec(line);
+    return cursorMatch === null ? [] : [{ lineIndex, text: cursorMatch[1] ?? "" }];
+  });
+  if (markerRows.length !== 1) {
+    return false;
+  }
+  const markerRow = markerRows[0];
+  if (markerRow === undefined || markerRow.lineIndex >= footerIndex) {
+    return false;
+  }
+  const frameStartIndex = lines
+    .slice(0, footerIndex)
+    .findLastIndex((line) => line.trim().length === 0) + 1;
+  if (markerRow.lineIndex < frameStartIndex) {
+    return false;
+  }
+  const inputText = normalizePaneText(
+    markerRow.text
+    + lines
+      .slice(markerRow.lineIndex + 1, footerIndex)
+      .map((line) => line.trimStart())
+      .join(""),
+  );
+  return inputText === normalizedPrompt;
+}
+
+function submittedTranscript(paneText: string): string | undefined {
+  const lines = paneText.replace(ANSI_ESCAPE_SEQUENCE_PATTERN, "").replace(C1_CSI_SEQUENCE_PATTERN, "").split(/\r?\n/u);
+  while (lines.at(-1)?.trim() === "") lines.pop();
+  const footer = lines.at(-1)?.trim() ?? "";
+  const bareRule = (line: string): boolean => /^─{10,}\s*$/u.test(line);
+  const upperRule = (line: string): boolean => /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u.test(line);
+  if (/^(?:⏵⏵ (?:bypass permissions|accept edits|auto mode)|⏸ (?:plan mode|manual mode)) on(?: \(shift\+tab to cycle\))?(?: · .*)?$/u.test(footer)) {
+    const lower = lines.findLastIndex(bareRule);
+    const upper = lines.slice(0, Math.max(0, lower)).findLastIndex(upperRule);
+    const content = lines.slice(upper + 1, lower);
+    const status = lines.slice(lower + 1, -1);
+    if (upper < 0 || lower < 0 || lines[upper]?.trim().length !== lines[lower]?.trim().length
+      || status.length > 3 || status.some(line => bareRule(line) || /^\s*[›❯>]/u.test(line))
+      || !/^❯(?:\s|$)/u.test(content[0] ?? "")
+      || content.slice(1).some(line => line.trim() !== "" && (!line.startsWith("  ") || /^\s*[›❯>]/u.test(line)))) return undefined;
+    return lines.slice(0, upper).join("\n");
+  }
+  // Codex's status row is configurable (a replica default reads "model · cwd"), and the shortcuts hint can be hidden.
+  const hint = /^(?:← for agents · )?\? for shortcuts(?:\s|$)/u.test(footer);
+  if (!hint && !/\bContext\s+\d+%\s+used\b/u.test(footer)) return undefined;
+  const statusIndex = hint ? lines.length - 2 : lines.length - 1;
+  if (!/^ {2}[^\s›❯>]/u.test(lines[statusIndex] ?? "")) return undefined;
+  const markerIndex = lines.slice(0, statusIndex).findLastIndex(line => /^›(?:\s|$)/u.test(line));
+  const content = lines.slice(markerIndex + 1, statusIndex);
+  if (markerIndex < 1 || lines[markerIndex - 1]?.trim() !== ""
+    || content.some(line => line.trim() !== "" && (!line.startsWith("  ") || /^\s*(?:[›❯>]|Select\b)/iu.test(line)))) return undefined;
+  return lines.slice(0, markerIndex).join("\n");
+}
+
+function countNonOverlappingOccurrences(text: string, searchText: string): number {
+  if (searchText.length === 0) {
+    return 0;
+  }
+  let occurrenceCount = 0;
+  let searchStart = 0;
+  while (true) {
+    const occurrenceIndex = text.indexOf(searchText, searchStart);
+    if (occurrenceIndex === -1) {
+      return occurrenceCount;
+    }
+    occurrenceCount += 1;
+    searchStart = occurrenceIndex + searchText.length;
+  }
+}
+
+function describeFailure(failure: unknown): string {
+  if (failure instanceof Error) {
+    return failure.message.length > 0 ? failure.message : failure.name;
+  }
+  const failureText = String(failure);
+  return failureText.length > 0 ? failureText : "unknown failure";
+}
+
+function daemonKeysForTerminalData(data: string): readonly string[] | undefined {
+  switch (data) {
+    case "\r":
+      return ["enter"];
+    case "\t":
+      return ["tab"];
+    case " ":
+      return ["space"];
+    case "\x03":
+      return ["ctrl+c"];
+    case "\x1b":
+      return ["escape"];
+    case "\x1b[A":
+      return ["up"];
+    case "\x1b[B":
+      return ["down"];
+    case "\x1b[C":
+      return ["right"];
+    case "\x1b[D":
+      return ["left"];
+    case "\x1b[1;5D":
+      return ["ctrl+left"];
+    case "up":
+    case "down":
+    case "left":
+    case "right":
+    case "enter":
+    case "escape":
+    case "tab":
+    case "space":
+    case "ctrl+c":
+      return [data];
+    case "ctrl+enter":
+      return ["ctrl+Enter"];
+    default:
+      break;
+  }
+
+  const keys: string[] = [];
+  const characters = [...data];
+  for (let characterIndex = 0; characterIndex < characters.length; characterIndex += 1) {
+    const character = characters[characterIndex];
+    if (character === "\x1b") {
+      // Refuse the whole frame before writing: escape fragments would become typed text.
+      const escaped = terminalEscapeAt(characters, characterIndex);
+      if (escaped === undefined) return undefined;
+      keys.push(escaped.key);
+      characterIndex += escaped.length - 1;
+      continue;
+    }
+    if (character !== undefined) {
+      const key = terminalCharacterKey(character);
+      if (key === undefined) return undefined;
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function terminalEscapeAt(
+  characters: readonly string[],
+  characterIndex: number,
+): Readonly<{ key: string; length: number }> | undefined {
+  const nextCharacter = characters[characterIndex + 1];
+  const afterNextCharacter = characters[characterIndex + 2];
+  if (nextCharacter === "\x1b" && (afterNextCharacter === "[" || afterNextCharacter === "O")) return undefined;
+  if (nextCharacter !== undefined && (characterIndex + 2 === characters.length || !["[", "O"].includes(nextCharacter))) {
+    const key = terminalCharacterKey(nextCharacter);
+    return key === undefined ? undefined : { key: `alt+${key}`, length: 2 };
+  }
+  const escapeSequence = TERMINAL_ESCAPE_SEQUENCE_PATTERN.exec(characters.slice(characterIndex, characterIndex + 7).join(""))?.[0];
+  if (escapeSequence === undefined) return undefined;
+  const key = terminalEscapeKey(escapeSequence);
+  return key === undefined ? undefined : { key, length: escapeSequence.length };
+}
+
+function daemonKeyBatchesForTerminalData(data: string): readonly (readonly string[])[] | undefined {
+  const keys = daemonKeysForTerminalData(data);
+  if (keys === undefined) return undefined;
+  if (!data.endsWith("\r") || keys.at(-1) !== "enter" || keys.length < 2) {
+    return [keys];
+  }
+  return [keys.slice(0, -1), keys.slice(-1)];
+}
+
+function terminalCharacterKey(character: string): string | undefined {
+  switch (character) {
+    case "\r": return "enter";
+    case "\t": return "tab";
+    case "\x7f": return "backspace";
+    case "\x1b": return "escape";
+    case " ": return "space";
+    case "+": return "plus";
+    default: return /^\p{White_Space}$/u.test(character) ? undefined : character;
+  }
+}
+
+function terminalPasteText(data: string): string | undefined {
+  if (!data.startsWith(BRACKETED_PASTE_START) || !data.endsWith(BRACKETED_PASTE_END)) return undefined;
+  const body = data.slice(BRACKETED_PASTE_START.length, -BRACKETED_PASTE_END.length);
+  return body.includes(BRACKETED_PASTE_START) || body.includes(BRACKETED_PASTE_END) ? undefined : body;
+}
+
+function terminalEscapeKey(escapeSequence: string): string | undefined {
+  if (escapeSequence === "\x1b[Z") return "shift+tab";
+  const arrowSequence = TERMINAL_ARROW_KEY_PATTERN.exec(escapeSequence);
+  if (arrowSequence !== null) {
+    const arrowName = ["up", "down", "right", "left"][(arrowSequence[2] ?? "").charCodeAt(0) - "A".charCodeAt(0)];
+    return arrowName === undefined ? undefined : terminalModifiedKey(arrowName, arrowSequence[1]);
+  }
+  const functionSequence = TERMINAL_FUNCTION_KEY_PATTERN.exec(escapeSequence);
+  if (functionSequence === null) return undefined;
+  const letter = functionSequence[1] ?? functionSequence[3];
+  const functionNumber = letter === undefined
+    ? ["11", "12", "13", "14", "15", "17", "18", "19", "20", "21", "23", "24"].indexOf(functionSequence[4] ?? "") + 1
+    : letter.charCodeAt(0) - "P".charCodeAt(0) + 1;
+  if (functionNumber === 0) return undefined;
+  return terminalModifiedKey(`f${String(functionNumber)}`, functionSequence[2] ?? functionSequence[5]);
+}
+
+function terminalModifiedKey(keyName: string, modifier: string | undefined): string {
+  const modifierBits = Number(modifier ?? "1") - 1;
+  return [
+    ...((modifierBits & 4) !== 0 ? ["ctrl"] : []),
+    ...((modifierBits & 2) !== 0 ? ["alt"] : []),
+    ...((modifierBits & 1) !== 0 ? ["shift"] : []),
+    keyName,
+  ].join("+");
+}
+
+/** The short line for a batch the sidecar will not forward, or undefined when it may go. */
+function promptAttachmentRefusal(
+  prompt: string,
+  attachments: readonly EncodedPromptAttachment[],
+): string | undefined {
+  if (isSlashPrompt(prompt)) {
+    return SLASH_ATTACHMENT_TEXT;
+  }
+  const problem = checkEncodedPromptAttachments(attachments);
+  return problem === undefined ? undefined : promptAttachmentProblemText(problem);
+}
+
+function isTerminalKeystroke(message: SessionInputMessage | SessionPromptMessage): boolean {
+  return message.type === "session.input" && message.terminalKeystroke === true;
+}
+
+export function sessionDeliveryRefusal(
+  message: SessionInputMessage | SessionPromptMessage,
+  deliveryText = message.type === "session.input" ? message.data : message.prompt,
+): ErrorMessage | undefined {
+  const attachments = message.type === "session.prompt" ? message.attachments : undefined;
+  // A terminal keystroke can be a space. Echo confirmation requires non-whitespace text.
+  if (!isTerminalKeystroke(message) && normalizePaneText(deliveryText).length === 0 && attachments === undefined) {
+    const field = message.type === "session.input" ? "data" : "prompt";
+    return createError(message.requestId, "validation-failed", `Session ${field} must contain non-whitespace text`, field);
+  }
+  const refusal = attachments === undefined ? undefined : promptAttachmentRefusal(deliveryText, attachments);
+  return refusal === undefined ? undefined : createError(message.requestId, "validation-failed", refusal, "attachments");
+}
+
+function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefined {
+  if (typeof failure !== "object" || failure === null || !("routerCode" in failure)) {
+    return undefined;
+  }
+  return failure.routerCode === "version-mismatch"
+    || failure.routerCode === "not-found"
+    || failure.routerCode === "validation-failed"
+    || failure.routerCode === "machine-not-connected"
+    || failure.routerCode === "delivery-unconfirmed"
+    || failure.routerCode === "operator-session-required"
+    ? failure.routerCode
+    : undefined;
+}
+
+function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
+  return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
+}
+
+function admissionVerdictFromFailure(
+  failure: unknown,
+): Exclude<InputAdmissionVerdict, { readonly kind: "ok" }> | undefined {
+  const verdict = typeof failure === "object" && failure !== null && "admissionVerdict" in failure
+    ? failure.admissionVerdict
+    : undefined;
+  return typeof verdict === "object" && verdict !== null && "kind" in verdict && verdict.kind !== "ok"
+    ? verdict as Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>
+    : undefined;
+}
+
+function createError(
+  requestId: string,
+  code: ErrorMessage["code"],
+  message: string,
+  fieldPath?: string,
+): ErrorMessage {
+  return errorSchema.parse({
+    type: "error",
+    requestId,
+    code,
+    message,
+    ...(fieldPath === undefined ? {} : { fieldPath }),
+  });
+}
+
+/**
+ * Automation input waits for a published input state that is not unknown; the operator's own
+ * input does not. Without a feed to ask (lookup absent) there is nothing to refuse on.
+ */
+function refusesAutomation(
+  origin: InputOrigin | undefined,
+  publishedState: (() => AgentStateMessage["state"] | undefined) | undefined,
+): boolean {
+  if (origin === "operator" || publishedState === undefined) {
+    return false;
+  }
+  const inputState = publishedState();
+  return inputState === undefined || inputState === "unknown";
+}
+
+function sendsAtOnce({ origin, occurrenceId, sender }: Readonly<{ origin?: InputOrigin | undefined; occurrenceId?: string | undefined; sender?: PromptSender | undefined }>): boolean {
+  return (origin === "automation" || sender?.via === "ask") && occurrenceId !== undefined;
+}
+
+/** A refusal after earlier dispatches landed says so, so the caller never retypes what arrived. */
+function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalBatches: number): ErrorMessage {
+  if (writtenBatches === 0) {
+    return error;
+  }
+  return createError(
+    error.requestId ?? "",
+    error.code,
+    `${error.message}; ${String(writtenBatches)} of ${String(totalBatches)} key writes already reached the pane before the refusal`,
+    error.fieldPath,
+  );
+}
+
+function sessionPaneNotFound(message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage): ErrorMessage {
+  return createError(
+    message.requestId,
+    "not-found",
+    message.occurrenceId === undefined
+      ? `Session ${message.sessionId} on node ${message.nodeId} has no pane locator`
+      : `Occurrence ${message.occurrenceId} on node ${message.nodeId} no longer runs session ${message.sessionId}`,
+  );
+}
+
+/** The error code a caller receives for a refused admission; a moved pane reads as not-found. */
+export function admissionErrorCode(
+  verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
+): ErrorMessage["code"] {
+  return verdict.kind === "no-lease" || verdict.kind === "stale-owner" || verdict.kind === "operator-session-required" || verdict.kind === "unauthorized"
+    ? verdict.kind
+    : "not-found";
+}
+
+function expiredCredential(origin: InputOrigin | undefined): InputAdmissionVerdict {
+  return { kind: origin === "operator" ? "unauthorized" : "no-lease" };
+}
+
+function createAdmissionError(
+  requestId: string,
+  admission: InputAdmission,
+  verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
+): ErrorMessage {
+  return createError(requestId, admissionErrorCode(verdict), admissionErrorText(admission, verdict));
+}
+
+function admissionErrorText(
+  admission: InputAdmission,
+  verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
+): string {
+  if (verdict.kind === "unauthorized") return "Operator sign-in required";
+  if (verdict.kind === "no-lease") {
+    return `Owner ${admission.ownerId} does not hold an input lease for session ${admission.sessionId} on node ${admission.nodeId}`;
+  }
+  if (verdict.kind === "stale-owner") {
+    return `Input epoch ${admission.epoch} is stale for session ${admission.sessionId} on node ${admission.nodeId}; current owner is ${verdict.ownerId} and current epoch is ${String(verdict.epoch)}`;
+  }
+  if (verdict.kind === "not-found") {
+    return `Session ${admission.sessionId} on node ${admission.nodeId} has no pane locator`;
+  }
+  if (verdict.kind === "operator-session-required") {
+    return `Session ${admission.sessionId} on node ${admission.nodeId} has an unknown input state, so only the operator's own session may type into it`;
+  }
+  return `Session ${admission.sessionId} on node ${admission.nodeId} moved from pane ${admission.paneId} to pane ${verdict.paneId}`;
+}
+
+export class SessionInputHandler {
+  readonly #questionNeedsOpen: SessionInputHandlerOptions["questionNeedsOpen"];
+  readonly #onFollowUpWritten: SessionInputHandlerOptions["onFollowUpWritten"];
+  readonly #promptSender: PromptSenderRecorder | undefined;
+  readonly #leases: LeaseRegistry;
+  readonly #locator: SessionLocator;
+  readonly #isConnectedFor: ((nodeId: string) => boolean) | undefined;
+  readonly #isReadyForPrompt: SessionInputHandlerOptions["isReadyForPrompt"];
+  readonly #onReconnect: SessionInputHandlerOptions["onReconnect"];
+  readonly #occurrenceLocator: OccurrenceLocator | undefined;
+  readonly #port: DaemonInputPort;
+  readonly #inputStateFor: SessionInputHandlerOptions["inputStateFor"];
+  readonly #inputStateForAgent: SessionInputHandlerOptions["inputStateForAgent"];
+  readonly #observer: PaneObserver;
+  readonly #deliveryTimeoutMs: number;
+  readonly #pollIntervalMs: number;
+  readonly #observationLines: number;
+  readonly #now: () => number;
+  readonly #activity: SessionActivitySource | undefined;
+  readonly #timer: InputTimer;
+  readonly #sessionChains = new Map<string, Promise<void>>();
+  readonly #sessionInFlightFrames = new Map<string, number>();
+  readonly #activeWatches = new Map<PromptStartWatch, TrackedPromptWatch>();
+  #promptSequence = 0;
+
+  public constructor(options: SessionInputHandlerOptions) {
+    this.#questionNeedsOpen = options.questionNeedsOpen;
+    this.#onFollowUpWritten = options.onFollowUpWritten;
+    this.#promptSender = options.promptSender;
+    assertPositiveFinite(options.deliveryTimeoutMs, "deliveryTimeoutMs");
+    assertPositiveFinite(options.pollIntervalMs, "pollIntervalMs");
+    assertPositiveInteger(options.observationLines, "observationLines");
+    this.#leases = options.leases;
+    this.#locator = options.locator;
+    this.#isConnectedFor = options.isConnectedFor;
+    this.#isReadyForPrompt = options.isReadyForPrompt;
+    this.#onReconnect = options.onReconnect;
+    this.#occurrenceLocator = options.occurrenceLocator;
+    this.#port = options.port;
+    this.#inputStateFor = options.inputStateFor;
+    this.#inputStateForAgent = options.inputStateForAgent;
+    this.#observer = options.observer;
+    this.#deliveryTimeoutMs = options.deliveryTimeoutMs;
+    this.#pollIntervalMs = options.pollIntervalMs;
+    this.#observationLines = options.observationLines;
+    this.#now = options.now ?? (() => performance.now());
+    this.#activity = options.activity;
+    this.#timer = options.timer ?? realInputTimer;
+    this.#leases.onLeaseEvent((event) => this.#applyLeaseEventToWatches(event));
+  }
+
+  /**
+   * `onLatePromptSettled` hears a prompt whose write the daemon confirmed only after the reply
+   * already said it was unconfirmed; `onPromptDelivered` hears the delivered stage before the
+   * returned message settles the prompt. Aborting `signal` ends the prompt's start watch.
+   * `onPromptNotTyped` hears a prompt write the machine proved never reached the pane.
+   * With `receiptOnly`, the write receipt settles the prompt without waiting for a turn to start.
+   */
+  public async handleClientMessage(
+    message: SessionInputMessage | SessionPromptMessage,
+    ownerId: string,
+    onLatePromptSettled?: (message: PromptPendingMessage) => void,
+    onPromptDelivered?: (message: PromptDeliveredMessage) => void,
+    signal?: AbortSignal,
+    origin: InputOrigin = "automation",
+    takeover?: TakeoverStep,
+    onPromptWriteIssued?: () => void,
+    onPromptNotTyped?: (composerBusy: boolean) => void,
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender"> & { observeWireSend?: boolean } = {},
+  ): Promise<ServerMessage> {
+    const deliveryText = message.type === "session.input" ? message.data : message.prompt;
+    const refusal = sessionDeliveryRefusal(message, deliveryText);
+    if (refusal !== undefined) return refusal;
+
+    const sequence = message.type === "session.prompt" ? this.#reservePromptSequence() : undefined;
+    const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
+    const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
+    return this.#enqueueSessionFrame(
+      sessionChainKey,
+      message.requestId,
+      () => {
+        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+        const outcome = takenOver(message, takeover);
+        return "refused" in outcome
+          ? Promise.resolve(outcome.refused)
+          : this.#handleValidatedMessage(
+              outcome.deliver,
+              ownerId,
+              deliveryText,
+              { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
+                onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
+                onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
+              origin,
+            );
+      },
+    );
+  }
+
+  public async deliverKeys(
+    message: SessionKeysMessage,
+    ownerId: string,
+    origin: InputOrigin = "automation",
+    takeover?: TakeoverStep,
+    current?: () => boolean,
+  ): Promise<ServerMessage> {
+    if (message.effort === true) {
+      if (origin !== "operator") {
+        return createError(message.requestId, "operator-session-required", "Effort requires an operator session");
+      }
+      if (message.takeover === true || takeover !== undefined) {
+        return createError(message.requestId, "validation-failed", "Effort cannot take over a session", "takeover");
+      }
+      if (message.data !== "\x1b[1;2A" && message.data !== "\x1b[1;2B") {
+        return createError(message.requestId, "validation-failed", "Unsupported effort key", "data");
+      }
+    }
+    if (message.data.length === 0) {
+      return createError(
+        message.requestId,
+        "validation-failed",
+        "Session keys data must be non-empty",
+        "data",
+      );
+    }
+    const dataBytes = Buffer.byteLength(message.data, "utf8");
+    if (dataBytes > MAX_SESSION_KEYS_BYTES) {
+      return createError(
+        message.requestId,
+        "validation-failed",
+        `Session keys data exceeds the ${String(MAX_SESSION_KEYS_BYTES / 1024)} KiB per-frame cap`,
+        "data",
+      );
+    }
+
+    // Enter can submit whatever the terminal typed, so a keys write with it is ordered as a prompt.
+    const sequence = message.data.includes("\r") ? this.#reservePromptSequence() : undefined;
+    const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
+    return this.#enqueueSessionFrame(
+      sessionChainKey,
+      message.requestId,
+      () => {
+        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+        const outcome = takenOver(message, takeover);
+        return "refused" in outcome
+          ? Promise.resolve(outcome.refused)
+          : this.#deliverKeys(outcome.deliver, ownerId, sequence, origin, current);
+      },
+    );
+  }
+
+  /**
+   * For a complete prompt, `onPromptDelivered` hears keys.accepted as the delivered stage and the
+   * returned message settles it as prompt.accepted or prompt.pending. Without that listener no
+   * start is watched and keys.accepted is returned. Aborting `signal` ends the watch.
+   * `onLatePromptSettled` hears prompt.pending when a lost reply turns out to have been accepted.
+   */
+  public async deliverOccurrenceKeys(
+    message: OccurrenceKeysMessage,
+    ownerId: string,
+    onPromptDelivered?: (message: KeysAcceptedMessage) => void,
+    signal?: AbortSignal,
+    onLatePromptSettled?: (message: PromptPendingMessage) => void,
+    origin: InputOrigin = "automation",
+    takeover?: TakeoverStep,
+    onPromptWriteIssued?: () => void,
+    current?: () => boolean,
+  ): Promise<ServerMessage> {
+    if (message.data.length === 0) {
+      return createError(message.requestId, "validation-failed", "Occurrence keys data must be non-empty", "data");
+    }
+    if (Buffer.byteLength(message.data, "utf8") > MAX_SESSION_KEYS_BYTES) {
+      return createError(
+        message.requestId,
+        "validation-failed",
+        `Occurrence keys data exceeds the ${String(MAX_SESSION_KEYS_BYTES / 1024)} KiB per-frame cap`,
+        "data",
+      );
+    }
+    const sequence = message.data.includes("\r") ? this.#reservePromptSequence() : undefined;
+    const occurrenceChainKey = JSON.stringify([message.nodeId, message.occurrenceId]);
+    return this.#enqueueSessionFrame(
+      occurrenceChainKey,
+      message.requestId,
+      () => {
+        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+        const outcome = takenOver(message, takeover);
+        return "refused" in outcome
+          ? Promise.resolve(outcome.refused)
+          : this.#deliverOccurrenceKeys(
+              outcome.deliver,
+              ownerId,
+              { sequence, onPromptDelivered, onLatePromptSettled, signal, onPromptWriteIssued, current },
+              origin,
+            );
+      },
+    );
+  }
+
+  /** Runs an operation on a session in turn with that session's input frames, as answers do. */
+  public runInSessionOrder(
+    nodeId: string,
+    sessionId: string,
+    requestId: string,
+    operation: () => Promise<ServerMessage>,
+  ): Promise<ServerMessage> {
+    return this.#enqueueSessionFrame(JSON.stringify([nodeId, sessionId]), requestId, operation);
+  }
+
+  /**
+   * Runs an operation in turn with every input frame for one agent, by session and by occurrence,
+   * so no frame lands between the operation's read of the pane and its write (CAI-2354). An agent
+   * with no session has only its occurrence chain.
+   */
+  public runInAgentOrder<Result>(
+    nodeId: string,
+    sessionId: string | undefined,
+    occurrenceId: string,
+    operation: () => Promise<Result>,
+  ): Promise<Result> {
+    // Every chain is taken now, so a frame that arrives after this call always waits for it.
+    const chainKeys = [
+      ...(sessionId === undefined ? [] : [JSON.stringify([nodeId, sessionId])]),
+      JSON.stringify([nodeId, occurrenceId]),
+    ];
+    const ran = Promise.all(chainKeys.map((chainKey) => this.#sessionChains.get(chainKey) ?? Promise.resolve())).then(operation);
+    const continuedChain = ran.then(() => undefined, () => undefined);
+    for (const chainKey of chainKeys) {
+      this.#sessionChains.set(chainKey, continuedChain);
+      void continuedChain.then(() => {
+        if (this.#sessionChains.get(chainKey) === continuedChain) {
+          this.#sessionChains.delete(chainKey);
+        }
+      });
+    }
+    return ran;
+  }
+
+  #enqueueSessionFrame(
+    sessionChainKey: string,
+    requestId: string,
+    operation: () => Promise<ServerMessage>,
+  ): Promise<ServerMessage> {
+    const inFlightFrameCount = this.#sessionInFlightFrames.get(sessionChainKey) ?? 0;
+    if (inFlightFrameCount >= MAX_IN_FLIGHT_FRAMES_PER_SESSION) {
+      return Promise.resolve(createError(
+        requestId,
+        "input-overloaded",
+        `Session input already has ${String(MAX_IN_FLIGHT_FRAMES_PER_SESSION)} in-flight frames`,
+      ));
+    }
+    this.#sessionInFlightFrames.set(sessionChainKey, inFlightFrameCount + 1);
+
+    const previousChain = this.#sessionChains.get(sessionChainKey) ?? Promise.resolve();
+    const request = previousChain.then(operation);
+    const continuedChain = request.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#sessionChains.set(sessionChainKey, continuedChain);
+    void continuedChain.then(() => {
+      if (this.#sessionChains.get(sessionChainKey) === continuedChain) {
+        this.#sessionChains.delete(sessionChainKey);
+      }
+      const remainingFrameCount = (this.#sessionInFlightFrames.get(sessionChainKey) ?? 1) - 1;
+      if (remainingFrameCount === 0) {
+        this.#sessionInFlightFrames.delete(sessionChainKey);
+      } else {
+        this.#sessionInFlightFrames.set(sessionChainKey, remainingFrameCount);
+      }
+    });
+    return request;
+  }
+
+  async #deliverKeys(
+    message: SessionKeysMessage,
+    ownerId: string,
+    sequence: number | undefined,
+    origin: InputOrigin,
+    current: (() => boolean) | undefined,
+  ): Promise<ServerMessage> {
+    const key: LeaseKey = { nodeId: message.nodeId, sessionId: message.sessionId };
+    const authorization = this.#leases.authorizeInput(key, ownerId, message.epoch);
+    if (!authorization.ok) {
+      const authorizationMessage = authorization.reason === "stale-owner"
+        ? `Input epoch ${message.epoch} is stale for session ${message.sessionId} on node ${message.nodeId}; current owner is ${authorization.ownerId} and current epoch is ${String(authorization.epoch)}`
+        : `Owner ${ownerId} does not hold an input lease for session ${message.sessionId} on node ${message.nodeId}`;
+      return createError(message.requestId, authorization.reason, authorizationMessage);
+    }
+
+    const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
+    if (session === undefined) {
+      return sessionPaneNotFound(message);
+    }
+
+    const admission: InputAdmission = {
+      nodeId: message.nodeId,
+      sessionId: message.sessionId,
+      paneId: session.paneId,
+      ...(message.occurrenceId === undefined ? {} : { occurrenceId: message.occurrenceId }),
+      ownerId,
+      epoch: message.epoch,
+      origin,
+    };
+    const admit = () => this.#validateAdmission(admission, message.effort === true, current);
+    const admissionVerdict = admit();
+    if (admissionVerdict.kind !== "ok") {
+      return createAdmissionError(message.requestId, admission, admissionVerdict);
+    }
+    const admissionValidator: InputAdmissionValidator = {
+      inputAdmission: admission,
+      admit,
+    };
+    const pasteText = terminalPasteText(message.data);
+    const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
+    if (keyBatches === undefined) {
+      return createError(message.requestId, "validation-failed", "Unsupported terminal key", "data");
+    }
+    let writtenBatches = 0;
+    try {
+      if (pasteText !== undefined) {
+        await this.#port.sendText(message.nodeId, session.paneId, pasteText, admissionValidator);
+      }
+      for (const keyBatch of keyBatches) {
+        await this.#port.sendKeys(
+          message.nodeId,
+          session.paneId,
+          keyBatch,
+          admissionValidator,
+        );
+        writtenBatches += 1;
+        if (session.occurrenceId !== undefined && keyBatch.some(key => key === "enter" || key === "ctrl+Enter")) {
+          this.#onFollowUpWritten?.(message.nodeId, session.occurrenceId);
+        }
+      }
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) {
+        return withPartialDelivery(
+          createAdmissionError(message.requestId, admission, rejectedAdmission),
+          writtenBatches,
+          keyBatches.length,
+        );
+      }
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Failed to deliver session keys to pane ${session.paneId}: ${describeFailure(failure)}`,
+      );
+    }
+    if (sequence !== undefined) {
+      this.#supersedePredecessors({ sequence, paneId: session.paneId, leaseKey: key });
+    }
+
+    const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
+      type: "keys.accepted",
+      requestId: message.requestId,
+      nodeId: message.nodeId,
+      sessionId: message.sessionId,
+    });
+    return acceptedMessage;
+  }
+
+  async #deliverOccurrenceKeys(
+    message: OccurrenceKeysMessage,
+    ownerId: string,
+    prompt: OccurrencePromptContext,
+    origin: InputOrigin,
+  ): Promise<ServerMessage> {
+    const occurrence = this.#occurrenceLocator?.locateOccurrence(
+      message.nodeId,
+      message.occurrenceId,
+    );
+    if (occurrence === undefined || occurrence.agentId !== message.agentId) {
+      return createError(
+        message.requestId,
+        "not-found",
+        `Occurrence ${message.occurrenceId} on node ${message.nodeId} is no longer present`,
+      );
+    }
+    if (occurrence.sessionId !== null) {
+      return createError(
+        message.requestId,
+        "not-found",
+        `Occurrence ${message.occurrenceId} now has session route /agents/${occurrence.sessionId}`,
+      );
+    }
+    const key = occurrenceLeaseKey(message.nodeId, message.occurrenceId);
+    const authorization = this.#leases.authorizeInput(key, ownerId, message.epoch);
+    if (!authorization.ok) {
+      const authorizationMessage = authorization.reason === "stale-owner"
+        ? `Input epoch ${message.epoch} is stale for occurrence ${message.occurrenceId} on node ${message.nodeId}; current owner is ${authorization.ownerId} and current epoch is ${String(authorization.epoch)}`
+        : `Owner ${ownerId} does not hold an input lease for occurrence ${message.occurrenceId} on node ${message.nodeId}`;
+      return createError(message.requestId, authorization.reason, authorizationMessage);
+    }
+    const admissionValidator: InputAdmissionValidator = {
+      inputAdmission: {
+        nodeId: message.nodeId,
+        sessionId: key.sessionId,
+        paneId: occurrence.paneId,
+        ownerId,
+        epoch: message.epoch,
+        origin,
+      },
+      admit: () => {
+        if (prompt.current?.() === false) return expiredCredential(origin);
+        const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(
+          message.nodeId,
+          message.occurrenceId,
+        );
+        if (
+          currentOccurrence === undefined
+          || currentOccurrence.agentId !== message.agentId
+          || currentOccurrence.sessionId !== null
+        ) {
+          return { kind: "not-found" };
+        }
+        if (currentOccurrence.paneId !== occurrence.paneId) {
+          return { kind: "moved", paneId: currentOccurrence.paneId };
+        }
+        const currentAuthorization = this.#leases.authorizeInput(key, ownerId, message.epoch);
+        if (currentAuthorization.ok) {
+          const agentState = this.#inputStateForAgent;
+          return refusesAutomation(origin, agentState && (() => agentState(message.nodeId, message.agentId)))
+            ? { kind: "operator-session-required" }
+            : { kind: "ok" };
+        }
+        if (currentAuthorization.reason === "no-lease") {
+          return { kind: "no-lease" };
+        }
+        if (
+          currentAuthorization.ownerId === undefined
+          || currentAuthorization.epoch === undefined
+        ) {
+          throw new Error("stale-owner authorization must include the current owner and epoch");
+        }
+        return {
+          kind: "stale-owner",
+          ownerId: currentAuthorization.ownerId,
+          epoch: currentAuthorization.epoch,
+        };
+      },
+    };
+    const admissionVerdict = admissionValidator.admit();
+    if (admissionVerdict.kind !== "ok") {
+      return this.#createOccurrenceAdmissionError(message, ownerId, admissionVerdict);
+    }
+    const pasteText = terminalPasteText(message.data);
+    const promptText = promptTextBeforeTrailingEnter(message.data);
+    const keyBatches = pasteText === undefined && promptText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
+    if (keyBatches === undefined) {
+      return createError(message.requestId, "validation-failed", "Unsupported terminal key", "data");
+    }
+    const tracked = this.#watchOccurrencePrompt(message, ownerId, occurrence.paneId, prompt);
+    const startWatch = tracked?.watch;
+    const confirmed: ConfirmedPromptWrite | undefined = tracked ?? (prompt.sequence === undefined
+      ? undefined
+      : { sequence: prompt.sequence, paneId: occurrence.paneId, leaseKey: key });
+    try {
+      const baseline = startWatch !== undefined && promptText !== undefined && !isSlashPrompt(promptText)
+        ? await this.#readOccurrenceBaseline(message.nodeId, occurrence.paneId, promptText)
+        : undefined;
+      const text = promptText === undefined ? undefined : promptTextObservation({ nodeId: message.nodeId, prompt: promptText }, occurrence.paneId, baseline?.count);
+      startWatch?.markWriteIssued();
+      const writeFailure = await this.#writeOccurrenceData(
+        message,
+        ownerId,
+        occurrence.paneId,
+        admissionValidator,
+        keyBatches,
+        pasteText,
+        this.#occurrenceLateAccept(message, confirmed, tracked === undefined ? undefined : prompt.onLatePromptSettled),
+        prompt.onPromptWriteIssued,
+      );
+      if (writeFailure !== undefined) {
+        return writeFailure;
+      }
+      if (confirmed !== undefined) {
+        this.#supersedePredecessors(confirmed);
+      }
+      const deliveryNote = await this.#occurrencePromptDeliveryNote(message, occurrence.paneId, admissionValidator);
+      const acceptedMessage: KeysAcceptedMessage = keysAcceptedSchema.parse({
+        type: "keys.accepted",
+        requestId: message.requestId,
+        nodeId: message.nodeId,
+        occurrenceId: message.occurrenceId,
+        ...(deliveryNote === undefined ? {} : { deliveryNote }),
+      });
+      if (startWatch === undefined || prompt.onPromptDelivered === undefined) {
+        return acceptedMessage;
+      }
+      prompt.onPromptDelivered(acceptedMessage);
+      return await this.#settleOccurrencePrompt(message, startWatch, this.#now(), text, baseline?.note);
+    } finally {
+      this.#stopPromptWatch(startWatch);
+    }
+  }
+
+  /**
+   * The late reply that accepts a lost prompt write is a confirmation like any other: it
+   * supersedes the prompts issued before it, and a watched prompt then reads pending.
+   */
+  #occurrenceLateAccept(
+    message: OccurrenceKeysMessage,
+    confirmed: ConfirmedPromptWrite | undefined,
+    onLatePromptSettled: ((message: PromptPendingMessage) => void) | undefined,
+  ): (() => void) | undefined {
+    if (confirmed === undefined) {
+      return undefined;
+    }
+    const writeIssuedAt = this.#now();
+    return () => {
+      this.#supersedePredecessors(confirmed);
+      onLatePromptSettled?.(promptPendingSchema.parse({
+        type: "prompt.pending",
+        requestId: message.requestId,
+        nodeId: message.nodeId,
+        occurrenceId: message.occurrenceId,
+        epoch: message.epoch,
+        waitedMs: Math.max(0, Math.round(this.#now() - writeIssuedAt)),
+        deliveryNote: "delivery confirmed after the initial unconfirmed result; start not observed",
+      }));
+    };
+  }
+
+  async #writeOccurrenceData(
+    message: OccurrenceKeysMessage,
+    ownerId: string,
+    paneId: string,
+    admissionValidator: InputAdmissionValidator,
+    keyBatches: readonly (readonly string[])[],
+    pasteText: string | undefined,
+    onLateAccepted: (() => void) | undefined,
+    onPromptWriteIssued: (() => void) | undefined,
+  ): Promise<ServerMessage | undefined> {
+    let writtenBatches = 0;
+    try {
+      if (pasteText !== undefined) {
+        await this.#port.sendText(message.nodeId, paneId, pasteText, admissionValidator);
+        return undefined;
+      }
+      const promptText = promptTextBeforeTrailingEnter(message.data);
+      onPromptWriteIssued?.();
+      if (promptText !== undefined) {
+        await this.#port.submitPrompt(message.nodeId, paneId, promptText, admissionValidator, onLateAccepted, undefined, { requestId: message.requestId });
+        return undefined;
+      }
+      for (const keyBatch of keyBatches) {
+        await this.#port.sendKeys(message.nodeId, paneId, keyBatch, admissionValidator);
+        writtenBatches += 1;
+      }
+      return undefined;
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) {
+        return withPartialDelivery(
+          this.#createOccurrenceAdmissionError(message, ownerId, rejectedAdmission),
+          writtenBatches,
+          keyBatches.length,
+        );
+      }
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Failed to deliver occurrence keys to pane ${paneId}: ${describeFailure(failure)}`,
+      );
+    }
+  }
+
+  /** Undefined when the submission was confirmed or needs no confirmation; otherwise why it was skipped. */
+  async #occurrencePromptDeliveryNote(
+    message: OccurrenceKeysMessage,
+    paneId: string,
+    admissionValidator: InputAdmissionValidator,
+  ): Promise<string | undefined> {
+    const promptText = promptTextBeforeTrailingEnter(message.data);
+    if (promptText === undefined || isSlashPrompt(promptText)) {
+      return undefined;
+    }
+    try {
+      const confirmationAdmission = admissionValidator.admit();
+      if (confirmationAdmission.kind !== "ok") {
+        throw Object.assign(new Error("prompt confirmation admission refused"), {
+          admissionVerdict: confirmationAdmission,
+        });
+      }
+      await this.#confirmOccurrencePromptSubmission(message, paneId, promptText, admissionValidator);
+      return undefined;
+    } catch (failure: unknown) {
+      return `Prompt accepted; submission confirmation was skipped: ${describeFailure(failure)}`;
+    }
+  }
+
+  /**
+   * Watches the starting agent's terminal from before the write when the keys are a whole prompt
+   * and the caller listens for the delivered stage; otherwise the keys settle on keys.accepted.
+   */
+  #watchOccurrencePrompt(
+    message: OccurrenceKeysMessage,
+    ownerId: string,
+    paneId: string,
+    prompt: OccurrencePromptContext,
+  ): TrackedPromptWatch | undefined {
+    if (
+      promptTextBeforeTrailingEnter(message.data) === undefined
+      || prompt.onPromptDelivered === undefined
+      || prompt.sequence === undefined
+    ) {
+      return undefined;
+    }
+    const watch = new PromptStartWatch();
+    const stopFeed = this.#activity?.watchAgent(message.nodeId, message.agentId, watch.observe);
+    return this.#trackPromptWatch(watch, {
+      leaseKey: occurrenceLeaseKey(message.nodeId, message.occurrenceId),
+      ownerId,
+      paneId,
+      signal: prompt.signal,
+      stopFeed,
+    }, prompt.sequence);
+  }
+
+  /** Waits out the rest of the bounded wait, or less when the watch sees a start or is cancelled. */
+  async #settleOccurrencePrompt(
+    message: OccurrenceKeysMessage,
+    watch: PromptStartWatch,
+    deliveredAt: number,
+    text: PromptTextObservation | undefined,
+    baselineNote?: string,
+  ): Promise<PromptAcceptedMessage | PromptPendingMessage> {
+    // A fresh agent can finish before its working state reaches the feed.
+    const outcome = await this.#awaitPromptStart(watch, deliveredAt + this.#deliveryTimeoutMs, text === undefined ? undefined : { ...text, requireSubmitted: true });
+    const address = {
+      requestId: message.requestId,
+      nodeId: message.nodeId,
+      occurrenceId: message.occurrenceId,
+      epoch: message.epoch,
+    };
+    if (outcome.kind === "started") {
+      return promptAcceptedSchema.parse({
+        type: "prompt.accepted",
+        ...address,
+        startedBy: outcome.startedBy,
+      });
+    }
+    return promptPendingSchema.parse({
+      type: "prompt.pending",
+      ...address,
+      waitedMs: Math.max(0, Math.round(this.#now() - deliveredAt)),
+      ...(outcome.note === undefined && baselineNote === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
+    });
+  }
+
+  /**
+   * A watch ends early when its connection closes, its lease is released or held by someone else,
+   * or a later prompt is written to its pane or its lease key: after any of those, a change to
+   * working is not evidence about this prompt. A same-owner transfer moves it to the new key.
+   */
+  #trackPromptWatch(watch: PromptStartWatch, tracking: PromptWatchTracking, sequence: number): TrackedPromptWatch {
+    const onAbort = (): void => watch.cancel("the connection closed before a start was seen");
+    tracking.signal?.addEventListener("abort", onAbort, { once: true });
+    const tracked: TrackedPromptWatch = { ...tracking, watch, sequence, onAbort };
+    this.#activeWatches.set(watch, tracked);
+    if (tracking.signal?.aborted === true) {
+      onAbort();
+    }
+    return tracked;
+  }
+
+  /** Taken synchronously where the handler receives a prompt, before any await, on every route. */
+  #reservePromptSequence(): number {
+    this.#promptSequence += 1;
+    return this.#promptSequence;
+  }
+
+  /**
+   * Runs once the daemon confirmed this prompt's write, on time or late: it ends every unsettled
+   * watch issued before it on the same pane or lease key, and never a later one. A refused write
+   * supersedes nothing.
+   */
+  #supersedePredecessors(confirmed: ConfirmedPromptWrite): void {
+    for (const [otherWatch, other] of this.#activeWatches) {
+      const samePane = other.paneId === confirmed.paneId && other.leaseKey.nodeId === confirmed.leaseKey.nodeId;
+      const sameAgent = samePane || sameLeaseKey(other.leaseKey, confirmed.leaseKey);
+      if (other.sequence < confirmed.sequence && sameAgent) {
+        otherWatch.cancel("a later prompt was written to this agent before this one was seen starting");
+      }
+    }
+  }
+
+  #stopPromptWatch(watch: PromptStartWatch | undefined): void {
+    const tracking = watch === undefined ? undefined : this.#activeWatches.get(watch);
+    if (watch === undefined || tracking === undefined) {
+      return;
+    }
+    this.#activeWatches.delete(watch);
+    tracking.signal?.removeEventListener("abort", tracking.onAbort);
+    tracking.stopFeed?.();
+  }
+
+  #applyLeaseEventToWatches(event: LeaseTransitionEvent): void {
+    for (const [watch, tracking] of this.#activeWatches) {
+      const effect = leaseEventEffect(event, tracking);
+      if (effect === "cancel") {
+        watch.cancel("the lease moved before a start was seen");
+      } else if (effect === "follow" && event.kind === "transferred") {
+        tracking.leaseKey = { ...event.toKey };
+      }
+    }
+  }
+
+  async #confirmOccurrencePromptSubmission(
+    message: OccurrenceKeysMessage,
+    paneId: string,
+    promptText: string,
+    admissionValidator: InputAdmissionValidator,
+  ): Promise<void> {
+    const confirmationWindowMs = Math.min(
+      this.#deliveryTimeoutMs,
+      OCCURRENCE_PROMPT_CONFIRMATION_WINDOW_MS,
+    );
+    const deadline = this.#now() + confirmationWindowMs;
+    let nudgeSent = false;
+    while (this.#now() < deadline) {
+      const currentOccurrence = this.#occurrenceLocator?.locateOccurrence(
+        message.nodeId,
+        message.occurrenceId,
+      );
+      if (!canConfirmOccurrencePrompt(currentOccurrence, message, paneId)) {
+        return;
+      }
+      if (admissionValidator.admit().kind !== "ok") {
+        return;
+      }
+      const observingAfterNudge = nudgeSent;
+      const paneText = await this.#observer.readRecent(
+        message.nodeId,
+        paneId,
+        this.#observationLines,
+      );
+      const occurrenceAfterRead = this.#occurrenceLocator?.locateOccurrence(
+        message.nodeId,
+        message.occurrenceId,
+      );
+      if (
+        !canConfirmOccurrencePrompt(occurrenceAfterRead, message, paneId)
+        || admissionValidator.admit().kind !== "ok"
+      ) {
+        return;
+      }
+      if (!paneInputContainsPrompt(paneText, promptText)) {
+        throw new Error("delivery-unconfirmed: prompt was not visible in the active input box");
+      }
+      if (!nudgeSent) {
+        await this.#port.sendKeys(
+          message.nodeId,
+          paneId,
+          ["enter"],
+          admissionValidator,
+        );
+        nudgeSent = true;
+      }
+      const remainingMs = deadline - this.#now();
+      if (remainingMs <= OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS) {
+        if (observingAfterNudge) {
+          throw new Error("delivery-unconfirmed: prompt remained in the active input box after confirmation");
+        }
+        return;
+      }
+      await this.#waitFor(OCCURRENCE_PROMPT_CONFIRMATION_INTERVAL_MS);
+    }
+  }
+
+  #createOccurrenceAdmissionError(
+    message: OccurrenceKeysMessage,
+    ownerId: string,
+    verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
+  ): ErrorMessage {
+    if (verdict.kind === "unauthorized") return createError(message.requestId, "unauthorized", "Operator sign-in required");
+    if (verdict.kind === "stale-owner") {
+      return createError(
+        message.requestId,
+        "stale-owner",
+        `Input epoch ${message.epoch} is stale for occurrence ${message.occurrenceId} on node ${message.nodeId}; current owner is ${verdict.ownerId} and current epoch is ${String(verdict.epoch)}`,
+      );
+    }
+    if (verdict.kind === "no-lease") {
+      return createError(
+        message.requestId,
+        "no-lease",
+        `Owner ${ownerId} does not hold an input lease for occurrence ${message.occurrenceId} on node ${message.nodeId}`,
+      );
+    }
+    if (verdict.kind === "operator-session-required") {
+      return createError(
+        message.requestId,
+        "operator-session-required",
+        `Agent ${message.agentId} on node ${message.nodeId} has an unknown input state, so only the operator's own session may type into it`,
+      );
+    }
+    return createError(
+      message.requestId,
+      "not-found",
+      `Occurrence ${message.occurrenceId} on node ${message.nodeId} is no longer attached to its pane`,
+    );
+  }
+
+  #authorizeSessionInput(message: SessionInputMessage | SessionPromptMessage, ownerId: string,
+    current: (() => boolean) | undefined): ErrorMessage | undefined {
+    if (current?.() === false) return createError(message.requestId, "unauthorized", "Operator sign-in required");
+    const key: LeaseKey = { nodeId: message.nodeId, sessionId: message.sessionId };
+    const authorization = this.#leases.authorizeInput(key, ownerId, message.epoch);
+    if (!authorization.ok) {
+      const authorizationMessage = authorization.reason === "stale-owner"
+        ? `Input epoch ${message.epoch} is stale for session ${message.sessionId} on node ${message.nodeId}; current epoch is ${String(authorization.epoch)}`
+        : `Owner ${ownerId} does not hold an input lease for session ${message.sessionId} on node ${message.nodeId}`;
+      return createError(message.requestId, authorization.reason, authorizationMessage);
+    }
+    return undefined;
+  }
+
+  async #handleValidatedMessage(
+    message: SessionInputMessage | SessionPromptMessage,
+    ownerId: string,
+    deliveryText: string,
+    prompt: SessionPromptContext,
+    origin: InputOrigin,
+  ): Promise<ServerMessage> {
+    const unauthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
+    if (unauthorized !== undefined) return unauthorized;
+
+    if (!this.#connectionReady(message.nodeId, message.type === "session.prompt")) {
+      // A live control leg can precede its roster and fence acknowledgement, so it cannot route a prompt yet.
+      const reconnected = message.type === "session.prompt"
+        && await this.#waitForReconnect(message.nodeId, prompt.reconnectDeadline, prompt.signal);
+      if (!reconnected) {
+        return createError(message.requestId, "machine-not-connected", `Machine ${message.nodeId} has no connector control leg`);
+      }
+    }
+    const noLongerAuthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
+    if (noLongerAuthorized !== undefined) return noLongerAuthorized;
+
+    const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
+    if (session === undefined) {
+      return sessionPaneNotFound(message);
+    }
+
+    const operationName = message.type === "session.input" ? "input" : "prompt";
+    const keystroke = isTerminalKeystroke(message);
+    // An image-only prompt has no text of the operator's to find in the pane.
+    const observesText = !keystroke && normalizePaneText(deliveryText).length > 0;
+    const baseline = observesText
+      ? await this.#readSessionBaseline(message, session.paneId, deliveryText, origin, prompt.sender)
+      : undefined;
+    const baselineResult = baseline?.count;
+    if (baselineResult !== undefined && typeof baselineResult !== "number") {
+      return baselineResult;
+    }
+
+    const admission: InputAdmission = {
+      nodeId: message.nodeId,
+      sessionId: message.sessionId,
+      paneId: session.paneId,
+      ...(message.occurrenceId === undefined ? {} : { occurrenceId: message.occurrenceId }),
+      ownerId,
+      epoch: message.epoch,
+      origin,
+      ...(prompt.sender === undefined ? {} : { sender: prompt.sender }),
+    };
+    const admit = () => this.#validateAdmission(admission, false, prompt.current);
+    const admissionVerdict = admit();
+    if (admissionVerdict.kind !== "ok") {
+      return createAdmissionError(message.requestId, admission, admissionVerdict);
+    }
+    const admissionValidator = this.#sessionPromptAdmission(admission, prompt, admit);
+    if (message.type === "session.prompt") {
+      return await this.#deliverPrompt(message, admission, admissionValidator, baselineResult, prompt, session.occurrenceId, baseline?.note);
+    }
+    try {
+      await this.#port.sendText(
+        message.nodeId,
+        session.paneId,
+        message.data,
+        admissionValidator,
+      );
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) {
+        return createAdmissionError(message.requestId, admission, rejectedAdmission);
+      }
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Failed to deliver session ${operationName} to pane ${session.paneId}: ${describeFailure(failure)}`,
+      );
+    }
+
+    this.#sessionInputWritten(message, session.occurrenceId);
+    const observationResult = keystroke || await this.#confirmOrdinaryDelivery(
+      message,
+      session.paneId,
+      baselineResult as number,
+      deliveryText,
+      operationName,
+    );
+    if (observationResult !== true) {
+      return observationResult;
+    }
+
+    const acceptedMessage: InputAcceptedMessage = inputAcceptedSchema.parse({
+      type: "input.accepted",
+      requestId: message.requestId,
+      sessionId: message.sessionId,
+      epoch: admission.epoch,
+    });
+    return acceptedMessage;
+  }
+
+  #sessionInputWritten(message: SessionInputMessage, occurrenceId: string | undefined): void {
+    if (occurrenceId !== undefined && (!isTerminalKeystroke(message) || message.data.includes("\r"))) {
+      this.#onFollowUpWritten?.(message.nodeId, occurrenceId);
+    }
+  }
+
+  #sessionPromptAdmission(admission: InputAdmission, prompt: SessionPromptContext, admit: InputAdmissionValidator["admit"]): InputAdmissionValidator {
+    return {
+      inputAdmission: admission,
+      admit: () => {
+        const verdict = admit();
+        if (verdict.kind !== "ok") return verdict;
+        return prompt.canDispatch?.() === false ? { kind: "operator-session-required" } : verdict;
+      },
+      onWriteSent: prompt.onWriteSent,
+      beforeDispatch: () => { prompt.beforeDispatch?.(); },
+      ...(prompt.expectedTerminalId === undefined ? {} : { expectedTerminalId: prompt.expectedTerminalId }),
+      ...(prompt.receiptOnly && prompt.signal !== undefined ? {
+        dispatchSignal: prompt.signal,
+        onLateNotTyped: () => { prompt.onPromptNotTyped?.(false); },
+      } : {}),
+    };
+  }
+
+  /**
+   * Started needs a change to working on the feed or the text in the pane; otherwise pending with
+   * the time waited. A slash prompt is never matched by text: the agent can replace command text.
+   */
+  #stampPrompt(
+    message: SessionPromptMessage,
+    origin: InputOrigin | undefined,
+    sender: PromptSender | undefined,
+  ): Readonly<{ deliveredPrompt: string; deliveryId?: string }> {
+    const effectiveSender: PromptSender | undefined = sender
+      ?? (origin === "operator" ? { kind: "operator", via: "web" } : undefined);
+    if (effectiveSender === undefined || this.#promptSender === undefined || isSlashPrompt(message.prompt)) {
+      return { deliveredPrompt: message.prompt };
+    }
+    try {
+      const deliveryId = this.#promptSender.mintDeliveryId();
+      if (this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender })) {
+        return { deliveredPrompt: prependPromptSenderLine(message.prompt, effectiveSender, deliveryId), deliveryId };
+      }
+    } catch {
+      // Best-effort sender recording: deliver the prompt unverified if the store fails.
+    }
+    return { deliveredPrompt: message.prompt };
+  }
+
+  #deleteRecordedDelivery(deliveryId: string | undefined): void {
+    if (deliveryId === undefined) return;
+    try {
+      this.#promptSender?.deleteDelivery(deliveryId);
+    } catch {
+      // Best-effort cleanup; never replace the delivery failure.
+    }
+  }
+
+  async #deliverPrompt(
+    message: SessionPromptMessage,
+    admission: InputAdmission,
+    admissionValidator: InputAdmissionValidator,
+    baselineCount: number | undefined,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender }: SessionPromptContext,
+    occurrenceId: string | undefined,
+    baselineNote?: string,
+  ): Promise<ServerMessage> {
+    const watch = new PromptStartWatch();
+    const tracked = this.#trackPromptWatch(watch, {
+      leaseKey: { nodeId: message.nodeId, sessionId: message.sessionId },
+      ownerId: admission.ownerId,
+      paneId: admission.paneId,
+      signal,
+      stopFeed: this.#watchPromptTarget(message, watch),
+    }, sequence ?? this.#reservePromptSequence());
+    const confirmWrite = () => {
+      if (occurrenceId !== undefined && kickoff !== true) this.#onFollowUpWritten?.(message.nodeId, occurrenceId, watch.started);
+      this.#supersedePredecessors(tracked);
+    };
+    let recordedDeliveryId: string | undefined;
+    try {
+      const writeIssuedAt = this.#now();
+      watch.markWriteIssued();
+      try {
+        onPromptWriteIssued?.();
+        const stamped = this.#stampPrompt(message, admission.origin, sender);
+        recordedDeliveryId = stamped.deliveryId;
+        await this.#port.submitPrompt(
+          message.nodeId,
+          admission.paneId,
+          stamped.deliveredPrompt,
+          admissionValidator,
+          () => {
+            confirmWrite();
+            onLatePromptSettled?.(promptPendingSchema.parse({
+              type: "prompt.pending",
+              requestId: message.requestId,
+              sessionId: message.sessionId,
+              epoch: admission.epoch,
+              waitedMs: Math.max(0, Math.round(this.#now() - writeIssuedAt)),
+              deliveryNote: "delivery confirmed after the initial unconfirmed result; start not observed",
+            }));
+          },
+          message.attachments,
+          // Reports and answers (automation to a named occurrence) are typed at once like herdr agent prompt, busy or not.
+          sendsAtOnce(admission) ? { requestId: message.requestId }
+            : { composerGuard: admission.origin !== "operator", requestId: message.requestId },
+        );
+      } catch (failure: unknown) {
+        if (provesNothingTyped(failure)) {
+          onPromptNotTyped?.(failure.composerBusy === true);
+        }
+        if (provesNothingTyped(failure) || failure instanceof PromptAttachmentRefusal || admissionVerdictFromFailure(failure) !== undefined) {
+          this.#deleteRecordedDelivery(recordedDeliveryId);
+        }
+        if (failure instanceof PromptAttachmentRefusal) {
+          return createError(message.requestId, failure.routerCode, failure.message);
+        }
+        const rejectedAdmission = admissionVerdictFromFailure(failure);
+        if (rejectedAdmission !== undefined) {
+          return createAdmissionError(message.requestId, admission, rejectedAdmission);
+        }
+        return createError(
+          message.requestId,
+          routerCodeFromFailure(failure) ?? "internal",
+          `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`,
+        );
+      }
+      confirmWrite();
+      const deliveredAt = this.#now();
+      const receipt = promptDeliveredSchema.parse({
+        type: "prompt.delivered",
+        requestId: message.requestId,
+        sessionId: message.sessionId,
+        epoch: admission.epoch,
+      });
+      onPromptDelivered?.(receipt);
+      if (receiptOnly) return receipt;
+      const text = promptTextObservation(message, admission.paneId, baselineCount);
+      const outcome = await this.#awaitPromptStart(
+        watch,
+        deliveredAt + this.#deliveryTimeoutMs,
+        text === undefined ? undefined : { ...text, requireSubmitted: true },
+      );
+      if (outcome.kind === "started") {
+        const acceptedMessage: PromptAcceptedMessage = promptAcceptedSchema.parse({
+          type: "prompt.accepted",
+          requestId: message.requestId,
+          sessionId: message.sessionId,
+          epoch: admission.epoch,
+          startedBy: outcome.startedBy,
+        });
+        return acceptedMessage;
+      }
+      return promptPendingSchema.parse({
+        type: "prompt.pending",
+        requestId: message.requestId,
+        sessionId: message.sessionId,
+        epoch: admission.epoch,
+        waitedMs: Math.max(0, Math.round(this.#now() - deliveredAt)),
+        ...((outcome.note ?? baselineNote) === undefined ? {} : { deliveryNote: outcome.note ?? baselineNote }),
+      });
+    } finally {
+      this.#stopPromptWatch(watch);
+    }
+  }
+
+  async #awaitPromptStart(
+    watch: PromptStartWatch,
+    deadline: number,
+    text: PromptTextObservation | undefined,
+  ): Promise<PromptStartOutcome> {
+    while (true) {
+      const settledOutcome = watchOutcome(watch);
+      if (settledOutcome !== undefined) {
+        return settledOutcome;
+      }
+      const remainingMs = deadline - this.#now();
+      if (remainingMs <= 0) {
+        return pendingOutcome(text);
+      }
+      if (
+        text?.active === true
+        && await this.#promptTextSeen(text, Math.min(this.#pollIntervalMs, remainingMs))
+        && watch.cancelNote === undefined
+      ) {
+        return { kind: "started", startedBy: watch.started ? "working" : "text" };
+      }
+      if (watch.settled) {
+        continue;
+      }
+      const waitMs = Math.min(this.#pollIntervalMs, deadline - this.#now());
+      if (waitMs <= 0) {
+        return pendingOutcome(text);
+      }
+      await this.#waitFor(waitMs, watch);
+    }
+  }
+
+  /** One bounded pane read; a failed read ends text observation and leaves its reason as the note. */
+  async #promptTextSeen(text: PromptTextObservation, timeoutMs: number): Promise<boolean> {
+    text.pendingRead ??= this.#startPaneRead(text.nodeId, text.paneId);
+    try {
+      const readResult = await this.#readRecentWithTimeout(text.pendingRead, timeoutMs);
+      if (!readResult.timedOut) {
+        text.pendingRead = undefined;
+      }
+      if (readResult.lateFailure) {
+        text.active = false;
+        text.note = `the pane read for prompt text failed after it timed out in pane ${text.paneId}`;
+        return false;
+      }
+      const observed = readResult.text === undefined ? undefined
+        : text.requireSubmitted === true ? submittedTranscript(readResult.text) : readResult.text;
+      return observed !== undefined
+        && countNonOverlappingOccurrences(normalizePaneText(observed), text.normalizedPrompt) > text.baselineCount;
+    } catch (failure: unknown) {
+      text.active = false;
+      text.note = `the pane read for prompt text failed in pane ${text.paneId}: ${describeFailure(failure)}`;
+      return false;
+    }
+  }
+
+  async #waitForReconnect(nodeId: string, deadline: number, signal: AbortSignal | undefined): Promise<boolean> {
+    const onReconnect = this.#onReconnect;
+    if (onReconnect === undefined || signal?.aborted || this.#now() >= deadline) return false;
+    await this.#waitFor(deadline - this.#now(), {
+      onSettled: (wake) => {
+        const stopListening = onReconnect(nodeId, () => {
+          if (this.#connectionReady(nodeId, true)) wake();
+        });
+        signal?.addEventListener("abort", wake, { once: true });
+        return () => {
+          stopListening();
+          signal?.removeEventListener("abort", wake);
+        };
+      },
+    });
+    return this.#connectionReady(nodeId, true) && this.#now() < deadline && signal?.aborted !== true;
+  }
+
+  #connectionReady(nodeId: string, requiresPromptReadiness: boolean): boolean {
+    return this.#isConnectedFor?.(nodeId) !== false
+      && (!requiresPromptReadiness || this.#isReadyForPrompt?.(nodeId) !== false);
+  }
+
+  /** Resolves after delayMs on the handler's timer, or as soon as the watch settles. */
+  #waitFor(delayMs: number, watch?: Pick<PromptStartWatch, "onSettled">): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const stopListening = watch?.onSettled(() => {
+        stopListening?.();
+        cancelTimer();
+        resolve();
+      });
+      const cancelTimer = this.#timer(() => {
+        stopListening?.();
+        resolve();
+      }, delayMs);
+    });
+  }
+
+  async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
+    origin: InputOrigin, sender?: PromptSender): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
+    if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
+    // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
+    const slash = isSlashPrompt(message.prompt);
+    if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
+    const { menuOpen, ...baseline } = await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText);
+    // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
+    if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
+      return { count: createError(message.requestId, "operator-session-required",
+        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
+    }
+    return slash ? { count: undefined } : baseline;
+  }
+
+  async #readOrdinaryBaseline(
+    message: SessionInputMessage | SessionPromptMessage,
+    paneId: string,
+    deliveryText: string,
+    operationName: "input" | "prompt",
+  ): Promise<number | ErrorMessage> {
+    try {
+      const baselineCount = await this.#readBaseline(message.nodeId, paneId, deliveryText);
+      return baselineCount ?? createError(
+        message.requestId,
+        "delivery-unconfirmed",
+        `Could not establish a pane baseline for session ${operationName} in pane ${paneId} within ${String(this.#deliveryTimeoutMs)}ms`,
+      );
+    } catch (failure: unknown) {
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Could not read the baseline for session ${operationName} in pane ${paneId}: ${describeFailure(failure)}`,
+      );
+    }
+  }
+
+  async #confirmOrdinaryDelivery(
+    message: SessionInputMessage | SessionPromptMessage,
+    paneId: string,
+    baselineCount: number,
+    deliveryText: string,
+    operationName: "input" | "prompt",
+  ): Promise<true | ErrorMessage> {
+    try {
+      const observed = await this.#observeDelivery(
+        message.nodeId,
+        paneId,
+        baselineCount,
+        deliveryText,
+      );
+      return observed
+        ? true
+        : createError(
+          message.requestId,
+          "delivery-unconfirmed",
+          `Delivery of session ${operationName} to pane ${paneId} was not observed within ${String(this.#deliveryTimeoutMs)}ms`,
+        );
+    } catch (failure: unknown) {
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Could not observe session ${operationName} in pane ${paneId}: ${describeFailure(failure)}`,
+      );
+    }
+  }
+
+  #validateAdmission(admission: InputAdmission, effort: boolean, current: (() => boolean) | undefined): InputAdmissionVerdict {
+    if (current?.() === false) return expiredCredential(admission.origin);
+    const authorization = this.#leases.authorizeInput(
+      { nodeId: admission.nodeId, sessionId: admission.sessionId },
+      admission.ownerId,
+      admission.epoch,
+    );
+    if (!authorization.ok) {
+      if (authorization.reason === "no-lease") {
+        return { kind: "no-lease" };
+      }
+      if (authorization.ownerId === undefined || authorization.epoch === undefined) {
+        throw new Error("stale-owner authorization must include the current owner and epoch");
+      }
+      return {
+        kind: "stale-owner",
+        ownerId: authorization.ownerId,
+        epoch: authorization.epoch,
+      };
+    }
+    const currentSession = this.#locateSessionPane(admission.nodeId, admission.sessionId, admission.occurrenceId);
+    if (currentSession === undefined) {
+      return { kind: "not-found" };
+    }
+    if (currentSession.paneId !== admission.paneId) {
+      return { kind: "moved", paneId: currentSession.paneId };
+    }
+    if (this.#questionNeedsOpen?.(admission.nodeId, admission.sessionId, currentSession.agentId) === true) {
+      return { kind: "operator-session-required" };
+    }
+    const readInputState = this.#inputStateReader(admission.nodeId, admission.sessionId, currentSession.agentId);
+    if (effort) {
+      const state = readInputState?.();
+      return state === "waiting" || state === "running" ? { kind: "ok" } : { kind: "operator-session-required" };
+    }
+    // An unknown state is routine as a turn ends (the screen read is pending), and reports and answers must not fail then.
+    return !sendsAtOnce(admission) && refusesAutomation(admission.origin, readInputState)
+      ? { kind: "operator-session-required" }
+      : { kind: "ok" };
+  }
+
+  /** A named occurrence must still run this session; without one, the session must run in one pane only. */
+  #locateSessionPane(
+    nodeId: string,
+    sessionId: string,
+    occurrenceId: string | undefined,
+  ): { paneId: string; agentId?: string; occurrenceId?: string } | undefined {
+    if (occurrenceId === undefined) {
+      return this.#locator.locate(nodeId, sessionId);
+    }
+    const occurrence = this.#occurrenceLocator?.locateOccurrence(nodeId, occurrenceId);
+    return occurrence?.sessionId === sessionId
+      ? { paneId: occurrence.paneId, agentId: occurrence.agentId, occurrenceId }
+      : undefined;
+  }
+
+  #inputStateReader(
+    nodeId: string,
+    sessionId: string,
+    agentId: string | undefined,
+  ): (() => AgentStateMessage["state"] | undefined) | undefined {
+    const agentState = this.#inputStateForAgent;
+    if (agentId !== undefined && agentState !== undefined) {
+      return () => agentState(nodeId, agentId);
+    }
+    const sessionState = this.#inputStateFor;
+    return sessionState && (() => sessionState(nodeId, sessionId));
+  }
+
+  #watchPromptTarget(message: SessionPromptMessage, watch: PromptStartWatch): (() => void) | undefined {
+    const occurrence = message.occurrenceId === undefined
+      ? undefined
+      : {
+          occurrenceId: message.occurrenceId,
+          onDeparted: () => watch.cancel("the agent's pane closed before a start was seen"),
+        };
+    return this.#activity?.watchSession(message.nodeId, message.sessionId, watch.observe, occurrence);
+  }
+
+  async #readOccurrenceBaseline(nodeId: string, paneId: string, prompt: string): Promise<{ count: number | undefined; note?: string; menuOpen?: true }> {
+    try {
+      let menuOpen = false;
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { menuOpen = readComposer(screen) === "menu"; });
+      const menu = menuOpen ? { menuOpen: true as const } : {};
+      return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
+    } catch (failure: unknown) {
+      // A missing baseline disables text confirmation, while working evidence can still settle the write.
+      return { count: undefined, note: `the prompt text baseline read failed in pane ${paneId}: ${describeFailure(failure)}` };
+    }
+  }
+
+  async #readBaseline(
+    nodeId: string,
+    paneId: string,
+    deliveryText: string,
+    requireSubmitted = false,
+    onScreen?: (screen: string) => void,
+  ): Promise<number | undefined> {
+    const baselineRead = this.#startPaneRead(nodeId, paneId);
+    const baselineResult = await this.#readRecentWithTimeout(
+      baselineRead,
+      this.#deliveryTimeoutMs,
+    );
+    if (
+      baselineResult.lateFailure ||
+      baselineResult.timedOut ||
+      baselineResult.text === undefined
+    ) {
+      return undefined;
+    }
+    onScreen?.(baselineResult.text);
+    const observed = requireSubmitted ? submittedTranscript(baselineResult.text) : baselineResult.text;
+    return observed === undefined ? undefined : countNonOverlappingOccurrences(
+      normalizePaneText(observed),
+      normalizePaneText(deliveryText),
+    );
+  }
+
+  async #observeDelivery(
+    nodeId: string,
+    paneId: string,
+    baselineCount: number,
+    deliveryText: string,
+  ): Promise<boolean> {
+    const normalizedDeliveryText = normalizePaneText(deliveryText);
+    if (normalizedDeliveryText.length === 0) {
+      return false;
+    }
+    const deadline = this.#now() + this.#deliveryTimeoutMs;
+    let pendingRead: PendingPaneRead | undefined;
+    while (true) {
+      const remainingMs = deadline - this.#now();
+      if (remainingMs <= 0) {
+        return false;
+      }
+      pendingRead ??= this.#startPaneRead(nodeId, paneId);
+      const readResult = await this.#readRecentWithTimeout(
+        pendingRead,
+        Math.min(this.#pollIntervalMs, remainingMs),
+      );
+      if (readResult.lateFailure) {
+        return false;
+      }
+      if (!readResult.timedOut) {
+        pendingRead = undefined;
+      }
+      const postCount = readResult.text === undefined
+        ? undefined
+        : countNonOverlappingOccurrences(
+            normalizePaneText(readResult.text),
+            normalizedDeliveryText,
+          );
+      if (postCount !== undefined && postCount > baselineCount) {
+        return true;
+      }
+      const waitMs = Math.min(this.#pollIntervalMs, deadline - this.#now());
+      if (waitMs <= 0) {
+        return false;
+      }
+      await this.#waitFor(waitMs);
+    }
+  }
+
+  #startPaneRead(nodeId: string, paneId: string): PendingPaneRead {
+    const outcome = Promise.resolve()
+      .then(() => this.#observer.readRecent(nodeId, paneId, this.#observationLines))
+      .then(
+        (text): PaneReadOutcome => ({ kind: "fulfilled", text }),
+        (failure: unknown): PaneReadOutcome => ({ kind: "rejected", failure }),
+      );
+    return { outcome, timedOut: false };
+  }
+
+  /** A late rejection after the timeout is reported as an unconfirmed delivery. */
+  async #readRecentWithTimeout(
+    pendingRead: PendingPaneRead,
+    timeoutMs: number,
+  ): Promise<TimedPaneReadResult> {
+    return await new Promise<TimedPaneReadResult>((resolve, reject) => {
+      let settled = false;
+      const cancelTimeout = this.#timer(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        pendingRead.timedOut = true;
+        resolve({ text: undefined, timedOut: true, lateFailure: false });
+      }, timeoutMs);
+      void pendingRead.outcome.then((outcome) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cancelTimeout();
+          if (outcome.kind === "rejected") {
+            if (pendingRead.timedOut) {
+              resolve({ text: undefined, timedOut: false, lateFailure: true });
+              return;
+            }
+            reject(
+              outcome.failure instanceof Error
+                ? outcome.failure
+                : new Error(describeFailure(outcome.failure)),
+            );
+          } else {
+            resolve({ text: outcome.text, timedOut: false, lateFailure: false });
+          }
+        });
+    });
+  }
+}
+
+function promptTextBeforeTrailingEnter(data: string): string | undefined {
+  return data.endsWith("\r") && data.length > 1 && !data.includes(ANSI_ESCAPE_CHARACTER) ? data.slice(0, -1) : undefined;
+}

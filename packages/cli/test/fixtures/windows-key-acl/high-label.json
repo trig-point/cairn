@@ -1,0 +1,11 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: the user's full control under a High no-read-up mandatory label, set through SetFileSecurityW from the elevated shell",
+  "capturedAt": "2026-09-29T09:02:22.987Z",
+  "operation": "key-acl",
+  "keyPath": "C:\\scratch\\acl-capture\\keys\\high-label",
+  "refusal": "ssh-key-acl-unproven mandatory label on \"C:\\scratch\\acl-capture\\keys\\high-label\" (ACE type 0x11, flags 0x0, S-1-16-12288, policy 0x2) is not one label at or below medium integrity, so the key is not proven readable for the job's task; repair: in an elevated shell, icacls \"C:\\scratch\\acl-capture\\keys\\high-label\" /setintegritylevel M",
+  "load": null,
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"entries\":[{\"flags\":0,\"sid\":\"S-1-5-32-544\",\"type\":0,\"mask\":2032127},{\"flags\":0,\"sid\":\"S-1-5-18\",\"type\":0,\"mask\":2032127},{\"flags\":0,\"sid\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\",\"type\":0,\"mask\":2032127}],\"daclNull\":false,\"daclPresent\":true,\"groups\":[\"S-1-5-21-1111111111-2222222222-3333333333-513\",\"S-1-1-0\",\"S-1-5-114\",\"S-1-5-32-544\",\"S-1-5-32-545\",\"S-1-5-2\",\"S-1-5-11\",\"S-1-5-15\",\"S-1-5-113\",\"S-1-11-96-1111111111-22222-33333-1111111111-2222222222-3333333333-4444444444-5555555555-6666666666-7777777777\",\"S-1-5-64-10\"],\"directory\":false,\"openFailure\":\"\",\"label\":[{\"flags\":0,\"sid\":\"S-1-16-12288\",\"type\":17,\"mask\":2}],\"owner\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\",\"reparse\":false,\"status\":\"read\",\"readable\":true,\"user\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\"}\r\n",
+  "stderr": ""
+}

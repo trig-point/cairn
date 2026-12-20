@@ -1,0 +1,217 @@
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, rename, rmdir, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import type { SetupAgent } from "./setup-agent-types.ts";
+
+export type SetupSelection = Readonly<{
+  role: "host" | "member"; nodeId: string; agents: SetupAgent[];
+  modelGatewayMachine: string | null; gatewayKinds?: SetupAgent[]; join?: string;
+}>;
+type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
+
+export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
+  const root = environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config");
+  if (!isAbsolute(root)) throw new Error("Set XDG_CONFIG_HOME to an absolute directory.");
+  return join(root, "cairn", "setup-selection.json");
+}
+
+async function readPrivateJson(path: string): Promise<unknown> {
+  const before = await lstat(path);
+  if (!before.isFile() || before.size > 16_384 || before.nlink !== 1 || (process.platform !== "win32" && (before.mode & 0o077) !== 0)) throw new Error("Unsafe saved selection.");
+  const handle = await open(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+  try {
+    const current = await handle.stat();
+    if (current.dev !== before.dev || current.ino !== before.ino || current.size > 16_384
+      || (process.platform !== "win32" && ((current.mode & 0o077) !== 0 || (process.getuid !== undefined && current.uid !== process.getuid())))) throw new Error("Saved selection changed.");
+    return JSON.parse(await handle.readFile("utf8"));
+  } finally { await handle.close(); }
+}
+
+function completeAnswersSelection(raw: unknown): unknown {
+  const answers = raw as { role?: unknown; nodeId?: unknown; agents?: unknown; gatewayKinds?: unknown; destination?: { modelGatewayMachine?: unknown; publicationMarker?: unknown } } | null;
+  // Older answers carry publicationMarker, which the host's join no longer has.
+  const destination = { ...answers?.destination };
+  delete destination.publicationMarker;
+  return { role: answers?.role, nodeId: answers?.nodeId, agents: answers?.agents, modelGatewayMachine: answers?.destination?.modelGatewayMachine,
+    gatewayKinds: answers?.gatewayKinds,
+    ...(answers?.role === "member" ? { join: setupJoinPayload(destination) } : {}) };
+}
+
+export async function readSavedSetupSelection(environment: NodeJS.ProcessEnv, print: (line: string) => void): Promise<SetupSelection | undefined> {
+  try {
+    const path = setupSelectionPath(environment);
+    // Setup removes the selection once it saves complete answers, so a later stop leaves only those.
+    const raw = await readPrivateJson(path).catch(async (error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return completeAnswersSelection(await readPrivateJson(join(dirname(path), "setup-answers.json")));
+    });
+    const selection = readSetupSelection(raw);
+    if (selection.role === "member") selectionJoinDestination(selection.join!);
+    return selection;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") print("Cannot read saved answers.");
+    return undefined;
+  }
+}
+
+function makeWindowsSelectionPrivate(path: string, directory: boolean, environment: NodeJS.ProcessEnv): void {
+  if (environment.SystemRoot === undefined || !isAbsolute(environment.SystemRoot)) throw new Error("SystemRoot must be absolute.");
+  const system = join(environment.SystemRoot, "System32");
+  const identity = execFileSync(join(system, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const sid = identity.match(/,"?(S-1-\d+(?:-\d+)+)"?\s*$/mu)?.[1];
+  if (sid === undefined) throw new Error("Cannot identify the owner of saved answers.");
+  execFileSync(join(system, "icacls.exe"), [path, "/reset"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  execFileSync(join(system, "icacls.exe"), [path, "/inheritance:r", "/grant:r", `*${sid}:${directory ? "(OI)(CI)" : ""}F`], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+}
+
+export async function saveSetupSelection(selection: SetupSelection, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<void> {
+  const path = setupSelectionPath(environment);
+  const folder = dirname(path);
+  const created = await mkdir(folder, { recursive: true, mode: 0o700 });
+  if (platform === "win32" && created !== undefined) {
+    try { makeWindowsSelectionPrivate(folder, true, environment); }
+    catch (error) { await rmdir(folder); throw error; }
+  }
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    if (platform === "win32") makeWindowsSelectionPrivate(temporary, false, environment);
+    await handle.writeFile(`${JSON.stringify(readSetupSelection(selection), null, 2)}\n`);
+    await handle.sync();
+    await handle.close();
+    await rename(temporary, path);
+  } finally {
+    await handle.close();
+    await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+  }
+}
+
+export async function removeSavedSetupSelection(environment: NodeJS.ProcessEnv): Promise<void> {
+  try { const path = setupSelectionPath(environment); if ((await lstat(path)).isFile()) await unlink(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+export async function askSelectionYesNo(prompt: Prompt, question: string, fallback: boolean, signal: AbortSignal): Promise<boolean> {
+  for (;;) {
+    signal.throwIfAborted();
+    const answer = (await prompt(question, fallback ? "Y/n" : "y/N", signal)).trim().toLowerCase();
+    signal.throwIfAborted();
+    if (answer === "") return fallback;
+    if (answer === "y" || answer === "yes") return true;
+    if (answer === "n" || answer === "no") return false;
+  }
+}
+
+export function readSetupSelection(raw: unknown): SetupSelection {
+  if (raw === null || typeof raw !== "object") throw new Error("Invalid setup selection.");
+  const value = raw as SetupSelection;
+  if (Array.isArray(value.agents) && value.agents.length === 0) throw new Error("Choose at least one agent.");
+  if ((value.role !== "host" && value.role !== "member") || typeof value.nodeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(value.nodeId)
+    || !Array.isArray(value.agents) || value.agents.length === 0 || value.agents.some(agent => agent !== "claude" && agent !== "codex")
+    || new Set(value.agents).size !== value.agents.length
+    || (value.modelGatewayMachine !== null && typeof value.modelGatewayMachine !== "string")
+    || (value.join !== undefined && typeof value.join !== "string")) throw new Error("Invalid setup selection.");
+  if (value.gatewayKinds !== undefined && !Array.isArray(value.gatewayKinds)) throw new Error("Invalid gateway selection.");
+  const gatewayKinds: SetupSelection["agents"] = value.gatewayKinds ?? (value.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  if (gatewayKinds.some(agent => agent !== "claude" && agent !== "codex")
+    || new Set(gatewayKinds).size !== gatewayKinds.length
+    || (value.role === "host" && (gatewayKinds.length === 0) !== (value.modelGatewayMachine === null))) throw new Error("Invalid gateway selection.");
+  return { role: value.role, nodeId: value.nodeId, agents: [...value.agents], modelGatewayMachine: value.modelGatewayMachine,
+    ...(value.role === "host" ? { gatewayKinds: [...gatewayKinds] } : {}),
+    ...(value.join === undefined ? {} : { join: value.join }) };
+}
+
+export function setupJoinPayload(destination: unknown): string {
+  const data = Buffer.from(JSON.stringify({ version: 1, destination })).toString("base64url");
+  return `${data}.${createHash("sha256").update(data).digest("hex")}`;
+}
+
+/** Returns the host's served destination for a host address, or undefined for a join line. */
+export type JoinDetailsReader = (value: string, signal: AbortSignal) => Promise<unknown>;
+/** A host address becomes the long join line, so everything after this reads one form. */
+export async function resolveSetupJoin(value: string, read: JoinDetailsReader, signal: AbortSignal): Promise<string> {
+  const destination = await read(value, signal);
+  if (destination !== undefined) return setupJoinPayload(destination);
+  // Every join line ends in its 64-character checksum; anything else was meant as an address.
+  if (!/\.[a-f0-9]{64}$/u.test(value.trim())) throw new Error("Use the host's uplink hostname or its join line.");
+  return value;
+}
+
+export function selectionJoinDestination(payload: string): { modelGatewayMachine: string | null } {
+  const [data, checksum, extra] = payload.split(".");
+  if (payload.length > 4096 || data === undefined || checksum === undefined || extra !== undefined
+    || createHash("sha256").update(data).digest("hex") !== checksum) throw new Error("Invalid join payload.");
+  const value = JSON.parse(Buffer.from(data, "base64url").toString("utf8")) as { version?: unknown; destination?: { modelGatewayMachine?: unknown } };
+  const gateway = value.destination?.modelGatewayMachine;
+  if (value.version !== 1 || (gateway !== null && typeof gateway !== "string")) throw new Error("Invalid join payload.");
+  return { modelGatewayMachine: gateway };
+}
+
+function printSetupSelection(selection: SetupSelection, print: (line: string) => void): void {
+  print(`Machine: ${selection.nodeId} (${selection.role})`);
+  print(`Agents here: ${selection.agents.join(", ")}`);
+  print(`Gateway machine: ${selection.modelGatewayMachine ?? "none"}`);
+  const gatewayKinds = selection.gatewayKinds ?? (selection.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  if (selection.role === "host") print(`Gateway agents: ${gatewayKinds.join(", ") || "none"}`);
+  if (selection.join !== undefined) print(`Join payload: ${selection.join}`);
+}
+
+async function askGatewaySelection(prompt: Prompt, ask: (question: string, fallback: string) => Promise<string>, signal: AbortSignal,
+  nodeId: string, saved?: SetupSelection): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
+  const savedGateway = saved?.modelGatewayMachine;
+  const fallback = savedGateway == null || savedGateway === saved?.nodeId ? nodeId : savedGateway;
+  const gatewayKinds: SetupAgent[] = [];
+  for (const agent of ["claude", "codex"] as const) {
+    const enabled = saved?.gatewayKinds?.includes(agent) ?? savedGateway !== null;
+    if (await askSelectionYesNo(prompt, `Gateway for ${agent === "claude" ? "Claude Code" : "Codex"}?`, enabled, signal)) gatewayKinds.push(agent);
+  }
+  const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
+  return { gatewayKinds, modelGatewayMachine };
+}
+
+function textAsker(prompt: Prompt, signal: AbortSignal): (question: string, fallback: string) => Promise<string> {
+  return async (question, fallback) => {
+    signal.throwIfAborted();
+    const answer = (await prompt(question, fallback, signal)).trim();
+    signal.throwIfAborted();
+    return answer === "" ? fallback : answer;
+  };
+}
+
+/**
+ * A saved host's selection with only the gateway questions asked (`cairn setup --add-gateway`); undefined when no agent uses one.
+ * `current` holds answers already given in this run, offered again as defaults.
+ */
+export async function askAddedGateway(prompt: Prompt, signal: AbortSignal, saved: Pick<SetupSelection, "nodeId" | "agents">,
+  current?: Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">): Promise<SetupSelection | undefined> {
+  const gateway = await askGatewaySelection(prompt, textAsker(prompt, signal), signal, saved.nodeId, current === undefined ? undefined : { ...current, role: "host", nodeId: saved.nodeId, agents: saved.agents });
+  return gateway.modelGatewayMachine === null ? undefined : readSetupSelection({ role: "host", nodeId: saved.nodeId, agents: saved.agents, ...gateway });
+}
+
+export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, signal: AbortSignal,
+  joined?: { modelGatewayMachine: string | null }, previous?: SetupSelection, join?: string, print?: (line: string) => void,
+  readJoin?: JoinDetailsReader): Promise<SetupSelection> {
+  if (print !== undefined && previous !== undefined && (join === undefined || join === previous.join)) {
+    printSetupSelection(previous, print);
+    if (await askSelectionYesNo(prompt, "Use these answers?", true, signal)) return readSetupSelection(previous);
+  }
+  const ask = textAsker(prompt, signal);
+  const answer = joined === undefined ? await ask("Host or member?", previous?.role ?? "host") : "member";
+  const role = answer === "fleet" ? "member" : answer;
+  if (role !== "host" && role !== "member") throw new Error("Choose host or member.");
+  const saved = previous?.role === role ? previous : undefined;
+  const nodeId = await ask("Node ID (permanent)?", saved?.nodeId ?? defaultNodeId);
+  const agents: SetupAgent[] = [];
+  if (await askSelectionYesNo(prompt, "Use Claude Code here?", !saved?.agents.length || saved.agents.includes("claude"), signal)) agents.push("claude");
+  if (await askSelectionYesNo(prompt, "Use Codex here?", !saved?.agents.length || saved.agents.includes("codex"), signal)) agents.push("codex");
+  if (role === "member") {
+    const typed = join === undefined && joined === undefined ? await ask("Host's uplink address or join line?", saved?.join ?? "") : undefined;
+    const payload = join ?? (typed === undefined || readJoin === undefined ? typed : await resolveSetupJoin(typed, readJoin, signal));
+    const destination = joined ?? selectionJoinDestination(payload!);
+    return readSetupSelection({ role: "member", nodeId, agents, modelGatewayMachine: destination.modelGatewayMachine, ...(payload === undefined ? {} : { join: payload }) });
+  }
+  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(prompt, ask, signal, nodeId, saved) });
+}

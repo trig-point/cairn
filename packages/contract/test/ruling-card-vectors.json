@@ -1,0 +1,60 @@
+[
+  {
+    "card": {
+      "id": "standing",
+      "kind": "standing",
+      "rule": "Keep the deploy gate",
+      "raw": {
+        "words": "Keep it",
+        "at": "2026-12-12T10:00:00-05:00",
+        "session": "session-2"
+      }
+    },
+    "v2": "849011d2f6b33472",
+    "v1": "39e5d29feeec91a0"
+  },
+  {
+    "card": {
+      "id": "temporary",
+      "kind": "temporary",
+      "rule": "Portée limitée 🧭",
+      "raw": {
+        "words": "Garde la portée 🧭",
+        "at": "2026-12-12T10:00:00-05:00",
+        "session": "session-1"
+      },
+      "until": "2026-12-13T10:00:00-05:00",
+      "scope": [
+        "crew-a",
+        "crew-b"
+      ],
+      "unavailable": [
+        "capacity"
+      ]
+    },
+    "v2": "29888e84f4286cae",
+    "v1": "363b5b1d1a4e38b6"
+  },
+  {
+    "card": {
+      "id": "work-bound",
+      "kind": "work-bound",
+      "rule": "Hold until CAI-5934 closes",
+      "raw": {
+        "words": "Garde la portée 🧭",
+        "at": "2026-12-12T10:00:00-05:00",
+        "session": "session-1"
+      },
+      "work": [
+        "CAI-5934",
+        "deploy"
+      ],
+      "scope": [
+        "global"
+      ],
+      "unavailable": []
+    },
+    "v2": "661707da630b72d3",
+    "rejectedV1": "1e1f490f1f4bd7c0"
+  }
+]

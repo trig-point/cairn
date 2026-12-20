@@ -1,0 +1,36 @@
+  cools into igneous rock, which weathers into sediment, which hardens into
+  sedimentary rock, which can be transformed by heat and pressure into
+  metamorphic rock, which may eventually melt and begin again. But the
+  cycle is not a rigid loop. It is a web of possibilities, driven by the
+  planet's internal heat, the energy of the sun, the flow of water, and the
+  slow dance of tectonic plates.
+
+  Seen this way, a rock is not a fixed object but a snapshot of a process.
+  The granite in a mountain, the sandstone in a canyon wall, and the marble
+  in a statue are all passing stages in a story much longer than human
+  history. To read a rock is to read a chapter of that story, and to
+  understand the rock cycle is to understand how our restless planet keeps
+  itself alive.
+
+✻ Worked for 47s · done 9:16 AM
+
+❯ Use the AskUserQuestion tool to ask me which rock to describe next, with
+  options granite and basalt.
+───────────────────────────────────────────────────────────────────────────
+Planning:
+/work/operator/.claude/plans/reply-with-exactly-the-dazzling-meadow.md
+───────────────────────────────────────────────────────────────────────────
+ ☐ Rock
+
+Which rock should I describe next?
+
+❯ 1. Granite
+     A coarse-grained, silica-rich igneous rock that makes up much of the
+     continental crust.
+  2. Basalt
+     A fine-grained, dark volcanic rock that forms most of the ocean floor.
+  3. Type something.
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

@@ -1,0 +1,39 @@
+{
+  "session": {
+    "sessionId": "01a1355c-5afa-70a9-812b-2e226140e871",
+    "path": "/muse/sessions/session.jsonl",
+    "status": "notLoaded",
+    "activeTurnId": null,
+    "createdAt": "2026-10-13T12:59:39.906933Z",
+    "updatedAt": "2026-10-13T13:19:30.670642Z",
+    "workspaceRoot": "/spawn/project",
+    "providerId": "meta",
+    "modelId": "muse-wonder-full-1.0",
+    "turnCount": 1,
+    "forkedFrom": null,
+    "sideFrom": null,
+    "kind": "root",
+    "lastActivityAt": "2026-10-13T13:19:30.642166Z",
+    "name": "fixture-session",
+    "branch": "fixture-branch",
+    "nameOrigin": "automatic",
+    "approvalMode": {
+      "mode": "allowAll",
+      "source": "startup",
+      "lastCommandId": null
+    }
+  },
+  "viewCursor": "v:01a1355c-5afa-70a9-812b-2e226140e871:740",
+  "history": {
+    "mode": "none",
+    "items": null,
+    "snapshot": null,
+    "noneReason": "excluded"
+  },
+  "pendingRequests": [],
+  "lastTurn": {
+    "turnId": "bf579cc0-783a-43f3-8e71-48cd1d02c81a",
+    "terminal": "cancelled",
+    "reason": "cancelled after tool result reconciliation"
+  }
+}

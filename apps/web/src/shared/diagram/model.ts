@@ -1,0 +1,62 @@
+/** Layout and viewport settings for one kind of diagram, kept as plain data so a page can tune them. */
+export type DiagramPreset = {
+  readonly elkOptions: Readonly<Record<string, string>>;
+  /** When true, every node must carry a column, and ELK keeps each column in its own partition. */
+  readonly needsColumns: boolean;
+  readonly nodeWidth: number;
+  readonly nodeHeight: number;
+  readonly minZoom: number;
+  readonly maxZoom: number;
+  readonly fitPadding: number;
+  readonly focusZoom: number;
+};
+
+export const columnsPreset: DiagramPreset = {
+  elkOptions: {
+    "elk.algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.partitioning.activate": "true",
+    "elk.separateConnectedComponents": "false",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "60",
+    "elk.spacing.nodeNode": "16",
+    "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+  },
+  needsColumns: true,
+  nodeWidth: 220,
+  nodeHeight: 64,
+  minZoom: 0.03,
+  maxZoom: 2,
+  fitPadding: 0.04,
+  focusZoom: 0.9,
+};
+
+type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
+
+export type DiagramNode = {
+  readonly id: string;
+  readonly label: string;
+  readonly ariaLabel: string;
+  readonly column?: number;
+  readonly kind?: "card" | "group";
+  readonly chips?: readonly { readonly text: string; readonly tone: ChipTone; readonly title?: string }[];
+  readonly muted?: boolean;
+};
+
+export type DiagramEdge = {
+  readonly id: string;
+  readonly source: string;
+  readonly target: string;
+  readonly critical?: boolean;
+};
+
+export type DiagramProps = {
+  readonly nodes: readonly DiagramNode[];
+  readonly edges: readonly DiagramEdge[];
+  readonly preset: DiagramPreset;
+  readonly label: string;
+  readonly onOpen: (id: string) => void;
+  /** Centers this node on first layout instead of fitting the whole diagram. */
+  readonly focusId?: string;
+};
+
+export type Point = { readonly x: number; readonly y: number };

@@ -1,0 +1,1505 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { Worker } from "node:worker_threads";
+import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
+import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
+import { refusedMutations } from "../src/mutation-refusal.ts";
+import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
+import type { ReviewRoundInput } from "../src/round/index.ts";
+import { queryLiveScorecard } from "../src/scorecard.ts";
+
+const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
+  fixtures: { input: ReviewRoundInput; context: { timestamp: string; labels: [string, unknown][] };
+    expected: { roundKey: string; payloadJson: string; events: string[] } }[];
+  invalid: { input: ReviewRoundInput; expected: unknown };
+};
+const { input, context: { timestamp, labels }, expected } = captured.fixtures[0]!;
+
+function fixture(context: TestContext, judgeClock?: NonNullable<JudgeHistoryOptions["judgeClock"]>) {
+  const directory = mkdtempSync(join(tmpdir(), "review-writer-"));
+  const databasePath = join(directory, "history #%.db");
+  const sql = new DatabaseSync(databasePath);
+  sql.exec(readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8"));
+  if (judgeClock) sql.exec(readFileSync(new URL("./judge-revision-2.sql", import.meta.url), "utf8"));
+  sql.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL");
+  sql.prepare(`INSERT INTO review_cluster_disposition
+    (repo, cluster_key, identity_key_version, family_label, action, recorded_at)
+    VALUES ('fixture-owner/rounds', ?, 'exact:v1', 'fixture-family', 'campaign', ?)`).run(labels[0]![0], timestamp);
+  const options = { databasePath, environment: {} };
+  const handles: { close(): void }[] = [];
+  const open = (judgeOptions: Pick<Parameters<typeof openReviewRoundWriter>[0], "judgeWrites" | "judgeClock"> = {}) => {
+    const writer = openReviewRoundWriter({ ...options, ...judgeOptions });
+    handles.push(writer);
+    return writer;
+  };
+  context.after(() => {
+    for (const handle of handles.reverse()) handle.close();
+    if (sql.isOpen) sql.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const read = () => {
+    const reader = openReviewHistory(judgeClock ? { ...options, judgeClock } : options);
+    handles.push(reader);
+    return reader;
+  };
+  return { sql, open, read, options, handles };
+}
+
+const judgeOwner = { roundKey: expected.roundKey, judgeRunId: "judge-run", claimOperationId: "claim-id" };
+const claim = (owner: JudgeOwner, skip = false): JudgeWriteRequest => ({
+  name: "judge.claim", operationId: owner.claimOperationId, arguments: {
+    roundKey: owner.roundKey, judgeRunId: owner.judgeRunId, details: skip ? { skip: true, model: "operator-skip", effort: "none" } : { skip: false, subscription: 1 },
+  },
+});
+const cost = { updatedAt: timestamp, costUsd: 0, costStatus: "known", costUnavailable: null } as const;
+const terminal = <Details extends object>(owner: JudgeOwner, details: Details) => ({
+  operationId: "terminal-id", arguments: { judgeRunId: owner.judgeRunId,
+    details: { roundKey: owner.roundKey, claimOperationId: owner.claimOperationId, ...cost, ...details } },
+});
+const failJudge = (owner: JudgeOwner): Extract<JudgeWriteRequest, { name: "judge.fail" }> =>
+  ({ name: "judge.fail", ...terminal(owner, { subscription: 1 as const, code: "evidence_failed" as const, message: "Fixture failure" }) });
+const skipJudge = (owner: JudgeOwner): JudgeWriteRequest =>
+  ({ name: "judge.skip", ...terminal(owner, { message: "Fixture skip" }) });
+const sonnetVersion = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+const completeJudge = (owner: JudgeOwner, findingIds: string[], judgeVersion = sonnetVersion): Extract<JudgeWriteRequest, { name: "judge.complete" }> => {
+  const recommendations = findingIds.map((findingId, index) => ({
+    findingId, recommendedRoute: index === 0 ? "publish" as const : "queue" as const, judgeVersion, rulesetVersion: "validity-rules:v2",
+  }));
+  return { name: "judge.complete", ...terminal(owner, {
+    subscription: 1 as const, judgeVersion,
+    routingProvenance: { actor: "cairn-review-loop", operation: "review_judge_round", judgeRunId: owner.judgeRunId } as const,
+    recommendations, judgments: recommendations.map(({ recommendedRoute, ...finding }) => ({
+      ...finding, roundKey: owner.roundKey, reasoning: "", confidence: 1, rank: 0, route: recommendedRoute,
+      reason: "fixture", evidenceIds: [], recordedAt: timestamp,
+    })),
+  }) };
+};
+
+const testClock = () => ({ wallMs: Date.parse(timestamp), elapsedMs: 0, bootId: "fixture-boot" });
+
+function judgeFixture(context: TestContext) {
+  const clock = testClock();
+  const enabled = { judgeWrites: true, judgeClock: () => clock };
+  const world = fixture(context, enabled.judgeClock);
+  const writer = world.open(enabled);
+  assert.equal(writer.recordRound(input, timestamp).ok, true);
+  provisionReviewReceipts(world.options);
+  const advance = (milliseconds: number) => { clock.wallMs += milliseconds; clock.elapsedMs += milliseconds; };
+  return { ...world, advance, clock, enabled, writer };
+}
+
+void test("subscription scoring uses a live grant and replays its exact receipt", async context => {
+  const world = judgeFixture(context);
+  const reader = world.read();
+  const attempts: string[] = [];
+  const terminalIds: string[] = [];
+  const call: JudgeHistoryCall = operation => {
+    attempts.push(operation.name === "judge.preflight" && "check" in operation.arguments ? operation.arguments.check : operation.name);
+    const result = operation.name === "judge.preflight"
+      ? readJudgePreflight({ ...world.options, ...world.enabled }, "member", operation.arguments)
+      : operation.name === "judge.runs"
+        ? { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) }
+        : world.writer.writeJudge("member", operation);
+    if (operation.name === "judge.complete") {
+      terminalIds.push(operation.operationId);
+      if (terminalIds.length <= 3) return Promise.resolve({ outcome: "delivery-unconfirmed" });
+    }
+    return Promise.resolve({ outcome: "judge-result", result });
+  };
+  const request = { roundKey: expected.roundKey, repoRoot: "/fixture" };
+  const options = { callerNodeId: "member", invocationId: "score-replay", waitForHistoryRetry: () => assert.fail("Terminal retry used the ordinary history backoff") };
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, options), undefined);
+  assert.deepEqual(attempts.splice(0), ["receipts"]);
+
+  const admission: SubscriptionJudgeAdmission = {
+    settled: () => assert.fail("A completed replay must only read receipts"),
+    withSeat(runId, count, run) {
+      attempts.push("reserved");
+      return run(round => {
+        attempts.push("scored");
+        assert.equal(count, round.findings.length);
+        assert.ok(count > 0);
+        const details = completeJudge({ ...judgeOwner, judgeRunId: runId }, round.findings.map(finding => finding.id)).arguments.details;
+        return Promise.resolve({ ok: true, decision: { judgeVersion: details.judgeVersion, judgments: details.judgments,
+          recommendations: details.recommendations }, cost: { costUsd: null, ratedCostUsd: 0, costUnavailable: "Subscription seat" } });
+      }, context.signal);
+    },
+  };
+  const verified = await recoverSubscriptionJudgeRound(request, call, { ...options, admission });
+  assert.ok(verified?.receipt?.status === "completed" && verified.receipt.judgments > 0);
+  assert.equal(verified.receipt.routings, verified.receipt.judgments);
+  assert.deepEqual(attempts.splice(0), ["receipts", "readiness", "reserved", "judge.claim", "grant", "scored",
+    "judge.complete", "judge.complete", "judge.complete", "receipts"]);
+  assert.equal(new Set(terminalIds).size, 1);
+  assert.equal(verified.receipt.operationId, terminalIds[0]);
+  assert.deepEqual(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), verified);
+  assert.deepEqual(attempts, ["receipts", "judge.runs"]);
+});
+
+void test("subscription scoring returns the existing judge without scoring", async context => {
+  const world = judgeFixture(context);
+  const reader = world.read();
+  const grant = world.writer.writeJudge("member", claim(judgeOwner));
+  assert.ok(grant.ok && grant.status === "claimed");
+  const call: JudgeHistoryCall = operation => {
+    if (operation.name === "judge.preflight") {
+      assert.notEqual("check" in operation.arguments && operation.arguments.check, "grant");
+      return Promise.resolve({ outcome: "judge-result",
+        result: readJudgePreflight({ ...world.options, ...world.enabled }, "requester", operation.arguments) });
+    }
+    if (operation.name === "judge.runs") {
+      return Promise.resolve({ outcome: "judge-result",
+        result: { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) } });
+    }
+    if (operation.name === "judge.routing-counts") {
+      return Promise.resolve({ outcome: "judge-result",
+        result: { ok: true, ...reader.queryJudgeRoutingCounts(expected.roundKey) } });
+    }
+    assert.equal(operation.name, "judge.claim");
+    return Promise.resolve({ outcome: "judge-result", result: world.writer.writeJudge("requester", operation) });
+  };
+  const admission: SubscriptionJudgeAdmission = {
+    settled: () => assert.fail("The request does not own this claim"),
+    withSeat(_runId, _count, run) {
+      return run(() => assert.fail("An existing judge does not authorize scoring"), context.signal);
+    },
+  };
+  const request = { roundKey: expected.roundKey, repoRoot: "/fixture" };
+  const heldRequest = { callerNodeId: "requester", invocationId: "other-claimed", admission };
+  for (const runStatus of ["claimed", "completed"] as const) {
+    if (runStatus === "completed") {
+      const completion = completeJudge(judgeOwner, grant.round.findings.map(finding => finding.id));
+      assert.equal(world.writer.writeJudge("member", completion).ok, true);
+    }
+    const options = { callerNodeId: "requester", invocationId: `other-${runStatus}`, admission };
+    const response = await recoverSubscriptionJudgeRound(request, call, options);
+    assert.equal(response?.result.status, "noop");
+    assert.equal(response.result.runStatus, runStatus);
+    assert.equal(response.result.judgeRunId, judgeOwner.judgeRunId);
+    assert.equal(response.receipt, undefined);
+    assert.deepEqual(await recoverSubscriptionJudgeRound(request, call, options), response);
+  }
+  await context.test("same-invocation replay reports the holder that completed", async () => {
+    const replay = await recoverSubscriptionJudgeRound(request, call, heldRequest);
+    assert.equal(replay?.result.status, "noop");
+    assert.equal(replay.result.runStatus, "completed");
+    assert.equal(replay.result.judgeRunId, judgeOwner.judgeRunId);
+  });
+});
+
+void test("a fresh subscription scores after a connector restart on the same boot", async parent => {
+  for (const interruption of ["lost claim reply", "exhausted terminal write", "caller drained", "caller killed before launch"]) await parent.test(interruption, async context => {
+    const world = judgeFixture(context);
+    const reader = world.read();
+    let writer = world.writer;
+    let interrupted = false;
+    let terminalWrites = 0;
+    let scores = 0;
+    let seatActive = false;
+    const callerStopping = new AbortController();
+    const call: JudgeHistoryCall = operation => {
+      if (operation.name === "judge.preflight") {
+        return Promise.resolve({ outcome: "judge-result", result: readJudgePreflight({ ...world.options, ...world.enabled }, "member", operation.arguments) });
+      }
+      if (operation.name === "judge.runs") {
+        return Promise.resolve({ outcome: "judge-result", result: { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, timestamp) } });
+      }
+      if (operation.name === "judge.complete" && !interrupted) {
+        terminalWrites++;
+        return Promise.resolve({ outcome: "delivery-unconfirmed" });
+      }
+      const result = writer.writeJudge("member", operation);
+      if (!interrupted && operation.name === "judge.claim") {
+        if (interruption === "caller killed before launch") callerStopping.abort();
+        if (interruption === "lost claim reply" || interruption === "caller killed before launch") return Promise.resolve({ outcome: "delivery-unconfirmed" });
+      }
+      return Promise.resolve({ outcome: "judge-result", result });
+    };
+    const admission: SubscriptionJudgeAdmission = {
+      settled: () => Promise.resolve(!seatActive),
+      async withSeat(runId, _count, run) {
+        assert.equal(seatActive, false, "A previous seat is still active");
+        try {
+          return await run(round => {
+            seatActive = true;
+            scores++;
+            const details = completeJudge({ ...judgeOwner, judgeRunId: runId }, round.findings.map(finding => finding.id)).arguments.details;
+            if (interruption === "caller drained" && !interrupted) callerStopping.abort();
+            return Promise.resolve({ ok: true, decision: { judgeVersion: details.judgeVersion, judgments: details.judgments,
+              recommendations: details.recommendations }, cost: { costUsd: null, ratedCostUsd: 0, costUnavailable: "Subscription seat" } });
+          }, interrupted ? context.signal : callerStopping.signal);
+        } finally { seatActive = false; }
+      },
+    };
+    const request = { roundKey: expected.roundKey, repoRoot: "/fixture" };
+    const options = { callerNodeId: "member", invocationId: "original", admission, waitForHistoryRetry: () => Promise.resolve() };
+    const run = (invocationId: string, signal = context.signal) =>
+      recoverSubscriptionJudgeRound(request, call, { ...options, invocationId, signal });
+    assert.equal(await run("original", callerStopping.signal), undefined, interruption);
+    const held = () => reader.queryJudgeRuns(expected.roundKey, timestamp).find(run => run.status === "claimed");
+    const original = held();
+    assert.ok(original && !original.stale, interruption);
+    const scoredBeforeRestart = Number(interruption === "exhausted terminal write" || interruption === "caller drained");
+    assert.equal(scores, scoredBeforeRestart, interruption);
+    assert.equal(seatActive, false, interruption);
+    assert.equal(terminalWrites, interruption === "exhausted terminal write" ? 3 : 0, interruption);
+    if (interruption === "lost claim reply" || interruption === "exhausted terminal write") {
+      writer.close();
+      writer = world.open(world.enabled);
+    }
+    interrupted = true;
+    assert.equal(await run("original"), undefined, interruption);
+    assert.deepEqual(held(), original);
+    const fresh = await run("fresh");
+    assert.equal(fresh?.receipt?.status, "completed", interruption);
+    assert.equal(held(), undefined);
+    assert.deepEqual(await run("fresh"), fresh);
+    assert.equal(scores, scoredBeforeRestart + 1, interruption);
+  });
+});
+
+void test("an unverified subscription drain keeps an expired claim uncertain until scorer-off recovery", async context => {
+  const world = judgeFixture(context);
+  const reader = world.read();
+  let claims = 0;
+  let failures = 0;
+  const call: JudgeHistoryCall = operation => {
+    if (operation.name === "judge.claim") claims++;
+    if (operation.name === "judge.fail") failures++;
+    const result = operation.name === "judge.preflight"
+      ? readJudgePreflight({ ...world.options, ...world.enabled }, "member", operation.arguments)
+      : operation.name === "judge.runs"
+        ? { ok: true, runs: reader.queryJudgeRuns(expected.roundKey, new Date(world.clock.wallMs).toISOString()) }
+        : world.writer.writeJudge("member", operation);
+    return Promise.resolve({ outcome: "judge-result", result });
+  };
+  const request = { roundKey: expected.roundKey, repoRoot: "/fixture" };
+  const options = { callerNodeId: "member", invocationId: "drain-replay", waitForHistoryRetry: async () => {} };
+  const admission: SubscriptionJudgeAdmission = {
+    settled: () => Promise.resolve(false),
+    withSeat(_runId, _count, run) {
+      return run(() => Promise.reject(new Error("Paid review drain unverified")), context.signal);
+    },
+  };
+  const refused: SubscriptionJudgeAdmission = { ...admission, withSeat() { return Promise.reject(new Error("Seat unavailable")); } };
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission: refused }), undefined);
+  assert.equal(claims, 0);
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), undefined);
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, options), undefined);
+  assert.equal(failures, 1);
+  world.advance(3_600_001);
+  assert.equal(await recoverSubscriptionJudgeRound(request, call, { ...options, admission }), undefined);
+  assert.equal(failures, 1);
+  assert.equal((await recoverSubscriptionJudgeRound(request, call, options))?.receipt?.status, "failed");
+  assert.equal(claims, 1);
+  assert.equal(failures, 2);
+});
+
+function skipRound(world: ReturnType<typeof judgeFixture>) {
+  const reader = world.read();
+  const runs = () => reader.queryJudgeRuns(expected.roundKey, new Date(world.clock.wallMs).toISOString());
+  const call: JudgeHistoryCall = (operation) => {
+    switch (operation.name) {
+      case "judge.runs": return Promise.resolve({ outcome: "judge-result", result: { ok: true, runs: runs() } });
+      case "judge.claim":
+      case "judge.skip": return Promise.resolve({ outcome: "judge-result", result: world.writer.writeJudge("member", operation) });
+      default: assert.fail("Unexpected skip fixture operation: " + operation.name);
+    }
+  };
+  const run = (id: string, callHistory = call, signal?: AbortSignal) =>
+    runReviewJudgeRound({ roundKey: expected.roundKey, repoRoot: world.options.databasePath, skip: true }, callHistory, {
+      callerNodeId: "member", skipInvocation: { id, credentialRef: undefined }, ...(signal === undefined ? {} : { signal }),
+      waitForHistoryRetry: () => Promise.resolve(),
+    });
+  return { call, run, runs };
+}
+
+void test("retries transient history reads after a committed skip claim", async (context) => {
+  const world = skipRound(judgeFixture(context));
+  let failedReads = 0;
+  let claimCommitted = false;
+  const reply = await world.run("transient-read", async (operation) => {
+    if (claimCommitted && operation.name === "judge.runs") {
+      if (++failedReads === 1) return { outcome: "unavailable", reason: "data-host-unavailable" };
+      if (failedReads === 2) return { outcome: "judge-result", result: { ok: false, code: "STORE_ERROR", message: "Review history lock is busy" } };
+    }
+    const result = await world.call(operation);
+    if (operation.name === "judge.claim") {
+      assert.equal(result.outcome, "judge-result");
+      assert.equal(judgeClaimReply.parse(result.result).status, "claimed");
+      claimCommitted = true;
+    }
+    return result;
+  });
+  assert.equal(reply.status, "skipped", JSON.stringify(reply));
+  assert.deepEqual(world.runs().map(({ judgeRunId, status }) => ({ judgeRunId, status })),
+    [{ judgeRunId: reply.judgeRunId, status: "skipped" }]);
+});
+
+void test("a same-node skip returns the live claim without writing", async context => {
+  const fixture = judgeFixture(context);
+  assert.ok(fixture.writer.writeJudge("member", claim(judgeOwner)).ok);
+  const world = skipRound(fixture);
+  const operations: string[] = [];
+  const response = await world.run("live-skip", operation => {
+    operations.push(operation.name);
+    return world.call(operation);
+  });
+  assert.equal(response.status, "noop");
+  assert.equal(response.judgeRunId, judgeOwner.judgeRunId);
+  assert.deepEqual(operations, ["judge.runs"]);
+});
+
+void test("an expired claim-only skip can be retried with a new request ID", async (context) => {
+  const fixture = judgeFixture(context);
+  const world = skipRound(fixture);
+  const stopped = new AbortController();
+  await world.run("expired-claim", async (operation) => {
+    if (stopped.signal.aborted) return { outcome: "delivery-unconfirmed" };
+    const result = await world.call(operation);
+    if (operation.name === "judge.claim") {
+      assert.equal(result.outcome, "judge-result");
+      assert.equal(judgeClaimReply.parse(result.result).status, "claimed");
+      stopped.abort();
+    }
+    return result;
+  }, stopped.signal);
+  const [original] = world.runs();
+  assert.ok(original?.status === "claimed" && !original.stale);
+  fixture.advance(3_600_001);
+  assert.equal(world.runs()[0]?.stale, true);
+  const terminal: ReviewHistoryOperation[] = [];
+  const replay = await world.run("expired-claim", async (operation) => {
+    const result = await world.call(operation);
+    if (operation.name !== "judge.skip") return result;
+    terminal.push(operation);
+    assert.deepEqual(result, { outcome: "judge-result", result: {
+      ok: false, code: "JUDGE_LEASE_NOT_HELD", message: "Judge claim is no longer held",
+    } });
+    return terminal.length === 1 ? { outcome: "delivery-unconfirmed" } : result;
+  });
+  assert.deepEqual(terminal, [terminal[0], terminal[0]]);
+  assert.equal(world.runs().filter(({ status }) => status === "skipped").length, 0);
+  assert.ok(replay.status === "failed");
+  assert.equal(replay.code, "JUDGE_LEASE_NOT_HELD");
+  assert.match(replay.message, /new request ID/u);
+  assert.equal(replay.judgeRunId, original.judgeRunId);
+  const fresh = await world.run("replacement-claim");
+  assert.equal(fresh.status, "skipped", JSON.stringify(fresh));
+  assert.deepEqual(world.runs().filter(({ status }) => status === "skipped").map(({ judgeRunId }) => judgeRunId), [fresh.judgeRunId]);
+  assert.notEqual(fresh.judgeRunId, original.judgeRunId);
+});
+
+void test("only the enabled host and exact live owner pass judge preflight", (context) => {
+  const { options, open, sql, advance, clock, enabled, writer } = judgeFixture(context);
+  assert.deepEqual(open().writeJudge("member", claim(judgeOwner)), {
+    ok: false, code: "JUDGE_WRITES_DISABLED", message: "Judge writes are disabled",
+  });
+  const preflight = (caller = "member", owner = judgeOwner) => readJudgePreflight({ ...options, ...enabled }, caller, owner);
+  assert.equal(preflight().ok, false);
+  assert.equal(sql.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_judge_claim_owner'").get(), undefined);
+  assert.equal(writer.writeJudge("member", claim({ ...judgeOwner, judgeRunId: "\0run" })).ok, false);
+  assert.equal(writer.writeJudge("\0member", claim(judgeOwner)).ok, false);
+  const setupError = { code: "registry_missing", message: "Fixture registry unavailable" };
+  assert.deepEqual(writer.writeJudge("member", { ...claim(judgeOwner), arguments: {
+    roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, details: { skip: false, preflightFailure: setupError },
+  } }), { ok: false, code: "BAD_INPUT", message: "Legacy judge claims are disabled" });
+  assert.equal(writer.writeJudge("member", claim(judgeOwner, true)).ok, true);
+  assert.equal(readJudgePreflight(options, "member", judgeOwner).ok, false);
+  advance(3_600_000);
+  assert.deepEqual(preflight(), { ok: true, status: "live", callerNodeId: "member", ...judgeOwner });
+  for (const [caller, owner] of [
+    ["other", judgeOwner], ["member", { ...judgeOwner, claimOperationId: "other" }],
+    ["member", { ...judgeOwner, judgeRunId: "other" }], ["member", { ...judgeOwner, roundKey: "other" }],
+  ] as const) assert.equal(preflight(caller, owner).ok, false);
+  clock.elapsedMs += 1;
+  clock.wallMs -= 1;
+  assert.equal(preflight().ok, false);
+  assert.equal(writer.writeJudge("member", skipJudge(judgeOwner)).ok, false);
+  sql.exec("CREATE TRIGGER unexpected_judge_trigger BEFORE INSERT ON review_judge_run BEGIN SELECT 1; END");
+  assert.throws(() => writer.writeJudge("member", claim(judgeOwner)), /Unsupported judge schema object unexpected_judge_trigger/u);
+  sql.exec("DROP TRIGGER unexpected_judge_trigger");
+  sql.exec("DROP TRIGGER review_finding_routing_append_only_update");
+  assert.throws(() => preflight(), { code: "incompatible" });
+});
+
+void test("refuses stale terminal writes and replays a committed receipt after reclaim", (context) => {
+  const { options, open, read, sql, advance, clock, enabled, writer } = judgeFixture(context);
+  const reader = read();
+  const first = writer.writeJudge("member", claim(judgeOwner));
+  assert.equal(first.ok, true);
+  advance(3_600_001);
+  const next = { ...judgeOwner, judgeRunId: "second-run", claimOperationId: "second-claim" };
+  assert.equal(writer.writeJudge("other", claim(next)).ok, true);
+  assert.deepEqual(writer.writeJudge("member", claim(judgeOwner)), first);
+  for (const request of [completeJudge(judgeOwner, []), failJudge(judgeOwner), skipJudge(judgeOwner), failJudge(next)]) {
+    assert.deepEqual(writer.writeJudge("member", request), {
+      ok: false, code: "JUDGE_LEASE_NOT_HELD", message: "Judge claim is no longer held",
+    });
+  }
+  const failed = failJudge(next);
+  const receipt = writer.writeJudge("other", failed);
+  assert.equal(receipt.ok, true);
+  for (const observed of [clock.wallMs, clock.wallMs - 1]) {
+    const rounds = reader.queryRounds({ roundKey: expected.roundKey }, new Date(observed).toISOString());
+    assert.ok(Array.isArray(rounds));
+    assert.equal(rounds[0]?.judgeState.latestRun?.judgeRunId, next.judgeRunId);
+    assert.equal(rounds[0]?.judgeState.latestRun?.status, "failed");
+  }
+  clock.wallMs -= 1;
+  writer.close();
+  const restarted = open(enabled);
+  const reclaim = { ...next, judgeRunId: "third-run", claimOperationId: "third-claim" };
+  assert.equal(restarted.writeJudge("member", claim(reclaim)).ok, true);
+  assert.deepEqual(restarted.writeJudge("other", failed), receipt);
+  assert.equal(readJudgePreflight({ ...options, ...enabled }, "member", reclaim).ok, false);
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_operation_receipt").get()?.count, 4);
+  const runs = reader.queryJudgeRuns(expected.roundKey, new Date(clock.wallMs).toISOString());
+  assert.equal(runs.filter(({ failureCode }) => failureCode === "evidence_failed").length, 1);
+  assert.deepEqual(runs.filter(({ failureCode }) => failureCode === "abandoned").map(({ judgeRunId, message }) => ({ judgeRunId, message })),
+    [{ judgeRunId: judgeOwner.judgeRunId, message: "Judge claim expired" }]);
+  sql.prepare(`UPDATE review_operation_receipt SET result_json = json_set(result_json, '$.judgeRunId', 'foreign')
+    WHERE caller_node_id = 'other' AND operation_id = 'terminal-id'`).run();
+  assert.throws(() => restarted.writeJudge("other", failed), { code: "invalid-row" });
+  assert.equal(restarted.writeJudge("member", skipJudge(reclaim)).ok, false);
+  assert.equal(restarted.writeJudge("member", { ...failJudge(reclaim), operationId: "third-failure" }).ok, true);
+  const fourth = { ...reclaim, judgeRunId: "fourth-run", claimOperationId: "fourth-claim" };
+  const legacyTime = new Date(clock.wallMs).toISOString();
+  sql.prepare(`INSERT INTO review_judge_run VALUES ('legacy-claim', ?, 'fixture', 'low', 0, 'known', NULL,
+    'claimed', NULL, 'claimed', ?, ?)`).run(expected.roundKey, legacyTime, legacyTime);
+  const busy = restarted.writeJudge("member", claim(fourth));
+  assert.ok(busy.ok && busy.status === "noop" && busy.run.judgeRunId === "legacy-claim");
+  advance(3_600_001);
+  assert.equal(restarted.writeJudge("member", claim({ ...fourth, claimOperationId: "fourth-reclaim" })).ok, true);
+});
+
+void test("replaces only a matching same-node claim and preserves its receipts", context => {
+  const { writer, read, sql } = judgeFixture(context);
+  const original = claim(judgeOwner);
+  const grant = writer.writeJudge("member", original);
+  assert.ok(grant.ok && grant.status === "claimed");
+  const next = { ...judgeOwner, judgeRunId: "replacement", claimOperationId: "replacement-claim" };
+  const contender = claim(next);
+  const noop = writer.writeJudge("other", contender);
+  assert.ok(noop.ok && noop.status === "noop" && noop.run.judgeRunId === judgeOwner.judgeRunId);
+  const sameRun = writer.writeJudge("member", claim({ ...judgeOwner, claimOperationId: "same-run" }));
+  assert.ok(sameRun.ok && sameRun.status === "noop");
+  const skip = writer.writeJudge("member", claim({ ...next, claimOperationId: "skip-claim" }, true));
+  assert.ok(skip.ok && skip.status === "noop" && skip.run.judgeRunId === judgeOwner.judgeRunId);
+  const owner = () => sql.prepare("SELECT * FROM review_judge_claim_owner").get();
+  const reader = read();
+  const runs = () => reader.queryJudgeRuns(expected.roundKey, timestamp);
+  const held = owner();
+  const before = runs();
+  sql.prepare("UPDATE review_judge_claim_owner SET caller_node_id = ''").run();
+  assert.deepEqual(writer.writeJudge("", contender), { ok: false, code: "BAD_INPUT", message: "Invalid judge write" });
+  const emptyOwner = writer.writeJudge("member", claim({ ...next, claimOperationId: "empty-owner" }));
+  assert.ok(emptyOwner.ok && emptyOwner.status === "noop");
+  sql.prepare("UPDATE review_judge_claim_owner SET caller_node_id = 'member', judge_run_id = 'wrong-owner-run'").run();
+  const mismatchedOwner = writer.writeJudge("member", claim({ ...next, claimOperationId: "mismatched-owner" }));
+  assert.ok(mismatchedOwner.ok && mismatchedOwner.status === "noop");
+  sql.prepare("UPDATE review_judge_claim_owner SET judge_run_id = ?").run(judgeOwner.judgeRunId);
+  sql.prepare(`INSERT INTO review_judge_run VALUES ('conflict', ?, 'fixture', 'low', 0, 'known', NULL,
+    'failed', 'evidence_failed', 'fixture', ?, ?)`).run(expected.roundKey, timestamp, timestamp);
+  const conflict = writer.writeJudge("member", claim({ ...next, judgeRunId: "conflict" }));
+  assert.ok(!conflict.ok && conflict.code === "JUDGE_RUN_CONFLICT");
+  assert.deepEqual(owner(), held);
+  assert.deepEqual(runs().filter(run => run.judgeRunId === judgeOwner.judgeRunId), before);
+
+  const replacement = writer.writeJudge("member", contender);
+  assert.ok(replacement.ok && replacement.status === "claimed");
+  const currentOwner = owner();
+  assert.equal(currentOwner?.judge_run_id, next.judgeRunId);
+  const abandoned = runs().find(run => run.judgeRunId === judgeOwner.judgeRunId);
+  assert.equal(abandoned?.failureCode, "abandoned");
+  assert.equal(abandoned.message, "Judge claim replaced after interruption");
+  assert.equal(abandoned.costUnavailable, "The original judge cost was never reported before replacement");
+  assert.deepEqual(writer.writeJudge("member", original), grant);
+  assert.deepEqual(writer.writeJudge("other", contender), noop);
+  const failure = failJudge(judgeOwner);
+  assert.deepEqual(writer.writeJudge("member", failure), {
+    ok: false, code: "JUDGE_LEASE_NOT_HELD", message: "Judge claim is no longer held",
+  });
+  assert.ok(writer.writeJudge("member", { ...failure, arguments: { ...failure.arguments,
+    details: { ...failure.arguments.details, settledOrphan: true } } }).ok);
+  assert.deepEqual(owner(), currentOwner);
+});
+
+void test("settles only the original orphan claim once", async (parent) => {
+  for (const state of ["expired", "replaced", "abandoned"]) await parent.test(state, (context) => {
+    const { advance, writer, sql } = judgeFixture(context);
+    assert.equal(writer.writeJudge("member", claim(judgeOwner)).ok, true);
+    const next = { ...judgeOwner, judgeRunId: "replacement", claimOperationId: "replacement-claim" };
+    const original = failJudge(judgeOwner);
+    const settlement = { ...original, arguments: { ...original.arguments,
+      details: { ...original.arguments.details, settledOrphan: true } } };
+    assert.equal(writer.writeJudge("member", settlement).ok, false);
+    if (state !== "abandoned") advance(3_600_001);
+    if (state === "replaced") assert.equal(writer.writeJudge("other", claim(next)).ok, true);
+    if (state === "abandoned") sql.prepare("UPDATE review_judge_run SET status = 'failed', failure_code = 'abandoned' WHERE judge_run_id = ?")
+      .run(judgeOwner.judgeRunId);
+    assert.equal(writer.writeJudge("other", settlement).ok, false);
+    const receipt = writer.writeJudge("member", settlement);
+    assert.ok(receipt.ok, state);
+    assert.deepEqual(writer.writeJudge("member", settlement), receipt);
+    assert.equal(writer.writeJudge("member", { ...settlement, operationId: "different" }).ok, false);
+    if (state === "replaced") assert.equal(writer.writeJudge("other", failJudge(next)).ok, true);
+  });
+});
+
+void test("keeps an unsettled paid claim cost unknown and a skip cost known", context => {
+  for (const skip of [false, true]) {
+    const { open, writer, enabled } = judgeFixture(context);
+    const request = claim(judgeOwner);
+    assert.equal(writer.writeJudge("member", { ...request, arguments: {
+      ...request.arguments, details: skip ? { skip: true, model: "operator-skip", effort: "none" } : request.arguments.details,
+    } }).ok, true);
+    const next = { ...judgeOwner, judgeRunId: "observer", claimOperationId: "observer-claim" };
+    const observed = open(enabled).writeJudge("observer", claim(next));
+    assert.ok(observed.ok && observed.status === "noop");
+    const { costUsd, costStatus, costUnavailable } = observed.run;
+    assert.deepEqual({ costUsd, costStatus, costUnavailable }, skip
+      ? { costUsd: 0, costStatus: "known", costUnavailable: null }
+      : { costUsd: 0, costStatus: "unknown", costUnavailable: "Judge cost has not been reported" });
+  }
+});
+
+void test("commits exact judgment pairs and legacy route counts in the completion receipt", (context) => {
+  const { read, sql, writer, options, enabled } = judgeFixture(context);
+  const preflight = (args: object, caller = "member") =>
+    readJudgePreflight({ ...options, ...enabled }, caller, { ...args, subscription: 1 });
+  const bound = { callerNodeId: "member", subscription: 1, ...judgeOwner };
+  const receipts = { ...judgeOwner, check: "receipts", completeOperationId: "terminal-id", failOperationId: "fail-id" };
+  const findingCount = sql.prepare("SELECT COUNT(*) AS total FROM review_finding WHERE round_key = ?").get(judgeOwner.roundKey)?.total;
+  assert.deepEqual(preflight({ check: "readiness", roundKey: judgeOwner.roundKey }),
+    { ok: true, status: "ready", subscription: 1, roundKey: judgeOwner.roundKey, findingCount });
+  assert.equal(preflight({ check: "readiness", roundKey: "missing" }).ok, false);
+  assert.deepEqual(preflight(receipts), { ok: true, status: "receipts", ...bound, claim: null, terminal: null });
+  const grant = writer.writeJudge("member", claim(judgeOwner));
+  assert.ok(grant.ok && grant.status === "claimed");
+  assert.ok("identity" in grant && grant.identity.judgeVersion === sonnetVersion);
+  assert.deepEqual(preflight({ ...judgeOwner, check: "grant" }), { ok: true, status: "live", ...bound, grant });
+  assert.equal(preflight({ ...judgeOwner, check: "grant" }, "other").ok, false);
+  assert.deepEqual(preflight(receipts), { ok: true, status: "receipts", ...bound, claim: grant, terminal: null });
+  const findingIds = grant.round.findings.map(({ id }) => id);
+  assert.equal(writer.writeJudge("member", completeJudge(judgeOwner, findingIds, "\ud800")).ok, false);
+  sql.prepare(`INSERT INTO review_finding_judgment VALUES (?, ?, ?, 'validity-rules:v2', 'old', 1, 0,
+    'queue', 'fixture', '[]', ?)`).run(judgeOwner.roundKey, findingIds[0]!, sonnetVersion, timestamp);
+  const invalid = writer.writeJudge("member", completeJudge(judgeOwner, findingIds.map((id) => `foreign-${id}`)));
+  assert.equal(invalid.ok, false);
+  const mismatched = completeJudge(judgeOwner, findingIds);
+  mismatched.arguments.details.recommendations[0]!.recommendedRoute = "queue";
+  assert.equal(writer.writeJudge("member", mismatched).ok, false);
+  const request = completeJudge(judgeOwner, findingIds);
+  const tables = ["review_finding_judgment", "review_finding_routing", "review_judge_run", "review_judge_claim_owner", "review_operation_receipt"];
+  const snapshot = (db: DatabaseSync) => tables.map(table => db.prepare(`SELECT * FROM ${table}`).all());
+  const before = snapshot(sql);
+  sql.exec("CREATE UNIQUE INDEX fixture_terminal_fault ON review_operation_receipt (caller_node_id)");
+  const { value: prepare } = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "prepare") as { value: DatabaseSync["prepare"] };
+  let observed = false;
+  DatabaseSync.prototype.prepare = function (statement) {
+    if (statement.startsWith("INSERT INTO main.review_operation_receipt")) {
+      const [judgments, routing, runs, owners, receipts] = snapshot(this);
+      assert.equal(this.isTransaction, true);
+      assert.equal(judgments?.length, findingIds.length);
+      assert.equal(routing?.length, findingIds.length);
+      assert.equal(runs?.[0]?.status, "completed");
+      assert.equal(owners?.length, 0);
+      assert.deepEqual(receipts, before[4]);
+      observed = true;
+    }
+    return prepare.call(this, statement);
+  };
+  try {
+    assert.throws(() => writer.writeJudge("member", request), { errcode: 2067, message: /UNIQUE constraint failed: review_operation_receipt.caller_node_id/u });
+  } finally { DatabaseSync.prototype.prepare = prepare; }
+  assert.equal(observed, true);
+  const reopened = new DatabaseSync(sql.location()!, { readOnly: true });
+  try { assert.deepEqual(snapshot(reopened), before); } finally { reopened.close(); }
+  sql.exec("DROP INDEX fixture_terminal_fault");
+  const receipt = writer.writeJudge("member", request);
+  const expectedCounts = { published: 1, queued: findingIds.length - 1, suppressRecommended: 0 };
+  assert.deepEqual(receipt, { subscription: 1, ok: true, status: "completed", operationId: "terminal-id",
+    roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, judgments: findingIds.length, routings: findingIds.length, ...expectedCounts });
+  assert.deepEqual(preflight(receipts), { ok: true, status: "receipts", ...bound, claim: grant, terminal: receipt });
+  assert.equal(preflight({ ...judgeOwner, check: "grant" }).ok, false);
+  assert.equal(preflight({ ...receipts, completeOperationId: "claim-id" }).ok, false);
+  const reader = read();
+  assert.deepEqual(reader.queryJudgeRoutingCounts(judgeOwner.roundKey), expectedCounts);
+  const stored = reader.readRound(judgeOwner.roundKey);
+  const pairs = request.arguments.details.recommendations.map(({ findingId, recommendedRoute }) => [findingId, recommendedRoute]);
+  assert.deepEqual(stored?.judgments.map(({ finding_id, route }) => [finding_id, route]), pairs);
+  assert.deepEqual(stored?.routing.map(({ finding_id, recommended_route }) => [finding_id, recommended_route]), pairs);
+  sql.prepare(`UPDATE review_operation_receipt SET result_json = json_set(result_json, '$.published', 0, '$.queued', ?)
+    WHERE caller_node_id = 'member' AND operation_id = 'terminal-id'`).run(findingIds.length);
+  assert.throws(() => writer.writeJudge("member", request), { code: "invalid-row" });
+  assert.deepEqual(writer.writeJudge("member", failJudge(judgeOwner)), {
+    ok: false, code: "OPERATION_CONFLICT", message: "Operation ID is already in use",
+  });
+  const finished = writer.writeJudge("other", claim({ ...judgeOwner, judgeRunId: "other-run" }));
+  assert.ok(finished.ok && finished.status === "noop" && finished.run.status === "completed");
+});
+
+void test("records and replays one round across warm writer cycles", (context) => {
+  const { sql, open, read } = fixture(context);
+  const reader = read();
+  sql.close();
+  const first = open();
+  const result = first.recordRound(input, timestamp);
+  assert.deepEqual(result, { ok: true, status: "recorded", roundKey: expected.roundKey, eventCount: expected.events.length });
+  first.close();
+  const original = reader.readRound(expected.roundKey);
+  assert.equal(original?.round.payload_json, expected.payloadJson);
+  assert.deepEqual(original.events.map((event) => event.event_json), expected.events);
+  assert.equal(original.findings.find(({ finding_id }) => finding_id === "site-z")?.warned_family_id, "fixture-family");
+  const second = open();
+  assert.deepEqual(second.recordRound(input, "2026-11-21T14:00:00Z"), { ...result, status: "already_recorded" });
+  assert.deepEqual(second.recordRound(captured.invalid.input, timestamp), captured.invalid.expected);
+  assert.match(JSON.stringify(second.recordRound({ ...input, adjudicator: "other" }, timestamp)), /"code":"ROUND_CONFLICT"/u);
+  const next = { ...input, correlationId: "successor", supersedesRoundKey: expected.roundKey };
+  assert.match(JSON.stringify(second.recordRound({ ...next, supersedesRoundKey: "unknown" }, timestamp)), /names unknown round/u);
+  assert.equal(second.recordRound(next, timestamp).ok, true);
+  assert.match(JSON.stringify(second.recordRound({ ...next, correlationId: "second successor" }, timestamp)), /already superseded/u);
+  second.close();
+  assert.deepEqual(reader.readRound(expected.roundKey), original);
+  assert.equal(reader.readRows("review_round").length, 2);
+});
+
+void test("restores all prior rows after either SQLite child rollback", (context) => {
+  const { sql, open, read } = fixture(context);
+  const writer = open();
+  const reader = read();
+  assert.equal(writer.recordRound(input, timestamp).ok, true);
+  for (const action of ["ABORT", "ROLLBACK", "IGNORE"]) {
+    const before = reader.readRound(expected.roundKey);
+    const next = { ...input, correlationId: action };
+    const key = JSON.stringify(["fixture-owner/rounds", action, input.targetRef]);
+    const raise = action === "IGNORE" ? "IGNORE" : `${action}, 'child failure'`;
+    sql.exec(`CREATE TRIGGER fail_source BEFORE INSERT ON review_finding_source BEGIN SELECT RAISE(${raise}); END`);
+    assert.throws(() => writer.recordRound(next, timestamp), /child failure|SQLite skipped a review row/u);
+    assert.equal(reader.readRound(key), null);
+    assert.deepEqual(reader.readRound(expected.roundKey), before);
+    sql.exec("DROP TRIGGER fail_source");
+    assert.equal(writer.recordRound(next, timestamp).ok, true);
+    assert.equal(reader.readRound(key)?.sources.length, before?.sources.length);
+  }
+});
+
+void test("refuses an incompatible writer object, cold WAL, and removal after preflight", (context) => {
+  const { sql, open, options } = fixture(context);
+  sql.exec(`DROP INDEX review_round_by_superseded_round;
+    CREATE INDEX review_round_by_superseded_round ON review_round (supersedes_round_key)`);
+  assert.throws(open, { code: "incompatible" });
+  sql.exec(`DROP INDEX review_round_by_superseded_round;
+    CREATE UNIQUE INDEX review_round_by_superseded_round ON review_round (supersedes_round_key) WHERE supersedes_round_key IS NOT NULL`);
+  open().close();
+  sql.close();
+  const { databasePath } = options;
+  const sidecars = [`${databasePath}-wal`, `${databasePath}-shm`];
+  assert.throws(open, { code: "cold-wal" });
+  for (const sidecar of sidecars) {
+    writeFileSync(sidecar, "");
+    assert.throws(open, { code: "cold-wal" });
+    unlinkSync(sidecar);
+  }
+  const keeper = new DatabaseSync(databasePath);
+  keeper.exec("SELECT COUNT(*) FROM review_round");
+  chmodSync(databasePath, 0o400);
+  assert.throws(open, { code: "unreadable" });
+  chmodSync(databasePath, 0o600);
+  keeper.exec("PRAGMA journal_mode = DELETE");
+  keeper.close();
+
+  const realOpen = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "open")?.value as (this: DatabaseSync) => void;
+  context.mock.method(DatabaseSync.prototype, "open", function (this: DatabaseSync) {
+    unlinkSync(databasePath);
+    realOpen.call(this);
+  });
+  assert.throws(open, { code: "unreadable" });
+  assert.equal(existsSync(databasePath), false);
+});
+
+void test("reports SQLite lock contention and retries on the same handle", (context) => {
+  const { sql, open, read, options } = fixture(context, testClock);
+  provisionReviewReceipts(options);
+  const reader = read();
+  const realOpen = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "open")?.value as (this: DatabaseSync) => void;
+  const override = context.mock.method(DatabaseSync.prototype, "open", function (this: DatabaseSync) {
+    realOpen.call(this);
+    this.exec("PRAGMA busy_timeout = 0");
+  });
+  const writer = open({ judgeWrites: true, judgeClock: testClock });
+  override.mock.restore();
+
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    assert.throws(() => writer.recordRound(input, timestamp), { code: "busy" });
+    assert.deepEqual(writer.writeJudge("member", claim(judgeOwner)), {
+      ok: false, code: "STORE_BUSY", message: "Review history lock is busy",
+    });
+    assert.equal(reader.readRound(expected.roundKey), null);
+  } finally {
+    sql.exec("ROLLBACK");
+  }
+  assert.equal(writer.recordRound(input, timestamp).ok, true);
+  assert.equal(writer.writeJudge("member", claim(judgeOwner)).ok, true);
+  assert.equal(reader.readRound(expected.roundKey)?.round.payload_json, expected.payloadJson);
+});
+
+void test("patches and replays a stored cluster disposition", (context) => {
+  const { options, read } = fixture(context);
+  const reader = read();
+  const clusterKey = "exact:v1:summary:fixture disposition";
+  const patch = { repo: "rounds", clusterKey, action: "campaign" as const, familyLabel: " fixture label " };
+  const write = (input: ClusterDispositionInput, at = timestamp) =>
+    writeReviewMutation(options, { operation: "cluster-disposition", input, timestamp: at });
+  const original = write(patch);
+  assert.ok(original.ok && original.status === "recorded");
+  assert.equal(original.repo, "fixture-owner/rounds");
+  const dismissal = { repo: patch.repo, clusterKey, action: "dismiss" as const,
+    dismissalReason: "fixture reason", dismissalExpiresAt: "2026-11-22T00:00:00Z" };
+  const updated = write(dismissal);
+  assert.ok(updated.ok && updated.status === "updated");
+  assert.deepEqual(write(dismissal, "2026-11-23T00:00:00Z"), {
+    ...updated, status: "already_recorded", disposition: { ...updated.disposition, dismissalStatus: "expired" },
+  });
+  assert.deepEqual(write(patch), {
+    ok: false, code: "INVALID_DISPOSITION",
+    problems: ["dismissalReason and dismissalExpiresAt are only valid for the dismiss action"],
+  });
+  const [row] = reader.readRows("review_cluster_disposition", ["fixture-owner/rounds", clusterKey]);
+  assert.equal(row?.family_label, "fixture label");
+  assert.equal(row?.dismissed_at, timestamp);
+  assert.equal(row?.recorded_at, timestamp);
+  const cleared = write({ ...patch, dismissalReason: null, dismissalExpiresAt: null, familyLabel: null });
+  assert.ok(cleared.ok && cleared.status === "updated");
+  assert.equal(reader.readRows("review_cluster_disposition", ["fixture-owner/rounds", clusterKey])[0]?.family_label, null);
+  assert.ok(write({ ...patch, repo: "other-owner/rounds" }).ok);
+  assert.deepEqual(write({ ...patch, clusterKey: "exact:v1:summary:ambiguous" }), {
+    ok: false, code: "AMBIGUOUS_REPO",
+    problems: ['repo "rounds" is ambiguous: it is recorded under 2 owners (fixture-owner, other-owner); pass the owner-qualified name'],
+  });
+});
+
+void test("reactivates a legacy batch and rolls back a skipped transition", (context) => {
+  const { options, sql, read } = fixture(context);
+  const reader = read();
+  sql.prepare("INSERT INTO review_legacy_batch (batch_id, created_at) VALUES (2, ?)").run(timestamp);
+  sql.prepare("INSERT INTO review_legacy_batch (batch_id, created_at, superseded_by) VALUES (1, ?, 2)").run(timestamp);
+  const write = () => writeReviewMutation(options, { operation: "legacy-reactivate", targetBatchId: 1, timestamp });
+  sql.exec("CREATE TRIGGER skip_transition BEFORE INSERT ON review_legacy_batch_transition BEGIN SELECT RAISE(IGNORE); END");
+  assert.throws(write, /SQLite skipped a review row/u);
+  assert.deepEqual(reader.readRows("review_legacy_batch").map((row) => row.superseded_by), [2n, null]);
+  sql.exec("DROP TRIGGER skip_transition");
+  assert.deepEqual(write(), { ok: true, status: "reactivated", fromBatchId: 2, activeBatchId: 1 });
+  assert.deepEqual(reader.readRows("review_legacy_batch").map((row) => row.superseded_by), [null, 1n]);
+  assert.deepEqual(reader.readRows("review_legacy_batch_transition").map((row) => [row.from_batch, row.to_batch, row.kind]),
+    [[2n, 1n, "reactivate"]]);
+  assert.match(JSON.stringify(write()), /"code":"LEGACY_CONFLICT"/u);
+  assert.match(JSON.stringify(writeReviewMutation(options, { operation: "legacy-reactivate", targetBatchId: 99, timestamp })), /does not exist/u);
+  assert.match(JSON.stringify(writeReviewMutation(options, { operation: "legacy-reactivate", targetBatchId: 0, timestamp })), /"code":"BAD_INPUT"/u);
+});
+
+void test("refuses every unported mutation before opening SQLite", () => {
+  const expected = {
+    "legacy-apply": "LEGACY_APPLY_UNAVAILABLE",
+    "judge-claim": "JUDGE_CLAIM_UNAVAILABLE",
+    "judge-fail": "JUDGE_FAIL_UNAVAILABLE",
+    "judge-skip": "JUDGE_SKIP_UNAVAILABLE",
+    "judge-complete": "JUDGE_COMPLETE_UNAVAILABLE",
+    "identity-replace": "IDENTITY_REPLACE_UNAVAILABLE",
+    "finding-delete": "FINDING_DELETE_UNAVAILABLE",
+    "direct-judge": "DIRECT_JUDGE_WRITE_DISABLED",
+  } as const;
+  assert.deepEqual(Object.keys(refusedMutations).sort(), Object.keys(expected).sort());
+  for (const operation of Object.keys(expected) as Array<keyof typeof expected>) {
+    assert.deepEqual(writeReviewMutation({
+      get databasePath(): string { throw new Error("Mutation touched the database options"); },
+    }, { operation }), { ok: false, code: expected[operation] });
+  }
+});
+
+const identity = { callerNodeId: "caller", operationId: "receipt" };
+const roundRequest = { operation: "round", input, timestamp } as const;
+const dispositionRequest = { operation: "cluster-disposition", timestamp, input: {
+  repo: "rounds", clusterKey: "exact:v1:summary:receipted", action: "campaign", familyLabel: "original",
+} } as const;
+
+void test("requires explicit provisioning and rejects a changed receipt schema", (context) => {
+  const { open, options, sql } = fixture(context);
+  const writer = open();
+  const write = () => writer.writeWithReceipt(identity, roundRequest);
+  assert.throws(write, { code: "incompatible" });
+  assert.equal(sql.prepare("SELECT name FROM sqlite_schema WHERE name = 'review_operation_receipt'").get(), undefined);
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_round").get()?.count, 0);
+  provisionReviewReceipts(options);
+  provisionReviewReceipts(options);
+  assert.throws(() => writer.writeWithReceipt({ ...identity, operationId: "\uD800" }, roundRequest), { code: "invalid-use" });
+  assert.equal(sql.prepare("SELECT value FROM store_meta WHERE key = 'schema_revision'").get()?.value, "2");
+  sql.exec("ALTER TABLE review_operation_receipt ADD COLUMN unexpected TEXT");
+  assert.throws(write, { code: "incompatible" });
+  assert.throws(() => provisionReviewReceipts(options), { code: "incompatible" });
+});
+
+void test("receipts preserve round bytes and distinguish conflicts from no-op writes", (context) => {
+  const { open, options, sql, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const first = writer.writeWithReceipt(identity, roundRequest);
+  assert.deepEqual(first, { ok: true, status: "recorded", roundKey: expected.roundKey, eventCount: expected.events.length });
+  assert.equal(read().readRound(expected.roundKey)?.round.payload_json, expected.payloadJson);
+  const reordered = Object.fromEntries(Object.entries(input).reverse()) as unknown as ReviewRoundInput;
+  assert.deepEqual(writer.writeWithReceipt(identity, { ...roundRequest, input: reordered, timestamp: "ignored" }), first);
+  assert.deepEqual(writer.writeWithReceipt(identity, { ...roundRequest, input: captured.invalid.input }), captured.invalid.expected);
+  assert.deepEqual(writer.writeWithReceipt(identity, dispositionRequest), { ok: false, code: "OPERATION_CONFLICT" });
+  const reverseFiles = { ...input, changedFiles: [...input.changedFiles].reverse() };
+  assert.deepEqual(writer.writeWithReceipt(identity, { ...roundRequest, input: reverseFiles }), { ok: false, code: "OPERATION_CONFLICT" });
+  const otherCaller = { ...identity, callerNodeId: "other-caller" };
+  const noOp = writer.writeWithReceipt(otherCaller, roundRequest);
+  assert.deepEqual(noOp, { ...first, status: "already_recorded" });
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_operation_receipt").get()?.count, 2);
+  sql.exec("UPDATE review_operation_receipt SET result_json = '{\"ok\":true}' WHERE caller_node_id = 'other-caller'");
+  assert.throws(() => writer.writeWithReceipt(otherCaller, roundRequest), { code: "invalid-row" });
+});
+
+void test("replays a lost disposition reply after restart and a later edit", (context) => {
+  const { open, options, sql, read, handles } = fixture(context);
+  provisionReviewReceipts(options);
+  const digestSql = "SELECT request_digest FROM review_operation_receipt WHERE operation_id = 'receipt'";
+  const first = open();
+  const lost = first.writeWithReceipt(identity, dispositionRequest);
+  assert.ok(lost.ok && lost.status === "recorded");
+  const digest = sql.prepare(digestSql).get()?.request_digest;
+  assert.match(String(digest), /^v1:[a-f0-9]{64}$/u);
+  first.close();
+  sql.close();
+  assert.equal(existsSync(`${options.databasePath}-wal`), false);
+  const restarted = new DatabaseSync(options.databasePath);
+  handles.push(restarted);
+  restarted.exec("PRAGMA journal_mode");
+  const writer = open();
+  const edit = { ...dispositionRequest, timestamp: "2026-11-21T14:00:00Z", input: {
+    ...dispositionRequest.input, repo: "fixture-owner/rounds", familyLabel: "later",
+  } };
+  assert.ok(writer.writeWithReceipt({ ...identity, operationId: "edit" }, edit).ok);
+  assert.ok(writer.recordClusterDisposition({ ...edit.input, repo: "other-owner/rounds", clusterKey: "exact:v1:summary:other" }, timestamp).ok);
+  const retry = { ...dispositionRequest, timestamp: edit.timestamp };
+  assert.deepEqual(writer.writeWithReceipt(identity, retry), lost);
+  assert.deepEqual(writer.writeWithReceipt(identity, { ...retry, input: { ...retry.input, repo: " rounds " } }),
+    { ok: false, code: "OPERATION_CONFLICT" });
+  const omitId = { ...identity, operationId: "omitted" };
+  assert.ok(writer.writeWithReceipt(omitId, { ...edit, input: { ...edit.input, familyLabel: undefined } }).ok);
+  assert.deepEqual(writer.writeWithReceipt(omitId, { ...edit, input: { ...edit.input, familyLabel: null } }),
+    { ok: false, code: "OPERATION_CONFLICT" });
+  const [row] = read().readRows("review_cluster_disposition", [edit.input.repo, edit.input.clusterKey]);
+  assert.equal(row?.family_label, "later");
+  assert.equal(row?.recorded_at, edit.timestamp);
+  assert.equal(restarted.prepare(digestSql).get()?.request_digest, digest);
+});
+
+void test("rolls back a round when its receipt insert fails", (context) => {
+  const { open, options, sql, read } = fixture(context);
+  provisionReviewReceipts(options);
+  sql.exec(`CREATE TRIGGER collide_receipt AFTER INSERT ON review_round BEGIN
+    INSERT INTO review_operation_receipt VALUES ('caller', 'receipt', 'round', 'test', '{}');
+  END`);
+  const writer = open();
+  assert.throws(() => writer.writeWithReceipt(identity, roundRequest), /UNIQUE constraint failed/u);
+  assert.deepEqual(read().readRows("review_round"), []);
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_operation_receipt").get()?.count, 0);
+  sql.exec("DROP TRIGGER collide_receipt");
+  assert.ok(writer.writeWithReceipt(identity, roundRequest).ok);
+});
+
+void test("replays a legacy reactivation receipt without moving the active batch again", (context) => {
+  const { open, options, sql, read } = fixture(context);
+  provisionReviewReceipts(options);
+  sql.prepare("INSERT INTO review_legacy_batch (batch_id, created_at) VALUES (2, ?)").run(timestamp);
+  sql.prepare("INSERT INTO review_legacy_batch (batch_id, created_at, superseded_by) VALUES (1, ?, 2)").run(timestamp);
+  const writer = open();
+  const request = { operation: "legacy-reactivate", targetBatchId: 1, timestamp } as const;
+  const original = writer.writeWithReceipt(identity, request);
+  assert.deepEqual(original, { ok: true, status: "reactivated", fromBatchId: 2, activeBatchId: 1 });
+  assert.ok(writer.writeWithReceipt({ ...identity, operationId: "reverse" }, { ...request, targetBatchId: 2 }).ok);
+  assert.deepEqual(writer.writeWithReceipt(identity, request), original);
+  assert.deepEqual(read().readRows("review_legacy_batch_transition").map(({ from_batch, to_batch }) => [from_batch, to_batch]),
+    [[2n, 1n], [1n, 2n]]);
+});
+
+void test("serializes concurrent retries to one round and one receipt", async (context) => {
+  const { options, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const peers = [identity, identity].map(() => new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    import(workerData.entry).then(({ openReviewRoundWriter }) => {
+      const writer = openReviewRoundWriter(workerData.options);
+      parentPort.once("message", () => {
+        const result = writer.writeWithReceipt(workerData.identity, workerData.request);
+        writer.close();
+        parentPort.postMessage(result);
+      });
+      parentPort.postMessage("ready");
+    });
+  `, { eval: true, workerData: { entry: new URL("../src/index.ts", import.meta.url).href, options, identity, request: roundRequest } }));
+  context.after(async () => { await Promise.all(peers.map((peer) => peer.terminate())); });
+  assert.deepEqual(await Promise.all(peers.map((peer) => once(peer, "message"))), [["ready"], ["ready"]]);
+  const results = Promise.all(peers.map((peer) => once(peer, "message")));
+  peers.forEach((peer) => peer.postMessage("record"));
+  assert.deepEqual(await results, [identity, identity].map(() => [{
+    ok: true, status: "recorded", roundKey: expected.roundKey, eventCount: expected.events.length,
+  }]));
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_operation_receipt").get()?.count, 1);
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_round").get()?.count, 1);
+});
+
+function toolPayload(value: unknown, isError = false) {
+  return { outcome: "tool-result", result: {
+    ...(isError ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
+  } };
+}
+
+void test("serializes populated review query rows in pinned key order", (context) => {
+  const { sql, open, read } = fixture(context);
+  const writer = open();
+  const predecessor = writer.recordRound({ ...input, correlationId: "predecessor" }, timestamp);
+  assert.equal(predecessor.ok, true);
+  const census = input.census.map((seat) => seat.seatId === "CodeRabbit"
+    ? { ...seat, outcome: { ...seat.outcome, contributorMode: false, toolFailureCount: 0 } } : seat);
+  assert.equal(writer.recordRound({ ...input, census, supersedesRoundKey: predecessor.roundKey }, timestamp).ok, true);
+  sql.prepare(`INSERT INTO review_finding_routing VALUES
+    (1, ?, 'site-z', 'queue', 'queue', 'reason', 'judge', 'rules', 'router', ?, 'actor', 'op', NULL)`)
+    .run(expected.roundKey, timestamp);
+  const store = { ...read(), write: () => assert.fail("Review query attempted a write") };
+  const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { pr: 27, seat: "CodeRabbit" } }, store, timestamp);
+  assert.equal(reply.outcome, "tool-result");
+  const { rounds: [row] } = JSON.parse(reply.result.content[0]!.text as string) as {
+    rounds: { findings: { routingProvenance: object }[] }[];
+  };
+  const [finding] = row!.findings;
+  assert.deepEqual([row, finding, finding!.routingProvenance].map((value) => Object.keys(value!).join(" ")), [
+    "roundKey roundId repo targetRef version selectedSeatIds expectedSeats supersedesRoundKey recordedAt comparable comparabilityReason judgeState seat outcomeStatus observedModel contributorMode toolFailureCount startedAt durationMs durationSource timedOut verdict attribution inspected costUsd usage findings matchedForm warnedFamilyIds disposition dispositionReason survivingRequirements",
+    "id assessment severity summary locations foundBy corroboratedBy role route recommendedRoute routingApplied routingProvenance",
+    "decisionId roundKey findingId route recommendedRoute reasonCode judgeVersion rulesetVersion routerVersion recordedAt actor operation judgeRunId",
+  ]);
+});
+
+function prRound(correlationId: string, pr?: unknown) {
+  return { repo: "test", correlationId, targetRef: "head-sha", changedFiles: [], findings: [],
+    census: [{ seatId: "caller", inspected: [], outcome: { status: "reviewed" as const, text: "VERDICT: SHIP", usage: null } }],
+    ...(pr === undefined ? {} : { pr }) } as unknown as ReviewRoundInput;
+}
+
+void test("finds a PR's rounds by the recorded PR number before the correlation id forms", (context) => {
+  const { sql, options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let writeCount = 0;
+  const store = { ...read(), write: (request: Parameters<ReviewToolStore["write"]>[0]) =>
+    writer.writeWithReceipt({ callerNodeId: "private-node", operationId: `write-${writeCount += 1}` }, request) };
+  for (const [correlationId, pr] of [
+    ["5f0c8a2e-7d1b-4c3a-9e6f-2b8d4a1c7e90", 3191], ["pr:3191", undefined], ["pr-3191-rerun", 3192],
+    ["0d3e6b1a-4f2c-4b8e-a7d9-6c5e1f3a2b48", 3192], ["9a7b5c3d-1e2f-4a6b-8c0d-e4f2a6b8c0d1", undefined],
+  ] as const) {
+    const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: correlationId,
+      arguments: prRound(correlationId, pr) as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+    assert.equal(recorded.outcome, "tool-result");
+    assert.equal(recorded.result.isError, undefined, JSON.stringify(recorded));
+  }
+  const matches = (pr: number) => {
+    const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { repo: "test", pr } }, store, timestamp);
+    assert.equal(reply.outcome, "tool-result");
+    const { status, rounds } = JSON.parse(reply.result.content[0]!.text as string) as {
+      status: string; rounds: { roundId: string; matchedForm: string }[] };
+    return [status, rounds.map((row) => [row.roundId, row.matchedForm]).sort()];
+  };
+  assert.deepEqual(matches(3191), ["matched", [
+    ["5f0c8a2e-7d1b-4c3a-9e6f-2b8d4a1c7e90", "recorded-pr"], ["pr:3191", "pr-literal"],
+  ]]);
+  assert.deepEqual(matches(3192), ["matched", [
+    ["0d3e6b1a-4f2c-4b8e-a7d9-6c5e1f3a2b48", "recorded-pr"], ["pr-3191-rerun", "recorded-pr"],
+  ]]);
+  assert.deepEqual(matches(3193), ["no-form-matched", []]);
+  sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.pr', 'many') WHERE correlation_id = ?")
+    .run("pr:3191");
+  assert.throws(() => read().queryRounds({ repo: "test", pr: 3191 }, timestamp), /invalid recorded PR number/u);
+});
+
+void test("refuses a recorded PR number that is not a positive integer", (context) => {
+  const writer = fixture(context).open();
+  for (const pr of [0, -1, 1.5, "3191", null]) {
+    assert.deepEqual(writer.recordRound(prRound("malformed-pr", pr), timestamp),
+      { ok: false, code: "INVALID_ROUND", problems: ["pr must be a positive integer"] });
+  }
+});
+
+void test("keeps a one-hour judge claim active and refuses a malformed claim time", (context) => {
+  const { sql, open, read } = fixture(context);
+  assert.equal(open().recordRound(input, timestamp).ok, true);
+  const reader = read();
+  const recordedAt = new Date(Date.parse(timestamp) - 3_600_000).toISOString();
+  sql.prepare(`INSERT INTO review_judge_run VALUES
+    ('judge-id', ?, 'model', 'effort', 0, 'unknown', NULL, 'claimed', NULL, '', ?, ?)`)
+    .run(expected.roundKey, recordedAt, timestamp);
+  const filters = { roundKey: expected.roundKey, seat: "CodeRabbit" };
+  const rows = reader.queryRounds(filters, timestamp);
+  assert.ok(Array.isArray(rows));
+  assert.deepEqual(rows[0]?.judgeState, { state: "judging", latestRun: {
+    judgeRunId: "judge-id", recordedAt, updatedAt: timestamp, status: "claimed", ageSeconds: 3600, stale: false,
+  } });
+  sql.prepare(`INSERT INTO review_judge_run VALUES
+    ('later-failed', ?, 'model', 'effort', 0, 'known', NULL, 'failed', 'evidence_failed', 'Fixture failure', ?, ?)`)
+    .run(expected.roundKey, timestamp, timestamp);
+  const expired = reader.queryRounds(filters, new Date(Date.parse(timestamp) + 1).toISOString());
+  assert.ok(Array.isArray(expired));
+  assert.equal(expired[0]?.judgeState.latestRun?.judgeRunId, "later-failed");
+  sql.exec("UPDATE review_judge_run SET recorded_at = 'not-a-date'");
+  assert.throws(() => reader.queryRounds(filters, timestamp), /judge run recordedAt must be a valid timestamp/u);
+});
+
+void test("serves round and disposition tools with receipt replay on a private store", (context) => {
+  const { sql, options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const reader = read();
+  let writer = open();
+  const call = (operation: ReviewHistoryOperation) => dispatchReviewHistoryTool(operation, {
+    ...reader,
+    write: (request) => writer.writeWithReceipt({
+      callerNodeId: "private-node", operationId: "operationId" in operation ? operation.operationId! : assert.fail("unexpected write"),
+    }, request),
+  }, timestamp);
+  const round = {
+    ...input,
+    census: input.census.map((entry) => {
+      const outcome = entry.outcome;
+      return "usage" in outcome && outcome.usage?.pool === "dollars"
+        ? { ...entry, outcome: { ...outcome, usage: { ...outcome.usage, cachedInputTokens: 0 } } } : entry;
+    }),
+  } as unknown as ReviewHistoryOperation["arguments"];
+  const record = { name: "review_record", operationId: "round", arguments: round } as const;
+  const recordResult = toolPayload({ ok: true, status: "recorded", roundKey: expected.roundKey, eventCount: expected.events.length });
+  assert.deepEqual(call(record), recordResult);
+  const query = call({ name: "review_query", arguments: { repo: "rounds", pr: 27, seat: "CodeRabbit", limit: 1 } });
+  assert.equal(query.outcome, "tool-result");
+  assert.equal(query.result.isError, undefined);
+  const queryText = query.result.content[0]?.text;
+  assert.equal(typeof queryText, "string");
+  const { status, rounds } = JSON.parse(queryText as string) as { status: string; rounds: {
+    roundKey: string; seat: string; observedModel: string; matchedForm: string; disposition: string; findings: { id: string }[];
+  }[] };
+  assert.equal(status, "matched");
+  assert.deepEqual(rounds.map((seat) => [seat.roundKey, seat.seat, seat.observedModel, seat.matchedForm]),
+  [[expected.roundKey, "coderabbit", "fixture-model", "pr-literal"]]);
+  assert.equal(rounds[0]?.findings[0]?.id, "site-z");
+  assert.equal(rounds[0]?.disposition, "needs-rewrite");
+  assert.deepEqual(call({ name: "review_query", arguments: { pr: 91 } }), toolPayload({ status: "no-form-matched", rounds: [] }));
+
+  const patch = { repo: "rounds", clusterKey: "exact:v1:summary:dismissal", action: "dismiss", familyLabel: "dismissed",
+    dismissalReason: "Reviewed", dismissalExpiresAt: "2026-11-02T01:00:00+01:00" };
+  const disposition = { name: "review_disposition_record", operationId: "disposition", arguments: patch } as const;
+  const dispositionValues = { repo: "fixture-owner/rounds", clusterKey: patch.clusterKey, identityKeyVersion: "exact:v1",
+    action: "dismiss", appliedRemedy: null, failedFixHistory: null, dismissalReason: "Reviewed",
+    dismissalExpiresAt: "2026-11-02T00:00:00.000Z", dismissedAt: timestamp, severityClass: null,
+    familyLabel: "dismissed" };
+  const stored = { ...dispositionValues, recordedAt: timestamp, dismissalStatus: "active", identityKeyStatus: "current" };
+  const dispositionResult = toolPayload({ ok: true, status: "recorded", repo: stored.repo, clusterKey: stored.clusterKey, disposition: stored });
+  assert.deepEqual(call(disposition), dispositionResult);
+  const filters = { repo: "rounds", clusterKey: patch.clusterKey, asOf: "2026-11-02T00:00:00Z" };
+  assert.deepEqual(call({ name: "review_disposition_query", arguments: filters }),
+    toolPayload([{ ...dispositionValues, identityKeyStatus: "current", dismissalStatus: "expired", recordedAt: timestamp }]));
+  assert.deepEqual(call({ name: "review_disposition_family_labels", arguments: {} }), toolPayload(["dismissed", "fixture-family"]));
+
+  writer.close();
+  writer = open();
+  assert.deepEqual(call(record), recordResult);
+  assert.equal(writer.recordClusterDisposition({ repo: patch.repo, clusterKey: patch.clusterKey, action: "campaign",
+    dismissalReason: null, dismissalExpiresAt: null, familyLabel: "changed" }, timestamp).ok, true);
+  assert.deepEqual(call(disposition), dispositionResult);
+  assert.deepEqual(call({ name: "review_disposition_family_labels", arguments: {} }), toolPayload(["changed", "fixture-family"]));
+  assert.equal(sql.prepare("SELECT count(*) AS count FROM review_operation_receipt").get()?.count, 2);
+
+  const keyOnly = { ...round, correlationId: "opaque", targetRef: "pr:91" };
+  const keyOnlyRound = JSON.stringify(["fixture-owner/rounds", keyOnly.correlationId, keyOnly.targetRef]);
+  assert.deepEqual(call({ ...record, operationId: "round-key-only", arguments: keyOnly }),
+    toolPayload({ ok: true, status: "recorded", roundKey: keyOnlyRound, eventCount: expected.events.length }));
+  assert.deepEqual(call({ name: "review_query", arguments: { pr: 91, seat: "CodeRabbit" } }),
+    toolPayload({ status: "matched", rounds: [{ ...rounds[0], roundKey: keyOnlyRound,
+      roundId: keyOnly.correlationId, targetRef: keyOnly.targetRef, matchedForm: "round-key" }] }));
+});
+
+void test("uses the pinned seat order when a limited PR query has tied timestamps", (context) => {
+  const { open, read } = fixture(context);
+  const writer = open();
+  for (const [correlationId, seatId] of [["pr-31", "z-seat"], ["pr-31-rerun", "a-seat"]] as const) {
+    const round = { repo: "test", correlationId, targetRef: "tied-head", changedFiles: [], findings: [],
+      census: [{ seatId, inspected: [], outcome: { status: "reviewed" as const, text: "VERDICT: SHIP", usage: null } }] };
+    assert.equal(writer.recordRound(round, timestamp).ok, true);
+  }
+  const query = read().queryRounds({ pr: 31, limit: 1 }, timestamp);
+  if (Array.isArray(query)) assert.fail("Expected a PR query result");
+  assert.equal(query.status, "matched");
+  assert.deepEqual(query.rounds.map((seat) => seat.roundId), ["pr-31-rerun"]);
+  assert.equal(Object.keys(query.rounds[0]!).join(" "),
+    "roundKey roundId repo targetRef recordedAt comparable comparabilityReason judgeState seat outcomeStatus verdict attribution inspected costUsd usage findings matchedForm");
+});
+
+function verdictRound(correlationId: string, roundVerdict?: unknown) {
+  const census = ["caller", "codex"].map((seatId) => ({
+    seatId, inspected: [], outcome: { status: "reviewed" as const, text: "VERDICT: SHIP", usage: null },
+  }));
+  return { repo: "test", correlationId, targetRef: "head", changedFiles: [], findings: [], census,
+    ...(roundVerdict === undefined ? {} : { roundVerdict }) } as unknown as ReviewRoundInput;
+}
+
+void test("records each round's adjudicated verdict and returns it on every row of that round", (context) => {
+  const { sql, options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let writeCount = 0;
+  const store = { ...read(), write: (request: Parameters<ReviewToolStore["write"]>[0]) =>
+    writer.writeWithReceipt({ callerNodeId: "private-node", operationId: `write-${writeCount += 1}` }, request) };
+  for (const [correlationId, roundVerdict] of [["round-ship", "SHIP"], ["round-hold", "HOLD"], ["round-none", undefined]] as const) {
+    const recorded = dispatchReviewHistoryTool({ name: "review_record", operationId: correlationId,
+      arguments: verdictRound(correlationId, roundVerdict) as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+    assert.equal(recorded.outcome, "tool-result");
+    assert.equal(recorded.result.isError, undefined, JSON.stringify(recorded));
+    const reply = dispatchReviewHistoryTool({ name: "review_query", arguments: { roundId: correlationId } }, store, timestamp);
+    assert.equal(reply.outcome, "tool-result");
+    const rows = JSON.parse(reply.result.content[0]!.text as string) as Record<string, unknown>[];
+    assert.deepEqual(rows.map((row) => [row.seat, Object.hasOwn(row, "roundVerdict"), row.roundVerdict]),
+      ["caller", "codex"].map((seat) => [seat, roundVerdict !== undefined, roundVerdict]));
+  }
+  sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.roundVerdict', 'maybe') WHERE correlation_id = ?")
+    .run("round-ship");
+  assert.throws(() => read().queryRounds({ roundId: "round-ship" }, timestamp), /invalid round verdict/u);
+});
+
+void test("keeps a recorded round verdict when a later record for the same round tries to change it", (context) => {
+  const { open, read } = fixture(context);
+  const writer = open();
+  assert.equal(writer.recordRound(verdictRound("decided", "SHIP"), timestamp).ok, true);
+  for (const later of ["HOLD", undefined]) {
+    assert.equal(writer.recordRound(verdictRound("decided", later), timestamp).ok, false);
+    assert.match(JSON.stringify(writer.recordRound(verdictRound("decided", later), timestamp)), /"code":"ROUND_CONFLICT"/u);
+  }
+  assert.match(JSON.stringify(writer.recordRound(verdictRound("decided", "SHIP"), timestamp)), /"status":"already_recorded"/u);
+  assert.equal(writer.recordRound(verdictRound("undecided"), timestamp).ok, true);
+  assert.match(JSON.stringify(writer.recordRound(verdictRound("undecided", "SHIP"), timestamp)), /"code":"ROUND_CONFLICT"/u);
+  const rows = read().queryRounds({ repo: "test" }, timestamp);
+  assert.ok(Array.isArray(rows));
+  assert.deepEqual(rows.map((row) => [row.roundId, row.seat, "roundVerdict" in row ? row.roundVerdict : "none"]).sort(), [
+    ["decided", "caller", "SHIP"], ["decided", "codex", "SHIP"], ["undecided", "caller", "none"], ["undecided", "codex", "none"],
+  ]);
+});
+
+void test("refuses a round verdict other than SHIP or HOLD", (context) => {
+  const { open } = fixture(context);
+  const writer = open();
+  for (const roundVerdict of ["ship", "PASS", "", null, 1]) {
+    assert.deepEqual(writer.recordRound(verdictRound("malformed", roundVerdict), timestamp),
+      { ok: false, code: "INVALID_ROUND", problems: ["roundVerdict must be SHIP or HOLD"] });
+  }
+});
+
+function toolErrorCode(result: ReturnType<typeof dispatchReviewHistoryTool>) {
+  assert.equal(result.outcome, "tool-result");
+  assert.equal(result.result.isError, true);
+  const content = result.result.content[0]?.text;
+  assert.equal(typeof content, "string");
+  return (JSON.parse(content as string) as { code: string }).code;
+}
+
+void test("counts typed Muse refusals as unavailable and uncharged", (context) => {
+  const { open, sql } = fixture(context);
+  const writer = open();
+  for (const status of ["signed_out", "quota_exhausted"] as const) {
+    const seat = { seatId: "musewonder-1.0", inspected: [], outcome: { status, reason: "Muse could not review" },
+      startedAt: timestamp, durationMs: 1, durationSource: "measured" as const, timedOut: false };
+    const round = { version: 11, repo: "test", correlationId: status, targetRef: "head", changedFiles: [], findings: [],
+      selectedSeatIds: [seat.seatId], census: [seat] };
+    assert.equal(writer.recordRound({ ...round, version: 10 }, timestamp).ok, false);
+    assert.equal(writer.recordRound({ ...round, census: [{ ...seat, costUsd: 4 }] }, timestamp).ok, false);
+    assert.equal(writer.recordRound({ ...round, selectedSeatIds: ["qwen3.8-gw"],
+      census: [{ ...seat, seatId: "qwen3.8-gw" }] }, timestamp).ok, false);
+    assert.equal(writer.recordRound(round, timestamp).ok, true);
+  }
+  const seat = queryLiveScorecard(sql, { repo: "test" }).seats[0];
+  assert.deepEqual([seat?.unavailableRounds, seat?.attemptedRounds, seat?.unmeteredCostRounds], [2, 0, 0]);
+});
+
+void test("returns pinned review query date errors before opening the store", () => {
+  const unopened = new Proxy({} as ReviewToolStore, { get: () => assert.fail("Unexpected store access") });
+  for (const [arguments_, message] of [
+    [{ from: "yesterday" }, "from must be an ISO-8601 timestamp"],
+    [{ to: "yesterday" }, "to must be an ISO-8601 timestamp"],
+    [{ from: "2026-02-02T00:00:00Z", to: "2026-02-01T00:00:00Z" }, "from must not be later than to"],
+  ] as const) assert.deepEqual(dispatchReviewHistoryTool({ name: "review_query", arguments: arguments_ }, unopened), {
+    outcome: "tool-result", result: { isError: true, content: [{ type: "text", text: JSON.stringify({ code: "BAD_INPUT", message }, null, 2) }] },
+  });
+});
+
+void test("refuses invalid and unsupported review tool calls before opening the store", () => {
+  const unopened = new Proxy({} as ReviewToolStore, { get: () => assert.fail("Unexpected store access") });
+  const round = { repo: "test", correlationId: "round", targetRef: "head", changedFiles: [], findings: [],
+    census: [{ seatId: "reviewer", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }] };
+  for (const operation of [
+    { name: "review_record", operationId: "malformed", arguments: {} },
+    { name: "review_record", operationId: "\ud800", arguments: round },
+    { name: "review_record", operationId: "self-supersede",
+      arguments: { ...round, supersedesRoundKey: JSON.stringify(["test", "round", "head"]) } },
+    { name: "review_record", operationId: "blank-under-delivered", arguments: {
+      ...round,
+      census: [{ seatId: "reviewer", inspected: [], outcome: { status: "under_delivered", text: " ",
+        reason: "Finding missing", announcedCount: 1, deliveredCount: 0, usage: null } }],
+    } },
+    ...["ship", "PASS", "", null].map((roundVerdict) =>
+      ({ name: "review_record" as const, operationId: "bad-round-verdict", arguments: { ...round, roundVerdict } })),
+    { name: "review_disposition_record", operationId: "missing-reason", arguments: { repo: "test", clusterKey: "one", action: "dismiss" } },
+    { name: "review_query", arguments: { pr: 12, roundId: "exclusive" } },
+    { name: "review_disposition_query", arguments: { asOf: "not-a-date" } },
+    ...[0, -1, 1.5, "3191", null].map((pr) =>
+      ({ name: "review_record" as const, operationId: "bad-recorded-pr", arguments: { ...round, pr } })),
+    { name: "review_recurrence_query", arguments: { to: "2026-02-30T00:00:00Z" } },
+    { name: "review_recurrence_report", arguments: { from: timestamp, windowDays: 7 } },
+    { name: "review_disposition_family_labels", arguments: { repo: "unexpected" } },
+  ] satisfies ReviewHistoryOperation[]) {
+    assert.equal(toolErrorCode(dispatchReviewHistoryTool(operation, unopened)), "BAD_INPUT");
+  }
+  for (const [args, operationId, code] of [
+    [{ apply: true }, "apply", "LEGACY_APPLY_UNAVAILABLE"],
+    [{ apply: true, supersede: 2 }, "supersede", "LEGACY_APPLY_UNAVAILABLE"],
+    [{ apply: true, supersede: { targetBatchId: 1 } }, "malformed", "BAD_INPUT"],
+    [{}, undefined, "LEGACY_PREVIEW_UNAVAILABLE"],
+    [{ supersede: 2, acceptWidening: ["seat"] }, undefined, "LEGACY_PREVIEW_UNAVAILABLE"],
+    [{ reactivate: 2 }, "dry-reactivate", "BAD_INPUT"],
+    [{ apply: true, reactivate: 2 }, " ", "BAD_INPUT"],
+    [{ list: true, limit: 5 }, undefined, "BAD_INPUT"],
+  ] as const) {
+    const operation = { name: "review_backfill", arguments: structuredClone(args) as Record<string, never>,
+      ...(operationId === undefined ? {} : { operationId }) } satisfies ReviewHistoryOperation;
+    assert.equal(toolErrorCode(dispatchReviewHistoryTool(operation, unopened)), code, JSON.stringify(args));
+  }
+  for (const [name, code] of [
+    ["judge.claim", "JUDGE_CLAIM_UNAVAILABLE"], ["judge.fail", "JUDGE_FAIL_UNAVAILABLE"],
+    ["judge.skip", "JUDGE_SKIP_UNAVAILABLE"], ["judge.complete", "JUDGE_COMPLETE_UNAVAILABLE"],
+  ] as const) {
+    const operation = { name, operationId: name, arguments: { roundKey: "round", judgeRunId: "judge", details: {} } };
+    assert.deepEqual(dispatchReviewHistoryTool(operation, unopened), { outcome: "judge-result", result: { ok: false, code } });
+  }
+});
+
+const recurrenceOracle = JSON.parse(readFileSync(new URL("./fixtures/recurrence-oracle.json", import.meta.url), "utf8")) as {
+  cases: {
+    name: "review_recurrence_query" | "review_recurrence_report";
+    args: ReviewHistoryOperation["arguments"];
+    isError: boolean;
+    state: string;
+    sha256: string;
+  }[];
+};
+
+function assertRecurrenceParity(context: TestContext, name: "review_recurrence_query" | "review_recurrence_report" | "invalid") {
+  const { sql, options } = fixture(context);
+  sql.exec(readFileSync(new URL("./fixtures/recurrence.sql", import.meta.url), "utf8"));
+  assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(), []);
+  sql.exec("PRAGMA journal_mode = DELETE");
+  sql.close();
+  const original = readFileSync(options.databasePath);
+  const reader = name === "invalid" ? null : openReviewHistory(options);
+  const cases = recurrenceOracle.cases.filter((entry) => {
+    const badInput = entry.state === "BAD_INPUT";
+    return name === "invalid" ? badInput : entry.name === name && !badInput;
+  });
+  assert.ok(cases.length > 0);
+  const write = () => assert.fail("Recurrence must not write history");
+  const store = reader === null ? new Proxy({} as ReviewToolStore, { get: () => assert.fail("Invalid recurrence reached history") }) : { ...reader, write };
+  try {
+    for (const entry of cases) {
+      const result = dispatchReviewHistoryTool({ name: entry.name, arguments: entry.args }, store, timestamp);
+      const label = JSON.stringify(entry.args);
+      assert.equal(result.outcome, "tool-result", label);
+      assert.equal(result.result.isError, entry.isError ? true : undefined, label);
+      assert.equal(result.result.content.length, 1, label);
+      const block = result.result.content[0]!;
+      assert.equal(block.type, "text", label);
+      assert.ok(typeof block.text === "string", label);
+      const payload = JSON.parse(block.text) as { state?: string; code?: string };
+      assert.equal(payload.state ?? payload.code, entry.state, label);
+      assert.equal(createHash("sha256").update(block.text).digest("hex"), entry.sha256, `${label}: ${block.text}`);
+    }
+  } finally {
+    reader?.close();
+  }
+  assert.deepEqual(readFileSync(options.databasePath), original);
+  assert.equal(existsSync(options.databasePath + "-wal"), false);
+  assert.equal(existsSync(options.databasePath + "-shm"), false);
+}
+
+void test("matches the pinned recurrence counts for aliases and exact finding identity", (context) => {
+  assertRecurrenceParity(context, "review_recurrence_query");
+});
+
+void test("matches the pinned recurrence alerts across dismissal and re-alert", (context) => {
+  assertRecurrenceParity(context, "review_recurrence_report");
+});
+
+void test("refuses invalid recurrence windows without opening history", (context) => {
+  assertRecurrenceParity(context, "invalid");
+});
+
+void test("matches the pinned scorecard verify replies on a typed canonical read", async () => {
+  const { fixtures } = JSON.parse(readFileSync(new URL("./fixtures/scorecard-verify-oracle.json", import.meta.url), "utf8")) as {
+    fixtures: { name: string; document: string | null; redactions: number; contract: { targetPath: string }; expected: unknown }[];
+  };
+  const provenance = { review: { state: "unknown", basis: "fixture" }, agentWritten: { value: "unknown", basis: "fixture" },
+    author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" } } as const;
+  assert.equal(fixtures.length, 13);
+  for (const { name, document, redactions, contract, expected } of fixtures) {
+    const result = await dispatchScorecardVerify({ contract }, (path) => {
+      assert.ok(!path.startsWith("_inbox/"), "a staged target must refuse before reading");
+      return Promise.resolve(document === null ? { outcome: "answered", isError: true, text: `[NOT_FOUND] no such doc: ${path}` }
+        : { outcome: "answered", isError: false, text: "Document read", structuredContent: { path, content: document, provenance, redactions } });
+    });
+    assert.deepEqual(result, { outcome: "tool-result", result: expected }, name);
+  }
+  const incomplete = { ...fixtures[0]!.contract, totals: {} };
+  const refused = await dispatchScorecardVerify({ contract: incomplete }, () => assert.fail("an incomplete contract must refuse before reading"));
+  assert.match(JSON.stringify(refused), /BAD_INPUT.*every row label/su);
+});
+
+const legacyOracle = JSON.parse(readFileSync(new URL("./fixtures/legacy-oracle.json", import.meta.url), "utf8")) as
+  { cases: { args: ReviewHistoryOperation["arguments"]; isError: boolean; sha256: string }[] };
+
+void test("matches the pinned backfill list and reactivation replies and replays a reactivation", (context) => {
+  for (const entry of legacyOracle.cases) {
+    const { sql, options, read, open } = fixture(context);
+    sql.exec(readFileSync(new URL("./fixtures/legacy.sql", import.meta.url), "utf8"));
+    provisionReviewReceipts(options);
+    const writer = open();
+    const store: ReviewToolStore = { ...read(), write: (request) =>
+      writer.writeWithReceipt({ callerNodeId: "private-node", operationId: "reactivate" }, request) };
+    const operation = { name: "review_backfill", arguments: entry.args,
+      ...(Object.hasOwn(entry.args, "reactivate") ? { operationId: "reactivate" } : {}) } as ReviewHistoryOperation;
+    for (const attempt of ["first", "replay"]) {
+      const { result } = dispatchReviewHistoryTool(operation, store, timestamp) as unknown as { result: { isError?: true; content: { text: string }[] } };
+      assert.deepEqual([result.isError, createHash("sha256").update(result.content[0]!.text).digest("hex")],
+        [entry.isError || undefined, entry.sha256], `${attempt} ${JSON.stringify(entry.args)}`);
+    }
+  }
+});
+
+void test("serves judge runs with the host's staleness decision and refuses a broken routing partition", (context) => {
+  const { sql, read } = fixture(context);
+  const at = (seconds: number) => new Date(Date.parse(timestamp) - seconds * 1000).toISOString();
+  for (const round of ["judged", "live", "stale"]) {
+    sql.prepare(`INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable,
+      comparability_reason, changed_files_json, payload_json) VALUES (?, 'pr:1', 'owner/project', 'head', ?, 'test', 1, '', '[]', '{}')`)
+      .run(round, timestamp);
+  }
+  sql.exec(`INSERT INTO review_finding VALUES ('judged', 'one', 'accepted', 'high', 'One', 'seat', '[]', NULL),
+    ('judged', 'two', 'accepted', 'low', 'Two', 'seat', '[]', NULL)`);
+  sql.exec(`INSERT INTO review_finding_routing VALUES (1, 'judged', 'one', 'queue', 'queue', 'reason', 'judge', 'rules', 'router', '', 'actor', 'op', 'run'),
+    (2, 'judged', 'one', 'publish', 'publish', 'reason', 'judge', 'rules', 'router', '', 'actor', 'op', 'run'),
+    (3, 'judged', 'two', 'queue', 'queue', 'reason', 'judge', 'rules', 'router', '', 'actor', 'op', 'run')`);
+  const run = sql.prepare(`INSERT INTO review_judge_run VALUES (?, ?, 'model', 'effort', 0.5, 'known', NULL, ?, NULL, 'done', ?, ?)`);
+  run.run("completed-run", "judged", "completed", at(7200), at(7000));
+  run.run("live-run", "live", "claimed", at(3600), at(3600));
+  run.run("stale-run", "stale", "claimed", at(3600.001), at(3600.001));
+  const store = { ...read(), write: () => assert.fail("Judge reads must not write") };
+  const judge = (name: "judge.runs" | "judge.routing-counts", roundKey: string) =>
+    dispatchReviewHistoryTool({ name, arguments: { roundKey } }, store, timestamp) as unknown as { result: { runs: { stale: boolean; status: string }[] } };
+  assert.deepEqual(["judged", "live", "stale"].map((roundKey) => judge("judge.runs", roundKey).result.runs.map((entry) => [entry.status, entry.stale])),
+    [[["completed", false]], [["claimed", false]], [["claimed", true]]]);
+  assert.deepEqual(judge("judge.routing-counts", "judged"),
+    { outcome: "judge-result", result: { ok: true, published: 1, queued: 1, suppressRecommended: 0 } });
+  sql.exec("INSERT INTO review_finding VALUES ('judged', 'three', 'accepted', 'low', 'Three', 'seat', '[]', NULL)");
+  assert.deepEqual(judge("judge.routing-counts", "judged"), { outcome: "judge-result", result: { ok: false, code: "STORE_ERROR",
+    message: "judge routing partition mismatch for round 'judged': 2 routed candidates for 3 findings" } });
+});
+
+void test("backfill preview matches the pinned bytes without changing the database or WAL", async (context) => {
+  const { sql, options } = fixture(context);
+  sql.exec("PRAGMA wal_autocheckpoint = 0");
+  const originalMain = readFileSync(options.databasePath);
+  sql.exec(readFileSync(new URL("./fixtures/backfill-preview.sql", import.meta.url), "utf8"));
+  const files = [options.databasePath, options.databasePath + "-wal"];
+  const before = files.map((file) => readFileSync(file));
+  assert.deepEqual(before[0], originalMain);
+  const bytes = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+  const { cases } = JSON.parse(bytes("backfill-preview-oracle.json")) as {
+    cases: { args: { supersede?: number }; paths: string[]; isError: boolean; sha256: string }[];
+  };
+  const provenance = { review: { state: "unknown", basis: "fixture" }, agentWritten: { value: "unknown", basis: "fixture" },
+    author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" } } as const;
+  const read = () => {
+    const reader = openReviewHistory(options);
+    try { return reader.readLegacyPreviewBaseline(); }
+    finally { reader.close(); }
+  };
+  const parserUrl = new URL("../src/legacy-scorecards/", import.meta.url);
+  const snapshot = JSON.parse(readFileSync(new URL("snapshot.json", parserUrl), "utf8")) as {
+    sha256: string; removedReexport: string; internalDeclarations: string[];
+    importSubstitutions: Record<string, string>; commentSubstitutions: Record<string, string>;
+  };
+  const typeImport = snapshot.removedReexport.replace("export type", "import type");
+  let parser = readFileSync(new URL("parser.ts", parserUrl), "utf8").replace(typeImport, typeImport + "\n" + snapshot.removedReexport);
+  for (const declaration of snapshot.internalDeclarations) parser = parser.replace("\n" + declaration, "\nexport " + declaration);
+  for (const [original, local] of Object.entries(snapshot.importSubstitutions)) parser = parser.replaceAll(JSON.stringify(local), JSON.stringify(original));
+  for (const [original, local] of Object.entries(snapshot.commentSubstitutions)) parser = parser.replace(local, original);
+  assert.equal(createHash("sha256").update(parser).digest("hex"), snapshot.sha256);
+  assert.equal(cases.length, 8);
+  for (const entry of cases) {
+    const requested: string[] = [];
+    const result = await dispatchBackfillPreview(entry.args, (path) => {
+      requested.push(path);
+      const content = bytes(path.includes("invalid") ? "backfill-preview-invalid.md" : "backfill-preview-good.md");
+      return Promise.resolve({ outcome: "answered", isError: false, text: "unrelated banner", structuredContent: {
+        path: path.replace(/^\.\//u, ""), content, provenance, redactions: Number(path.includes("redacted")),
+      } });
+    }, entry.args.supersede === undefined ? () => assert.fail("Plain preview opened history") : read, new AbortController().signal, Infinity);
+    assert.equal(result.outcome, "tool-result");
+    const received = result.result.content[0]?.text;
+    assert.equal(typeof received, "string");
+    assert.deepEqual([result.result.isError, createHash("sha256").update(received as string).digest("hex"), requested],
+      [entry.isError || undefined, entry.sha256, entry.paths], JSON.stringify(entry.args));
+  }
+  assert.deepEqual(files.map((file) => readFileSync(file)), before);
+  sql.exec("UPDATE review_legacy_reconciliation SET observed_json = '{}' WHERE batch_id = 4292");
+  assert.throws(read, /Invalid legacy reconciliation row/u);
+});
+
+void test("backfill preview handles typed refusal, malformed replies and cancellation before opening history", async () => {
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const noStore = () => assert.fail("Preview opened history before reading the corpus");
+  const args = { supersede: 1, sourcePaths: ["first.md", "second.md"] };
+  const pending = dispatchBackfillPreview(args, (path) => {
+    assert.equal(path, "first.md");
+    entered.resolve();
+    return new Promise(() => undefined);
+  }, noStore, controller.signal, Infinity);
+  await entered.promise;
+  controller.abort();
+  assert.match(JSON.stringify(await pending), /Review backfill preview timed out/u);
+  const expired = await dispatchBackfillPreview(args, () => assert.fail("Expired preview read the corpus"),
+    noStore, new AbortController().signal, 0);
+  assert.match(JSON.stringify(expired), /Review backfill preview timed out/u);
+  for (const [reply, message] of [
+    [{ outcome: "refused", refusal: "typed-read-unavailable", message: "raw banner" }, "Canonical corpus read refused"],
+    [{ outcome: "answered", isError: true, text: "raw banner" }, "Canonical corpus document could not be read"],
+    [{ outcome: "answered", isError: false, text: "raw banner" }, "Canonical corpus document was not returned"],
+  ] as const) {
+    const result = await dispatchBackfillPreview(args, () => Promise.resolve(reply), noStore, new AbortController().signal, Infinity);
+    assert.equal(toolErrorCode(result), "STORE_ERROR");
+    assert.match(JSON.stringify(result), new RegExp(message, "u"));
+    assert.doesNotMatch(JSON.stringify(result), /raw banner/u);
+  }
+});

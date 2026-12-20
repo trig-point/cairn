@@ -1,0 +1,114 @@
+import type { KeelNote, Observation, StoredSnapshot } from "@cairn/contract/tracked-work";
+
+/**
+ * How far a keel read may trail the membership read it is checked against. A poll reads the keel just after
+ * membership, so a healthy pair is never apart by this much; only a membership follow-up or a skipped keel read is.
+ */
+export const KEEL_BEHIND_MEMBERSHIP_MS = 15 * 60_000;
+
+export type KeelCheckInput = Readonly<{
+  keel: Observation<"keel">;
+  membership: Observation<"membership">;
+  /** Epoch milliseconds the page is evaluated at. */
+  now: number;
+  /** The connection's stale limit for both reads; null never makes them stale. */
+  staleAfterMs: number | null;
+  /** Uppercase keys resolved in another project. */
+  resolved?: ReadonlySet<string>;
+  /** Uppercase member keys named by another project's keel. */
+  namedElsewhere?: ReadonlySet<string>;
+}>;
+
+type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
+type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
+
+/**
+ * Compares a project's keel with its Linear membership. It runs only when both reads are current; otherwise it returns
+ * one `keel-check-unavailable` per failing read, never an empty list. Notes describe the keel and never feed the status.
+ */
+export function checkKeel(input: KeelCheckInput): KeelNote[] {
+  const reads = currentKeelReads(input);
+  return reads.kind === "current" ? compare(reads.keel.tasks, reads.present, input.resolved, input.namedElsewhere) : [...reads.notes];
+}
+
+export type CurrentKeelReads =
+  | Readonly<{ kind: "current"; keel: StoredSnapshot<"keel">; present: readonly Present[] }>
+  | Readonly<{ kind: "unavailable"; notes: readonly Unavailable[] }>;
+
+export function currentKeelSnapshot(keel: Observation<"keel">, clock: Pick<KeelCheckInput, "now" | "staleAfterMs">): StoredSnapshot<"keel"> | null {
+  return unavailableRead("keel", keel, clock) === null ? confirmedRead(keel)?.snapshot ?? null : null;
+}
+
+/**
+ * The keel and membership when both reads are confirmed, have not failed, are within the stale limit, and the keel is
+ * not behind membership; otherwise one `keel-check-unavailable` per failing read. Anything that acts on the keel checks this first.
+ */
+export function currentKeelReads(input: KeelCheckInput): CurrentKeelReads {
+  const unavailable = [unavailableRead("keel", input.keel, input), unavailableRead("membership", input.membership, input)]
+    .filter((note): note is Unavailable => note !== null);
+  if (unavailable.length > 0) return { kind: "unavailable", notes: unavailable };
+  const keel = confirmedRead(input.keel)!;
+  const membership = confirmedRead(input.membership)!;
+  if (Date.parse(membership.readAt) - Date.parse(keel.readAt) > KEEL_BEHIND_MEMBERSHIP_MS) {
+    return { kind: "unavailable", notes: [{ code: "keel-check-unavailable", read: "keel", reason: "behind-membership", failure: null }] };
+  }
+  const present = membership.snapshot.members.filter((member): member is Present => member.presence === "present");
+  return { kind: "current", keel: keel.snapshot, present };
+}
+
+function confirmedRead<Role extends "keel" | "membership">(observation: Observation<Role>) {
+  return "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed : null;
+}
+
+function unavailableRead(read: Unavailable["read"], observation: Observation<"keel" | "membership">, { now, staleAfterMs }: Pick<KeelCheckInput, "now" | "staleAfterMs">): Unavailable | null {
+  const note = (reason: Unavailable["reason"], failure: string | null = null): Unavailable => ({ code: "keel-check-unavailable", read, reason, failure });
+  if (!("latest" in observation)) return note("unread");
+  // A source that failed from its first read has nothing confirmed, and its failure is the only reason there is.
+  if (observation.latest.outcome === "failed") return note("failed", observation.latest.failure);
+  if (observation.confirmed === null) return note("unread");
+  if (observation.confirmed.outcome === "absent") return note("absent");
+  if (staleAfterMs !== null && now - Date.parse(observation.confirmed.readAt) > staleAfterMs) return note("stale");
+  return null;
+}
+
+type KeelTask = StoredSnapshot<"keel">["tasks"][number];
+
+/** Task notes in file order, then open members the keel never names, in membership order. */
+function compare(tasks: readonly KeelTask[], present: readonly Present[], resolved?: ReadonlySet<string>, namedElsewhere?: ReadonlySet<string>): KeelNote[] {
+  const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
+  const ticketOf = new Map(tasks.map(({ task, ticket }) => [task, ticket?.toUpperCase()]));
+  const localTickets = new Set([...ticketOf.values()].flatMap((ticket) => ticket !== undefined && byIdentifier.has(ticket) ? [ticket] : []));
+  const notes = tasks.flatMap((task): KeelNote[] => {
+    if (task.ticket === null) return task.checked || task.noPr !== null ? [] : [{ code: "task-without-ticket", task: task.task }];
+    const key = task.ticket.toUpperCase();
+    const member = byIdentifier.get(key);
+    if (member === undefined) return resolved?.has(key) === true ? [] : [{ code: "keel-ticket-not-member", task: task.task, ticket: task.ticket }];
+    const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
+    return [...stateNote, ...dependencyNotes(task, member, ticketOf, localTickets)];
+  });
+  const unkeeled = present.filter(({ identifier, category }) => !localTickets.has(identifier.toUpperCase())
+    && namedElsewhere?.has(identifier.toUpperCase()) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
+  return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
+}
+
+/** A ticked task agrees only with a Done ticket and an open task only with an open one; a canceled ticket never agrees. */
+function stateDisagrees(task: KeelTask, member: Present): boolean {
+  return member.category === "canceled" || task.checked !== (member.category === "completed");
+}
+
+/**
+ * Edges both sides can express: keel prerequisites whose tickets are members, and Linear blockers that are keeled
+ * members. A blocker outside the project stays on the member's row and is never a disagreement.
+ */
+function dependencyNotes(task: KeelTask, member: Present, ticketOf: ReadonlyMap<string, string | undefined>, localTickets: ReadonlySet<string>): KeelNote[] {
+  const inKeel = new Set(task.dependsOn.flatMap((dependency) => {
+    const ticket = ticketOf.get(dependency);
+    return typeof ticket === "string" && localTickets.has(ticket) ? [ticket] : [];
+  }));
+  const inLinear = new Set(member.blockedBy.map(({ identifier }) => identifier.toUpperCase()).filter((identifier) => localTickets.has(identifier)));
+  const note = (blocker: string, edgeIn: "keel" | "linear"): KeelNote => ({ code: "dependency-disagrees", task: task.task, issueRef: member.issueRef, blocker, edgeIn });
+  return [
+    ...[...inKeel].filter((blocker) => !inLinear.has(blocker)).map((blocker) => note(blocker, "keel")),
+    ...[...inLinear].filter((blocker) => !inKeel.has(blocker)).map((blocker) => note(blocker, "linear")),
+  ];
+}

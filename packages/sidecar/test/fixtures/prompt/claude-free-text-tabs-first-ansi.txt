@@ -1,0 +1,31 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;153;153;153mv2.1.289[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;153;153;153mSonnet 5.5 with high effort · Claude Max[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;153;153;153m/…/project[0m
+
+[0m[38;2;255;193;7m⚠ Your login expires in 2 days[0m[38;2;153;153;153m · run /login to renew[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse AskUserQuestion directly once with two questions in the same call. [0m[48;2;55;55;55m  [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mFirst: "Which deployment colour?", header "Colour", options "Amber" [0m[48;2;55;55;55m     [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55m(warm colour) and "Indigo" (cool colour). Second: "Which evidence [0m[48;2;55;55;55m       [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55msize?", header "Size", options "Small" (one screenshot) and "Large" (two[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mscreenshots). Do nothing else.[0m[48;2;55;55;55m                                           [0m
+[0m[38;2;153;153;153m───────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;153;153;153m← [0m[38;2;0;0;0m[48;2;177;185;249m ☐ Colour  [0m☐ Size  ✔ Submit  →
+
+[0m[1m[38;2;255;255;255mWhich deployment colour?[0m
+
+[0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mAmber[0m
+     [0m[38;2;153;153;153mWarm colour[0m
+  [0m[38;2;153;153;153m2. [0mIndigo
+     [0m[38;2;153;153;153mCool colour[0m
+  [0m[38;2;153;153;153m3. Type something.[0m
+[0m[38;2;153;153;153m───────────────────────────────────────────────────────────────────────────[0m
+  4. Chat about this
+
+[0m[38;2;153;153;153mEnter to select · Tab/Arrow keys to navigate · Esc to cancel[0m
+
+
+
+
+                                                         

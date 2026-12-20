@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full attempt 1 call 3: MainPID requested for a timer, which has none",
+  "call": [
+    "systemctl",
+    "--user",
+    "show",
+    "--property=LoadState,ActiveState,SubState,MainPID,FragmentPath,UnitFileState",
+    "--",
+    "cairn-lane-smoke-cai-2058.timer"
+  ],
+  "exitCode": 0,
+  "stdout": "LoadState=not-found\nActiveState=inactive\nSubState=dead\nFragmentPath=\nUnitFileState=\n",
+  "stderr": ""
+}

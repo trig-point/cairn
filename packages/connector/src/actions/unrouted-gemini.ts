@@ -1,0 +1,253 @@
+import { readFile } from "node:fs/promises";
+import { dirname, join, posix } from "node:path";
+import { herdrSessionSourceFor, isResumeSessionId } from "@cairn/contract";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn/herdr-client";
+import type { ProcessIdentity } from "../agent-identities.ts";
+import type { ProcessReadBounds } from "../agent-process-reader.ts";
+import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
+import { agentProcessId, harnessArgv } from "../launch-readback.ts";
+import { markedProcess } from "../managed-pane-launch.ts";
+import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
+
+const UNROUTED = "unrouted-agy";
+const UNREAD = "agy-could-not-check";
+const GRACE_MS = 2_000;
+type Refusal = typeof UNROUTED | typeof UNREAD;
+type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string };
+type Options = {
+  attempts: StartAttempts;
+  read: (method: string, params: { pane_id: string }, expected: string, options: DaemonRequestOptions) =>
+    Promise<Readonly<Record<string, unknown>>>;
+  coverage: () => { served: boolean | undefined; baseUrl: string | undefined };
+  daemonIdentity: () => string | undefined;
+  listedAgent: (paneId: string) => Pick<RawAgentSnapshot, "agent" | "agent_session"> | undefined;
+  generation: () => number | undefined;
+  readBirth: (pid: number, bounds: ProcessReadBounds) => Promise<ProcessIdentity | undefined>;
+  processStartResolutionMs: number;
+  clock: MonotonicClock;
+  wallClock?: () => number;
+  timer: (callback: () => void, milliseconds: number) => void;
+  diagnose: (message: string) => void;
+  signal?: (pid: number, signal: 0 | "SIGTERM" | "SIGKILL") => void;
+  readEnvironment?: typeof readGeminiChildEnvironment;
+};
+
+export class UnroutedGemini {
+  private readonly observing = new Map<string, number>();
+  private readonly stopping = new Set<string>();
+  private readonly lastStatus = new Map<string, Verdict>();
+
+  private readonly options: Options;
+
+  public constructor(options: Options) { this.options = options; }
+
+  public observe(agents: readonly RawAgentSnapshot[], generation: number): readonly RawAgentSnapshot[] {
+    const listed = new Set(agents.filter(agent => agent.agent === "agy").map(agent => agent.pane_id));
+    const served = listed.size === 0 ? false : this.options.coverage().served;
+    for (const paneId of this.lastStatus.keys()) {
+      if (!listed.has(paneId)) this.lastStatus.delete(paneId);
+    }
+    if (served === false) return agents;
+    return agents.map(agent => {
+      const paneId = agent.pane_id;
+      if (agent.agent !== "agy") return agent;
+      const target = { paneId, workspaceId: agent.workspace_id, terminalId: agent.terminal_id };
+      const lane = this.lane(target, geminiSessionOf(agent.agent_session));
+      if (this.observing.get(paneId) !== generation) {
+        this.observing.set(paneId, generation);
+        void this.refusal(paneId, generation, Deadline.after(GRACE_MS, this.options.clock), undefined, undefined, agent.terminal_id).finally(() => {
+          if (this.observing.get(paneId) === generation) this.observing.delete(paneId);
+        });
+      }
+      const last = this.lastStatus.get(paneId);
+      const verified = last?.status === "verified" && last.terminalId === agent.terminal_id;
+      const refused = (last?.status === UNROUTED || last?.status === UNREAD) && last.terminalId === agent.terminal_id;
+      return lane === null || (lane !== undefined && (!verified || served !== true)) || refused
+        ? { ...agent, interactive_ready: false } : agent;
+    });
+  }
+
+  public generationChanged(): void {
+    this.lastStatus.clear();
+  }
+
+  public tracks(paneId: string, ...sample: [] | [unknown]): boolean {
+    const listed = this.options.listedAgent(paneId);
+    if (isOtherAgent(listed?.agent)) return false;
+    if (sample.length !== 0 && listed?.agent !== "agy" && geminiSessionOf(listed?.agent_session) === undefined && !isAgy(sample[0])) return false;
+    return this.options.coverage().served !== false;
+  }
+
+  public async refusal(paneId: string, generation: number, deadline: Deadline, signal?: AbortSignal, foreground?: unknown,
+    observedTerminal?: string): Promise<Refusal | undefined> {
+    if (this.options.coverage().served === false) return undefined;
+    const verdict = await this.inspect(paneId, generation, deadline, signal, foreground, observedTerminal);
+    if (signal?.aborted || this.options.generation() !== generation) return verdict.status === "clear" ? undefined : UNREAD;
+    const { status, process: identity } = verdict;
+    const previous = this.lastStatus.get(paneId);
+    if (status === "clear") this.lastStatus.delete(paneId);
+    else this.lastStatus.set(paneId, verdict);
+    const report = (reading: string) => this.options.diagnose(`Gemini gateway pane ${paneId}: ${reading}`);
+    if (status === UNROUTED && identity !== undefined && !this.stopping.has(paneId)) {
+      this.stopping.add(paneId);
+      void this.stop(paneId, generation, identity, verdict.laneId).then(
+        () => report("unrouted-agy, stopped"),
+        () => report("unrouted-agy, exit unconfirmed"),
+      ).finally(() => this.stopping.delete(paneId));
+    } else if (status !== "clear" && status !== previous?.status && !this.stopping.has(paneId)) {
+      report(status === "verified" ? "checked, 0 unrouted" : status);
+    }
+    return status === UNREAD || status === UNROUTED ? status : undefined;
+  }
+
+  private lane(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, session: string | undefined): GeminiGatewayLane | null | undefined {
+    try {
+      const identity = this.options.daemonIdentity();
+      return identity === undefined ? null : this.options.attempts.geminiGatewayLane(target, identity, session);
+    } catch { return null; }
+  }
+
+  private async inspect(paneId: string, generation: number, deadline: Deadline, signal?: AbortSignal, foreground?: unknown,
+    observedTerminal?: string): Promise<Verdict> {
+    const params = { pane_id: paneId };
+    const request = { expectedGeneration: generation, deadline };
+    let terminalId: string | undefined;
+    try {
+      const { pane: rawPane } = await this.options.read("pane.get", params, "pane_info", request);
+      const pane = asRecord(rawPane);
+      if (pane?.pane_id !== paneId || typeof pane.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
+      if (isOtherAgent(pane.agent)) return { status: "clear" };
+      terminalId = pane.terminal_id;
+      const reported = geminiSessionOf(pane.agent_session);
+      const target = { paneId, terminalId, workspaceId: pane.workspace_id };
+      const lane = this.lane(target, reported);
+      const hasAgy = pane.agent === "agy" || isAgy(foreground);
+      if (lane === undefined && !hasAgy) return { status: "clear" };
+      if (lane === null && !hasAgy && reported === undefined) return { status: "clear" };
+      if (lane === null || deadline.expired()) return { status: UNREAD, terminalId };
+      return await this.inspectForeground(target, lane, reported, request, signal, foreground);
+    } catch {
+      terminalId ??= observedTerminal;
+      if (terminalId !== undefined) return { status: UNREAD, terminalId };
+      try { return { status: this.options.attempts.hasGeminiGatewayLane(paneId) ? UNREAD : "clear" }; }
+      catch { return { status: UNREAD }; }
+    }
+  }
+
+  private async inspectForeground(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, recorded: GeminiGatewayLane | undefined,
+    reported: string | undefined, request: { expectedGeneration: number; deadline: Deadline }, signal?: AbortSignal, foreground?: unknown): Promise<Verdict> {
+    const { read, readBirth, attempts } = this.options;
+    const { terminalId } = target;
+    const { expectedGeneration, deadline } = request;
+    const info = foreground ?? (await read("pane.process_info", { pane_id: target.paneId }, "pane_process_info", request)).process_info;
+    const argv = foregroundArgv(info);
+    if (argv === undefined || deadline.expired()) return { status: UNREAD, terminalId };
+    const pid = agentProcessId(info);
+    if (pid === undefined || !isAgy(info)) return { status: recorded === undefined ? "clear" : UNROUTED, terminalId };
+    const conversation = conversationOf(argv, reported);
+    const lane = recorded ?? this.lane(target, conversation);
+    if (lane === null) return { status: UNREAD, terminalId };
+    if (lane === undefined) return { status: "clear" };
+    if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
+    const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
+    if (birth === undefined || deadline.expired() || this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
+    const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, pid, expectedGeneration, request, signal) : "unmarked";
+    if (marked === "unread") return { status: UNREAD, terminalId };
+    if (marked === "stale") return { status: UNROUTED, terminalId };
+    if (marked === "verified") return verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
+    return lane.sessionId !== null && lane.sessionId === conversation
+      ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
+  }
+
+  private async verifyMark(lane: GeminiGatewayLane, info: unknown, pid: number, generation: number,
+    request: DaemonRequestOptions & { deadline: Deadline }, signal?: AbortSignal): Promise<"verified" | "unmarked" | "stale" | "unread"> {
+    const expected = lane.marker.childEnv;
+    if (expected === undefined || markedProcess(info, lane.marker) !== pid) return "unmarked";
+    const claim = await readFile(join(dirname(lane.marker.link), "pid"), "utf8");
+    if (claim.trim() !== String(pid)) return "unmarked";
+    const matches = await (this.options.readEnvironment ?? readGeminiChildEnvironment)(pid, expected,
+      { timeoutMs: request.deadline.remainingMs(), signal });
+    if (matches === undefined || request.deadline.expired() || this.options.generation() !== generation) return "unread";
+    if (!matches) return "unmarked";
+    const reread = await this.options.read("pane.process_info", { pane_id: lane.paneId }, "pane_process_info", request);
+    if (request.deadline.expired() || this.options.generation() !== generation) return "unread";
+    const { served, baseUrl } = this.options.coverage();
+    if (served !== true || baseUrl === undefined) return "unread";
+    return lane.currentDaemon && baseUrl === expected.set.GOOGLE_GEMINI_BASE_URL && markedProcess(reread.process_info, lane.marker) === pid
+      ? "verified" : "stale";
+  }
+
+  private async stop(paneId: string, generation: number, identity: ProcessIdentity, laneId: string | undefined): Promise<void> {
+    const send = (signal: 0 | "SIGTERM" | "SIGKILL") => {
+      try {
+        (this.options.signal ?? process.kill)(identity.pid, signal);
+        return true;
+      } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
+    };
+    const oldEnoughAt = identity.startedAtMs + 2 * this.options.processStartResolutionMs;
+    const wallClock = this.options.wallClock ?? Date.now;
+    const marginLimit = 3 * this.options.processStartResolutionMs;
+    const wait = Deadline.after(marginLimit, this.options.clock);
+    for (let margin = oldEnoughAt - wallClock(); margin > 0; margin = oldEnoughAt - wallClock()) {
+      if (margin > marginLimit || wait.expired() || this.options.generation() !== generation
+        || this.options.coverage().served !== true) throw new Error("agy ownership changed");
+      await new Promise<void>(resolve => { this.options.timer(resolve, wait.capWait(Math.min(50, margin))); });
+    }
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      if (this.options.generation() !== generation || this.options.coverage().served !== true) throw new Error("agy ownership changed");
+      if (signal === "SIGKILL" && !send(0)) return;
+      const deadline = Deadline.after(GRACE_MS, this.options.clock);
+      const current = await this.inspect(paneId, generation, deadline);
+      if (current.status !== UNROUTED || current.laneId !== laneId || current.process?.pid !== identity.pid
+        || current.process.startedAtMs !== identity.startedAtMs || this.options.generation() !== generation
+        || this.options.coverage().served !== true || deadline.expired()
+        || wallClock() < oldEnoughAt) throw new Error("agy ownership changed");
+      if (!send(signal)) return;
+      const grace = Deadline.after(GRACE_MS, this.options.clock);
+      while (!grace.expired() && this.options.generation() === generation) {
+        if (!send(0)) return;
+        await new Promise<void>(resolve => { this.options.timer(resolve, grace.capWait(50)); });
+      }
+    }
+    if (send(0)) throw new Error("agy did not exit");
+  }
+}
+
+function foregroundArgv(info: unknown): readonly string[] | undefined {
+  const pid = asRecord(info)?.shell_pid;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const argv = harnessArgv(info);
+  return argv?.[0] ? argv : undefined;
+}
+
+function geminiSessionOf(value: unknown): string | undefined {
+  const session = asRecord(value);
+  return session?.agent === "agy" && session.kind === "id" && session.source === herdrSessionSourceFor("gemini")
+    && isResumeSessionId(session.value) ? session.value : undefined;
+}
+
+function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,
+  conversation: string | undefined): Verdict {
+  if (conversation !== undefined) {
+    if (lane.sessionId === null) attempts.bindGeminiGatewaySession(lane.id, conversation);
+    else if (lane.sessionId !== conversation) return { status: UNROUTED, terminalId };
+  }
+  return { status: "verified", terminalId };
+}
+
+function isOtherAgent(agent: unknown): boolean { return typeof agent === "string" && agent !== "agy"; }
+
+function isAgy(info: unknown): boolean { return posix.basename(harnessArgv(info)?.[0] ?? "") === "agy"; }
+
+function conversationOf(argv: readonly string[], reported: string | undefined): string | undefined {
+  const flags = argv.flatMap((arg, index) => arg === "--conversation" ? [argv[index + 1]]
+    : arg.startsWith("--conversation=") ? [arg.slice("--conversation=".length)] : []);
+  const requested = flags[0];
+  return flags.length === 1 && isResumeSessionId(requested) && (reported === undefined || requested === reported)
+    ? requested : undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}

@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { parseServerMessage, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { configSchema } from "@cairn/contract/config";
+import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
+import { serviceName, type ServiceSpec } from "@cairn/host-service";
+import { fixtureLaunchctl } from "./host-install-fixture.mts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { checkHostReadiness, type ReadinessInputs, evaluateHostFeed } from "../src/host-install-readiness.ts";
+
+for (const [fixture, expected] of [["available", "ready"], ["connector-absent", "connector not ready"], ["herdr-unavailable", "host feed unavailable"]] as const) void test(`captured ${fixture} host status is classified as ${expected}`, async () => {
+  const frames = JSON.parse(await readFile(new URL(`fixtures/host-feed/${fixture}.json`, import.meta.url), "utf8")) as unknown[];
+  assert.ok(frames.length > 0);
+  for (const frame of frames) {
+    const status = parseServerMessage(frame);
+    assert.equal(status.type, "agent.feed.status");
+    if (status.type !== "agent.feed.status") throw new Error("fixture has no host status");
+    const result = evaluateHostFeed(status, "smoke-host", true, []);
+    assert.equal(result.ready, expected === "ready");
+    if (!result.ready) assert.ok(result.reason.includes(expected));
+    assert.equal(evaluateHostFeed(status, "another-node", true, []).ready, false);
+  }
+});
+
+for (const missing of ["claude", "codex"] as const) void test(`host readiness names recorded ${missing} when another CLI is present`, () => {
+  const status = parseServerMessage({
+    type: "agent.feed.status", nodeId: "smoke-host", status: "feed-available",
+    actionCapabilities: SPAWN_ACTION_CAPABILITIES,
+    agentCliPresence: { claude: "present", codex: "present", [missing]: "missing" },
+  });
+  assert.ok(status.type === "agent.feed.status");
+  assert.deepEqual(evaluateHostFeed(status, "smoke-host", true, ["claude", "codex"]), {
+    ready: false, reason: `connector did not report recorded agent CLI present: ${missing}`,
+  });
+  assert.deepEqual(evaluateHostFeed(status, "smoke-host", false, []), { ready: false, reason: `connector agent CLI reported missing: ${missing}` });
+});
+
+const DOMAIN = ["example", "test"].join(".");
+const readinessOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+async function readinessFixture(body: (inputs: ReadinessInputs) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "cai2055-f2-"));
+  try {
+    const connectorLabel = `${HOST_INSTALL_SERVICE_PREFIX}connector`;
+    const raw = buildHostInstallConfig({
+      nodeId: "smoke-host", browserOrigin: `https://browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`,
+      tunnelName: "cairn", reviewResearchHostNodeId: "research", environment: { HOME: root },
+      repositoryRoot: root, nodeProgram: process.execPath, connectorLabel,
+    });
+    const config = configSchema.parse({ ...raw, sidecar: { ...raw.sidecar, authToken: randomBytes(32).toString("base64url") } });
+    const service: ServiceSpec = {
+      target: { kind: "launchd", label: connectorLabel }, program: process.execPath,
+      arguments: [], workingDirectory: root, environment: {}, agentCommands: [], run: { kind: "always" },
+    };
+    const launchctl = fixtureLaunchctl(join(root, "agents"));
+    assert.equal((await launchctl.manager.register(service)).outcome, "registered");
+    const running = await readFile(new URL("fixtures/launchd/host-install-running.txt", import.meta.url), "utf8");
+    // Source: retained-HOME launchctl capture, with fixture path and waiting state.
+    launchctl.control.printOverride = () => ({ exitCode: 0, stdout: running.replace("state = running", "state = waiting").replace("<SCRATCH>/agents/cairn-smoke-2055.sidecar.plist", join(root, "agents", `${serviceName(service.target)}.plist`)), stderr: "" });
+    await body({ config, manager: launchctl.manager, agentKinds: ["claude", "codex"], services: [service], logDirectory: root, print: () => {} });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+for (const kind of ["missing", "unreadable"] as const) void test(`a${kind === "unreadable" ? "n" : ""} ${kind} sidecar index returns its named refusal before the service ceiling`, readinessOptions, async () => {
+  await readinessFixture(async (inputs) => {
+    const indexPath = join(inputs.config.sidecar.webBuildDirectory!, "index.html");
+    if (kind === "unreadable") await mkdir(indexPath, { recursive: true });
+    const waitForRetry = (signal: AbortSignal) => signal.aborted ? Promise.resolve()
+      : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    assert.deepEqual(await checkHostReadiness({ ...inputs, waitForRetry }),
+      { ready: false, reason: `sidecar web build is missing or unreadable at ${indexPath}` });
+  });
+});

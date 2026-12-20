@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto";
+import { fleetParentRefFromWire, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
+import { hasEmptyPromptRecognizer } from "./answer/index.ts";
+import type { FeedConsumer } from "./feed/index.ts";
+import type { SessionInputHandler } from "./input/index.ts";
+import type { LeaseRegistry } from "./lease/index.ts";
+import type { AskDelivery, AskTarget, DeliveryResult, DirectorDesignation } from "./operator-asks.ts";
+
+type AskFeed = Pick<FeedConsumer, "getRoster" | "locateSession" | "subscribe" | "rosterGenerationFor">;
+
+const agentName = (agent: AgentStateMessage) => agent.agentName ?? agent.restoredName;
+const boundAgentId = (agent: AgentStateMessage) => agent.cairnAgentIdStatus === "bound" ? agent.cairnAgentId ?? undefined : undefined;
+
+function activeTarget(feed: AskFeed, nodeId: string, target: AskTarget, occurrenceId?: string) {
+  const completedOnly = occurrenceId !== undefined && feed.rosterGenerationFor(nodeId) !== undefined;
+  const agents = feed.getRoster({ completedOnly }).filter(agent => agent.nodeId === nodeId).map(agent => agent.message);
+  const matches = agents.filter(agent => agent.sessionId === target.sessionId
+    && (target.cairnAgentId === undefined || boundAgentId(agent) === target.cairnAgentId)
+    && (target.agentId === undefined ? agent.paneId === target.paneId : agent.agentId === target.agentId));
+  const agent = matches.length === 1 ? matches[0] : undefined;
+  if (agent?.sessionId == null) return undefined;
+  const location = feed.locateSession(nodeId, agent.sessionId);
+  if (location?.paneId !== agent.paneId || (occurrenceId !== undefined && location.occurrenceId !== occurrenceId)) return undefined;
+  return { ...agent, sessionId: agent.sessionId, occurrenceId: location.occurrenceId };
+}
+
+type ActiveTarget = NonNullable<ReturnType<typeof activeTarget>>;
+
+function bindTarget(feed: AskFeed, nodeId: string, agent: AgentStateMessage): AskTarget | undefined {
+  if (agent.sessionId == null) return undefined;
+  const location = feed.locateSession(nodeId, agent.sessionId);
+  if (location?.paneId !== agent.paneId) return undefined;
+  return { paneId: agent.paneId, sessionId: agent.sessionId, occurrenceId: location.occurrenceId,
+    name: agentName(agent), agentId: agent.agentId, cairnAgentId: boundAgentId(agent) };
+}
+
+type DirectorCandidate = ReturnType<AskDelivery["directorCandidates"]>[number];
+
+const directorRoster = (feed: AskFeed) => feed.getRoster({ completedOnly: true }).map(({ nodeId, message }) => ({ ...message, nodeId }));
+
+function directorCandidate(feed: AskFeed, roster: ReturnType<typeof directorRoster>, agent: ReturnType<typeof directorRoster>[number]):
+  DirectorCandidate | undefined {
+  if (!hasEmptyPromptRecognizer(agent.agentKind)) return undefined;
+  const ref = stableAgentRef(agent);
+  if (ref === undefined || resolveFleetParentRef(roster, fleetParentRefFromWire(ref)) !== agent) return undefined;
+  const occurrenceId = bindTarget(feed, agent.nodeId, agent)?.occurrenceId;
+  if (occurrenceId === undefined || occurrenceId !== agent.occurrenceId) return undefined;
+  return { ref, occurrenceId, paneId: agent.paneId, name: agentName(agent) ?? null };
+}
+
+function directorStatus(feed: AskFeed, designation: DirectorDesignation | null): {
+  state: ReturnType<AskDelivery["directorState"]>; target?: AskTarget; reason?: string;
+} {
+  if (designation === null) return { state: "Not set", reason: "No director set" };
+  const { ref } = designation;
+  if (feed.rosterGenerationFor(ref.node) === undefined) return { state: "Machine unavailable", reason: "Director machine unavailable" };
+  const agent = resolveFleetParentRef(directorRoster(feed), fleetParentRefFromWire(ref));
+  if (agent === undefined) return { state: "Gone", reason: "Director is gone" };
+  const target = bindTarget(feed, ref.node, agent);
+  return target === undefined ? { state: "Pane unavailable", reason: "Director pane unavailable" } : { state: "Live", target };
+}
+
+function missingPostingReason(feed: AskFeed, machine: string, target: AskTarget | undefined, ambiguous: boolean) {
+  if (target === undefined) return "No posting agent";
+  if (target.cairnAgentId === undefined) return "No posting agent identity";
+  if (ambiguous) return "Posting agent is ambiguous";
+  return unavailableTarget(feed, machine, false).deliveryReason;
+}
+
+function planAnswer(feed: AskFeed, ask: Parameters<AskDelivery["plan"]>[0], designation: DirectorDesignation | null,
+  copyToDirector: boolean): ReturnType<AskDelivery["plan"]> {
+  const { machine, target, updatedAt } = ask;
+  const original = target === undefined ? undefined : activeTarget(feed, machine, target);
+  const stableId = target?.cairnAgentId;
+  const matches = original !== undefined || stableId === undefined ? [] : feed.getRoster().filter(({ nodeId, message }) =>
+    nodeId === machine && boundAgentId(message) === stableId);
+  const posting = original ?? (matches.length === 1 ? matches[0]?.message : undefined);
+  const destination = posting === undefined ? undefined : bindTarget(feed, machine, posting);
+  const director = copyToDirector ? directorStatus(feed, designation) : undefined;
+  const directorMachine = designation?.ref.node;
+  const directorTarget = director?.target;
+  const sameRecipient = destination !== undefined && directorMachine === machine
+    && directorTarget?.sessionId === destination.sessionId;
+  return {
+    target: destination ?? target,
+    ...(destination === undefined ? {
+      delivery: "not-delivered",
+      deliveryReason: missingPostingReason(feed, machine, target, matches.length > 1),
+      retryableDelivery: target !== undefined,
+    } : { delivery: "sending", deliveryPane: destination.paneId, deliveryAgent: destination.name }),
+    directorDelivery: director === undefined || sameRecipient ? undefined : directorTarget === undefined ? {
+      updatedAt, delivery: "not-delivered", retryableDelivery: false,
+      deliveryReason: director.reason,
+    } : {
+      updatedAt, machine: directorMachine, target: directorTarget, delivery: "sending",
+      deliveryPane: directorTarget.paneId, deliveryAgent: directorTarget.name,
+    },
+  };
+}
+
+function unavailableTarget(feed: AskFeed, nodeId: string, director: boolean, occurrenceId?: string, signal?: AbortSignal): DeliveryResult {
+  if (signal?.aborted === true) return { delivery: "not-delivered" };
+  const machineUnavailable = feed.rosterGenerationFor(nodeId) === undefined;
+  const gone = !machineUnavailable && occurrenceId !== undefined
+    && !feed.getRoster({ completedOnly: true }).some(({ nodeId: node, message }) => node === nodeId && message.occurrenceId === occurrenceId);
+  return {
+    delivery: "not-delivered",
+    ...(gone ? { retryableDelivery: false } : {}),
+    deliveryReason: director ? (machineUnavailable ? "Director machine unavailable" : "Director is gone")
+      : (machineUnavailable ? "Posting machine unavailable" : "Posting agent is gone"),
+  };
+}
+
+function settleGone(result: DeliveryResult, unavailable: () => DeliveryResult): DeliveryResult {
+  if (result.delivery !== "not-delivered") return result;
+  const missing = unavailable();
+  return missing.retryableDelivery === false ? { ...result, ...missing } : result;
+}
+
+export function askAnswerDelivery(
+  feed: AskFeed,
+  leases: Pick<LeaseRegistry, "claim" | "release">,
+  input: Pick<SessionInputHandler, "handleClientMessage">,
+  currentOwner: (nodeId: string) => string | undefined,
+  onError: AskDelivery["onError"],
+  directorCopyCrews: readonly string[] | undefined,
+): AskDelivery {
+  const copiesCrew = (crew: string) => directorCopyCrews?.includes(crew) === true;
+  async function attempt(
+    ask: Parameters<AskDelivery["send"]>[0], target: ActiveTarget, lifetime: AbortSignal, current: () => boolean,
+    saveRetryState: Parameters<AskDelivery["send"]>[3], onLateDelivery: (result: DeliveryResult) => void,
+  ) {
+    const { recipientMachine: nodeId } = ask;
+    const { paneId, sessionId, occurrenceId } = target;
+    const destination = { deliveryPane: paneId, deliveryAgent: agentName(target) ?? ask.recipientTarget.name };
+    const key = { nodeId, sessionId };
+    const requestId = randomUUID();
+    const ownerId = randomUUID();
+    let epoch: number | undefined;
+    let mayHaveTyped = false;
+    const releaseLease = () => {
+      if (epoch !== undefined) leases.release(key, ownerId, epoch, requestId);
+      epoch = undefined;
+    };
+    const targetPresent = () => current() && activeTarget(feed, nodeId, ask.recipientTarget, occurrenceId) !== undefined;
+    lifetime.addEventListener("abort", releaseLease, { once: true });
+    try {
+      const answerLabel = `answer to "${ask.title}" (ask ${ask.id})`;
+      const heading = ask.director
+        ? `Director copy of operator ${answerLabel} for crew "${ask.crew}" on ${ask.machine}`
+        : `Operator ${answerLabel}:`;
+      const pending = input.handleClientMessage({
+        type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: 1,
+        prompt: `${heading}\n\n${ask.answer}`,
+      }, ownerId, () => onLateDelivery({ ...destination, delivery: "delivered" }), undefined, lifetime, "operator", () => {
+        if (targetPresent()) {
+          // The chat tab takes the lease back on its next send.
+          const claim = leases.claim(key, ownerId, requestId, { takeover: true });
+          if (claim.type === "lease.granted") {
+            epoch = claim.epoch;
+            return { epoch };
+          }
+        }
+        return { type: "error", requestId, code: "no-lease", message: "Posting pane unavailable" };
+      }, undefined, () => {
+        if (lifetime.aborted && mayHaveTyped) onLateDelivery({ ...destination, delivery: "not-delivered" });
+        mayHaveTyped = false;
+      }, {
+        current,
+        receiptOnly: true,
+        expectedTerminalId: target.agentId,
+        canDispatch: targetPresent,
+        sender: { kind: "operator", via: "ask" },
+        beforeDispatch: () => {
+          // A crash after dispatch must leave the write unconfirmed.
+          if (!saveRetryState("unconfirmed")) throw new Error("Ask delivery attempt changed");
+          mayHaveTyped = true;
+        },
+      });
+      const result = await pending;
+      if (result.type === "prompt.delivered" || result.type === "prompt.accepted") {
+        return { ...destination, delivery: "delivered" } as const;
+      }
+      return mayHaveTyped ? { ...destination, delivery: "unconfirmed" } as const
+        : { ...destination, delivery: "not-delivered", deliveryReason: "Prompt refused" } as const;
+    } finally {
+      lifetime.removeEventListener("abort", releaseLease);
+      releaseLease();
+    }
+  }
+
+  return {
+    onError,
+    copiesCrew,
+    plan: (ask, designation) => planAnswer(feed, ask, designation, copiesCrew(ask.crew)),
+    directorState: designation => directorStatus(feed, designation).state,
+    directorCandidates() {
+      const roster = directorRoster(feed);
+      return roster.flatMap(agent => directorCandidate(feed, roster, agent) ?? []);
+    },
+    selectDirector(ref, occurrenceId) {
+      const roster = directorRoster(feed);
+      const agent = resolveFleetParentRef(roster, fleetParentRefFromWire(ref));
+      const candidate = agent === undefined ? undefined : directorCandidate(feed, roster, agent);
+      return candidate?.occurrenceId === occurrenceId ? { ref: candidate.ref, label: candidate.name } : undefined;
+    },
+    resolve(nodeId, pane) {
+      const matches = feed.getRoster().filter(({ nodeId: node, message }) =>
+        node === nodeId && (message.name === pane || agentName(message) === pane || message.paneId === pane));
+      const target = matches.length === 1 ? matches[0]?.message : undefined;
+      if (target === undefined) return undefined;
+      if (target.sessionId == null) return "starting";
+      return bindTarget(feed, nodeId, target);
+    },
+    async send(ask, lifetime, _manualRetry, saveRetryState, onLateDelivery, rebind) {
+      const { recipientMachine: machine, recipientTarget: recipient, director } = ask;
+      const unavailable = () => unavailableTarget(feed, machine, director, recipient.occurrenceId, lifetime);
+      // A queued answer is authorized for the launch recorded when it was planned.
+      const original = recipient.occurrenceId === undefined ? undefined : activeTarget(feed, machine, recipient, recipient.occurrenceId);
+      if (original === undefined) return unavailable();
+      if (!hasEmptyPromptRecognizer(original.agentKind)) {
+        return { delivery: "not-delivered", deliveryReason: `Answer delivery is not supported for ${original.agentKind ?? "this agent"}` };
+      }
+      const current = () => !lifetime.aborted
+        && activeTarget(feed, machine, recipient, original.occurrenceId)?.paneId === original.paneId && rebind(currentOwner(ask.machine));
+      if (!current() || !saveRetryState("sending")) return settleGone({ delivery: "not-delivered" }, unavailable);
+      // Typed at once, busy or idle: the agent holds a mid-turn message and reads it when its turn ends.
+      return settleGone(await attempt(ask, original, lifetime, current, saveRetryState, onLateDelivery), unavailable);
+    },
+  };
+}
+
+/** The designated director's pane as a notice target, or undefined unless `directorStatus` finds it live. */
+export function directorNoticeTarget(feed: AskFeed, designation: DirectorDesignation | null): Readonly<{ nodeId: string; sessionId: string; occurrenceId: string }> | undefined {
+  const { target } = directorStatus(feed, designation);
+  return designation === null || target?.occurrenceId === undefined ? undefined
+    : { nodeId: designation.ref.node, sessionId: target.sessionId, occurrenceId: target.occurrenceId };
+}

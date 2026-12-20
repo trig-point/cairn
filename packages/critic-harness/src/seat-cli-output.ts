@@ -1,0 +1,290 @@
+import { lstatSync, readFileSync, unlinkSync } from "node:fs";
+import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
+import type { CliSeatCapture } from "./seat-cli-process.ts";
+import { committedServerName, committedToolPrefix } from "./seat-cli-profile.ts";
+import type { PatchChunk } from "./seat-snapshot.ts";
+import { patchChunkTool } from "./seat-tools.ts";
+import { readRegularFile } from "./seat-repo-tools.ts";
+
+type Json = Record<string, unknown>;
+type Cli = "codex" | "claude" | "muse";
+
+function record(value: unknown): Json | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Json : undefined;
+}
+
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function usage(pool: ReviewPool, input?: unknown, output?: unknown, cached?: unknown): SeatUsage {
+  return { pool, inputTokens: count(input), outputTokens: count(output), cachedInputTokens: count(cached),
+    reasoningTokens: null, apiCalls: null, costUsd: null, rateCardId: null, costUnavailable: "Subscription seat" };
+}
+
+export function classifyCompletedReview(text: string, reportedUsage: SeatUsage | null, observedModel?: string): SeatOutcome {
+  const trimmed = text.trim();
+  const body = trimmed.replace(/^\s*VERDICT:\s*(?:SHIP|HOLD)\s*$/gmu, "").trim();
+  const fields = { text: trimmed, usage: reportedUsage, observedModel };
+  return Array.from(body).length >= 50 ? { ...fields, status: "reviewed" }
+    : { ...fields, status: "under_delivered", reason: "Review body is below the substantive minimum",
+      announcedCount: 0, deliveredCount: 0 };
+}
+
+function unavailable(diagnostic: string, typedMuse: boolean): SeatOutcome | undefined {
+  if (/\b(?:(?:HTTP|API error)\s+429|429 Too Many Requests|quota (?:is )?(?:exhausted|exceeded)|usage limit reached|usage_limit_reached|you've hit your usage limit|rate_limit_error)\b/iu.test(diagnostic)) {
+    return { status: typedMuse ? "quota_exhausted" : "unavailable", reason: "CLI subscription quota exhausted" };
+  }
+  if (/\b(?:not (?:logged in|authenticated)|authentication required|login required|please run \/login|missing meta credentials|HTTP\s+401|401 Unauthorized|TeamClaude.*(?:not running|preflight|unreachable))\b/iu.test(diagnostic)) {
+    return { status: typedMuse ? "signed_out" : "unavailable", reason: "CLI subscription login unavailable" };
+  }
+  return undefined;
+}
+
+function noReview(reason: string): SeatOutcome {
+  return { status: "no_output", reason, usage: null };
+}
+
+function wrongModel(): SeatOutcome {
+  return { status: "config_error", reason: "CLI did not confirm the requested model", usage: null };
+}
+
+const CODEX_CAPTURE_LIMIT = 1024 * 1024;
+
+export function clearEmptyCodexCapture(file: string): boolean {
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return true;
+    if (!stat.isFile() || stat.size > CODEX_CAPTURE_LIMIT) return false;
+    const { body, size } = readRegularFile(file, CODEX_CAPTURE_LIMIT);
+    if (Buffer.byteLength(body) !== size || body.trim()) return false;
+    unlinkSync(file);
+    return true;
+  } catch { return false; }
+}
+
+function codexReview(file: string, terminal: Json, model: string, gatewayPool: ReviewPool | undefined): SeatOutcome {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return noReview("Codex did not produce a review capture");
+  if (!stat.isFile() || stat.size > CODEX_CAPTURE_LIMIT) return { status: "truncated", reason: "Codex review capture exceeded its limit", usage: null };
+  const text: unknown = record(JSON.parse(readFileSync(file, "utf8")))?.review;
+  const tokens = record(terminal.usage);
+  const observedModel = gatewayPool && terminal.model === model ? model : undefined;
+  return typeof text === "string" && text.trim()
+    ? classifyCompletedReview(text, usage(gatewayPool ?? "codex-cap", tokens?.input_tokens, tokens?.output_tokens, tokens?.cached_input_tokens), observedModel)
+    : noReview("Codex review capture was empty");
+}
+
+function claudeReview(terminal: Json, model: string): SeatOutcome {
+  const tokens = record(record(terminal.modelUsage)?.[model]);
+  if (!tokens) return wrongModel();
+  if (typeof terminal.result !== "string" || !terminal.result.trim()) return noReview("Claude did not produce a review");
+  return classifyCompletedReview(terminal.result, usage("claude-cap", tokens.inputTokens, tokens.outputTokens, tokens.cacheReadInputTokens), model);
+}
+
+function permittedClaudeTools(event: Json, tools: readonly string[]): boolean {
+  return Array.isArray(event.tools) && event.tools.length === tools.length && tools.every(tool => (event.tools as unknown[]).includes(tool)) &&
+    Array.isArray(event.mcp_servers) && (tools.length === 0 ? event.mcp_servers.length === 0 :
+      event.mcp_servers.length === 1 && record(event.mcp_servers[0])?.name === committedServerName && record(event.mcp_servers[0])?.status === "connected") &&
+    ["plugins", "skills"].every(key => Array.isArray(event[key]) && event[key].length === 0);
+}
+
+function claudeToolEvent(event: Json, tools: readonly string[]): boolean {
+  if (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("hook_")) return true;
+  const content = record(event.message)?.content;
+  return event.type === "assistant" && Array.isArray(content) && content.some((item) => {
+    const event = record(item);
+    if (event?.type === "tool_use" || event?.type === "mcp_tool_use") return !tools.includes(String(event.name));
+    return event?.type === "server_tool_use";
+  });
+}
+
+function codexToolEvent(event: Json, tools: readonly string[]): boolean {
+  if (event.type !== "item.started" && event.type !== "item.completed") return false;
+  const item = record(event.item);
+  if (item?.type === "mcp_tool_call") return !tools.includes(`mcp__${String(item.server)}__${String(item.tool)}`);
+  return !["reasoning", "agent_message"].includes(String(item?.type));
+}
+
+function observePatchChunk(event: Json, receive?: (chunk: PatchChunk) => void): void {
+  if (!receive || event.type !== "item.completed") return;
+  const item = record(event.item);
+  if (item?.type !== "mcp_tool_call" || item.server !== committedServerName ||
+      item.tool !== patchChunkTool || item.status !== "completed" || item.error != null) return;
+  const path = record(item.arguments)?.path;
+  const content = record(item.result)?.content;
+  const first = Array.isArray(content) && content.length === 1 ? record(content[0]) : undefined;
+  if (typeof path === "string" && first?.type === "text" && typeof first.text === "string") receive({ path, text: first.text });
+}
+
+function museProviderFacets(kind: unknown, payload: Json): Json[] {
+  if (kind !== "task.lifecycle.status") return [];
+  const details = record(record(payload.event)?.details);
+  if (details?.phase !== "stream_succeeded" || !Array.isArray(details.facets)) return [];
+  return (details.facets as unknown[]).flatMap((facet) => {
+    const producer = record(facet);
+    const detail = record(producer?.detail);
+    return producer?.kind === "producer" && detail?.kind === "provider" ? [detail] : [];
+  });
+}
+
+/** Counts the committed_view tool calls in a CLI event stream, once per call id. */
+function createToolTally() {
+  const calls = new Map<string, number>();
+  const seen = new Set<string>();
+  function count(id: unknown, name: string): void {
+    const key = `${String(id)}:${name}`;
+    if (typeof id === "string" && seen.has(key)) return;
+    seen.add(key);
+    calls.set(name, (calls.get(name) ?? 0) + 1);
+  }
+  return {
+    record(event: Json): void {
+      const item = event.type === "item.completed" ? record(event.item) : undefined;
+      if (item?.type === "mcp_tool_call" && item.server === committedServerName) count(item.id, String(item.tool));
+      const content = record(event.message)?.content;
+      if (event.type !== "assistant" || !Array.isArray(content)) return;
+      for (const entry of content) {
+        const use = record(entry);
+        if ((use?.type === "tool_use" || use?.type === "mcp_tool_use") && String(use.name).startsWith(committedToolPrefix)) {
+          count(use.id, String(use.name).slice(committedToolPrefix.length));
+        }
+      }
+    },
+    /** A seat that was offered tools records its counts, zero calls included. */
+    attach(outcome: SeatOutcome, offered: readonly string[]): SeatOutcome {
+      const reviewed = outcome.status === "reviewed" || outcome.status === "under_delivered";
+      return reviewed && offered.length > 0 ? { ...outcome, toolCalls: Object.fromEntries(calls) } : outcome;
+    },
+  };
+}
+
+function isCodexStreamReset(message: string): boolean {
+  if (/\bcontent_filter\b|\bIncomplete response returned, reason:/iu.test(message)) return false;
+  if (/\b403\b/u.test(message)) {
+    return /\bstream disconnected before completion\b/iu.test(message) &&
+      /\bws:\/\/127\.0\.0\.1:\d+\/backend-api\/codex\/responses\b/u.test(message);
+  }
+  return /\b(?:connection reset by peer|ECONNRESET|stream disconnected before completion)\b/iu.test(message);
+}
+
+/** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
+export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
+  toolFree: boolean | readonly string[] = false, contributorMode = false, gatewayPool?: ReviewPool,
+  onPatchChunk?: (chunk: PatchChunk) => void, onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void): CliSeatCapture {
+  const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
+  const tools = Array.isArray(toolFree) ? toolFree : [];
+  const tally = createToolTally();
+  let terminal: Json | undefined;
+  let malformed = false;
+  let failed = false;
+  let failure = "";
+  let configured: unknown;
+  let observed: unknown;
+  let providerComplete = false;
+  let museModelMismatch = false;
+  let toolFailureCount = 0;
+  let unexpectedTools = false;
+  let claudeInit = false;
+  function validateToolSurface(event: Json): void {
+    if (cli === "codex") unexpectedTools ||= codexToolEvent(event, tools);
+    if (cli !== "claude") return;
+    if (event.type === "system" && event.subtype === "init") {
+      unexpectedTools ||= claudeInit || !permittedClaudeTools(event, tools);
+      claudeInit = true;
+    }
+    unexpectedTools ||= claudeToolEvent(event, tools);
+  }
+  function readMuse(event: Json): void {
+    const kind = event.payload_type;
+    const payload = record(event.payload);
+    if (!payload) { malformed = true; return; }
+    if (kind === "run.model.configured") configured = payload.model_id;
+    if (kind === "run.terminal.completed") {
+      if (terminal || payload.terminal !== "completed" || payload.reason != null) malformed = true;
+      terminal = payload;
+    }
+    if (typeof kind === "string" && /^run\..*\.(?:failed|error|errored)$/u.test(kind)) {
+      failed = true;
+      if (typeof payload.reason === "string") failure = payload.reason;
+    }
+    if (kind === "task.lifecycle.failed") toolFailureCount += 1;
+    const phase = record(record(payload.event)?.details)?.phase;
+    if (kind === "task.lifecycle.status" && (phase === "stream_failed" || phase === "stream_errored")) providerComplete = false;
+    for (const detail of museProviderFacets(kind, payload)) {
+      observed = detail.model;
+      museModelMismatch ||= observed !== expectedMuseModel;
+      providerComplete = record(detail.stream)?.last_wire_event_type === "response.completed";
+    }
+  }
+  function subscriptionFailure(code: number | null, diagnostic: string): SeatOutcome | undefined {
+    const typedMuse = cli === "muse";
+    if (typedMuse && (code === null || code === 0 || terminal || providerComplete)) return undefined;
+    return unavailable(failure, typedMuse) ?? unavailable(diagnostic, typedMuse);
+  }
+  function markCodexStreamReset(exit: Parameters<CliSeatCapture["finish"]>[0]): void {
+    if (cli !== "codex" || terminal || malformed || exit.droppedRow) return;
+    if (isCodexStreamReset(failure + "\n" + exit.diagnostic)) onCodexStreamReset?.({ usage: null });
+  }
+  return {
+    record(line): void {
+      if (!line.trim()) return;
+      let event: Json | undefined;
+      try { event = record(JSON.parse(line)); } catch { malformed = true; return; }
+      if (!event) { malformed = true; return; }
+      if (toolFree) validateToolSurface(event);
+      tally.record(event);
+      observePatchChunk(event, onPatchChunk);
+      switch (cli) {
+        case "codex":
+          if (event.type === "turn.completed") terminal = event;
+          if (event.type === "error" || event.type === "turn.failed") {
+            failed = true;
+            const message = event.message ?? record(event.error)?.message;
+            if (typeof message === "string") failure = message;
+          }
+          break;
+        case "claude":
+          if (event.type !== "result") break;
+          terminal = event;
+          failed = event.is_error !== false;
+          if (failed) failure = typeof event.result === "string" && /^Not logged in(?: · Please run \/login)?[.!]?$/iu.test(event.result.trim())
+            ? "Not logged in" : JSON.stringify(event.errors ?? []);
+          break;
+        case "muse": readMuse(event); break;
+      }
+    },
+    finish(exit): SeatOutcome {
+      if (unexpectedTools || (toolFree && (exit.droppedRow || (cli === "claude" && !claudeInit && exit.code === 0)))) {
+        return { status: "unavailable", reason: "CLI tool configuration is unqualified" };
+      }
+      if (failed || exit.code !== 0) {
+        const blocked = subscriptionFailure(exit.code, exit.diagnostic);
+        if (blocked) return blocked;
+        if (cli === "codex" && /\bcodex-lb\b/iu.test(`${failure}\n${exit.diagnostic}`)) {
+          markCodexStreamReset(exit);
+          return { status: "harness_error", reason: "Codex load balancer reported a failure" };
+        }
+        if (/\b(?:unknown|unsupported|unrecognized|invalid) (?:option|argument|model|schema)\b/iu.test(failure + exit.diagnostic)) {
+          return { status: "config_error", reason: "CLI rejected the seat configuration", usage: null };
+        }
+        markCodexStreamReset(exit);
+        return { status: "harness_error", reason: "CLI seat reported a failure" };
+      }
+      if (malformed) return { status: "harness_error", reason: "CLI emitted malformed JSON events" };
+      if (exit.droppedRow && (cli === "muse" || !terminal)) {
+        return { status: "truncated", reason: "CLI event limit prevented review verification", usage: null };
+      }
+      if (!terminal) {
+        markCodexStreamReset(exit);
+        return noReview("CLI ended without a terminal review");
+      }
+      if (cli === "codex") return tally.attach(codexReview(outputFile, terminal, model, gatewayPool), tools);
+      if (cli === "claude") return tally.attach(claudeReview(terminal, model), tools);
+      if (museModelMismatch || configured !== model || observed !== expectedMuseModel) return wrongModel();
+      if (!providerComplete || typeof terminal.text !== "string" || !terminal.text.trim()) return noReview("Muse did not complete its review");
+      const outcome = classifyCompletedReview(terminal.text, usage("muse-cap"), expectedMuseModel);
+      return { ...outcome, contributorMode, toolFailureCount } as SeatOutcome;
+    },
+  };
+}

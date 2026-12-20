@@ -1,0 +1,88 @@
+import { planDeletion, type DeletionInputs, keyMaterial } from "./uninstall-legacy-corpus.ts";
+import { join } from "node:path";
+import { BACKUP_GITHUB_SSH_HOST, type CairnConfig } from "@cairn/contract/config";
+import { parseGithubRepository } from "./backup/git.ts";
+import { readOptionalText } from "./optional-text.ts";
+import { validIntent } from "./setup/cloudflare-tunnel-files.ts";
+import { contains, directoryNames, entryAt } from "./uninstall-files.ts";
+
+/** A kept snapshot key is named for either role, without scheduling its deletion. */
+type OffMachineInputs = Readonly<{
+  cairnState: string; configDirectory: string; platform: NodeJS.Platform; config: CairnConfig | undefined; includeSnapshotKey: boolean;
+  snapshotPublicKey: string; nodeId: string | undefined; keptSnapshotKey: boolean;
+  /** Receives the snapshot key's deletion beside its printed line. */
+  deletion: DeletionInputs;
+}>;
+
+const PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]+)?$/u;
+
+export function keptDeployKeyLines(deletion: DeletionInputs, nodeId: string | undefined, publicKey: string, title: string): string[] {
+  const repository = deletion.remoteUrl === undefined ? undefined : parseGithubRepository(deletion.remoteUrl);
+  const recorded = deletion.created.filter((key) => key.nodeId === nodeId && keyMaterial(key.key) === keyMaterial(publicKey));
+  const keys = recorded.length > 0 ? recorded.map((key) => ({ title: `${key.title} (id ${String(key.id)})`, repository: key.repository }))
+    : [{ title, repository: repository === undefined ? undefined : `${repository.owner}/${repository.name}` }];
+  return keys.map((key) => `Kept GitHub deploy key ${key.title} (${publicKey}) for a kept checkout. After removing that checkout, delete it at ${key.repository === undefined
+    ? "the corpus repository's Settings > Deploy keys" : `https://${BACKUP_GITHUB_SSH_HOST}/${key.repository}/settings/keys`}.`);
+}
+
+async function snapshotKeyLine(inputs: OffMachineInputs): Promise<string[]> {
+  if (!inputs.includeSnapshotKey) return [];
+  const text = await readOptionalText(inputs.snapshotPublicKey).catch(() => "");
+  if (text === undefined) return [];
+  const publicKey = text.trim();
+  if (!PUBLIC_KEY.test(publicKey)) return [`GitHub snapshot deploy key could not be determined from ${inputs.snapshotPublicKey}; ${inputs.keptSnapshotKey ? "after removing the kept checkout, " : ""}delete the cairn-<node>-snapshot key in the corpus repository's Settings > Deploy keys.`];
+  const title = inputs.nodeId === undefined ? "cairn-<node>-snapshot (node name not recorded)" : `cairn-${inputs.nodeId}-snapshot`;
+  const repository = inputs.deletion.remoteUrl === undefined ? undefined : parseGithubRepository(inputs.deletion.remoteUrl);
+  if (inputs.keptSnapshotKey) {
+    return keptDeployKeyLines(inputs.deletion, inputs.nodeId, publicKey, title);
+  }
+  const line = repository === undefined
+    ? `GitHub deploy key to delete manually: ${title} (${publicKey}), in the corpus repository's Settings > Deploy keys.`
+    : `GitHub deploy key to delete manually: ${title} (${publicKey}), repository ${repository.owner}/${repository.name}, https://${BACKUP_GITHUB_SSH_HOST}/${repository.owner}/${repository.name}/settings/keys.`;
+  planDeletion(inputs.deletion, publicKey, line);
+  return [line];
+}
+
+/** The tunnel setup recorded, by name; `fromSetup` is true once any intent file is found, readable or not. */
+async function recordedTunnels(cairnState: string, lines: string[]): Promise<{ tunnels: Map<string, string | undefined>; fromSetup: boolean }> {
+  const tunnels = new Map<string, string | undefined>();
+  const directory = join(cairnState, "setup-cloudflare");
+  let fromSetup = false;
+  for (const node of await directoryNames(directory)) {
+    const path = join(directory, node, "intent.json");
+    const text = await readOptionalText(path).catch(() => "");
+    if (text === undefined) continue;
+    fromSetup = true;
+    let intent: unknown;
+    try { intent = JSON.parse(text); } catch { intent = undefined; }
+    if (validIntent(intent)) tunnels.set(intent.name, intent.tunnelId);
+    else lines.push(`Cloudflare tunnel could not be determined from ${path}; delete the cairn-${node} tunnel in Zero Trust > Networks > Tunnels.`);
+  }
+  return { tunnels, fromSetup };
+}
+
+/** A credentials file the host was installed with is the tester's own; named because it holds the tunnel secret, never removed. */
+async function credentialsLine(inputs: OffMachineInputs): Promise<string[]> {
+  const path = inputs.config?.tunnel?.credentialsFile;
+  if (path === undefined || [inputs.cairnState, inputs.configDirectory].some((folder) => contains(folder, path))) return [];
+  if ((await entryAt(path).catch(() => undefined))?.isFile() !== true) return [];
+  const quoted = `'${inputs.platform === "win32" ? path.replaceAll("'", "''") : path.replaceAll("'", "'\\''")}'`;
+  return [`Left ${path}: it holds the Cloudflare tunnel secret. Remove it with: ${inputs.platform === "win32" ? `Remove-Item -LiteralPath ${quoted} -Force` : `rm ${quoted}`}`];
+}
+
+/** What setup created on GitHub and Cloudflare, read before the local files that name those resources are removed. */
+export async function offMachineNotices(inputs: OffMachineInputs): Promise<string[]> {
+  const lines = await snapshotKeyLine(inputs);
+  const { tunnels, fromSetup } = await recordedTunnels(inputs.cairnState, lines);
+  const tunnel = inputs.config?.tunnel;
+  if (tunnel?.id !== undefined) tunnels.set(tunnel.name, tunnel.id);
+  for (const [name, id] of tunnels) lines.push(`Cloudflare tunnel to delete: ${name}${id === undefined ? "" : ` (${id})`}, in Zero Trust > Networks > Tunnels.`);
+  for (const hostname of [tunnel?.browserHostname, tunnel?.uplinkHostname, tunnel?.relayHostname, tunnel?.webhookHostname]) {
+    if (hostname !== undefined) lines.push(`Cloudflare DNS record to delete: ${hostname}, in the zone's DNS > Records.`);
+  }
+  if (tunnel?.browserHostname !== undefined) lines.push(`Cloudflare Access application to delete: Cairn (${tunnel.browserHostname}), in Zero Trust > Access > Applications.`);
+  else if (tunnels.size > 0) lines.push("Cloudflare DNS records and Access application: their hostnames are not recorded here; delete the records that point at the tunnel and the Access application named Cairn (<browser hostname>).");
+  lines.push(...await credentialsLine(inputs));
+  if (fromSetup) lines.push("Left the Cloudflare Zero Trust organization and its One-time PIN login: setup adds them only to an account that has none, and uninstall keeps them.");
+  return lines;
+}

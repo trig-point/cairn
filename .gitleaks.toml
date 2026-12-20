@@ -1,0 +1,12 @@
+title = "Cairn gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Tracked generated files with legitimate high-entropy content."
+paths = [
+  '''(^|/)pnpm-lock\.yaml$''',
+  # Imported secret-scanner tests (CAI-1903) feed fake keys to the detector they test.
+  '''^packages/corpus-core/src/secret-scan\.test\.ts$''',
+]

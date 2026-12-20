@@ -1,0 +1,32 @@
+export const staticReferenceFixtures = [
+  ["namespace-shorthand", 'import * as config from "./config.ts";\nconst { RETIRED_AGENT_CREDENTIALS_KEY } = config; export const read = raw[RETIRED_AGENT_CREDENTIALS_KEY];', 2, "forbidden"],
+  ["dynamic-shorthand", 'const { RETIRED_AGENT_CREDENTIALS_KEY } = await import("./config.ts"); export const read = raw[RETIRED_AGENT_CREDENTIALS_KEY];', 1, "forbidden"],
+  ["namespace-string", 'import * as config from "./config.ts";\nconst { "RETIRED_AGENT_CREDENTIALS_KEY": key } = config; export const read = raw[key];', 2, "forbidden"],
+  ["namespace-computed", 'import * as config from "./config.ts";\nconst { ["RETIRED_AGENT_CREDENTIALS_KEY"]: key } = config; export const read = raw[key];', 2, "forbidden"],
+  ["dynamic-string", 'const { "RETIRED_AGENT_CREDENTIALS_KEY": key } = await import("./config.ts"); export const read = raw[key];', 1, "forbidden"],
+  ["dynamic-computed", 'const { ["RETIRED_AGENT_CREDENTIALS_KEY"]: key } = await import("./config.ts"); export const read = raw[key];', 1, "forbidden"],
+  ["unresolved-shorthand", 'import * as config from "@cairn/missing/config";\nconst { RETIRED_AGENT_CREDENTIALS_KEY } = config; export const read = raw[RETIRED_AGENT_CREDENTIALS_KEY];', 2, "forbidden"],
+  ["unresolved-string", 'import * as config from "@cairn/missing/config";\nconst { "RETIRED_AGENT_CREDENTIALS_KEY": key } = config; export const read = raw[key];', 2, "forbidden"],
+  ["unresolved-computed", 'import * as config from "@cairn/missing/config";\nconst { ["RETIRED_AGENT_CREDENTIALS_KEY"]: key } = config; export const read = raw[key];', 2, "forbidden"],
+  ["presence-shorthand", 'import * as config from "./config.ts";\nconst { namesRetiredAgentCredentials } = config; export const read = namesRetiredAgentCredentials(raw);', 2, "forbidden"],
+  ["unresolved-string-import", 'import { "RETIRED_AGENT_CREDENTIALS_KEY" as key } from "@cairn/missing/config"; export const read = raw[key];', 1, "import"],
+  ["unresolved-string-export", 'export { "RETIRED_AGENT_CREDENTIALS_KEY" as key } from "@cairn/missing/config";', 1, "export"],
+  ["namespace-export", 'export * as config from "./config.ts";', 1, "export"],
+  ["package-namespace-export", 'export * as config from "@cairn/contract/config";', 1, "export"],
+  ["barrel-shorthand", 'import { config } from "./namespace-export.ts";\nconst { RETIRED_AGENT_CREDENTIALS_KEY } = config; export const read = raw[RETIRED_AGENT_CREDENTIALS_KEY];', 2, "forbidden"],
+  ["assignment-shorthand", 'import * as config from "./config.ts";\nlet RETIRED_AGENT_CREDENTIALS_KEY; ({ RETIRED_AGENT_CREDENTIALS_KEY } = config); export const read = raw[RETIRED_AGENT_CREDENTIALS_KEY];', 2, "forbidden"],
+  ["assignment-string", 'import * as config from "./config.ts";\nlet key; ({ "RETIRED_AGENT_CREDENTIALS_KEY": key } = config); export const read = raw[key];', 2, "forbidden"],
+  ["assignment-computed", 'import * as config from "./config.ts";\nlet key; ({ ["RETIRED_AGENT_CREDENTIALS_KEY"]: key } = config); export const read = raw[key];', 2, "forbidden"],
+  ["computed-symbol", 'import { RETIRED_AGENT_CREDENTIALS_KEY as key } from "./config.ts";\nconst { [key]: value } = raw; export { value };', 2, "forbidden"],
+] as const;
+
+export const r3ReferenceFixtures = [
+  ["array-assignment", 'import * as config from "./config.ts";\nexport function proof(raw: Record<string, unknown>) {\n  let key;\n  [{ RETIRED_AGENT_CREDENTIALS_KEY: key }] = [config];\n  return raw[key];\n}', 4, "forbidden"],
+  ["array-shorthand", 'import * as config from "./config.ts";\nlet RETIRED_AGENT_CREDENTIALS_KEY;\n[{ RETIRED_AGENT_CREDENTIALS_KEY }] = [config];', 3, "forbidden"],
+  ["array-string", 'import * as config from "./config.ts";\nlet key;\n[{ "RETIRED_AGENT_CREDENTIALS_KEY": key }] = [config];', 3, "forbidden"],
+  ["object-array-assignment", 'import * as config from "./config.ts";\nlet key;\n({ a: [{ RETIRED_AGENT_CREDENTIALS_KEY: key }] } = { a: [config] });', 3, "forbidden"],
+  ["array-for-of", 'import * as config from "./config.ts";\nlet key;\nfor ([{ RETIRED_AGENT_CREDENTIALS_KEY: key }] of [[config]]) { void key; }', 3, "forbidden"],
+  ["array-presence", 'import * as config from "./config.ts";\nlet presence;\n[{ namesRetiredAgentCredentials: presence }] = [config];\npresence(raw);', 3, "forbidden"],
+  ["reflect-get", 'import * as config from "@cairn/contract/config";\nconst key = Reflect.get(config, "RETIRED_AGENT_CREDENTIALS_KEY") as string;\nexport function proof(raw: Record<string, unknown>) { return raw[key]; }', 2, "forbidden"],
+  ["descriptor-get", 'import * as config from "./config.ts";\nconst key = Object.getOwnPropertyDescriptor(config, "RETIRED_AGENT_CREDENTIALS_KEY")?.value;\nexport const read = raw[key];', 2, "forbidden"],
+] as const;

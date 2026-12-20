@@ -1,0 +1,2442 @@
+import type { DirectorReport, DirectorStatus } from "../director-inbox.ts";
+export type FleetHealthGetMessage = {
+  type: "fleet.health.get";
+  requestId: string;
+  version: "1";
+};
+
+export type FleetHealthSnapshotMessage = {
+  type: "fleet.health.snapshot";
+  requestId: string;
+  version: "1";
+  readings: Array<{
+    kind: string;
+    nodeId: string;
+    route?: string | undefined;
+    source: string;
+    state: "live" | "unavailable" | "unknown" | "stale" | "unsupported" | "disabled";
+    reason?: "feed-unavailable" | "probe-failed" | "probe-timeout" | "no-reading" | "expired" | "upgrade-needed" | "not-configured" | "member-offline" | undefined;
+    ageMs: number;
+    expiresInMs: number;
+  }>;
+  laneCredentials?: Array<{
+    nodeId: string;
+    agent: "claude" | "codex";
+    setup: "present" | "missing" | "unknown";
+    qualification: "allowed" | "unavailable" | "unknown";
+    authMode: "own-login" | "gateway" | "configured-route" | "pane-key" | "unknown";
+    cliVersion?: string | undefined;
+    providerAcceptance: "unverified";
+    ageMs: number;
+    expiresInMs: number;
+    localSignIn?: {
+      state: "signed-in" | "signed-out" | "unknown" | "stale";
+      source: "launch-preflight" | "local-status";
+      ageMs: number;
+      expiresInMs: number;
+    } | undefined;
+  }> | undefined;
+  reviewCredentials?: Array<{
+    nodeId: string;
+    seat: "codex-gpt-6.2-sol" | "sonnet" | "conventions" | "musewonder-1.0";
+    requiredAuthMode: "codex-chatgpt-file" | "claude-first-party" | "unknown";
+    platform: "supported" | "process-containment-unavailable" | "isolation-unqualified" | "unknown";
+    policy: "allowed" | "unavailable" | "unknown";
+    version: "qualified" | "unsupported" | "unknown";
+    cliVersion?: string | undefined;
+    login: "signed-in" | "unqualified" | "unknown" | "stale";
+    providerAcceptance: "unverified";
+    ageMs: number;
+    expiresInMs: number;
+  }> | undefined;
+  agentReportDiagnostics?: Array<{
+    nodeId: string;
+    agentKind: "claude" | "codex" | "muse" | "gemini";
+    receiptFailureCount: number;
+    unknownShapeCount: number;
+    unverifiedVersion: boolean;
+  }> | undefined;
+};
+
+export type FleetRailGroupsRequestMessage = {
+  type: "fleet.rail-groups.request";
+  requestId: string;
+  operation: ({
+    action: "read";
+  } | {
+    action: "replace";
+    groups: Array<{
+      id: string;
+      name: string;
+      memberIds: Array<string>;
+      expanded: boolean;
+    }>;
+  } | {
+    action: "import";
+    groups: Array<{
+      id: string;
+      name: string;
+      memberIds: Array<string>;
+      expanded: boolean;
+    }>;
+  });
+};
+
+export type FleetRailGroupsSnapshotMessage = {
+  type: "fleet.rail-groups.snapshot";
+  requestId?: string | undefined;
+  groups: Array<{
+    id: string;
+    name: string;
+    memberIds: Array<string>;
+    expanded: boolean;
+  }>;
+};
+
+export type AgentRolesRequestMessage = {
+  type: "agent.roles.request";
+  requestId: string;
+  operation: ({
+    action: "list";
+  } | {
+    action: "set";
+    ref: {
+      kind: "cairn" | "session";
+      node: string;
+      value: string;
+    };
+    role: "orchestrator" | "lane" | "director";
+  } | {
+    action: "clear";
+    ref: {
+      kind: "cairn" | "session";
+      node: string;
+      value: string;
+    };
+  });
+};
+
+export type AgentRolesSnapshotMessage = {
+  type: "agent.roles.snapshot";
+  requestId?: string | undefined;
+  entries: Array<{
+    ref: {
+      kind: "cairn" | "session";
+      node: string;
+      value: string;
+    };
+    role: "orchestrator" | "lane" | "director";
+    updatedAt: string;
+  }>;
+};
+
+export type DirectorInboxRequestMessage = {
+  type: "director.inbox.request";
+  requestId: string;
+  paneId: string;
+  operation: ({
+    action: "post";
+    id: string;
+    body: DirectorReport;
+  } | {
+    action: "read";
+  } | {
+    action: "ack";
+    id: string;
+  } | {
+    action: "escalate";
+    id: string;
+  } | {
+    action: "status-put";
+    body: DirectorStatus;
+  } | {
+    action: "status-read";
+  });
+};
+
+export type DirectorInboxResultMessage = {
+  type: "director.inbox.result";
+  requestId: string;
+  result: ({
+    kind: "entry";
+    entry: {
+      id: string;
+      sender: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      director: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      postedAt: string;
+      body: DirectorReport;
+      acknowledgedAt: string | null;
+      askId: string | null;
+    };
+  } | {
+    kind: "unread";
+    entries: Array<{
+      id: string;
+      sender: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      director: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      postedAt: string;
+      body: DirectorReport;
+      acknowledgedAt: string | null;
+      askId: string | null;
+    }>;
+    hasMore: boolean;
+  } | {
+    kind: "status-saved";
+  } | {
+    kind: "status";
+    snapshots: Array<{
+      sender: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      body: DirectorStatus;
+    }>;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "inbox-full" | "unavailable";
+    detail?: string | undefined;
+  });
+};
+
+export type OperatorRulingRequestMessage = {
+  type: "operator.ruling.request";
+  requestId: string;
+  operation: ({
+    action: "list";
+    includeEnded: boolean;
+    cursor?: {
+      storeId: string;
+      revision: number;
+      offset: number;
+    } | undefined;
+  } | {
+    action: "add";
+    entry: {
+      id: string;
+      kind: "temporary" | "standing" | "work-bound";
+      rule: string;
+      raw: {
+        words: string;
+        at: string;
+        session: string | null;
+      };
+      until?: string | undefined;
+      work?: Array<string> | undefined;
+      setAt: string;
+      setBy: string;
+      unavailable?: Array<string> | undefined;
+      scope?: Array<string> | undefined;
+      clearedAt?: string | undefined;
+      clearedReason?: string | undefined;
+      confirmed?: {
+        words: string;
+        at: string;
+        session: string;
+        card: string;
+      } | undefined;
+      retired?: {
+        words: string;
+        at: string;
+        session: string;
+      } | undefined;
+      legacy?: true | undefined;
+    };
+  } | {
+    action: "clear";
+    id: string;
+    setAt: string;
+    clearedAt: string;
+    clearedReason?: string | undefined;
+  } | {
+    action: "retire";
+    id: string;
+    retired: {
+      words: string;
+      at: string;
+      session: string;
+    };
+  } | {
+    action: "scope";
+    id: string;
+    scope: Array<string>;
+  } | {
+    action: "import";
+    entries: Array<{
+      id: string;
+      kind: "temporary" | "standing" | "work-bound";
+      rule: string;
+      raw: {
+        words: string;
+        at: string;
+        session: string | null;
+      };
+      until?: string | undefined;
+      work?: Array<string> | undefined;
+      setAt: string;
+      setBy: string;
+      unavailable?: Array<string> | undefined;
+      scope?: Array<string> | undefined;
+      clearedAt?: string | undefined;
+      clearedReason?: string | undefined;
+      confirmed?: {
+        words: string;
+        at: string;
+        session: string;
+        card: string;
+      } | undefined;
+      retired?: {
+        words: string;
+        at: string;
+        session: string;
+      } | undefined;
+      legacy?: true | undefined;
+    }>;
+  });
+};
+
+export type OperatorRulingResultMessage = {
+  type: "operator.ruling.result";
+  requestId: string;
+  result: ({
+    kind: "list";
+    storeId: string;
+    revision: number;
+    entries: Array<{
+      entry: {
+        id: string;
+        kind: "temporary" | "standing" | "work-bound";
+        rule: string;
+        raw: {
+          words: string;
+          at: string;
+          session: string | null;
+        };
+        until?: string | undefined;
+        work?: Array<string> | undefined;
+        setAt: string;
+        setBy: string;
+        unavailable?: Array<string> | undefined;
+        scope?: Array<string> | undefined;
+        clearedAt?: string | undefined;
+        clearedReason?: string | undefined;
+        confirmed?: {
+          words: string;
+          at: string;
+          session: string;
+          card: string;
+        } | undefined;
+        retired?: {
+          words: string;
+          at: string;
+          session: string;
+        } | undefined;
+        legacy?: true | undefined;
+      };
+      origin: {
+        machine: string;
+        receivedAt: string;
+      };
+    }>;
+    nextOffset: number | null;
+  } | {
+    kind: "entry";
+    entry: {
+      id: string;
+      kind: "temporary" | "standing" | "work-bound";
+      rule: string;
+      raw: {
+        words: string;
+        at: string;
+        session: string | null;
+      };
+      until?: string | undefined;
+      work?: Array<string> | undefined;
+      setAt: string;
+      setBy: string;
+      unavailable?: Array<string> | undefined;
+      scope?: Array<string> | undefined;
+      clearedAt?: string | undefined;
+      clearedReason?: string | undefined;
+      confirmed?: {
+        words: string;
+        at: string;
+        session: string;
+        card: string;
+      } | undefined;
+      retired?: {
+        words: string;
+        at: string;
+        session: string;
+      } | undefined;
+      legacy?: true | undefined;
+    };
+    origin: {
+      machine: string;
+      receivedAt: string;
+    };
+    revision: number;
+    changed: boolean;
+  } | {
+    kind: "import";
+    storeId: string;
+    revision: number;
+    imported: number;
+    unchanged: number;
+  } | {
+    kind: "error";
+    code: "not-host" | "unauthenticated" | "digest-mismatch" | "conflict" | "invalid" | "too-large" | "clock-skew" | "not-found" | "busy";
+    detail?: string | undefined;
+  });
+};
+
+export type OperatorAskRequestMessage = {
+  type: "operator.ask.request";
+  requestId: string;
+  operation: ({
+    action: "post";
+    id: string;
+    crew: string;
+    title: string;
+    body: string;
+    options: Array<string>;
+    pane?: string | undefined;
+    ticket?: string | undefined;
+    reviewRound?: {
+      repository: string;
+      pr: number;
+      round: number;
+      checkpoint?: number | undefined;
+    } | undefined;
+    reviewAnswers?: Array<string> | undefined;
+  } | {
+    action: "update";
+    id: string;
+    body: string;
+  } | {
+    action: "withdraw";
+    id: string;
+  } | {
+    action: "get";
+    id: string;
+  } | {
+    action: "list";
+    offset: number;
+  } | {
+    action: "answer";
+    id: string;
+    answer: string;
+    updatedAt: string;
+    option?: string | undefined;
+  } | {
+    action: "retry";
+    id: string;
+  } | {
+    action: "get-director";
+  } | {
+    action: "set-director";
+    ref: {
+      kind: "cairn" | "session";
+      node: string;
+      value: string;
+    };
+    occurrenceId: string;
+    expected: string | null;
+  } | {
+    action: "post-answer";
+    id: string;
+    crew: string;
+    title: string;
+    question: string;
+    body: string;
+  } | {
+    action: "get-answer";
+    id: string;
+  } | {
+    action: "open-answer";
+    id: string;
+  } | {
+    action: "list-answers";
+    offset: number;
+  });
+};
+
+export type OperatorAskResultMessage = {
+  type: "operator.ask.result";
+  requestId?: string | undefined;
+  result: ({
+    kind: "list";
+    asks: Array<{
+      id: string;
+      crew: string;
+      title: string;
+      createdAt: string;
+      machine: string;
+      status: "open" | "answered" | "withdrawn";
+    }>;
+    openCount: number;
+    nextOffset: number | null;
+    unreadAnswers?: number | undefined;
+  } | {
+    kind: "detail";
+    link: string | null;
+    ask: {
+      id: string;
+      crew: string;
+      title: string;
+      createdAt: string;
+      machine: string;
+      status: "open" | "answered" | "withdrawn";
+      body: string;
+      options: Array<string>;
+      updatedAt: string;
+      answer: string | null;
+      ticket?: string | undefined;
+      reviewRound?: {
+        repository: string;
+        pr: number;
+        round: number;
+        checkpoint: number;
+      } | undefined;
+      reviewAnswers?: Array<string> | undefined;
+      reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
+      delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
+      deliveryPane?: string | undefined;
+      deliveryAgent?: string | undefined;
+      deliveryReason?: string | undefined;
+      deliveryCheckedAt?: string | undefined;
+      retryableDelivery?: boolean | undefined;
+      directorDelivery?: {
+        delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
+        deliveryPane?: string | undefined;
+        deliveryAgent?: string | undefined;
+        deliveryReason?: string | undefined;
+        deliveryCheckedAt?: string | undefined;
+        retryableDelivery?: boolean | undefined;
+        machine?: string | undefined;
+      } | undefined;
+    };
+  } | {
+    kind: "answers";
+    answers: Array<{
+      id: string;
+      crew: string;
+      title: string;
+      createdAt: string;
+      machine: string;
+      question: string;
+      readAt: string | null;
+    }>;
+    unreadCount: number;
+    nextOffset: number | null;
+  } | {
+    kind: "answer";
+    link: string | null;
+    answer: {
+      id: string;
+      crew: string;
+      title: string;
+      createdAt: string;
+      machine: string;
+      question: string;
+      readAt: string | null;
+      body: string;
+    };
+  } | {
+    kind: "director";
+    designation: {
+      ref: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      label: string | null;
+      updatedAt: string;
+    } | null;
+    state: "Live" | "Gone" | "Machine unavailable" | "Not set" | "Pane unavailable";
+    canSet: boolean;
+    candidates: Array<{
+      ref: {
+        kind: "cairn" | "session";
+        node: string;
+        value: string;
+      };
+      name: string | null;
+      paneId: string;
+      occurrenceId: string;
+    }>;
+  });
+};
+
+export type UsageGetMessage = {
+  type: "usage.get";
+  requestId: string;
+  version: number;
+};
+
+export type UsageSnapshotMessage = {
+  type: "usage.snapshot";
+  requestId: string;
+  snapshot: string;
+};
+
+export type TrackedWorkPageGetMessage = {
+  type: "tracked-work.page.get";
+  requestId: string;
+  version: "1";
+  request: string;
+};
+
+export type TrackedWorkPageSnapshotMessage = {
+  type: "tracked-work.page.snapshot";
+  requestId: string;
+  page: string;
+};
+
+export type TrackedWorkSummaryGetMessage = {
+  type: "tracked-work.summary.get";
+  requestId: string;
+  version: "1";
+  request: string;
+};
+
+export type TrackedWorkSummarySnapshotMessage = {
+  type: "tracked-work.summary.snapshot";
+  requestId: string;
+  summary: string;
+};
+
+export type TrackedWorkSliceGetMessage = {
+  type: "tracked-work.slice.get";
+  requestId: string;
+  version: "1";
+  request: string;
+};
+
+export type TrackedWorkSliceSnapshotMessage = {
+  type: "tracked-work.slice.snapshot";
+  requestId: string;
+  slice: string;
+};
+
+export type TrackedWorkRegisterMessage = {
+  type: "tracked-work.register";
+  requestId: string;
+  version: "1";
+  registration: string;
+};
+
+export type TrackedWorkRegisteredMessage = {
+  type: "tracked-work.registered";
+  requestId: string;
+  itemId: string;
+  created: boolean;
+};
+
+export type TrackedWorkRemoveMessage = {
+  type: "tracked-work.remove";
+  requestId: string;
+  version: "1";
+  itemId: string;
+};
+
+export type TrackedWorkRemovedMessage = {
+  type: "tracked-work.removed";
+  requestId: string;
+  removed: boolean;
+};
+
+export type GlossaryDefineMessage = {
+  type: "glossary.define";
+  requestId: string;
+  version: "1";
+  term: string;
+  context: string;
+};
+
+export type GlossaryDefinitionMessage = {
+  type: "glossary.definition";
+  requestId: string;
+  definition?: string | undefined;
+  learnMoreUrl: string;
+  learnMoreLabel: string;
+};
+
+export type FleetJoinAnswerMessage = {
+  type: "fleet.join.answer";
+  requestId: string;
+  joinRequestId: string;
+  decision: "approve" | "deny";
+};
+
+export type FleetJoinResultMessage = {
+  type: "fleet.join.result";
+  requestId?: string | undefined;
+  joinRequestId: string;
+  status: "approved" | "denied" | "admitted" | "incomplete" | "failed";
+  reason?: "Request already answered" | "Request expired" | "Host unavailable" | "Waiting for host" | "Admission failed" | "Admission timed out" | "Admission unconfirmed" | "Host setup unconfirmed" | "Invalid admission request" | undefined;
+  refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
+};
+
+export type FleetJoinRequestsMessage = {
+  type: "fleet.join.requests";
+  requests: Array<{
+    requestId: string;
+    nodeId: string;
+    machineName: string;
+    os: "darwin" | "linux" | "win32";
+    comparisonValue: string;
+    firstSeen: string;
+    lastSeen: string;
+  }>;
+};
+
+export type HelloMessage = {
+  type: "hello";
+  requestId: string;
+  protocolVersions: {
+    min: number;
+    max: number;
+  };
+  capabilities: Array<string>;
+  resumeToken?: string | undefined;
+};
+
+export type AgentFeedSubscribeMessage = {
+  type: "agent.feed.subscribe";
+  requestId: string;
+};
+
+export type AgentFeedUnsubscribeMessage = {
+  type: "agent.feed.unsubscribe";
+  requestId: string;
+};
+
+export type PaneAttachMessage = {
+  type: "pane.attach";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  geometry?: {
+    width: number;
+    height: number;
+  } | undefined;
+  sessionId: string;
+} | {
+  type: "pane.attach";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  geometry?: {
+    width: number;
+    height: number;
+  } | undefined;
+  occurrenceId: string;
+};
+
+export type PaneResizeMessage = {
+  type: "pane.resize";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  epoch: number;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  sessionId: string;
+} | {
+  type: "pane.resize";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  epoch: number;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  occurrenceId: string;
+};
+
+export type PaneDetachMessage = {
+  type: "pane.detach";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  sessionId: string;
+} | {
+  type: "pane.detach";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  occurrenceId: string;
+};
+
+export type PaneRecentReadMessage = {
+  type: "pane.recent.read";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+};
+
+export type AgentSessionsListMessage = {
+  type: "agent.sessions.list";
+  requestId: string;
+  nodeId: string;
+  kind: "claude" | "codex";
+  workingDirectory: string;
+};
+
+export type TranscriptReadMessage = {
+  type: "transcript.read";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  vendor: "claude" | "codex" | "gemini";
+  cursor?: string | undefined;
+  direction: "before" | "after";
+  limit: number;
+};
+
+export type TranscriptItemReadMessage = {
+  type: "transcript.item.read";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  vendor: "claude" | "codex" | "gemini";
+  itemId: string;
+  offset: number;
+};
+
+export type LeaseClaimMessage = {
+  type: "lease.claim";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+} | {
+  type: "lease.claim";
+  requestId: string;
+  nodeId: string;
+  occurrenceId: string;
+};
+
+export type LeaseRenewMessage = {
+  type: "lease.renew";
+  requestId: string;
+  nodeId: string;
+  epoch: number;
+  sessionId: string;
+} | {
+  type: "lease.renew";
+  requestId: string;
+  nodeId: string;
+  epoch: number;
+  occurrenceId: string;
+};
+
+export type LeaseReleaseMessage = {
+  type: "lease.release";
+  requestId: string;
+  nodeId: string;
+  epoch: number;
+  sessionId: string;
+} | {
+  type: "lease.release";
+  requestId: string;
+  nodeId: string;
+  epoch: number;
+  occurrenceId: string;
+};
+
+export type SessionInputMessage = {
+  type: "session.input";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  occurrenceId?: string | undefined;
+  epoch: number;
+  data: string;
+  terminalKeystroke?: boolean | undefined;
+  takeover?: boolean | undefined;
+};
+
+export type SessionKeysMessage = {
+  type: "session.keys";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  occurrenceId?: string | undefined;
+  epoch: number;
+  data: string;
+  effort?: boolean | undefined;
+  takeover?: boolean | undefined;
+};
+
+export type OccurrenceKeysMessage = {
+  type: "occurrence.keys";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  data: string;
+  takeover?: boolean | undefined;
+};
+
+export type SessionPromptMessage = {
+  type: "session.prompt";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  occurrenceId?: string | undefined;
+  epoch: number;
+  prompt: string;
+  attachments?: Array<{
+    data: string;
+  }> | undefined;
+  takeover?: boolean | undefined;
+  senderRef?: {
+    kind: "cairn" | "session" | "pane";
+    value: string;
+  } | undefined;
+};
+
+export type ReportStatusGetMessage = {
+  type: "report.status.get";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  reportId: string;
+};
+
+export type AgentSpawnMessage = {
+  type: "agent.spawn";
+  requestId: string;
+  nodeId: string;
+  name: string;
+  kind: string;
+  workingDirectory: string;
+  parentAgentId: string | null;
+  parentNodeId?: string | undefined;
+  model?: string | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  permissionMode?: "default" | "bypass" | undefined;
+  resumeSessionId?: string | undefined;
+  setupCheck?: boolean | undefined;
+};
+
+export type AgentSpawnManagedMessage = {
+  type: "agent.spawn.managed";
+  requestId: string;
+  name: string;
+  kind: string;
+  workingDirectory: string;
+  parentAgentId: string | null;
+  parentNodeId?: string | undefined;
+  model?: string | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  permissionMode?: "default" | "bypass" | undefined;
+  resumeSessionId?: string | undefined;
+  placement: ({
+    mode: "automatic";
+    version: "1";
+    startId: string;
+    confirmation?: {
+      nodeId: string;
+      startId: string;
+      kind: string;
+      route: {
+        label: string;
+        revision: string;
+        native?: "muse" | "gemini" | undefined;
+      };
+    } | undefined;
+  } | {
+    mode: "explicit";
+    version: "1";
+    startId: string;
+    confirmation?: {
+      nodeId: string;
+      startId: string;
+      kind: string;
+      route: {
+        label: string;
+        revision: string;
+        native?: "muse" | "gemini" | undefined;
+      };
+    } | undefined;
+    nodeId: string;
+  });
+};
+
+export type AgentSpawnReleaseMessage = {
+  type: "agent.spawn.release";
+  requestId: string;
+  nodeId: string;
+  startAttemptId: string;
+  confirmed: boolean;
+  checkPane?: boolean | undefined;
+  confirmationToken?: string | undefined;
+};
+
+export type AgentSpawnStuckListMessage = {
+  type: "agent.spawn.stuck.list";
+  requestId: string;
+  nodeId: string;
+};
+
+export type AgentSpawnPlacementMessage = {
+  type: "agent.spawn.placement";
+  requestId: string;
+  status: "confirm" | "reusable" | "consumed" | "replay";
+  result?: {
+    nodeId: string;
+    agentId: string;
+    name: string;
+    startedState?: "interactive_ready" | "working" | "blocked" | undefined;
+    sessionId: string | null;
+    paneId: string;
+    parentAgentId: string | null;
+    parentRef?: {
+      kind: "name" | "id" | "cairn" | "session";
+      node: string;
+      value: string;
+    } | undefined;
+    role?: "orchestrator" | "lane" | "director" | undefined;
+    agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
+    harness?: string | undefined;
+    model?: string | undefined;
+    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+    groupingStatus?: "grouped" | "ungrouped" | undefined;
+    groupingReason?: string | undefined;
+    trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+    occurrenceId: string;
+    cairnAgentId?: string | undefined;
+    cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
+    cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
+    permissionMode?: "default" | "bypass" | undefined;
+  } | undefined;
+  offer?: {
+    nodeId: string;
+    startId: string;
+    kind: string;
+    route: {
+      label: string;
+      revision: string;
+      native?: "muse" | "gemini" | undefined;
+    };
+  } | undefined;
+  nodeId?: string | undefined;
+  message?: string | undefined;
+};
+
+export type DirectoryListMessage = {
+  type: "directory.list";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+};
+
+export type DirectoryResolveMessage = {
+  type: "directory.resolve";
+  requestId: string;
+  nodeId: string;
+  path: string;
+};
+
+export type CorpusReadMessage = {
+  type: "corpus.read";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+};
+
+export type CorpusCancelMessage = {
+  type: "corpus.cancel";
+  requestId: string;
+  nodeId: string;
+};
+
+export type CorpusListMessage = {
+  type: "corpus.list";
+  requestId: string;
+  nodeId: string;
+  prefix?: string | undefined;
+  cursor?: string | undefined;
+  limit: number;
+};
+
+export type CorpusPrefixesMessage = {
+  type: "corpus.prefixes";
+  requestId: string;
+  nodeId: string;
+  prefix?: string | undefined;
+  cursor?: string | undefined;
+  limit: number;
+};
+
+export type CorpusStatusMessage = {
+  type: "corpus.status";
+  requestId: string;
+  nodeId: string;
+};
+
+export type CorpusPublicationMessage = {
+  type: "corpus.publication";
+  requestId: string;
+  canonicalNodeId: string;
+};
+
+export type CorpusInboxMessage = {
+  type: "corpus.inbox";
+  requestId: string;
+  nodeId: string;
+};
+
+export type CorpusApprovalMessage = {
+  type: "corpus.approval";
+  requestId: string;
+  nodeId: string;
+  controlEpoch: string;
+  request: ({
+    op: "read";
+  } | {
+    op: "save";
+    saveId: string;
+    rootId: string;
+    approvalRequired: boolean;
+  });
+};
+
+export type ProfileReadMessage = {
+  type: "profile.read";
+  requestId: string;
+  epoch?: string | undefined;
+  revision?: string | undefined;
+};
+
+export type ProfileProposeMessage = {
+  type: "profile.propose";
+  requestId: string;
+  document: string;
+};
+
+export type ProfileResultMessage = {
+  type: "profile.result";
+  requestId: string;
+  data: string;
+};
+
+export type CorpusPromoteMessage = {
+  type: "corpus.promote";
+  requestId: string;
+  nodeId: string;
+  stagedRelativePath: string;
+  allowWipe?: boolean | undefined;
+};
+
+export type CorpusDiscardMessage = {
+  type: "corpus.discard";
+  requestId: string;
+  nodeId: string;
+  stagedRelativePath: string;
+};
+
+export type AgentKillMessage = {
+  type: "agent.kill";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  agentId: string;
+  occurrenceId: string;
+  paneId: string;
+  epoch: number;
+  takeover?: boolean | undefined;
+};
+
+export type AgentParentSetMessage = {
+  type: "agent.parent.set";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  parentAgentId: string | null;
+  parentNodeId: string | null;
+};
+
+export type FleetMachineNameSavedMessage = {
+  type: "fleet.machine.name.saved";
+  requestId: string;
+};
+
+export type FleetMachineNameSetMessage = {
+  type: "fleet.machine.name.set";
+  requestId: string;
+  nodeId: string;
+  name: string;
+};
+
+export type AgentRenameMessage = {
+  type: "agent.rename";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  name: string;
+};
+
+export type AgentRestartMessage = {
+  type: "agent.restart";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  permissionMode: "default" | "bypass";
+};
+
+export type AgentForgetMessage = {
+  type: "agent.forget";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  paneId: string;
+  agentName?: string | undefined;
+};
+
+export type AgentQuestionAnswerMessage = {
+  type: "agent.question.answer";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  agentId: string;
+  questionId: string;
+  epoch: number;
+  answer: string;
+  freeText?: boolean | undefined;
+  open?: boolean | undefined;
+  takeover?: boolean | undefined;
+};
+
+export type ErrorMessage = {
+  type: "error";
+  requestId?: string | undefined;
+  operationId?: string | undefined;
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  message: string;
+  fieldPath?: string | undefined;
+  configKey?: string | undefined;
+  nodeId?: string | undefined;
+  cause?: string | undefined;
+  dispatch?: string | undefined;
+  daemonCode?: string | undefined;
+  corpusWriteRefusal?: "no-canonical-config" | "not-canonical-host" | "root-is-snapshot" | "not-authoring-root" | "snapshot-marker-present" | "root-unresolvable" | "authoring-root-unresolvable" | "destination-is-snapshot" | "destination-escapes-authoring-root" | "destination-unresolvable" | "destination-dangling-symlink" | undefined;
+  corpusInboxRefusal?: "entry-not-found" | "outside-inbox" | "collision" | "wipe" | "stale" | "research-gate" | "research-override-stale" | "secret-detected" | "secret-scan-failed" | undefined;
+  secretScan?: {
+    findings: Array<{
+      kind: string;
+      where: "text" | "frontmatter" | "path";
+      line: number | null;
+      column: number | null;
+    }>;
+    topicProposal: boolean;
+    destinationSha256: string;
+    destinationDisplay: string;
+  } | undefined;
+  transcriptRefusal?: "vendor-unsupported" | "cursor-stale" | "reader-unavailable" | "reader-version-unsupported" | "output-unavailable" | undefined;
+  offeredVersions?: {
+    min: number;
+    max: number;
+  } | undefined;
+  supportedVersions?: {
+    min: number;
+    max: number;
+  } | undefined;
+};
+
+export type HelloAckMessage = {
+  type: "hello.ack";
+  requestId: string;
+  protocolVersion: number;
+  protocolVersions: {
+    min: number;
+    max: number;
+  };
+  capabilities: Array<string>;
+  nodeId?: string | undefined;
+  ownerId: string;
+  resumeToken?: string | undefined;
+};
+
+export type AgentFeedStatusMessage = {
+  type: "agent.feed.status";
+  slashCommands?: {
+    revision: string;
+    claude: Array<{
+      name: string;
+      description: string;
+    }>;
+    codex: Array<{
+      name: string;
+      description: string;
+    }>;
+    muse: Array<{
+      name: string;
+      description: string;
+    }>;
+    gemini?: Array<{
+      name: string;
+      description: string;
+    }> | undefined;
+  } | null | undefined;
+  machineName?: string | undefined;
+  nodeId?: string | undefined;
+  status: "feed-available" | "feed-unavailable";
+  reason?: string | undefined;
+  unavailable?: "never-connected" | "offline" | "revoked" | "version-mismatch" | undefined;
+  versionMismatch?: {
+    connector: {
+      protocolVersion: number;
+      build: string;
+    };
+    plane: {
+      protocolVersion: number;
+      build: string;
+    };
+  } | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.sessions.list" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile"> | undefined;
+  corpusApprovalEpoch?: string | undefined;
+  promptAttachments?: boolean | undefined;
+  bypass?: "allowed" | "not-allowed" | undefined;
+  launchModels?: {
+    claude?: Array<string> | undefined;
+    codex?: Array<string> | undefined;
+    muse?: Array<string> | undefined;
+    gemini?: Array<string> | undefined;
+  } | undefined;
+  agentCliPresence?: {
+    claude?: "present" | "missing" | undefined;
+    codex?: "present" | "missing" | undefined;
+    muse?: "present" | "missing" | undefined;
+    gemini?: "present" | "missing" | undefined;
+  } | undefined;
+  launchRoutes?: {
+    claude?: ({
+      route: "none";
+    } | {
+      route: "configured";
+      label: string;
+    } | {
+      route: "unusable";
+      reason: string;
+    }) | undefined;
+    codex?: ({
+      route: "none";
+    } | {
+      route: "configured";
+      label: string;
+    } | {
+      route: "unusable";
+      reason: string;
+    }) | undefined;
+    muse?: ({
+      route: "none";
+    } | {
+      route: "configured";
+      label: string;
+    } | {
+      route: "unusable";
+      reason: string;
+    }) | undefined;
+    gemini?: ({
+      route: "none";
+    } | {
+      route: "configured";
+      label: string;
+    } | {
+      route: "unusable";
+      reason: string;
+    }) | undefined;
+  } | undefined;
+  launchEnvironment?: {
+    anthropicApiKey: ({
+      status: "present";
+    } | {
+      status: "absent";
+    } | {
+      status: "could-not-check";
+      reason: string;
+    });
+    observedAgeMilliseconds?: number | undefined;
+  } | undefined;
+  fleetSettings?: {
+    family: "models";
+    appliedVersion: string | null;
+    pinned: Array<string>;
+    recordState: "present" | "absent" | "unreadable" | "malformed" | "failed";
+    freshness: "current" | "stale";
+    error?: "file-missing" | "file-incomplete" | "file-unreadable" | "file-malformed" | "record-unreadable" | "record-malformed" | "record-foreign" | "apply-failed" | "observation-failed" | undefined;
+  } | undefined;
+  harness?: {
+    report: {
+      cairn: ({
+        status: "read";
+        value: {
+          version: string;
+          build: string;
+          generation: number | null;
+        };
+      } | {
+        status: "unknown";
+        reason: string;
+      });
+      claudeConfig: ({
+        status: "read";
+        value: {
+          commit: string;
+          generation: number | null;
+          dirty: boolean;
+        };
+      } | {
+        status: "unknown";
+        reason: string;
+      });
+      claudeCode: ({
+        status: "read";
+        value: {
+          version: string;
+        };
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      } | {
+        status: "unknown";
+        reason: string;
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      });
+      codex: ({
+        status: "read";
+        value: {
+          version: string;
+        };
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      } | {
+        status: "unknown";
+        reason: string;
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      });
+      muse?: ({
+        status: "read";
+        value: {
+          version: string;
+        };
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      } | {
+        status: "unknown";
+        reason: string;
+        source?: "pane" | "service" | undefined;
+        path?: string | undefined;
+        alternates?: Array<{
+          path: string;
+          origin: "pane" | "service" | "both";
+          version: ({
+            status: "read";
+            value: {
+              version: string;
+            };
+          } | {
+            status: "unknown";
+            reason: string;
+          });
+        }> | undefined;
+        alternatesTruncated?: {
+          total: number;
+        } | undefined;
+      }) | undefined;
+      codexConfig: ({
+        status: "read";
+        value: {
+          commit: string;
+          generation: number | null;
+          dirty: boolean;
+        };
+      } | {
+        status: "unknown";
+        reason: string;
+      });
+      routing: {
+        claude: ({
+          status: "read";
+          value: ({
+            kind: "endpoint";
+            host: string;
+            port: number;
+          } | {
+            kind: "not-set";
+          });
+        } | {
+          status: "unknown";
+          reason: string;
+        });
+        codex: ({
+          status: "read";
+          value: ({
+            kind: "endpoint";
+            host: string;
+            port: number;
+          } | {
+            kind: "not-set";
+          });
+        } | {
+          status: "unknown";
+          reason: string;
+        });
+      };
+    } | null;
+    freshness: "current" | "stale";
+    drift: {
+      cairn: {
+        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        reason?: string | undefined;
+      };
+      claudeConfig: {
+        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        reason?: string | undefined;
+      };
+      claudeCode: {
+        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        reason?: string | undefined;
+      };
+      codex: {
+        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        reason?: string | undefined;
+      };
+    };
+  } | undefined;
+  fleetDefaultsSource?: {
+    state: "ready" | "missing" | "unreadable" | "malformed";
+    version: string | null;
+  } | undefined;
+  corpusHelper?: {
+    state: "ready" | "restarting" | "failing";
+    exitsInWindow: number;
+  } | null | undefined;
+  corpusHost?: {
+    nodeId: string;
+    state: "host-unreachable";
+  } | null | undefined;
+};
+
+export type AgentStateMessage = {
+  type: "agent.state";
+  slashCommands?: Array<{
+    name: string;
+    description: string;
+  }> | undefined;
+  nodeId?: string | undefined;
+  agentId: string;
+  name: string;
+  agentName?: string | undefined;
+  restoredName?: string | undefined;
+  sessionId: string | null;
+  cwd?: string | undefined;
+  paneId: string;
+  parentAgentId: string | null;
+  parentRef?: {
+    kind: "name" | "id" | "cairn" | "session";
+    node: string;
+    value: string;
+  } | undefined;
+  parentLinksUnavailable?: boolean | undefined;
+  parentLabel?: string | undefined;
+  role?: "orchestrator" | "lane" | "director" | undefined;
+  agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
+  harness?: string | undefined;
+  model?: string | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  launchSource?: "requested" | "observed" | "unknown" | undefined;
+  questionId: string | null;
+  questionAcceptsText?: boolean | undefined;
+  questionNeedsOpen?: boolean | undefined;
+  occurrenceId: string;
+  changedAt?: string | undefined;
+  sidecarNow?: string | undefined;
+  nativeRows?: number | undefined;
+  nativeColumns?: number | undefined;
+  inputReady?: boolean | undefined;
+  hasWorked?: boolean | undefined;
+  cairnAgentId?: string | null | undefined;
+  cairnAgentIdStatus?: "bound" | "unproven" | "none" | "store-unreadable" | undefined;
+  permissionMode?: "default" | "bypass" | undefined;
+  livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
+  ticket?: ({
+    status: "known";
+    key: string;
+  } | {
+    status: "unknown";
+  }) | undefined;
+  modelObservation?: {
+    value: string;
+    source: "live" | "at-start";
+  } | undefined;
+  effortObservation?: {
+    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+    source: "live" | "at-start";
+  } | undefined;
+  unknownReason?: "screen-pending" | "screen-unreadable" | "screen-unparsed" | "prompt-unrecognized" | "not-observed" | "background-unread" | "record-unreadable" | "record-unrecognized" | "record-gap" | undefined;
+  background?: boolean | undefined;
+  activeRun?: {
+    label: string;
+    startedAt: string;
+  } | undefined;
+  replaces?: {
+    occurrenceId: string;
+    sessionId: string;
+  } | undefined;
+  state: "waiting" | "blocked" | "question" | "running" | "starting" | "unknown";
+};
+
+export type AgentGoneMessage = {
+  type: "agent.gone";
+  nodeId?: string | undefined;
+  agentId: string;
+  sessionId: string | null;
+  paneId: string;
+  occurrenceId: string;
+  reason: "pane-closed" | "snapshot-absent";
+  replacedBy?: {
+    occurrenceId: string;
+    sessionId?: string | undefined;
+  } | undefined;
+};
+
+export type PaneAttachedMessage = {
+  type: "pane.attached";
+  requestId: string;
+  paneId: string;
+  epoch: number;
+  sequence: number;
+  sessionId: string;
+} | {
+  type: "pane.attached";
+  requestId: string;
+  paneId: string;
+  epoch: number;
+  sequence: number;
+  occurrenceId: string;
+};
+
+export type PaneSnapshotMessage = {
+  type: "pane.snapshot";
+  requestId: string;
+  paneId: string;
+  epoch: number;
+  sequence: number;
+  truncated: boolean;
+  truncationMarker?: string | undefined;
+  full: true;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  data: string;
+};
+
+export type PaneOutputMessage = {
+  type: "pane.output";
+  paneId: string;
+  epoch: number;
+  sequence: number;
+  full: boolean;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  data: string;
+};
+
+export type PaneResyncRequiredMessage = {
+  type: "pane.resync-required";
+  paneId: string;
+  epoch: number;
+  sequence: number;
+  epochReason: "resubscribe" | "resize" | "overflow" | "frame-too-large";
+  reason: "slow-consumer" | "history-overflow" | "stream-closed" | "frame-too-large";
+};
+
+export type PaneResizedMessage = {
+  type: "pane.resized";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  outcome?: "applied" | "reverted" | undefined;
+  requested?: {
+    width: number;
+    height: number;
+  } | undefined;
+  confirmed?: "rows" | undefined;
+};
+
+export type PaneDetachedMessage = {
+  type: "pane.detached";
+  requestId: string;
+  paneId: string;
+  sessionId: string;
+} | {
+  type: "pane.detached";
+  requestId: string;
+  paneId: string;
+  occurrenceId: string;
+};
+
+export type PaneRecentMessage = {
+  type: "pane.recent";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  text: string;
+  truncated: boolean;
+  coverage?: "complete" | "limit-reached" | "screen-only" | "unconfirmed" | undefined;
+};
+
+export type AgentSessionsListedMessage = {
+  type: "agent.sessions.listed";
+  requestId: string;
+  nodeId: string;
+  kind: "claude" | "codex";
+  workingDirectory: string;
+  entries: Array<{
+    sessionId: string;
+    title: string;
+    lastActiveAt: string;
+    profileStatus?: "pinned" | "unpinned" | "unavailable" | undefined;
+  }>;
+  olderCount: number;
+  complete: boolean;
+  unreadable: number;
+};
+
+export type TranscriptPageMessage = {
+  type: "transcript.page";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  items: Array<({
+    kind: "you";
+    itemId: string;
+    revision: number;
+    recordedAt: string | null;
+    text: string;
+    clip: {
+      clipped: boolean;
+      shownBytes?: number | undefined;
+      totalBytes?: number | undefined;
+    };
+    abandoned: boolean;
+    sender?: {
+      kind: "operator" | "director" | "orchestrator" | "lane" | "automation";
+      relation?: "your" | "other" | undefined;
+      name?: string | undefined;
+      machine?: string | undefined;
+      via?: "web" | "ask" | undefined;
+    } | undefined;
+  } | {
+    kind: "agent";
+    itemId: string;
+    revision: number;
+    recordedAt: string | null;
+    text: string;
+    clip: {
+      clipped: boolean;
+      shownBytes?: number | undefined;
+      totalBytes?: number | undefined;
+    };
+    abandoned: boolean;
+  } | {
+    kind: "tool";
+    itemId: string;
+    revision: number;
+    recordedAt: string | null;
+    toolName: string;
+    inputSummary: string;
+    text: string | null;
+    clip: {
+      clipped: boolean;
+      shownBytes?: number | undefined;
+      totalBytes?: number | undefined;
+    };
+    abandoned: boolean;
+  } | {
+    kind: "divider";
+    itemId: string;
+    revision: number;
+    recordedAt: string | null;
+    reason: "compaction" | "rewind";
+  })>;
+  cursor: string;
+  reachedEnd: boolean;
+};
+
+export type TranscriptItemChunkMessage = {
+  type: "transcript.item.chunk";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  itemId: string;
+  text: string;
+  nextOffset: number;
+  totalBytes: number;
+  last: boolean;
+};
+
+export type LeaseGrantedMessage = {
+  type: "lease.granted";
+  nodeId?: string | undefined;
+  requestId: string;
+  ownerId: string;
+  epoch: number;
+  expiresAt: string;
+  expiresInMilliseconds?: number | undefined;
+  sessionId: string;
+} | {
+  type: "lease.granted";
+  nodeId?: string | undefined;
+  requestId: string;
+  ownerId: string;
+  epoch: number;
+  expiresAt: string;
+  expiresInMilliseconds?: number | undefined;
+  occurrenceId: string;
+};
+
+export type LeaseRejectedMessage = {
+  type: "lease.rejected";
+  nodeId?: string | undefined;
+  requestId: string;
+  reason: "already-owned" | "stale-owner" | "no-lease";
+  ownerId?: string | undefined;
+  epoch?: number | undefined;
+  sessionId: string;
+} | {
+  type: "lease.rejected";
+  nodeId?: string | undefined;
+  requestId: string;
+  reason: "already-owned" | "stale-owner" | "no-lease";
+  ownerId?: string | undefined;
+  epoch?: number | undefined;
+  occurrenceId: string;
+};
+
+export type LeaseReleasedMessage = {
+  type: "lease.released";
+  nodeId?: string | undefined;
+  requestId?: string | undefined;
+  epoch: number;
+  reason: "released" | "expired" | "disconnected";
+  sessionId: string;
+} | {
+  type: "lease.released";
+  nodeId?: string | undefined;
+  requestId?: string | undefined;
+  epoch: number;
+  reason: "released" | "expired" | "disconnected";
+  occurrenceId: string;
+};
+
+export type LeaseTransferredMessage = {
+  type: "lease.transferred";
+  nodeId?: string | undefined;
+  sessionId: string;
+  ownerId: string;
+  epoch: number;
+  expiresAt: string;
+  expiresInMilliseconds?: number | undefined;
+  replacedOccurrenceId: string;
+} | {
+  type: "lease.transferred";
+  nodeId?: string | undefined;
+  sessionId: string;
+  ownerId: string;
+  epoch: number;
+  expiresAt: string;
+  expiresInMilliseconds?: number | undefined;
+  replacedSessionId: string;
+};
+
+export type InputAcceptedMessage = {
+  type: "input.accepted";
+  requestId: string;
+  sessionId: string;
+  epoch: number;
+};
+
+export type KeysAcceptedMessage = {
+  type: "keys.accepted";
+  requestId: string;
+  nodeId: string;
+  deliveryNote?: string | undefined;
+  sessionId: string;
+} | {
+  type: "keys.accepted";
+  requestId: string;
+  nodeId: string;
+  deliveryNote?: string | undefined;
+  occurrenceId: string;
+};
+
+export type PromptAcceptedMessage = {
+  type: "prompt.accepted";
+  requestId: string;
+  nodeId?: string | undefined;
+  epoch: number;
+  deliveryNote?: string | undefined;
+  startedBy: "working" | "text";
+  sessionId: string;
+} | {
+  type: "prompt.accepted";
+  requestId: string;
+  nodeId?: string | undefined;
+  epoch: number;
+  deliveryNote?: string | undefined;
+  startedBy: "working" | "text";
+  occurrenceId: string;
+};
+
+export type PromptDeliveredMessage = {
+  type: "prompt.delivered";
+  requestId: string;
+  sessionId: string;
+  epoch: number;
+};
+
+export type ReportStatusMessage = {
+  type: "report.status";
+  requestId: string;
+  attemptId?: string | undefined;
+  status: "queued" | "not-sent" | "possibly-written" | "written" | "unknown";
+  holdMs?: number | undefined;
+  held?: boolean | undefined;
+};
+
+export type PromptPendingMessage = {
+  type: "prompt.pending";
+  requestId: string;
+  nodeId?: string | undefined;
+  epoch: number;
+  waitedMs: number;
+  deliveryNote?: string | undefined;
+  sessionId: string;
+} | {
+  type: "prompt.pending";
+  requestId: string;
+  nodeId?: string | undefined;
+  epoch: number;
+  waitedMs: number;
+  deliveryNote?: string | undefined;
+  occurrenceId: string;
+};
+
+export type QuestionAnswerAcceptedMessage = {
+  type: "question.answer.accepted";
+  requestId: string;
+  agentId: string;
+  questionId: string;
+  outcome: "written" | "partial-delivery";
+};
+
+export type AgentSpawnedMessage = {
+  type: "agent.spawned";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  name: string;
+  startedState?: "interactive_ready" | "working" | "blocked" | undefined;
+  sessionId: string | null;
+  paneId: string;
+  parentAgentId: string | null;
+  parentRef?: {
+    kind: "name" | "id" | "cairn" | "session";
+    node: string;
+    value: string;
+  } | undefined;
+  role?: "orchestrator" | "lane" | "director" | undefined;
+  agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
+  harness?: string | undefined;
+  model?: string | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  groupingStatus?: "grouped" | "ungrouped" | undefined;
+  groupingReason?: string | undefined;
+  trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
+  occurrenceId: string;
+  cairnAgentId?: string | undefined;
+  cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
+  cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
+  permissionMode?: "default" | "bypass" | undefined;
+};
+
+export type AgentSpawnDeliveredMessage = {
+  type: "agent.spawn.delivered";
+  requestId: string;
+  nodeId: string;
+  name: string;
+  paneId: string;
+};
+
+export type AgentSpawnPendingMessage = {
+  type: "agent.spawn.pending";
+  requestId: string;
+  nodeId: string;
+  name: string;
+  paneId: string;
+  waitedMs: number;
+};
+
+export type AgentSpawnReleaseResultMessage = {
+  type: "agent.spawn.release.result";
+  requestId: string;
+  nodeId: string;
+  startAttemptId: string;
+  outcome: "confirm" | "operator-release";
+  confirmationToken?: string | undefined;
+  paneVerified?: boolean | undefined;
+  reservation?: {
+    name: string;
+    kind: string;
+    phase: "create" | "start" | "live";
+    paneId?: string | undefined;
+  } | undefined;
+  message?: string | undefined;
+};
+
+export type AgentSpawnStuckListedMessage = {
+  type: "agent.spawn.stuck.listed";
+  requestId: string;
+  nodeId: string;
+  starts: Array<{
+    startAttemptId: string;
+    name: string;
+    paneId?: string | undefined;
+    createdAt?: string | undefined;
+    liveAt?: string | undefined;
+  }>;
+};
+
+export type DirectoryListingMessage = {
+  type: "directory.listing";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+  directories: Array<{
+    name: string;
+    relativePath: string;
+  }>;
+  truncated: boolean;
+  absolutePath: string;
+} | {
+  type: "directory.listing";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+  directories: Array<{
+    name: string;
+    relativePath: string;
+  }>;
+  truncated: boolean;
+  displayName: string;
+};
+
+export type DirectoryResolvedMessage = {
+  type: "directory.resolved";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+  absolutePath: string;
+} | {
+  type: "directory.resolved";
+  requestId: string;
+  nodeId: string;
+  relativePath: string;
+} | {
+  type: "directory.resolved";
+  requestId: string;
+  nodeId: string;
+  reason: "outside_root" | "not_found" | "not_directory" | "invalid";
+};
+
+export type CorpusDocumentMessage = {
+  type: "corpus.document";
+  requestId: string;
+  relativePath: string;
+  content: string;
+  source: "host-folder";
+  readAt: string;
+};
+
+export type CorpusListingMessage = {
+  type: "corpus.listing";
+  requestId: string;
+  prefix: string;
+  cursor?: string | undefined;
+  nextCursor: string | null;
+  documents: Array<{
+    relativePath: string;
+    title: string;
+    kind: string;
+    modifiedAt: string;
+  }>;
+  truncated: boolean;
+  source: "host-folder";
+  readAt: string;
+};
+
+export type CorpusPrefixListingMessage = {
+  type: "corpus.prefixListing";
+  requestId: string;
+  prefix: string;
+  cursor?: string | undefined;
+  nextCursor: string | null;
+  directDocumentCount: number;
+  prefixes: Array<{
+    relativePath: string;
+    documentCount: number;
+    countComplete: boolean;
+  }>;
+  truncated: boolean;
+  countsComplete: boolean;
+  source: "host-folder";
+  readAt: string;
+};
+
+export type CorpusStateMessage = {
+  type: "corpus.state";
+  requestId: string;
+  source: "host-folder";
+  readAt: string;
+};
+
+export type CorpusPublicationStateMessage = {
+  type: "corpus.publication.state";
+  requestId: string;
+  canonicalNodeId: string | null;
+  evidence: ({
+    kind: "sample";
+    sampleId: number;
+    sampleAgeMilliseconds: number;
+    result: ({
+      kind: "none-yet";
+    } | {
+      kind: "clean";
+      commitCheck: "equal" | "ahead" | "behind" | "diverged";
+      unpublishedCommits: number;
+      remoteOnlyCommits: number;
+    } | {
+      kind: "lag";
+      lagMilliseconds: number;
+      basis: "commit-time" | "file-time";
+      clockSkew: boolean;
+      pendingPaths: number;
+      uncommittedPaths: number;
+      committedPaths: number | null;
+      unpublishedCommits: number | null;
+      remoteOnlyCommits: number | null;
+      commitCheck: "equal" | "ahead" | "behind" | "diverged" | "remote-unreachable" | "remote-timeout" | "remote-main-missing" | "remote-tip-not-local" | "history-failed";
+    } | {
+      kind: "failed";
+      reason: "corpus-config-missing" | "corpus-config-invalid" | "not-canonical-host" | "authoring-root-missing" | "authoring-root-not-git" | "head-unborn" | "unexpected-branch" | "checkout-remote-mismatch" | "status-failed" | "status-timeout" | "stat-failed" | "collection-timeout" | "remote-unreachable" | "remote-timeout" | "remote-main-missing" | "remote-tip-not-local" | "history-failed";
+    });
+  } | {
+    kind: "no-sample";
+    reason: string;
+  });
+};
+
+export type CorpusApprovalResultMessage = {
+  type: "corpus.approval.result";
+  requestId: string;
+  nodeId: string;
+  controlEpoch: string;
+  result: ({
+    outcome: "state";
+    rootId: string;
+    approvalRequired: boolean;
+  } | {
+    outcome: "invalid-policy";
+  } | {
+    outcome: "operator-session-required";
+  } | {
+    outcome: "unsupported";
+  } | {
+    outcome: "wrong-root";
+  } | {
+    outcome: "refused";
+  } | {
+    outcome: "audit-failed";
+  } | {
+    outcome: "unknown";
+  });
+};
+
+export type CorpusInboxListingMessage = {
+  type: "corpus.inbox.listing";
+  requestId: string;
+  entries: Array<{
+    stagedRelativePath: string;
+    promotesTo: string;
+    title: string;
+    op: "create" | "update" | "create-topic";
+    source: string | null;
+    stagedAt: string | null;
+    updatesPath: string | null;
+    baseSha256: string | null;
+    proposedTopics: Array<string>;
+    proposedStatus: "Idea" | "Scoping" | "Investigating" | "Final Review" | "Reference" | "Review" | "Postmortem" | "Guide" | null;
+    clearProposedStatus: boolean;
+    modifiedAt: string;
+    bytes: number;
+    contentSha256: string;
+    diff: Array<{
+      type: "add" | "del" | "ctx";
+      text: string;
+    }> | null;
+    stagedBody: string | null;
+    stagedBodyTruncated: boolean;
+  }>;
+};
+
+export type CorpusPromotedMessage = {
+  type: "corpus.promoted";
+  requestId: string;
+  stagedRelativePath: string;
+  promotesTo: string;
+  stagedCleanupFailed: boolean;
+  lockReleaseFailed: boolean;
+  proposals?: {
+    topicsApplied: Array<string>;
+    topicsSkipped: Array<string>;
+    topicsFailed: Array<string>;
+    statusApplied: "Idea" | "Scoping" | "Investigating" | "Final Review" | "Reference" | "Review" | "Postmortem" | "Guide" | null;
+    statusCleared: boolean;
+  } | undefined;
+};
+
+export type CorpusDiscardedMessage = {
+  type: "corpus.discarded";
+  requestId: string;
+  stagedRelativePath: string;
+};
+
+export type AgentKillAckMessage = {
+  type: "agent.kill.ack";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  sessionId: string;
+  paneId: string;
+  daemonResult: "accepted" | "unknown";
+  reportDueMs?: number | undefined;
+};
+
+export type AgentKillStalledMessage = {
+  type: "agent.kill.stalled";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  sessionId: string;
+  paneId: string;
+  waitedMs: number;
+  evidence: "departure-timeout" | "post-reset-occupant";
+};
+
+export type AgentKillReportMessage = {
+  type: "agent.kill.report";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  sessionId: string;
+  paneId: string;
+  revision: number;
+  departure: "pane-closed-seen" | "pane-exited-seen" | "snapshot-absent" | "not-confirmed";
+  departureReason?: "stalled" | "post-reset-occupant" | "feed-unavailable" | "deadline" | undefined;
+  verdict: "not-observed" | "survivors" | "not-fully-observed" | "none-running";
+  fullyRemoved: boolean;
+  agentProcess: "gone" | "running" | "unobserved";
+  agentIdentified: boolean;
+  agentProvider?: "antigravity" | undefined;
+  coverage: "complete" | "partial";
+  captureReason?: string | undefined;
+  rereadReason?: string | undefined;
+  unobservedCount: number;
+  survivors: Array<{
+    pid: number;
+    basename: string;
+    label: "agent" | "launcher" | "started-by-agent" | "other-process-in-pane" | "relationship-unknown";
+  }>;
+  zombies: Array<{
+    pid: number;
+    basename: string;
+    label: "agent" | "launcher" | "started-by-agent" | "other-process-in-pane" | "relationship-unknown";
+  }>;
+  sampledAt?: string | undefined;
+  rereadAt?: string | undefined;
+};
+
+export type AgentForgetResultMessage = {
+  type: "agent.forget.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  kind: "pane_closed" | "record_dropped" | "unknown_agent" | "no_leg" | "live_agent" | "record_kept";
+};
+
+export type AgentParentSetResultMessage = {
+  type: "agent.parent.set.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  feedDueMs: number;
+  outcome: "updated" | "parent-not-found" | "not-orchestrator" | "self-parent" | "cycle" | "agent-starting" | "unsupported" | "write-failed" | "stale-fence" | "stale-leg" | "stale-daemon-generation" | "budget-expired" | "budget-too-large" | "cancelled";
+};
+
+export type AgentRenameResultMessage = {
+  type: "agent.rename.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  outcome: "renamed" | "invalid-name" | "name-taken" | "agent-starting" | "unsupported";
+  name: string;
+  feedDueMs: number;
+};
+
+export type AgentRestartResultMessage = {
+  type: "agent.restart.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  permissionMode: "default" | "bypass";
+  outcome: "restarted" | "unsent-text" | "same-mode" | "no-conversation" | "bypass-not-allowed" | "unsupported" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
+  sessionId?: string | undefined;
+  startCode?: string | undefined;
+  droppedFlags?: Array<string> | undefined;
+};
+
+export type ClientMessage = FleetHealthGetMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorInboxRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
+export type ServerMessage = FleetHealthSnapshotMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorInboxResultMessage | OperatorRulingResultMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
+export type WireMessage = ClientMessage | ServerMessage;
+export type ClientMessageType = ClientMessage["type"];
+export type ServerMessageType = ServerMessage["type"];
+export type WireMessageType = WireMessage["type"];

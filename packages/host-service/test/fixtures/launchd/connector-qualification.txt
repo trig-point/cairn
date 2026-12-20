@@ -1,0 +1,77 @@
+gui/<UID>/<LABEL> = {
+	active count = 1
+	path = <ROOT>/<LABEL>.plist
+	type = LaunchAgent
+	state = running
+
+	program = <NODE>
+	arguments = {
+		<NODE>
+		<ROOT>/release/packages/connector/dist/bin.js
+	}
+
+	working directory = <ROOT>/home
+
+	stdout path = <ROOT>/connector.log
+	stderr path = <ROOT>/connector.log
+	inherited environment = {
+		SSH_AUTH_SOCK => <SSH_SOCKET>
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XDG_STATE_HOME => <ROOT>
+		PATH => <NODE_BIN>:<ROOT>/shim:/usr/bin:/bin:/usr/sbin:/sbin
+		HOME => <ROOT>/home
+		XDG_CONFIG_HOME => <ROOT>/home
+		XPC_SERVICE_NAME => <LABEL>
+	}
+
+	domain = gui/<UID> [100025]
+	asid = 100025
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	pid = <PID>
+	immediate reason = speculative
+	forks = 4
+	execs = 1
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = (never exited)
+
+	resource coalition = {
+		ID = 23242
+		type = resource
+		state = active
+		active count = 1
+		name = <LABEL>
+	}
+
+	jetsam coalition = {
+		ID = 23243
+		type = jetsam
+		state = active
+		active count = 1
+		name = <LABEL>
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = keepalive | runatload | inferred program
+}

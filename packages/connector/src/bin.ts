@@ -1,0 +1,1210 @@
+#!/usr/bin/env node
+import { execFile } from "node:child_process";
+import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
+import { isLoopbackBind } from "@cairn/contract";
+import { readLocalPushChecks } from "./push-checks.ts";
+import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
+import { installGitHubLaneCommands } from "./github-lane-environment.ts";
+import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
+import { localReviewSeatPath, startLocalReviewSeat } from "./local-review-seat.ts";
+import { deriveLaneStartKey } from "./local-socket.ts";
+import { startLocalReviewHistoryListener } from "./local-review-history.ts";
+import { createSubscriptionJudge } from "./subscription-judge.ts";
+import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
+import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
+import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
+import { inspectAgentEnvironment } from "@cairn/agent-environment";
+import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
+import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
+import { CorpusReader } from "./corpus/reader.ts";
+import { configureReviewHistoryHost } from "./review-history-host.ts";
+import { listenForWindowsStop, resolveServiceAgentCli, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
+import { SlashCommandReader } from "./slash-commands.ts";
+import { describeStartupError } from "./startup-error.ts";
+import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
+import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
+import { ModelSettingsStore } from "./model-settings.ts";
+import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
+import { startSettingsResetServer } from "./settings-reset.ts";
+import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
+import { configuredReviewRoundWriter } from "./review-round-writer.ts";
+import { homedir, hostname } from "node:os";
+import { defaultMachineName } from "@cairn/contract/fleet";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  describeHerdrSession,
+  getLocalProviderUsage,
+  loadConfig,
+  readMachineName,
+  readReleaseBuild,
+  resolveConfigFilePath,
+  resolveCorpusSyncPaths,
+  resolveDispatchRosterPath,
+  HERDR_DEFAULT_SESSION_LABEL,
+  type CairnConfig,
+} from "@cairn/contract/config";
+import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
+import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
+import { createAgentIdentities } from "./agent-identity-runtime.ts";
+import {
+  AppliedPaneGeometry,
+  HerdrDaemonClient,
+  HerdrDaemonResponseError,
+  HerdrSocketFeedSource,
+  decodeUnixSocketPath,
+  monotonicNowMs,
+} from "@cairn/herdr-client";
+import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
+import { PromptAttachmentStore, startPromptAttachmentSweeps } from "./actions/prompt-attachment-store.ts";
+import { ConnectorDirectoryListing } from "./directory/index.ts";
+import { seedClaudeTrust, type ClaudeTrustSeedOptions, type TrustSeedOutcome } from "./trust/claude-trust.ts";
+import type { ActionExecutorOptions } from "./actions/executor.ts";
+import { seedCodexTrust } from "./trust/codex-trust.ts";
+import { checkMuseTrust } from "./trust/muse-trust.ts";
+import { assertCodexLaunchConfig, codexResumeIsLegacy, prepareCodexProfileLaunch, prepareCodexProfileResume } from "./codex-profile-launch.ts";
+import { trustReceiptRun } from "./trust/shared.ts";
+import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
+import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
+import type { MachineCredential } from "@cairn/contract/fleet";
+import { readMachineCredential } from "./uplink/credential.ts";
+import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
+import { DispatchRosterReader } from "./dispatch-roster.ts";
+import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
+import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
+import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
+import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
+import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
+import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
+import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
+import { createSessionLister } from "./sessions/index.ts";
+import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
+import type { UplinkTimer } from "./uplink/socket.ts";
+import { LaunchReadback } from "./launch-readback.ts";
+import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
+import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
+import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
+import { LaunchRouteTable } from "./launch-routes.ts";
+import { hasClaudeProfileSession, prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
+import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
+import { resumeClaudeInPane } from "./claude-resume-pane.ts";
+import { readClaudeResumeApproval } from "./claude-resume-approval.ts";
+import { ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
+import { launchArgsWith, launchRoutesWith, ModelGateway } from "./model-gateway/index.ts";
+import { createReviewGateway } from "./model-gateway/review-gateway.ts";
+import { gatewayCaReport } from "./gateway-ca-report.ts";
+import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
+import { fleetModeRecordPath } from "./fleet-mode-record.ts";
+import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
+import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
+import { canonicalCorpusInbox } from "./corpus/canonical-inbox.ts";
+import { collectPublication, systemCollectorDependencies } from "./corpus/publication-collector.ts";
+import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
+import { PublicationJobReader } from "./corpus/publication-job.ts";
+import { processTablePlatformFor, readPosixProcessStartedAtMs } from "./process-table.ts";
+import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
+import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
+import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
+import { AgentProcessReader } from "./agent-process-reader.ts";
+import { identityPlatformFor } from "./process-capture.ts";
+import {
+  clearDispatchRosterParent,
+  forgetDispatchRosterAgent,
+  restoreDispatchRosterParent,
+  setDispatchRosterParent,
+} from "./roster-mutation.ts";
+import {
+  recordConnectorProcess,
+  restartConnector,
+  stopUnsupervisedConnector,
+} from "./restart.ts";
+
+export class ConnectorStartupError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "ConnectorStartupError";
+  }
+}
+
+export type ConnectorConfig = NonNullable<CairnConfig["connector"]>;
+export type ConnectorNodeLockProvider = (
+  onCompromised: (error: Error) => void,
+) => Promise<NodeLock>;
+
+/**
+ * The connector runs on the machine that runs Claude Code, so its own home and spawn root are the
+ * ones the trust key has to be measured against.
+ */
+export function createTrustSeeder(
+  config: CairnConfig,
+): NonNullable<ActionExecutorOptions["seedTrust"]> {
+  const connector = requireConnectorConfig(config);
+  return async (request) => {
+    const { pinnedClaudeEnvironment } = request;
+    if (pinnedClaudeEnvironment === undefined && request.kind === "muse") {
+      return await checkMuseTrust({
+        kind: request.kind,
+        workingDirectory: request.workingDirectory,
+        spawnRoot: connector.paths.spawnRoot,
+        homeDirectory: homedir(),
+      });
+    }
+    const receipt = trustReceiptRun(pinnedClaudeEnvironment ?? process.env, process.platform);
+    const seedOptions = {
+      workingDirectory: request.workingDirectory,
+      spawnRoot: connector.paths.spawnRoot,
+      completeOnboarding: connector.modelGateway?.claude !== undefined,
+      acceptBypass: request.permissionMode === "bypass",
+      record: receipt.record,
+    };
+    const freshOptions = { ...seedOptions, kind: request.kind, homeDirectory: homedir() };
+    const outcome = pinnedClaudeEnvironment !== undefined
+      ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
+      : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
+    // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
+    if (outcome === "seeded") {
+      await receipt.end()
+        .catch((error: unknown) => { writeDiagnostic("could not end the connector's install receipt run", error); });
+    }
+    return outcome;
+  };
+}
+
+/** A lane pane inherits the connector's environment, so its CLAUDE_CONFIG_DIR picks the trust file. */
+async function seedInheritedClaudeTrust(options: ClaudeTrustSeedOptions): Promise<TrustSeedOutcome> {
+  const configDirectory = process.env.CLAUDE_CONFIG_DIR || undefined;
+  return await seedClaudeTrust(configDirectory === undefined ? options : { ...options, configDirectory });
+}
+
+export function createConnectorDirectoryListing(
+  config: CairnConfig,
+  nodeId: string,
+): ConnectorDirectoryListing {
+  const connectorConfig = requireConnectorConfig(config);
+  return new ConnectorDirectoryListing(nodeId, connectorConfig.paths.spawnRoot);
+}
+
+/**
+ * The connector section is optional so a sidecar serving only its own daemon needs none. Absence
+ * is refused here by name rather than defaulted, which is what makes the option honest.
+ */
+export function requireConnectorConfig(config: CairnConfig): ConnectorConfig {
+  const connector = config.connector;
+  if (connector === undefined) {
+    throw new ConnectorStartupError(
+      "config key \"connector\" is absent: the fleet connector needs connector.uplink, connector.daemon and connector.session before it can run",
+    );
+  }
+  try {
+    getDaemonProtocolLayout(connector.daemon.protocolVersion);
+  } catch (error: unknown) {
+    if (error instanceof DaemonProtocolError) {
+      throw new ConnectorStartupError(
+        `config key "connector.daemon.protocolVersion" is invalid: ${error.message}`,
+      );
+    }
+    throw error;
+  }
+  const release = runningRelease(import.meta.url, 3);
+  const own = <Command extends Readonly<{ serverPath: string }>>(command: Command | undefined) =>
+    command === undefined ? undefined : { ...command, serverPath: ownReleasePath(command.serverPath, release) };
+  const corpusMcpHost = own(connector.corpusMcpHost), corpusPublisher = own(connector.corpusPublisher);
+  return { ...connector, ...(corpusMcpHost === undefined ? {} : { corpusMcpHost }), ...(corpusPublisher === undefined ? {} : { corpusPublisher }) };
+}
+
+
+function writeDiagnostic(message: string, error?: unknown): void {
+  writeLine(process.stderr, error === undefined ? message : `${message}: ${describeError(error)}`);
+}
+
+function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly ("claude" | "codex")[] | undefined {
+  const value = environment.CAIRN_INSTALLED_AGENT_KINDS;
+  if (value === undefined) return undefined;
+  return value.split(",").map((kind) => {
+    if (kind !== "claude" && kind !== "codex") throw new ConnectorStartupError("CAIRN_INSTALLED_AGENT_KINDS must list claude, codex, or both");
+    return kind;
+  });
+}
+
+function installedAgentLookup(installed: readonly string[] | undefined, environment: NodeJS.ProcessEnv) {
+  return installed === undefined || process.platform === "win32" ? {}
+    : { resolveCli: (command: string) => Promise.resolve(resolveServiceAgentCli(command, environment)) };
+}
+
+async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, nodeId: string, environment: NodeJS.ProcessEnv,
+  keySet: AccessVerifierOptions["keySet"], onDiagnostic: typeof writeDiagnostic) {
+  if (process.platform === "win32" || !enabled || config.connector === undefined) return {};
+  const access = config.connector.corpusApprovalAccess ?? config.sidecar.access;
+  if (access === undefined) {
+    onDiagnostic("Corpus approval requires Access verification settings");
+    return {};
+  }
+  const uplink = new URL(config.connector.uplink.url);
+  if (uplink.protocol !== "ws:" || !isLoopbackBind(uplink.hostname.replace(/^\[|\]$/gu, ""))) {
+    onDiagnostic("Corpus approval requires a direct loopback connector URL");
+    return {};
+  }
+  const [{ CanonicalCorpusApproval }, { createAccessTokenVerifier }] = await Promise.all([
+    import("./corpus/publish-approval.ts"),
+    import("@cairn/host-service/access-assertion"),
+  ]);
+  return { corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
+    corpusApproval: new CanonicalCorpusApproval({
+    environment,
+    managedConfigPath: resolveConfigFilePath(environment),
+    async root() {
+      const current = await loadConfig({ environment });
+      const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
+      if (current.corpus.canonicalNodeId !== nodeId || current.connector?.corpusPublisher === undefined
+        || currentAccess?.teamDomain !== access.teamDomain || currentAccess.audienceTag !== access.audienceTag) {
+        throw new Error("Connector is no longer the canonical publisher");
+      }
+      return resolveAidbRoot(environment, current);
+    },
+  }) };
+}
+
+function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
+  return (error: unknown) => {
+    if (windowsGitHubReady === undefined) throw error;
+    onDiagnostic("Windows GitHub lane commands unavailable", error);
+    return undefined;
+  };
+}
+
+function windowsGitHubLaneReadiness(directory: string | undefined, ready: (() => boolean) | undefined) {
+  return ready === undefined ? undefined : () => directory !== undefined && ready();
+}
+
+async function releaseLockOnProbeFailure(results: readonly PromiseSettledResult<void>[], nodeLock: NodeLock): Promise<void> {
+  const failedProbe = results.find((result) => result.status === "rejected");
+  if (failedProbe !== undefined) {
+    const error: unknown = failedProbe.reason;
+    try {
+      await nodeLock.release();
+    } catch (releaseError: unknown) {
+      throw new AggregateError([error, releaseError], "connector startup probe failed and could not release its node lock");
+    }
+    throw error;
+  }
+}
+
+function paneHarnessCollector(harnessProbe: HarnessProbe): NonNullable<EnvironmentProbeOptions["paneHarness"]> {
+  return { command: paneHarnessCommand, done: paneHarnessAlternatesWritten, collect: directory => {
+    const reading = readPaneHarness(directory);
+    if (reading !== undefined) harnessProbe.acceptPaneReading(reading);
+  } };
+}
+
+function harnessServiceEnvironment(environment: NodeJS.ProcessEnv): Readonly<{ serviceEnvironment?: NodeJS.ProcessEnv }> {
+  return process.platform === "win32" ? {} : { serviceEnvironment: environment };
+}
+
+/**
+ * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
+ * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
+ */
+export async function buildConnector(
+  config: CairnConfig,
+  onRevoked: (error: ConnectorTerminalError) => void,
+  runCodex?: RunCodexCatalog,
+  nodeLockProvider?: ConnectorNodeLockProvider,
+  codexAppServer?: CodexAppServer,
+  environment: NodeJS.ProcessEnv = process.env,
+  modelGateway?: ModelGateway,
+  shutdown = new ShutdownBudget(undefined, (error) => writeDiagnostic("connector shutdown failed", error)),
+  runtime: Readonly<{
+    agentCli?: CodexCatalogRunnerOptions;
+    corpusApprovalAccessKeySet?: AccessVerifierOptions["keySet"];
+    keepaliveTimer?: UplinkTimer;
+    stopReviewGateway?: () => void | Promise<void>;
+    windowsGitHubReady?: () => boolean;
+    reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
+    onDiagnostic?: (message: string, error?: unknown) => void;
+  }> = {},
+): Promise<FleetConnector> {
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+  const connectorConfig = requireConnectorConfig(config);
+  const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
+  const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
+  const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
+  const corpusReader = config.corpus.canonicalNodeId === credential.nodeId && connectorConfig.corpusPublisher !== undefined
+    ? new CorpusReader({ canonicalNodeId: config.corpus.canonicalNodeId, nodeId: credential.nodeId,
+      command: connectorConfig.corpusPublisher, environment, onDiagnostic })
+    : undefined;
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), onDiagnostic: writeDiagnostic });
+  const corpusInbox = connectorConfig.corpusPublisher === undefined
+    ? undefined
+    : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
+  const daemonClient = new HerdrDaemonClient({
+    nodeId: credential.nodeId,
+    stateFeedUrl: config.daemon.stateFeedUrl,
+    callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
+    maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
+  });
+  const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
+  const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
+  let reportLockFailure: (() => void) | undefined;
+  const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
+  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const installed = installedAgentKinds(environment);
+  const geminiGateway = connectorConfig.modelGateway?.gemini !== undefined;
+  const serviceProbeOptions = { ...installedAgentLookup(installed, environment), geminiGateway, onDiagnostic };
+  const probeOptions = { ...serviceProbeOptions, ...agentCli, geminiGateway, onDiagnostic };
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
+  const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
+    ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
+  const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
+  const onLockCompromised = (error: Error): void => {
+    const reason = `this process lost the node lock at ${connectorConfig.paths.stateRoot}: ${describeError(error)}`;
+    reportLockFailure = () => connectorHolder.connector?.lockCompromised(reason);
+    reportLockFailure();
+  };
+  const acquiredNodeLock: NodeLock = nodeLockProvider === undefined
+    ? await acquireNodeLock({
+        stateRoot: connectorConfig.paths.stateRoot,
+        nodeId: credential.nodeId,
+        onCompromised: onLockCompromised,
+      })
+    : await nodeLockProvider(onLockCompromised);
+  const nodeLock = await recordConnectorProcess(
+    acquiredNodeLock,
+    process.argv[1] ?? fileURLToPath(import.meta.url),
+  );
+  await releaseLockOnProbeFailure(await startupProbes, nodeLock);
+  const githubLaneCommands = await installGitHubLaneCommands(connectorConfig.paths.stateRoot, connectorConfig.uplink.credentialPath, environment,
+    windowsGitHubReady !== undefined, onDiagnostic).catch(windowsGitHubSetupFailure(windowsGitHubReady, onDiagnostic));
+  const settingsStore = new ModelSettingsStore(settingsPaths, { diagnostic: onDiagnostic });
+  let resetServer: Awaited<ReturnType<typeof startSettingsResetServer>> | undefined;
+  let resetStarting: Promise<void> | undefined;
+  const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
+  const claudeSettingsFiles = new ClaudeSettingsFiles({
+    routeDirectory: resolve(connectorConfig.paths.stateRoot, "claude-settings"),
+    ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
+  });
+  claudeSettingsFiles.recover();
+  const launchRouteTable = new LaunchRouteTable(connectorConfig.agentRoutes);
+  const gatewayConfig = connectorConfig.modelGateway;
+  const gatewayPorts = {
+    ...(gatewayConfig?.claude === undefined ? {} : { claude: gatewayConfig.claude.port }),
+    ...(gatewayConfig?.codex === undefined ? {} : { codex: gatewayConfig.codex.port }),
+  };
+  // The member launch receipt stays a separate service-PATH read; the harness report reads the pane first.
+  const readServiceVersion = (kind: Parameters<typeof readAgentVersion>[0]) => readAgentVersion(kind, serviceProbeOptions);
+  const harnessProbe = new HarnessProbe({
+    moduleDirectory: dirname(fileURLToPath(import.meta.url)),
+    releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
+    ...harnessHomes(connectorConfig.transcript, process.env, homedir()),
+    routeSources: () => routeSourcesFrom(launchRouteTable, gatewayPorts),
+    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal }),
+    ...harnessServiceEnvironment(environment),
+    requestPaneProbe: () => { environmentProbe.refreshSoon(); },
+    onDiagnostic,
+  });
+  const harnessReport = startHarnessReport(harnessProbe);
+  // Runs only while the connector runs, and the connector runs only while it holds the node lock.
+  const environmentProbe = new EnvironmentProbe({
+    daemon: {
+      request: async (method, params, expectedResultType, options) =>
+        await daemonClient.request(credential.nodeId, method, params, expectedResultType, options),
+    },
+    statePath: resolve(connectorConfig.paths.stateRoot, "env-probe.json"),
+    nodePath: process.execPath,
+    helperPath: resolve(dirname(fileURLToPath(import.meta.url)), "env-probe.js"),
+    homeDirectory: homedir(),
+    codexProbeDirectory: connectorConfig.paths.spawnRoot ?? homedir(),
+    platform: process.platform,
+    onDiagnostic,
+    paneHarness: paneHarnessCollector(harnessProbe),
+  });
+  const paneKey = (kind: "claude" | "codex") => kind === "claude" ? environmentProbe.current().anthropicApiKey.status : "absent";
+  const routeFor = (kind: "claude" | "codex") => launchRoutesWith(launchRouteTable, modelGateway)[kind];
+  const laneEnvironment = agentCli?.env ?? process.env;
+  const serviceAgents = inspectAgentEnvironment({ environment: laneEnvironment });
+  const laneCredentials = new LaneCredentialReadings(kind => {
+    const route = routeFor(kind);
+    const installedForLane = installed?.includes(kind);
+    if (installedForLane === false
+      && connectorConfig.agentRoutes?.[kind] === undefined && connectorConfig.modelGateway?.[kind] === undefined) return undefined;
+    const harness = harnessReport.current();
+    const version = kind === "claude" ? harness?.claudeCode : harness?.codex;
+    const setup: LaneCredential["setup"] = agentCliPresence.reading()?.[kind] ?? (installedForLane === false ? "missing" : "unknown");
+    const qualification = route?.route === "unusable" ? "unavailable" : fleetGateway.laneQualification(kind);
+    const pane = environmentProbe.codexContext();
+    const serviceHome = kind === "claude" ? resolveClaudeHome(undefined, laneEnvironment, homedir()).path
+      : resolveCodexHome(undefined, laneEnvironment, homedir()).path;
+    const installedCli = serviceAgents[kind];
+    const matchingLoginContext = laneLoginContextMatches(kind, pane, laneEnvironment, serviceHome, installedCli.status === "found" ? installedCli.path : undefined);
+    const mode = laneAuthMode(route, modelGateway !== undefined,
+      matchingLoginContext && fleetGateway.usesOwnSignIn(), paneKey(kind));
+    const reading = { setup, qualification, authMode: mode,
+      ...(matchingLoginContext && version?.status === "read" ? { cliVersion: version.value.version } : {}) };
+    const binding = setup === "present" && qualification === "allowed" && mode === "own-login"
+      ? JSON.stringify([kind, reading, pane, serviceHome]) : undefined;
+    return { reading, ...(binding === undefined ? {} : { binding }) };
+  }, async kind => (await readAgentSignIn(kind, probeOptions)).reading);
+  const promptAttachments = new PromptAttachmentStore({
+    root: resolve(connectorConfig.paths.stateRoot, "attachments"),
+    onDiagnostic,
+  });
+  // Unreferenced: the sweep lives as long as the process and never holds it open.
+  startPromptAttachmentSweeps(promptAttachments, {
+    setInterval: (callback, delayMs) => setInterval(callback, delayMs).unref(),
+    clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+  }, onDiagnostic);
+  const readPaneProcessInfo = async (paneId: string): Promise<unknown> => {
+    const result = await daemonClient.request(
+      credential.nodeId,
+      "pane.process_info",
+      // Pass `pane_id`, not `target`: the daemon ignores `target` here and answers for the focused pane.
+      { pane_id: paneId },
+      "pane_process_info",
+    );
+    return result.process_info;
+  };
+  const processTablePlatform = processTablePlatformFor(process.platform);
+  const slashCommands = new SlashCommandReader({
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    onDiagnostic,
+  });
+  await slashCommands.refresh();
+  slashCommands.start();
+  const publicationJob = config.corpus.canonicalNodeId === credential.nodeId
+    ? new PublicationJobReader({ paths: resolveCorpusSyncPaths(environment), environment, nodeId: credential.nodeId })
+    : undefined;
+  const publication = await corpusPublication(connectorConfig);
+  const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  const claudeExecutable = () => {
+    const { claude } = inspectAgentEnvironment({ environment, workingDirectory: homedir() });
+    return claude.status === "found" ? claude.path : undefined;
+  };
+  const readResumeApproval = (identity: Parameters<typeof readClaudeResumeApproval>[2], signal: AbortSignal) =>
+    readClaudeResumeApproval(connectorConfig.uplink.url, credential.secret, identity, signal);
+  const admissionService = reviewAdmissionService(credential.nodeId);
+  const reviewCapacity = installedReviewCapacityPublisher(admissionService,
+    connectorConfig.uplink.keepaliveIntervalMilliseconds, onDiagnostic);
+  const reviewHistoryHost = await configureReviewHistoryHost({
+    config, nodeId: credential.nodeId, environment, localReader: corpusReader,
+    relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
+  });
+  const connector = new FleetConnector({
+    githubLaneCommands,
+    githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
+    machineName: () => {
+      try {
+        const savedName = readMachineName(environment);
+        return savedName === undefined
+          ? { machineName: defaultMachineName(hostname(), credential.nodeId), machineNameIsDefault: true }
+          : { machineName: savedName };
+      }
+      catch (error) { onDiagnostic("Cannot read machine name.", error); return undefined; }
+    },
+    reviewCapacity,
+    reviewCredentials: () => reviewCapacity === undefined
+      ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
+    reviewHistory: reviewHistoryHost ?? config.reviewHistory,
+    ...(config.reviewHistory?.subscriptionJudge && {
+      subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
+    }),
+    readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
+    shutdown,
+    slashCommands,
+    stopReviewGateway,
+    nodeLock,
+    readMemberVersion: readServiceVersion,
+    agentProfileStateRoot: connectorConfig.paths.stateRoot,
+    reconcileCodexHook: async (desired, owns, confirm, lifetime) => {
+      if (process.platform !== "darwin") return;
+      const cwd = homedir();
+      const environment = process.env;
+      const { codex } = inspectAgentEnvironment({ environment, workingDirectory: cwd });
+      const executable = connectorConfig.transcript.codexExecutablePath ?? (codex.status === "found" ? codex.path : undefined);
+      const codexHome = resolveCodexHome(connectorConfig.transcript.codexHome, environment, cwd).path;
+      const route = launchRouteTable.launchArgs("codex");
+      if (executable === undefined || !route.accepted) return;
+      const deadline = AbortSignal.timeout(45_000);
+      const signal = lifetime === undefined ? deadline : AbortSignal.any([deadline, lifetime]);
+      await reconcileCodexHookRuntime({ stateRoot: connectorConfig.paths.stateRoot, nodeId: credential.nodeId, codexHome,
+        executable, cwd, environment, configArgs: route.flags, signal }, { desired, owns, confirm });
+    },
+    startAttemptStateRoot: connectorConfig.paths.stateRoot,
+    claudeResume: {
+      verify: (sessionId, cwd, signal) => verifyMemberClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
+        { executable: claudeExecutable(), environment, signal, readApproval: readResumeApproval }),
+      launchInPane: resumeClaudeInPane,
+      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, signal, invoke, seedTrust }) => {
+        const executable = claudeExecutable();
+        if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
+        const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
+          sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
+          ownedGateway: modelGateway !== undefined,
+          route: (pane, settings) => fleetGateway.launchRoute((kind, boundPane, waitMs, directory) => launchArgsWith(
+            launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
+            resolveClaudeHome(connectorConfig.transcript.claudeHome, environment, homedir()).path, directory, undefined, settings,
+          ))("claude", pane, 3_000, cwd),
+          readApproval: (current, lifetime) => {
+            if (!sameAgentProfileIdentity(current, identity)) throw new Error("Claude session pin changed.");
+            return readResumeApproval(current, lifetime);
+          },
+        });
+        if (launch.profile !== "pinned" || await launch.start() !== 0) throw new Error("Claude resume was not verified.");
+      },
+    },
+    verifySpawnProfile: async (targetProfile, cwd, signal) => {
+      const context = environmentProbe.codexContext();
+      if (context === undefined || connectorConfig.modelGateway !== undefined || modelGateway !== undefined) return undefined;
+      const route = launchRouteTable.launchArgs("codex");
+      if (!route.accepted) return undefined;
+      const { codex } = inspectAgentEnvironment({ environment: process.env, workingDirectory: homedir() });
+      const configuredExecutable = connectorConfig.transcript.codexExecutablePath ?? (codex.status === "found" ? codex.path : undefined);
+      const configuredHome = resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path;
+      if (configuredExecutable === undefined || realpathSync(configuredExecutable) !== realpathSync(context.executable)
+        || realpathSync(configuredHome) !== realpathSync(context.codexHome)) return undefined;
+      const paneEnvironment = { HOME: context.home, PATH: context.path, SHELL: context.shell, CODEX_HOME: context.codexHome };
+      const target = {
+        stateRoot: connectorConfig.paths.stateRoot, nodeId: credential.nodeId, cwd, signal,
+        codexHome: context.codexHome, executable: context.executable, configArgs: route.flags,
+        environment: { ...process.env, ...paneEnvironment }, publicationBusyTimeoutMilliseconds: 25,
+      };
+      if ("sessionId" in targetProfile) {
+        const launch = prepareCodexProfileResume(target, targetProfile.sessionId, targetProfile.digest);
+        return { ...launch, verify() {
+          launch.verify();
+          const current = readVerifiedAgentProfile(target.stateRoot, target.nodeId);
+          if (current.status !== "verified" || current.profile.identity.hostId !== launch.identity.hostId
+            || current.profile.identity.epoch !== launch.identity.epoch) throw new Error("Codex profile epoch is unavailable locally.");
+        } };
+      }
+      assertCodexLaunchConfig(target);
+      const observed = await manageCodexProfile(target, "check");
+      if (!sameAgentProfileIdentity(observed.identity, targetProfile) || environmentProbe.codexContext() !== context) return undefined;
+      return prepareCodexProfileLaunch(target, observed);
+    },
+    codexResumeIsLegacy: (sessionId, signal, remainingMs) => codexResumeIsLegacy({
+      stateRoot: connectorConfig.paths.stateRoot, nodeId: credential.nodeId,
+      home: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+      server: sharedCodexAppServer, sessionId, signal, remainingMs,
+    }),
+    promptAttachments,
+    // The host waits writeTimeoutMilliseconds for the canonical machine, so this waits a little longer.
+    corpusRelay: {
+      replyTimeoutMs: config.corpus.writeTimeoutMilliseconds + CORPUS_RELAY_REPLY_MARGIN_MS,
+      readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
+    },
+    allowBypass: connectorConfig.allowBypass,
+    reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
+    reviewRoundWrite: configuredReviewRoundWriter(connectorConfig.paths.reviewRoundTokenDirectory, environment),
+    fleetSettings: {
+      receive: (defaults, owns) => settingsStore.receive(defaults, owns),
+      sample: () => settingsStore.sample(),
+      stop: () => settingsStore.stop(),
+      startReset: () => {
+        resetStarting ??= startSettingsResetServer({ socketPath: settingsPaths.resetSocketPath, reset: (key) => settingsStore.reset(key) })
+          .then((server) => { resetServer = server; });
+        return resetStarting;
+      },
+      stopReset: async () => { await resetStarting?.catch(() => undefined); await resetServer?.close(); },
+    },
+    uplinkUrl: connectorConfig.uplink.url,
+    credential,
+    daemon: {
+      clientSocketPath: decodeUnixSocketPath(connectorConfig.daemon.clientSocketUrl),
+      protocolVersion: connectorConfig.daemon.protocolVersion,
+      forkCommit: connectorConfig.daemon.forkCommit,
+      helloTimeoutMs: connectorConfig.daemon.helloTimeoutMilliseconds,
+      maxFrameBytes: connectorConfig.daemon.maxFrameBytes,
+    },
+    session: {
+      defaultGeometry: {
+        width: connectorConfig.session.defaultGeometryWidth,
+        height: connectorConfig.session.defaultGeometryHeight,
+      },
+      maxPendingFrames: connectorConfig.session.maxPendingFrames,
+      maxPendingBytes: connectorConfig.session.maxPendingBytes,
+      reobserveBudget: connectorConfig.session.reobserveBudget,
+      reobserveWindowMs: connectorConfig.session.reobserveWindowMilliseconds,
+      baselineTimeoutMs: connectorConfig.session.baselineTimeoutMilliseconds,
+      dialTimeoutMs: dialTimeoutWithin(config.attach.rebaselineTimeoutMilliseconds),
+    },
+    appliedPaneGeometry,
+    feedSource: claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
+      appliedPaneGeometry,
+      nodeId: credential.nodeId,
+      stateFeedUrl: config.daemon.stateFeedUrl,
+      heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+      agentListTimeoutMs:
+        config.feed.heartbeatSilenceMilliseconds - config.feed.heartbeatIntervalMilliseconds,
+      retryForProcessLifetime: true,
+      onDiagnostic,
+      onConnectionGenerationChange: (generation) => {
+        // Both readers take the same value from the same event: the generation the fence
+        // acknowledges upstream is the one the client will stamp on the next daemon write.
+        daemonClient.setFeedGeneration(generation);
+        modelGateway?.daemonGenerationChanged(generation);
+        connectorHolder.connector?.daemonGenerationChanged(generation);
+      },
+    }))),
+    reconnectInitialDelayMs: connectorConfig.uplink.reconnectInitialDelayMilliseconds,
+    reconnectMaxDelayMs: connectorConfig.uplink.reconnectMaxDelayMilliseconds,
+    ...uplinkRuntime,
+    keepaliveIntervalMs: connectorConfig.uplink.keepaliveIntervalMilliseconds,
+    keepaliveTimeoutMs: connectorConfig.uplink.keepaliveTimeoutMilliseconds,
+    // A healthy feed reaches its first frame within two agent-list timeouts (agent.list then
+    // pane.list, each silence minus interval): open on success, feed-unavailable on failure.
+    feedFirstFrameDeadlineMs: 2 * config.feed.heartbeatSilenceMilliseconds,
+    onDiagnostic,
+    onRevoked,
+    directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
+    ...publication.options,
+    providerUsage: { sources: getLocalProviderUsage(config), readers: { claude: openTeamClaudeUsage } },
+    ...(corpusReader === undefined ? {} : { corpusReader }),
+    ...(corpusInbox === undefined ? {} : { corpusInbox }),
+    ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
+    ...(publicationJob === undefined ? {} : {
+      corpusPublication: canonicalPublicationReporter(credential.nodeId, connectorConfig.paths.stateRoot, environment, publicationJob, onDiagnostic),
+    }),
+    seedTrust: createTrustSeeder(config),
+    corpusMcpFlags: async (kind) => await resolveCorpusMcpFlags({
+      kind,
+      host: connectorConfig.corpusMcpHost,
+      readRegistrations: codexMcpRegistrationReader(serviceProbeOptions),
+    }),
+    launchModels: () => launchModelProbe.current(),
+    readLaunchModels: () => launchModelProbe.reading(),
+    stopLaunchModels: () => launchModelProbe.stop(),
+    agentCliPresence: () => agentCliPresence.current(),
+    probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),
+    laneCredentials,
+    probeAgentSignedOut: (kind, waitMs) => agentSignedOut(kind, waitMs, { ...probeOptions,
+      observeSignIn: () => kind === "muse" ? undefined : laneCredentials.observeLaunch(kind),
+      ownSignIn: () => fleetGateway.usesOwnSignIn(), route: routed => routeFor(routed)?.route,
+      // The service may lack the shell's ANTHROPIC_API_KEY, so Claude is read only when the panes are known to lack it.
+      paneKeyAbsent: keyed => paneKey(keyed) === "absent" }),
+    launchRoutes: () => launchRoutesWith(launchRouteTable, modelGateway),
+    managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
+    harness: harnessReport,
+    laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
+    launchRoute: fleetGateway.launchRoute((kind, paneId, waitMs, workingDirectory, managed) => launchArgsWith(
+      launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
+      resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      workingDirectory,
+      async () => {
+        const result = await daemonClient.request(credential.nodeId, "pane.get", { pane_id: paneId }, "pane_info");
+        const pane = result.pane as { cwd?: unknown } | undefined;
+        if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
+        return pane.cwd;
+      },
+      undefined, managed,
+    )),
+    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
+    sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
+    gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...withGatewayCa(gatewayCaReport(connectorConfig)),
+    environmentProbe,
+    transcript: {
+      readers: {
+        codex: new CodexTranscriptReader({
+          server: sharedCodexAppServer,
+          threadListed: threadListedThroughDaemon(
+            (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
+            monotonicNowMs,
+          ),
+          onDiagnostic,
+          inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
+          replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+        }),
+        claude: claudeReader,
+        gemini: geminiReader,
+      },
+      inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
+      replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+    },
+    livePermissionMode: new LivePermissionModeReader({
+      readClaude: (sessionId) => claudeReader.readPermissionMode(sessionId),
+      codex: new CodexPermissionModeReader(sharedCodexAppServer, resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path),
+      readGeminiProcessInfo: readPaneProcessInfo,
+      onDiagnostic,
+    }),
+    sessionLister: createSessionLister({
+      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      codexServer: sharedCodexAppServer,
+      startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
+      startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
+        onDiagnostic, environment, geminiGateway, request.gatewayRoute),
+    }),
+    releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
+    daemonClient,
+    maxActionBudgetMilliseconds: connectorConfig.uplink.maxBudgetMilliseconds,
+    maxOutstandingActions: connectorConfig.uplink.maxOutstandingActions,
+    maxObservationActions: connectorConfig.uplink.maxObservationActions,
+    ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
+    launchReadback: new LaunchReadback({
+      readProcessInfo: readPaneProcessInfo,
+      readProfilePin: (sessionId) => hasClaudeProfileSession(connectorConfig.paths.stateRoot, credential.nodeId, sessionId),
+      readSessionLaunch: (target) => readClaudeSessionLaunch(target, {
+        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      }),
+      readSessionVersion: (target) => readClaudeSessionVersion(target, {
+        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      }),
+      readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, {
+        claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+        onDiagnostic,
+      }),
+      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, {
+        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
+      }),
+      readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, {
+        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
+      }),
+      readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, {
+        geminiHome: join(homedir(), ".gemini", "antigravity-cli"),
+        onDiagnostic,
+      }),
+      onDiagnostic,
+    }),
+    ...claudeSessionStatusOption(claudeSessionStatusReaderFor({
+      claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+      platform: process.platform,
+      processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
+      processTableMaxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+      heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+      onDiagnostic,
+    })),
+    activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
+    agentIdentities: createAgentIdentities({
+      path: resolveAgentIdentitiesPath(dispatchRosterPath),
+      herdrSession,
+      startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
+        createCodexAppServer(connectorConfig.transcript, diagnostic, undefined, configArgs, invocation, environment),
+      startMuseSessionServer: (cwd) => createMuseServeClient(cwd, onDiagnostic),
+      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, geminiGateway, route),
+      timer: {
+        setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
+        clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+      },
+      ...(processTablePlatform === undefined ? {} : {
+        processReader: new AgentProcessReader({
+          readProcessInfo: readPaneProcessInfo,
+          readStartedAtMs: processTablePlatform === "windows"
+            ? async (pid) => await readWindowsProcessStartedAtMs(pid, config.input.daemonCallDeadlineMilliseconds)
+            : async (pid, bounds) => await readPosixProcessStartedAtMs({
+              pid, signal: bounds?.signal,
+              timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+              maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+            }),
+          onDiagnostic,
+        }),
+      }),
+      onDiagnostic,
+    }),
+    dispatchRoster: new DispatchRosterReader({
+      path: dispatchRosterPath,
+      nodeId: credential.nodeId,
+      onDiagnostic,
+    }),
+    parentLinks: new AgentParentLinks({ path: resolveAgentParentLinksPath(dispatchRosterPath), nodeId: credential.nodeId, onDiagnostic }),
+    rosterMutation: {
+      setParent: async (entry) => setDispatchRosterParent({
+        rosterPath: dispatchRosterPath,
+        onDiagnostic: (message) => writeLine(process.stderr, message),
+        isAgentLive: async (agentName, pane) => await daemonAgentMatches(
+          daemonClient,
+          credential.nodeId,
+          agentName,
+          pane,
+        ),
+      }, entry),
+      clearParent: async (entry) => clearDispatchRosterParent({
+        rosterPath: dispatchRosterPath,
+        onDiagnostic: (message) => writeLine(process.stderr, message),
+      }, entry),
+      restoreParent: async (entry) => restoreDispatchRosterParent({ rosterPath: dispatchRosterPath, onDiagnostic }, entry),
+      forgetAgent: async (entry) => await forgetDispatchRosterAgent({
+        rosterPath: dispatchRosterPath,
+        onDiagnostic: (message) => writeLine(process.stderr, message),
+      }, entry),
+    },
+  });
+  connectorHolder.connector = connector;
+  if (publication.store !== undefined) operationStores.set(connector, publication.store);
+  reportLockFailure?.();
+  return connector;
+}
+
+const operationStores = new WeakMap<FleetConnector, Readonly<{ close(): void }>>();
+
+async function corpusPublication(connectorConfig: ReturnType<typeof requireConnectorConfig>) {
+  if (connectorConfig.corpusPublisher === undefined) return { options: {} };
+  const store = new (await import("./corpus/sqlite-operation-records.ts")).SqliteRoutedWriteResults(connectorConfig.paths.stateRoot);
+  return { options: { corpusPublisher: new McpStdioCorpusPublisher(connectorConfig.corpusPublisher), corpusWriteResults: store }, store };
+}
+
+/** The shutdown sequence calls this after the connector has stopped; the connector never closes a store it was handed. */
+export function closeOperationStore(connector: FleetConnector): void {
+  operationStores.get(connector)?.close();
+}
+
+function withGatewayCa(report: (() => string | undefined) | undefined): Readonly<{ gatewayCa?: () => string | undefined }> {
+  return report === undefined ? {} : { gatewayCa: report };
+}
+
+function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSocketFeedSource): DaemonFeedSource {
+  return modelGateway === undefined ? source : modelGateway.tapFeed(source);
+}
+
+/** The gateway runs in this process only; its route reaches spawned agents through their launch lines. */
+export function createModelGateway(config: CairnConfig, secret: string, nodeId: string): ModelGateway | undefined {
+  const connectorConfig = requireConnectorConfig(config);
+  if (connectorConfig.modelGateway === undefined) return undefined;
+  return new ModelGateway({
+    config: connectorConfig.modelGateway,
+    claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
+    secret,
+    nodeId,
+    stateRoot: connectorConfig.paths.stateRoot,
+    onDiagnostic: (message) => writeDiagnostic(message),
+  });
+}
+
+function canonicalPublicationReporter(
+  nodeId: string,
+  stateRoot: string,
+  environment: NodeJS.ProcessEnv,
+  publicationJob: PublicationJobReader,
+  onDiagnostic: (message: string, error?: unknown) => void,
+): CorpusPublicationReporter {
+  const dependencies = systemCollectorDependencies(environment, async () => await publicationJob.readPublicationJob(), {
+    onDiagnostic: (detail) => onDiagnostic(`corpus publication: ${detail}`),
+  });
+  return new CorpusPublicationReporter({
+    nodeId,
+    stateRoot,
+    collect: async () => await collectPublication(dependencies),
+    timers: dependencies.timers,
+    monotonicNowMilliseconds: dependencies.monotonicNowMilliseconds,
+    wallNowMilliseconds: dependencies.wallNowMilliseconds,
+    onDiagnostic,
+  });
+}
+
+async function daemonAgentMatches(
+  daemonClient: HerdrDaemonClient,
+  nodeId: string,
+  agentName: string,
+  pane: string,
+): Promise<boolean> {
+  try {
+    const result = await daemonClient.request(
+      nodeId,
+      "agent.get",
+      { target: pane },
+      "agent_info",
+    );
+    const agent = result.agent;
+    if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
+      throw new Error(`agent.get ${pane} returned no agent record`);
+    }
+    const agentRecord = agent as Record<string, unknown>;
+    return agentRecord.name === agentName && agentRecord.pane_id === pane;
+  } catch (error: unknown) {
+    if (error instanceof HerdrDaemonResponseError
+      && error.daemonError.code === "agent_not_found") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Timestamped because the outage these lines diagnose is only legible against the sidecar's log. */
+function writeLine(stream: NodeJS.WriteStream, line: string): void {
+  stream.write(`cairn-connector: ${new Date().toISOString()} ${line}\n`);
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : JSON.stringify(error);
+}
+
+export function shutdownConnector(options: Readonly<{
+  budget?: ShutdownBudget;
+  connectorStop: () => Promise<void>;
+  operationStoreClose?: () => void | Promise<void>;
+  relayClose: () => void | Promise<void>;
+  gatewayStop: () => void | Promise<void>;
+  codexStop: () => void | Promise<void>;
+  exit?: (code: number) => void;
+  stderr?: (line: string) => unknown;
+  setExitCode?: (code: number) => void;
+  unref?: (timer: unknown) => void;
+}>) {
+  const budget = options.budget ?? new ShutdownBudget();
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  const stderr = options.stderr ?? ((line: string) => { process.stderr.write(line); });
+  const setExitCode = options.setExitCode ?? ((code: number) => { process.exitCode = code; });
+  const unref = options.unref ?? ((timer: unknown) => { (timer as NodeJS.Timeout).unref(); });
+  let armed = false;
+  let revoked = false;
+  let complete = false;
+  let forced = false;
+  let running: Promise<readonly ShutdownStep[]> | undefined;
+  const status = () => revoked ? CONNECTOR_REVOKED_EXIT_CODE : forced || !complete || budget.failures.length > 0 ? 1 : 0;
+  const arm = (revocation = false) => {
+    revoked ||= revocation;
+    setExitCode(status());
+    if (armed) return;
+    armed = true;
+    const remaining = Math.max(0, budget.start() - budget.clock.now());
+    // Start the write before the deadline; a missing write callback cannot delay exit.
+    unref(budget.clock.setTimeout(() => {
+      try { stderr(`cairn-connector: shutdown deadline; pending: ${[...budget.pending].join(", ") || "none"}\n`); } catch { /* Exit still owns the deadline. */ }
+    }, Math.max(0, remaining - 100)));
+    unref(budget.clock.setTimeout(() => { forced = true; setExitCode(status()); exit(status()); }, remaining));
+  };
+  return { arm, run: (): Promise<readonly ShutdownStep[]> => {
+    arm();
+    if (running !== undefined) return running;
+    let finish!: (pending: readonly ShutdownStep[]) => void;
+    running = new Promise((resolve) => { finish = resolve; });
+    let connectorStop: Promise<void> = Promise.resolve();
+    budget.attempt(() => { connectorStop = options.connectorStop(); });
+    void connectorStop.catch(() => undefined);
+    void (async () => {
+      await budget.run("relay close", options.relayClose, 500, 1_000);
+      await budget.run("connector stop", () => connectorStop, 9_000, 1_000);
+      await budget.run("operation store close", options.operationStoreClose ?? (() => undefined), 250);
+      await budget.run("gateway stop", options.gatewayStop, 500, 500);
+      await budget.run("codex stop", options.codexStop, 250);
+      complete = true;
+      setExitCode(status());
+      finish([...budget.pending]);
+    })();
+    return running;
+  } };
+}
+
+function maybeStartLocalReviewSeat(config: CairnConfig, credential: MachineCredential, stateRoot: string, connector: FleetConnector, signal: AbortSignal) {
+  if (process.platform === "win32" || config.reviewHistory?.dataHostNodeId !== credential.nodeId) return;
+  return startLocalReviewSeat(localReviewSeatPath(stateRoot), deriveLaneStartKey(credential.secret),
+    (frame, waiter) => connector.callReviewSeat(frame, waiter), signal).catch((error: unknown) => {
+    if (!signal.aborted) writeDiagnostic("Local review seat unavailable", error);
+  });
+}
+
+async function runConnector(
+  config: CairnConfig,
+  nodeLockProvider?: ConnectorNodeLockProvider,
+): Promise<void> {
+  if (Object.hasOwn(config.feed, "reconnectAttempts")) {
+    writeLine(
+      process.stderr,
+      'warning: config key "feed.reconnectAttempts" has no effect; remove it because the herdr feed retries for the process lifetime with capped exponential backoff',
+    );
+  }
+  let stopAnnounced = false;
+  let reviewStarting = false;
+  const localStarting = new AbortController();
+  let announceStopped: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    announceStopped = () => { stopAnnounced = true; localStarting.abort(); resolve(); };
+  });
+  const budget = new ShutdownBudget(undefined, () => {
+    if (process.exitCode !== CONNECTOR_REVOKED_EXIT_CODE) process.exitCode = 1;
+  });
+  const listenerConfig = requireConnectorConfig(config);
+  const codexAppServer = createCodexAppServer(listenerConfig.transcript, writeDiagnostic);
+  const credential = await readMachineCredential(listenerConfig.uplink.credentialPath);
+  const reviewGateway = listenerConfig.yoAdapter === undefined ? undefined
+    : createReviewGateway(listenerConfig.yoAdapter, credential.secret, writeDiagnostic);
+  const modelGateway = createModelGateway(config, credential.secret, credential.nodeId);
+  let closeLocalListeners: () => Promise<void> = () => Promise.resolve();
+  const windows = process.platform === "win32";
+  let windowsGitHubReady = false;
+  let closeGitHubRelay: (() => Promise<void>) | undefined;
+  const shutdown = shutdownConnector({ budget, connectorStop: () => {
+    windowsGitHubReady = false;
+    return closeGitHubRelay?.().then(() => connector.stop(), async (error: unknown) => {
+      await connector.stop();
+      throw error;
+    }) ?? connector.stop();
+  },
+    operationStoreClose: () => closeOperationStore(connector),
+    relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
+  const connector = await buildConnector(config, (error) => {
+    shutdown.arm(true);
+    budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
+    announceStopped();
+  }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
+    { ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+      ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
+  let stopPipe: WindowsStopListener | undefined;
+  const shutDown = (signal: string): void => {
+    stopPipe?.close();
+    shutdown.arm();
+    budget.attempt(() => writeLine(process.stdout, `${signal} received, closing every leg`));
+    announceStopped();
+    if (reviewStarting) void shutdown.run();
+  };
+  const interrupt = () => shutDown("SIGINT");
+  const terminate = () => shutDown("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  // A scheduled task cannot signal its program, so a Windows stop asks through this pipe instead.
+  if (windows) stopPipe = listenForWindowsStop(terminate);
+  try {
+    const startLocalListeners = await prepareConnectorLocalListeners({
+      stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
+      reviewRuntimeRepository: listenerConfig.scheduledReviewRepository,
+      secret: credential.secret, connector, onDiagnostic: writeDiagnostic,
+      onWindowsGitHubFailure: () => { windowsGitHubReady = false; },
+    });
+    if (!stopAnnounced) {
+      try {
+        await modelGateway?.start(localStarting.signal);
+      } catch (error) {
+        if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;
+      }
+    }
+    if (stopAnnounced) return;
+    const { corpusRelayListener, selfRevokeListener, spawnRelayListener, githubGit } = await startLocalListeners();
+    closeLocalListeners = async () => {
+      await Promise.all([corpusRelayListener?.close(), selfRevokeListener?.close(), spawnRelayListener?.close()]);
+    };
+    const closeOtherRelays = closeLocalListeners;
+    const seat = await maybeStartLocalReviewSeat(config, credential, listenerConfig.paths.stateRoot, connector, localStarting.signal);
+    closeLocalListeners = async () => { await Promise.all([seat?.close(), closeOtherRelays()]); };
+    if (windows || process.platform === "darwin" || process.platform === "linux") {
+      const closeOthers = closeLocalListeners;
+      const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
+      closeGitHubRelay = relay?.close;
+      windowsGitHubReady = windows && relay?.ready === true && githubGit?.failureSignal.aborted === false;
+      closeLocalListeners = async () => { await Promise.all([closeGitHubRelay?.(), closeOthers()]); };
+    }
+    if (stopAnnounced) return;
+    reviewStarting = true;
+    try {
+      await reviewGateway?.start(localStarting.signal);
+      if (stopAnnounced) return;
+      connector.start();
+      if (config.reviewHistory?.dataHostNodeId !== undefined) {
+        await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
+          stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
+        }, expected, operation => connector.callReviewHistory(operation), {
+          signal, historyBusy: () => connector.reviewHistoryBusy,
+          judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
+        }), localStarting.signal);
+      }
+    } finally {
+      reviewStarting = false;
+    }
+    if (stopAnnounced) return;
+    writeLine(process.stdout, `serving the agents of ${describeHerdrSession(config.daemon.session)}`);
+    writeLine(process.stdout, "dialling the sidecar");
+    await stopped;
+  } finally {
+    await shutdown.run();
+    stopPipe?.close();
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+    for (const error of [...budget.failures]) budget.attempt(() => writeDiagnostic("connector shutdown failed", error));
+  }
+}
+
+function emitScheduledFetch(started: bigint, exitCode: number): Promise<void> {
+  const home = resolveCodexHome(undefined, process.env, homedir()).path;
+  const emitter = join(home, "bin", "cairn-emit.mts");
+  if (!existsSync(emitter)) return Promise.resolve();
+  const duration = String((process.hrtime.bigint() - started) / 1_000_000n);
+  return new Promise<void>(finish => {
+    execFile(process.execPath, [emitter, "component-run", "--component-kind", "command",
+      "--component-name", "scheduled-fetch", "--duration-ms", duration, "--exit-code", String(exitCode)],
+    { timeout: 2_000, windowsHide: true }, () => finish());
+  });
+}
+
+async function runCli(): Promise<void> {
+  const command = process.argv[2];
+  if (command === undefined) {
+    await runConnector(await loadConfig());
+    return;
+  }
+  if (command === "scheduled-fetch" && process.argv.length <= 4) {
+    const started = process.hrtime.bigint();
+    const progress = setInterval(() => {
+      writeLine(process.stderr, `Scheduled fetch (${(process.hrtime.bigint() - started) / 1_000_000_000n}s)`);
+    }, 2_000).unref();
+    let exitCode = 1;
+    try {
+      await scheduledGitFetch(process.argv[3]);
+      exitCode = 0;
+    } finally {
+      clearInterval(progress);
+      await emitScheduledFetch(started, exitCode).catch(() => undefined);
+    }
+    return;
+  }
+  if (command !== "restart" || process.argv.length > 3) {
+    throw new Error("Usage: cairn-connector [restart | scheduled-fetch <agent-config|review-runtime>]");
+  }
+
+  const config = await loadConfig();
+  const connectorConfig = requireConnectorConfig(config);
+  const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
+  const restartOutcome = await restartConnector(config, {
+    platform: process.platform,
+    nodeId: credential.nodeId,
+    ownLaunch: { program: process.execPath, entrypoint: process.argv[1] ?? fileURLToPath(import.meta.url), configPath: resolveConfigFilePath(process.env) },
+    ...(typeof process.getuid === "function" ? { userId: process.getuid() } : {}),
+    startConnector: async () => {
+      const nodeLockProvider: ConnectorNodeLockProvider = async (onCompromised) => {
+        return await stopUnsupervisedConnector({
+          stateRoot: connectorConfig.paths.stateRoot,
+          nodeId: credential.nodeId,
+          entrypoint: process.argv[1] ?? fileURLToPath(import.meta.url),
+          platform: process.platform,
+          onCompromised,
+        });
+      };
+      await runConnector(config, nodeLockProvider);
+    },
+  });
+  if (restartOutcome === "supervisor") {
+    writeLine(process.stdout, "restart requested through the configured machine supervisor");
+  }
+}
+
+// Resolve links on both sides so installed launchers still start this connector.
+const isEntryPoint =
+  process.argv[1] !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+if (isEntryPoint) {
+  try {
+    await withSharedPowerShell(runCli);
+  } catch (error: unknown) {
+    writeLine(process.stderr, describeStartupError(error));
+    if (process.exitCode !== CONNECTOR_REVOKED_EXIT_CODE) process.exitCode = 1;
+  }
+}
+
+/** A platform with no table reader offers neither kill-report read, rather than one that always fails. */
+function claudeSessionStatusOption(
+  reader: ClaudeSessionStatusReader | undefined,
+): Readonly<{ claudeSessionStatus?: ClaudeSessionStatusReader }> {
+  return reader === undefined ? {} : { claudeSessionStatus: reader };
+}
+
+function processTableFor(
+  maxBufferBytes: number,
+): Readonly<{ processTable?: NonNullable<ConstructorParameters<typeof FleetConnector>[0]["processTable"]> }> {
+  const platform = processTablePlatformFor(process.platform);
+  return platform === undefined
+    ? {}
+    : { processTable: { platform, identityPlatform: identityPlatformFor(process.platform), maxBufferBytes } };
+}

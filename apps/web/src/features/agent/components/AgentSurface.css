@@ -1,0 +1,8 @@
+[data-chat-view] {
+  grid-area: 2 / 1 / 3 / 2;
+}
+
+/* Chat can use the empty notice row while the terminal keeps its fitted height. */
+[data-agent-surface-compact="true"] [data-agent-notices]:not(:has(> :not(:empty))) ~ [data-chat-view] {
+  grid-row-start: 1;
+}

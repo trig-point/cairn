@@ -1,0 +1,110 @@
+.rail-row-menu {
+  z-index: 50;
+  min-width: 9rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  padding: var(--spacing-1);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  box-shadow: 0 2px 8px var(--color-border-strong);
+  font-family: var(--font-sans);
+  font-size: var(--step-0);
+}
+
+.rail-row-menu__item {
+  border-radius: var(--radius);
+  padding: var(--spacing-1) var(--spacing-2);
+  cursor: default;
+  outline: none;
+  user-select: none;
+}
+
+.rail-row-menu__item[data-highlighted] {
+  background: var(--color-bg-sunk);
+}
+
+.rail-row-menu__item[data-disabled] {
+  color: var(--color-ink-3);
+}
+
+.fleet-rail__rename-row {
+  display: flex;
+  cursor: auto;
+}
+
+.fleet-rail__restart-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-2);
+  cursor: auto;
+}
+
+.fleet-rail__restart-question {
+  color: var(--color-caution);
+}
+
+.fleet-rail__restart-button {
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-2);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  font: inherit;
+}
+
+.fleet-rail__restart-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.fleet-rail__restart-note {
+  display: block;
+  border: 0;
+  padding: 0 var(--spacing-2);
+  color: var(--color-caution);
+  background: none;
+  font: inherit;
+  font-size: var(--step--1);
+  text-align: start;
+}
+
+.fleet-rail__restart-notices {
+  margin: 0;
+  border-bottom: 1px solid var(--color-border);
+  padding: var(--spacing-1) 0;
+  list-style: none;
+}
+
+.rail-row-menu__anchor {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.rail-row-menu__anchor > .fleet-rail__row {
+  padding-inline-end: 44px;
+}
+
+.rail-row-menu__button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  padding: 0;
+  color: var(--color-ink-2);
+  background: transparent;
+  font-size: var(--step-0);
+}
+
+@media (pointer: coarse) {
+  .rail-row-menu__item {
+    display: flex;
+    min-height: 44px;
+    align-items: center;
+  }
+}

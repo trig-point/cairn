@@ -1,0 +1,17 @@
+❯ Use AskUserQuestion with the question "Which color?" and the options Red and Blue. After I answer, reply with only my answer inside a code block.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color?
+
+  1. Red
+     Red
+  2. Blue
+     Blue
+❯ 3. para one
+
+     para two
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · ctrl+g to edit in Vim · Esc to cancel

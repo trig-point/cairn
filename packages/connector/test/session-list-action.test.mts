@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DirectoryResolveMessage, ServerMessage } from "@cairn/contract";
+import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame } from "@cairn/contract/fleet";
+import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
+import { SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
+import type { SessionListRequest } from "../src/sessions/types.ts";
+
+const NODE_ID = "node-a";
+const LIST_RESULT = {
+  entries: [{ sessionId: "thread-1", title: "Review", lastActiveAt: "2026-10-06T05:35:37.000Z" }],
+  olderCount: 3,
+  complete: true,
+  unreadable: 0,
+};
+
+type Resolution = Readonly<{ absolutePath: string } | { reason: "outside_root" | "not_found" | "not_directory" | "invalid" }>;
+
+function resolverFor(resolution: Resolution, configuredRoot = true) {
+  const asked: string[] = [];
+  return {
+    asked,
+    hasConfiguredRoot: () => configuredRoot,
+    resolve: (message: DirectoryResolveMessage): Promise<ServerMessage> => {
+      asked.push(message.path);
+      return Promise.resolve("absolutePath" in resolution
+        ? { type: "directory.resolved", requestId: message.requestId, nodeId: NODE_ID, relativePath: "project", absolutePath: resolution.absolutePath }
+        : { type: "directory.resolved", requestId: message.requestId, nodeId: NODE_ID, reason: resolution.reason });
+    },
+  };
+}
+
+function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
+  const requests: SessionListRequest[] = [];
+  const lister: SessionLister = {
+    list: async (request) => {
+      requests.push(request);
+      return await outcome();
+    },
+    find: () => Promise.reject(new Error("no resume in these tests")),
+  };
+  return { lister, requests };
+}
+
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister }>): ActionExecutor {
+  return new ActionExecutor({
+    nodeId: NODE_ID,
+    client: { request: () => Promise.reject(new Error("a session list never asks the daemon")) },
+    maxBudgetMilliseconds: 5_000,
+    maxOutstandingActions: 4,
+    isCurrentLink: () => true,
+    ...(options.resolver === undefined ? {} : { directoryResolver: options.resolver }),
+    ...(options.lister === undefined ? {} : { sessionLister: options.lister }),
+  });
+}
+
+function listRequest(workingDirectory: string, kind: "claude" | "codex" | "muse" = "claude"): ConnectorActionRequestFrame {
+  return {
+    type: "connector.action.request",
+    requestId: "list-1",
+    nodeId: NODE_ID,
+    budgetMs: 5_000,
+    fence: 1,
+    daemonGeneration: 1,
+    action: "agent.sessions.list",
+    payload: { kind, workingDirectory },
+  };
+}
+
+async function replyTo(executor: ActionExecutor, request: ConnectorActionRequestFrame): Promise<ConnectorActionReplyFrame> {
+  const frames: string[] = [];
+  const link: ActionControlLink = { send: (text) => frames.push(text) };
+  executor.receive(request, link);
+  for (let round = 0; round < 50 && frames.length === 0; round += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(frames.length, 1, "the executor answered the request");
+  return JSON.parse(frames[0]!) as ConnectorActionReplyFrame;
+}
+
+void test("the directory is resolved first, and the lister gets its realpath and every alias", async () => {
+  const resolver = resolverFor({ absolutePath: "/private/tmp/project" });
+  const { lister, requests } = listerReturning(() => Promise.resolve(LIST_RESULT));
+  const reply = await replyTo(executorWith({ resolver, lister }), listRequest("/tmp/project"));
+  assert.deepEqual(reply, { ...reply, outcome: "ok", action: "agent.sessions.list", result: LIST_RESULT });
+  assert.deepEqual(resolver.asked, ["/tmp/project"]);
+  assert.equal(requests[0]?.kind, "claude");
+  assert.equal(requests[0]?.resolvedDirectory, "/private/tmp/project");
+  assert.ok(requests[0]?.aliases.includes("/private/tmp/project"));
+  assert.ok(requests[0]?.aliases.includes("/tmp/project"));
+});
+
+void test("a directory outside the root is refused before any store is read", async () => {
+  const { lister, requests } = listerReturning(() => Promise.resolve(LIST_RESULT));
+  const reply = await replyTo(executorWith({ resolver: resolverFor({ reason: "outside_root" }), lister }), listRequest("/etc"));
+  assert.equal(reply.outcome, "refused");
+  assert.deepEqual(reply.outcome === "refused" ? reply.reason : undefined, { code: "path-outside-root" });
+  assert.equal(requests.length, 0);
+});
+
+void test("an unreadable store is refused as reader-unavailable", async () => {
+  const { lister } = listerReturning(() => Promise.reject(new SessionListRefusal("Codex conversations could not be read")));
+  const reply = await replyTo(executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister }), listRequest("/p"));
+  assert.equal(reply.outcome, "refused");
+  assert.deepEqual(reply.outcome === "refused" ? reply.reason : undefined, { code: "reader-unavailable" });
+});

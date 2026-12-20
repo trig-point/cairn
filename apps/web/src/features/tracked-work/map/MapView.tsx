@@ -1,0 +1,113 @@
+import { useCallback, useId, useMemo, useState } from "react";
+
+import { columnsPreset, Diagram } from "../../../shared/diagram/index.tsx";
+import type { FreeLanes } from "@cairn/contract/tracked-work-page";
+
+import { chooseView, mapKeel, mapViews, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
+import { MAP_STYLE } from "../../../shared/keel-map/mapStyle.ts";
+import { keelLine } from "../issues/issuesModel.ts";
+import "./MapView.css";
+
+export interface MapViewProps {
+  readonly input: MapInput;
+  /** The tickets missing from the keel; a summary supplies the count. */
+  readonly notInKeel: number;
+  /** Absent reads as unknown. */
+  readonly freeLanes?: FreeLanes | undefined;
+  readonly onOpenTask: (task: string) => void;
+}
+
+export const MAP_PRESET = {
+  ...columnsPreset,
+  elkOptions: {
+    ...columnsPreset.elkOptions,
+    "elk.layered.spacing.nodeNodeBetweenLayers": String(MAP_STYLE.spacing.betweenColumns),
+    "elk.spacing.nodeNode": String(MAP_STYLE.spacing.betweenNodes),
+  },
+};
+
+/** One string per view; the diagram is keyed by it so each view fits its own layout on mount. */
+export const viewKey = (view: KeelMapView): string => JSON.stringify(view);
+
+/** A section title can start with "Wave N", so the list names which kind each choice is by heading, not by its label. */
+const CHOICE_GROUPS = [
+  { kind: "folded", heading: "" },
+  { kind: "section", heading: MAP_STYLE.sectionsHeading },
+  { kind: "wave", heading: MAP_STYLE.wavesHeading },
+] as const;
+
+/** Keeps the previous value while a refresh reads the same content, so the diagram does not lay out again. */
+function useStable<Value>(next: Value): Value {
+  const [kept, setKept] = useState(next);
+  if (kept !== next && JSON.stringify(kept) !== JSON.stringify(next)) setKept(next);
+  return kept;
+}
+
+function TrayTask({ task, onOpenTask }: { readonly task: MapTask; readonly onOpenTask: (task: string) => void }): React.JSX.Element {
+  const state = MAP_STYLE.states[task.state];
+  const label = <><code>{task.task}</code>{task.ticket === null ? null : ` ${task.ticket}`}</>;
+  return (
+    <li className="tracked-map__tray-task" data-state={task.state}>
+      {task.ticket === null ? label : <button type="button" onClick={() => { onOpenTask(task.task); }}>{label}</button>}
+      <span className="tracked-map__state" data-tone={state.tone}>{state.label}</span>
+      {task.warning === undefined ? null : <span className="tracked-map__state" data-tone={MAP_STYLE.stalled.tone} title={MAP_STYLE.stalledReason(task.warning)}>{MAP_STYLE.stalled.label}</span>}
+      {task.part === undefined ? null : <span className="tracked-map__state" data-part="">{MAP_STYLE.waveLabel(task.wave, task.part)}</span>}
+    </li>
+  );
+}
+
+/** The keel drawn folded by section and wave, or one section or wave on request, centered on the next critical-path step. */
+export function MapView({ input, notInKeel, freeLanes, onOpenTask }: MapViewProps): React.JSX.Element {
+  const [requested, setRequested] = useState<KeelMapView>({ kind: "folded" });
+  const [trayOpen, setTrayOpen] = useState(false);
+  const trayId = useId();
+  const choices = useMemo(() => mapViews(input), [input]);
+  const chosen = chooseView(choices, requested);
+  const map = useMemo(() => mapKeel(input, choices[chosen]!.view), [input, choices, chosen]);
+  const { nodes, edges } = useStable({ nodes: map.nodes, edges: map.edges });
+  const { targets } = map;
+  if (trayOpen && map.tray.length === 0) setTrayOpen(false);
+  const open = useCallback((id: string) => {
+    const target = targets.get(id);
+    if (target === undefined) return;
+    if (target.kind === "section") setRequested({ kind: "section", section: target.section });
+    else onOpenTask(target.task);
+  }, [targets, onOpenTask]);
+  const line = keelLine(notInKeel);
+  return (
+    <div className="tracked-map">
+      {line !== null && <p className="tracked-map__keel-line" data-keel-line="">{line}</p>}
+      <p className="tracked-map__lanes" role="status" title={MAP_STYLE.freeLanesHint}>{MAP_STYLE.freeLanes(freeLanes?.kind === "known" ? freeLanes.count : null)}</p>
+      <div className="tracked-map__controls">
+        <label className="tracked-map__choose">
+          Show
+          <select value={chosen} onChange={(event) => { setRequested(choices[Number(event.target.value)]!.view); }}>
+            {CHOICE_GROUPS.map(({ kind, heading }) => {
+              const options = choices.flatMap((choice, index) => choice.view.kind === kind
+                ? [<option key={viewKey(choice.view)} value={index}>{choice.label}</option>] : []);
+              return kind === "folded" ? options : <optgroup key={kind} label={heading}>{options}</optgroup>;
+            })}
+          </select>
+        </label>
+        {map.tray.length > 0 && (
+          <>
+            <button type="button" className="tracked-map__tray-toggle" aria-expanded={trayOpen} aria-controls={trayId} onClick={() => { setTrayOpen(!trayOpen); }}>
+              Not linked ({map.tray.length})
+            </button>
+            <section id={trayId} aria-label="Not linked" className="tracked-map__tray" hidden={!trayOpen}>
+              <h3 className="tracked-map__tray-heading">Not linked to other tasks <span>{map.tray.length}</span></h3>
+              <ul>{map.tray.map((task) => <TrayTask key={task.task} task={task} onOpenTask={onOpenTask} />)}</ul>
+            </section>
+          </>
+        )}
+      </div>
+      {nodes.length === 0
+        ? <p className="tracked-map__empty">Nothing linked to draw</p>
+        : (
+          <div className="tracked-map__canvas">
+            <Diagram key={viewKey(choices[chosen]!.view)} nodes={nodes} edges={edges} preset={MAP_PRESET} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />
+          </div>
+        )}
+    </div>
+  );
+}

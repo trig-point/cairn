@@ -1,0 +1,38 @@
+{
+  "nodeBuiltins": [
+    "child_process",
+    "cluster",
+    "crypto",
+    "dgram",
+    "dns",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "net",
+    "path",
+    "repl",
+    "tls",
+    "v8",
+    "vm",
+    "worker_threads"
+  ],
+  "nodeGlobals": [
+    "Buffer",
+    "__dirname",
+    "__filename",
+    "clearImmediate",
+    "exports",
+    "global",
+    "module",
+    "process",
+    "require",
+    "setImmediate"
+  ],
+  "serverAuthorityPackages": [
+    "@cairn/sidecar"
+  ],
+  "serverAuthoritySourcePaths": [
+    "packages/sidecar"
+  ]
+}

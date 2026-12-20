@@ -1,0 +1,25 @@
+
+ ▐▛███▛█   Claude Code v2.1.289
+▝▜██████▀  Sonnet 5.5 with high effort · Claude Max
+ ▝▝   ▝▝   /…/project
+
+⚠ Your login expires in 2 days · run /login to renew
+
+❯ /clear
+
+❯ Use AskUserQuestion to ask me 'Which color?' with two options, Red and
+  Blue. Do nothing else.
+───────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color?
+
+❯ 1. Red
+     Red
+  2. Blue
+     Blue
+  3. Type something.
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

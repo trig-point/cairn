@@ -1,0 +1,229 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
+import { resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { memberConfigCopyPattern } from "./member-config-copy.ts";
+import { readOptionalText } from "./optional-text.ts";
+import { launcherDigests, launcherHashes, launcherKey } from "./launcher-source.ts";
+import { customCorpusScratch, legacyProducerEntries, legacyProducerProofs, legacySyncFolders } from "./uninstall-legacy-corpus.ts";
+import { MCP_NAMESPACE, MCP_REGISTRATION_FILE } from "./uninstall-mcp.ts";
+import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
+import { HELPER_RECORD, INSTALLS_RECORD } from "./uninstall-bootstrap.ts";
+import { contains, directoryNames, entryAt, isGitCheckout, qualifyPath } from "./uninstall-files.ts";
+import { keptLine, type KeptPath, type StateEntry, type StateLayout, type RetainedOwnership } from "./uninstall-state.ts";
+
+export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?: string; APPDATA?: string; ZDOTDIR?: string; CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string;
+  PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; SystemRoot?: string }>;
+type Paths = ReturnType<typeof resolveHostInstallPaths>;
+
+// Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
+const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts"];
+const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
+  ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
+  "fleet-revocation.json", "fleet-revocation.json.lock", "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json"];
+const CONFIG_FILES = ["setup-answers.json", "machine-name.json", "dispatch-roster.json", "dispatch-roster.json.lock", "agent-identities.json", "agent-identities.json.lock",
+  "models.env", "models.env.installed.json", "models.env.lock", "models.env.lock.break"];
+const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
+// Whole-name matching keeps a person's models.env.backup outside cleanup.
+const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
+const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
+
+/** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
+export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
+
+/** Where the config points two writers outside Cairn's folders. */
+export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined }>;
+
+/** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */
+async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]): Promise<StateEntry[]> {
+  const groups: [string, string, string[]][] = [];
+  if (configured.roster !== undefined && isAbsolute(configured.roster)) {
+    const identities = join(dirname(configured.roster), "agent-identities.json");
+    groups.push(["fleet.dispatchRosterPath", dirname(configured.roster), [configured.roster, `${configured.roster}.lock`, identities, `${identities}.lock`]]);
+  }
+  const notifications = configured.notifications;
+  if (notifications !== undefined && isAbsolute(notifications)) {
+    groups.push(["notifications.stateDirectory", notifications, [...withJournals(join(notifications, "notifications.db")), join(notifications, "notifications.log")]]);
+  }
+  const entries: StateEntry[] = [];
+  for (const [setting, folder, files] of groups) {
+    try { await qualifyPath(folder, []); } catch { continue; }
+    entries.push(...files.map((path) => ({ path, kind: "file" as const })));
+    const names = await directoryNames(folder);
+    if (names.length > 0 && names.every((name) => files.includes(join(folder, name)))) kept.push({ path: folder, reason: `your config's ${setting}; now empty`, removable: true });
+  }
+  return entries;
+}
+
+function withJournals(name: string): string[] { return [name, `${name}-wal`, `${name}-shm`, `${name}-journal`]; }
+
+/** The bootstrap's own folders: `tools` (Node, gh, herdr, cloudflared) and the launcher folder. */
+export function bootstrapPaths(environment: UninstallEnvironment, platform: NodeJS.Platform, home: string) {
+  if (platform === "win32") {
+    if (environment.LOCALAPPDATA !== undefined && !isAbsolute(environment.LOCALAPPDATA)) {
+      throw new Error("LOCALAPPDATA is empty or not an absolute folder, so the bootstrap tools cannot be found; set it and rerun");
+    }
+    const root = environment.LOCALAPPDATA === undefined ? undefined : join(environment.LOCALAPPDATA, "Cairn");
+    return root === undefined ? undefined : { root, tools: join(root, "tools"), bin: join(root, "bin"), setup: join(root, "setup") };
+  }
+  const root = join(home, ".local", "share", "cairn");
+  return { root, tools: join(root, "tools"), bin: join(home, ".local", "bin"), setup: undefined };
+}
+
+/** The launchers still byte-identical to one the bootstrap recorded in `tools`; any other is the person's. */
+export async function ownedLaunchers(tools: string, platform: NodeJS.Platform): Promise<string[]> {
+  const text = await readOptionalText(join(tools, "launcher.json"));
+  if (text === undefined) return [];
+  let owned: unknown;
+  try { owned = JSON.parse(text); } catch { return []; }
+  const hashes = launcherHashes(owned);
+  const bin = join(dirname(tools), "bin");
+  if (platform === "win32" && (await entryAt(bin))?.isDirectory() !== true) return [];
+  const candidates = platform === "win32" ? (await directoryNames(bin)).map(name => join(bin, name)) : Object.keys(hashes);
+  const launchers: string[] = [];
+  for (const path of candidates) {
+    const digests = launcherDigests(hashes, platform, path);
+    if (!isAbsolute(path) || digests.length === 0 || (await entryAt(path))?.isFile() !== true) continue;
+    const bytes = await readFile(path).catch(() => undefined);
+    // Only a launcher still byte-identical to one the bootstrap wrote is its own.
+    if (bytes !== undefined && digests.includes(createHash("sha256").update(bytes).digest("hex"))) launchers.push(path);
+  }
+  return launchers;
+}
+
+/**
+ * What the host's corpus record says, enough for uninstall to tell whose files it keeps; `key` is the host's corpus deploy key.
+ * `elsewhere` is another authoring root that holds a checkout while the record's own root does not (CAI-3202).
+ */
+export type CorpusRecordFacts = Readonly<{ root: string; nodeId: string; remote: string | undefined; key: string; checkoutKept: boolean; elsewhere: string | undefined }>;
+
+/** A regular file, or anything else that is not a folder, is not a checkout (CAI-3198). */
+async function isCheckoutDirectory(path: string): Promise<boolean> {
+  return (await entryAt(path))?.isDirectory() === true && await isGitCheckout(path);
+}
+
+/** The first of `roots` that holds a checkout. */
+export async function firstCheckout(roots: readonly string[]): Promise<string | undefined> {
+  for (const root of new Set(roots)) if (await isCheckoutDirectory(root)) return root;
+  return undefined;
+}
+
+/** The record's identity, `"unreadable"` when the file is there but cannot be read or parsed, or nothing when it is absent. */
+export async function corpusRecordFacts(paths: Paths, environment: UninstallEnvironment, otherRoots: readonly string[]): Promise<CorpusRecordFacts | "unreadable" | undefined> {
+  let record: unknown;
+  try {
+    const text = await readOptionalText(paths.corpusBootstrapPath);
+    if (text === undefined) return undefined;
+    record = JSON.parse(text);
+  } catch { return "unreadable"; }
+  const { root, nodeId, remote } = (typeof record === "object" && record !== null ? record : {}) as Record<string, unknown>;
+  if (typeof root !== "string" || !isAbsolute(root) || typeof nodeId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(nodeId)) return "unreadable";
+  const checkoutKept = await isCheckoutDirectory(root);
+  const elsewhere = checkoutKept ? undefined : await firstCheckout([paths.authoringRoot, ...otherRoots].filter((other) => other !== root));
+  return { root, nodeId, remote: typeof remote === "string" ? remote : undefined, key: resolveHostInstallPaths(environment, nodeId).keyPath, checkoutKept, elsewhere };
+}
+
+/**
+ * What a kept corpus checkout needs for a reinstall to adopt it (CAI-3198): the corpus record, lock and deploy key while
+ * the authoring checkout stays, and the snapshot key while the snapshot clone stays (on a member, a hard link of its key).
+ */
+export async function keptProofs(paths: Paths, record: Awaited<ReturnType<typeof corpusRecordFacts>>, keptCorpusRoots: readonly string[] = []): Promise<KeptPath[]> {
+  const candidates: KeptPath[] = [];
+  const adopt = (checkout: string, files: readonly string[]) => candidates.push(...files.map((path) => ({ path, reason: `a reinstall needs it to adopt ${checkout}`, removable: true })));
+  for (const root of keptCorpusRoots) if (await entryAt(root) !== undefined) {
+    // Keeping the corpus keeps its proofs, even when the record cannot be read.
+    adopt(root, [paths.corpusBootstrapPath, ...withJournals(join(paths.cairnState, "corpus-write-lock.db")),
+      ...withJournals(join(paths.home, ".local", "state", "cairn", "corpus-write-lock.db"))]);
+  }
+  if (record === "unreadable") {
+    if (await isCheckoutDirectory(paths.authoringRoot)) candidates.push({ path: paths.corpusBootstrapPath, reason: `it could not be read, so it is kept beside ${paths.authoringRoot}`, removable: true });
+  } else if (record?.checkoutKept === true) {
+    const lock = "corpus-write-lock.db";
+    adopt(record.root, [paths.corpusBootstrapPath, paths.corpusKnownHostsPath, record.key, `${record.key}.pub`,
+      ...withJournals(join(paths.cairnState, lock)), ...withJournals(join(paths.home, ".local", "state", "cairn", lock))]);
+  }
+  candidates.push(...await legacyProducerProofs(paths));
+  const proofs: KeptPath[] = [];
+  for (const candidate of candidates) if (!proofs.some((proof) => proof.path === candidate.path) && await entryAt(candidate.path) !== undefined) proofs.push(candidate);
+  return proofs;
+}
+
+export async function installedConfigFiles(paths: Paths, includePublisher: boolean): Promise<string[]> {
+  const files = includePublisher ? [paths.publisherConfigPath, paths.configPath] : [paths.configPath];
+  const upgradeBackup = `${paths.configPath}.pre-upgrade`;
+  if (await entryAt(upgradeBackup) !== undefined) files.push(upgradeBackup);
+  return files;
+}
+
+/** Every path setup and install write outside the install record, by name; nothing else under these folders is touched. */
+export async function stateLayout(paths: Paths, environment: UninstallEnvironment, platform: NodeJS.Platform, protectedRoots: readonly string[],
+  runningProgram: string, recordedPaths: readonly string[], producerKeys: boolean, proofs: readonly KeptPath[], configured: ConfiguredState = {}): Promise<StateLayout> {
+  const { cairnState, home } = paths;
+  const config = dirname(paths.configPath);
+  const bootstrap = bootstrapPaths(environment, platform, home);
+  const stateNames = await directoryNames(cairnState);
+  const scratch = legacySyncFolders(stateNames);
+  const kept: KeptPath[] = [...proofs];
+  const corpusScratch = await customCorpusScratch(paths, await corpusRecordFacts(paths, environment, []), kept);
+  const configCopies = (await directoryNames(config)).filter((name) => memberConfigCopyPattern(paths.configPath).test(name)
+    || /^config\.json(?:\.pre-upgrade)?\.\d+\.[0-9a-f-]{36}\.tmp$/u.test(name) || MODELS_SIDE_FILE.test(name));
+  const accountState = join(home, ".local", "state", "cairn");
+  const namespaces = (await directoryNames(join(home, ".cm"))).filter((name) => MCP_NAMESPACE.test(name));
+  const entries: StateEntry[] = [
+    ...[...STATE_TREES, ...scratch].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
+    ...corpusScratch,
+    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
+    ...withJournals("corpus-write-lock.db").map((name) => ({ path: join(accountState, name), kind: "file" as const })),
+    ...["review-admission", ...(await directoryNames(accountState)).filter((name) => /^\.review-admission-[A-Za-z0-9]{6}$/u.test(name))]
+      .map((name) => ({ path: join(accountState, name), kind: "tree" as const })),
+    { path: resolveNotificationLockPath(home), kind: "file" },
+    ...platform === "darwin" ? [{ path: resolveHerdrSigningStateDirectory(home), kind: "tree" as const }] : [],
+    ...[...CONFIG_FILES, ...configCopies].map((name) => ({ path: join(config, name), kind: "file" as const })),
+    ...CONFIG_TREES.map((name) => ({ path: join(config, name), kind: "tree" as const })),
+    ...legacyProducerEntries(paths, platform, producerKeys),
+    { path: join(home, ".cairn", "setup-check"), kind: "tree" },
+    { path: cacheFolder(home), kind: "tree" },
+    { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
+    ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
+    ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),
+  ];
+  entries.push(...await configuredEntries(configured, kept));
+  let afterExit: AfterExitRemoval | undefined;
+  // Windows cannot delete the Node this uninstall runs from, nor the launcher script still running it; both go after it exits.
+  if (bootstrap !== undefined && platform === "win32" && contains(bootstrap.tools, runningProgram)) {
+    kept.push({ path: bootstrap.tools, reason: "this uninstall runs from it; remove it after it exits", removable: true },
+      { path: bootstrap.bin, reason: "it holds the running cairn launcher; remove it after it exits", removable: true });
+    const tools = await entryAt(bootstrap.tools);
+    if (tools?.isDirectory() === true && !tools.isSymbolicLink()) afterExit = { tools: bootstrap.tools, bin: bootstrap.bin, root: bootstrap.root, launchers: await ownedLaunchers(bootstrap.tools, platform) };
+  } else if (bootstrap !== undefined) {
+    entries.push(...(await ownedLaunchers(bootstrap.tools, platform)).map((path) => ({ path, kind: "file" as const })));
+    entries.push({ path: bootstrap.tools, kind: "tree" });
+  }
+  if (bootstrap?.setup !== undefined) entries.push({ path: bootstrap.setup, kind: "tree" });
+  // Removed after the helpers it records are restored, so a failure before then leaves it for the rerun.
+  if (bootstrap !== undefined) entries.push(...[HELPER_RECORD, INSTALLS_RECORD].map((name) => ({ path: join(bootstrap.root, name), kind: "file" as const })));
+  // Last, because uninstall holds this lock until everything before it is gone.
+  entries.push(...withJournals(paths.lockPath).map((path) => ({ path, kind: "file" as const })));
+  const folders = [config, dirname(paths.publisherConfigPath), join(home, ".cairn"), join(home, ".cm"), cairnState, accountState, ...bootstrap === undefined ? [] : [bootstrap.root, ...platform === "win32" ? [bootstrap.bin] : []]];
+  const key = (path: string) => launcherKey(platform, path);
+  const keptPaths = new Set(kept.map(({ path }) => key(path)));
+  return { platform, entries: entries.filter(({ path }) => !protectedRoots.some((root) => key(root) === key(path)) && !keptPaths.has(key(path))), kept, protectedRoots, afterExit,
+    removedLater: bootstrap === undefined ? [] : [join(bootstrap.root, INSTALL_RECEIPT_FILE_NAME)],
+    releasedWithLock: Object.values(installLockDiagnosticPaths(paths.lockPath)),
+    folders: [...new Set(folders)].map((path) => ({ path })).sort((left, right) => right.path.length - left.path.length) };
+}
+
+/** Things uninstall leaves on purpose, each with how to remove it. */
+export async function keptNotices(paths: Paths, environment: UninstallEnvironment, platform: NodeJS.Platform, externalHerdr = false, retained?: RetainedOwnership): Promise<string[]> {
+  const notices: string[] = [];
+  for (const herdr of [paths.herdr, join(paths.home, ".local", "state", "herdr")]) if (await entryAt(herdr) !== undefined) {
+    notices.push(keptLine({ path: herdr, reason: "herdr's own folder, which herdr outside Cairn also uses", removable: !externalHerdr && !await retained?.protects(herdr) }, platform));
+  }
+  const gh = platform === "win32" ? environment.APPDATA === undefined ? undefined : join(environment.APPDATA, "GitHub CLI") : join(paths.home, ".config", "gh");
+  if (gh !== undefined && await entryAt(gh) !== undefined) {
+    notices.push(keptLine({ path: gh, reason: "GitHub CLI's sign-in, which gh outside Cairn also uses", removable: !await retained?.protects(gh) }, platform));
+  }
+  return notices;
+}

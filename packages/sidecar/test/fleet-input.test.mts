@@ -1,0 +1,356 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { UplinkActionName, UplinkRefusalCode } from "@cairn/contract/fleet";
+import {
+  createNodeRoutedPaneObserver,
+  NodeRoutedPaneObserver,
+} from "../src/input/node-routed-observer.ts";
+import {
+  createRemoteInputPort,
+  RemoteInputPort,
+  type RemoteInputPortOptions,
+} from "../src/input/remote-port.ts";
+import type {
+  DaemonInputPort,
+  InputAdmission,
+  InputAdmissionValidator,
+  PaneObserver,
+  SessionInputHandlerOptions,
+  SessionLocator,
+} from "../src/input/index.ts";
+import { LeaseRegistry, type LeaseScheduler } from "../src/lease/index.ts";
+import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
+
+const SESSION_ID = "fleet-input-session";
+const OWNER_ID = "fleet-input-owner";
+const PANE_ID = "pane-1";
+const REMOTE_CAPABILITIES = ["pane.input", "agent.prompt", "pane.keys"] as const satisfies readonly UplinkActionName[];
+const NO_EXPIRY_SCHEDULER: LeaseScheduler = (delayMs, callback) => {
+  void delayMs;
+  void callback;
+  return () => undefined;
+};
+
+function inputAdmission(ownerId: string, epoch: number): InputAdmissionValidator {
+  const admission: InputAdmission = {
+    nodeId: HARNESS_NODE_ID,
+    sessionId: SESSION_ID,
+    paneId: PANE_ID,
+    ownerId,
+    epoch,
+  };
+  return {
+    inputAdmission: admission,
+    admit: () => ({ kind: "ok" }),
+  };
+}
+
+function leaseRegistry(): LeaseRegistry {
+  return new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
+}
+
+function sessionLocator(): SessionLocator {
+  return { locate: () => ({ paneId: PANE_ID }) };
+}
+
+function handlerOptions(
+  leases: LeaseRegistry,
+  port: DaemonInputPort,
+  observer: PaneObserver,
+): SessionInputHandlerOptions {
+  return {
+    leases,
+    locator: sessionLocator(),
+    port,
+    observer,
+    deliveryTimeoutMs: 100,
+    pollIntervalMs: 1,
+    observationLines: 40,
+  };
+}
+
+function assertRemoteErrorCode(failureValue: unknown, expectedCode: string): boolean {
+  if (!(failureValue instanceof Error)) {
+    return false;
+  }
+  assert.equal(
+    (failureValue as Error & { readonly routerCode?: unknown }).routerCode,
+    expectedCode,
+  );
+  return true;
+}
+
+void test("NodeRoutedPaneObserver selects local and remote observers by node id", async () => {
+  const localObserver: PaneObserver = {
+    readRecent: () => Promise.resolve("local pane text"),
+  };
+  const remoteObserver: PaneObserver = {
+    readRecent: () => Promise.resolve("remote pane text"),
+  };
+  const routed = createNodeRoutedPaneObserver({
+    localNodeId: "node-local",
+    local: localObserver,
+    remote: remoteObserver,
+  });
+
+  assert.equal(await routed.readRecent("node-local", PANE_ID, 80), "local pane text");
+  assert.equal(await routed.readRecent(HARNESS_NODE_ID, PANE_ID, 80), "remote pane text");
+  assert.ok(routed instanceof NodeRoutedPaneObserver);
+});
+
+async function acknowledgedHarness() {
+  const harness = await fenceHarness();
+  await harness.settle();
+  return harness;
+}
+
+void test("replaced lease refuses keys before connector action; red: remote port skips authority", async () => {
+  const harness = await acknowledgedHarness();
+  try {
+    harness.emitLease({
+      key: { nodeId: HARNESS_NODE_ID, sessionId: SESSION_ID },
+      kind: "granted",
+      ownerId: OWNER_ID,
+      epoch: 1,
+    });
+    await harness.settle();
+    harness.emitLease({
+      key: { nodeId: HARNESS_NODE_ID, sessionId: SESSION_ID },
+      kind: "granted",
+      ownerId: "replacement-owner",
+      epoch: 2,
+    });
+    await harness.settle();
+
+    const remote = new RemoteInputPort({
+      authority: harness.authority,
+      capabilitiesFor: () => [...REMOTE_CAPABILITIES],
+      callDeadlineMs: 5_000,
+      clock: harness.clock.now,
+    });
+    await assert.rejects(
+      remote.sendKeys(HARNESS_NODE_ID, PANE_ID, ["\u001b[B"], inputAdmission(OWNER_ID, 1)),
+      /not-authorized/u,
+    );
+    assert.equal(harness.dispatcher.sentFrames.length, 0);
+  } finally {
+    await harness.stop();
+  }
+});
+
+void test("live lease settles handler text through a pane.input action", async () => {
+  const harness = await acknowledgedHarness();
+  try {
+    const leases = leaseRegistry();
+    const claimResult = leases.claim(
+      { nodeId: HARNESS_NODE_ID, sessionId: SESSION_ID },
+      OWNER_ID,
+      "fleet-input-claim",
+    );
+    assert.equal(claimResult.type, "lease.granted");
+    if (claimResult.type !== "lease.granted") {
+      throw new Error("input lease was not granted");
+    }
+    harness.emitLease({
+      key: { nodeId: HARNESS_NODE_ID, sessionId: SESSION_ID },
+      kind: "granted",
+      ownerId: OWNER_ID,
+      epoch: claimResult.epoch,
+    });
+    await harness.settle();
+
+    let readCount = 0;
+    const remote = new RemoteInputPort({
+      authority: harness.authority,
+      capabilitiesFor: () => [...REMOTE_CAPABILITIES],
+      callDeadlineMs: 5_000,
+      clock: harness.clock.now,
+    });
+    const handler = new (await import("../src/input/index.ts")).SessionInputHandler(
+      handlerOptions(
+        leases,
+        remote,
+        {
+          readRecent: () => {
+            readCount += 1;
+            return Promise.resolve(readCount === 1 ? "history" : "history remote text");
+          },
+        },
+      ),
+    );
+    const responsePromise = handler.handleClientMessage({
+      type: "session.input",
+      requestId: "fleet-input-text",
+      nodeId: HARNESS_NODE_ID,
+      sessionId: SESSION_ID,
+      epoch: claimResult.epoch,
+      data: "remote text",
+    }, OWNER_ID);
+
+    await harness.settle();
+    const frame = harness.dispatcher.sentFrames[0];
+    assert.notEqual(frame, undefined);
+    if (frame === undefined) {
+      throw new Error("remote input did not dispatch an action frame");
+    }
+    assert.equal(frame.action, "pane.input");
+    assert.deepEqual(frame.payload, { paneId: PANE_ID, text: "remote text" });
+    harness.dispatcher.settle(HARNESS_NODE_ID, {
+      requestId: frame.requestId,
+      action: "pane.input",
+      outcome: "ok",
+      cause: "reply",
+      result: { accepted: true },
+    });
+    assert.deepEqual(await responsePromise, {
+      type: "input.accepted",
+      requestId: "fleet-input-text",
+      sessionId: SESSION_ID,
+      epoch: claimResult.epoch,
+    });
+
+    const keys = ["first-key"];
+    const keysPromise = remote.sendKeys(
+      HARNESS_NODE_ID,
+      PANE_ID,
+      keys,
+      inputAdmission(OWNER_ID, claimResult.epoch),
+    );
+    keys.push("mutated-after-dispatch");
+    await harness.settle();
+    const keysFrame = harness.dispatcher.sentFrames[1];
+    assert.notEqual(keysFrame, undefined);
+    if (keysFrame === undefined) {
+      throw new Error("remote keys did not dispatch an action frame");
+    }
+    assert.equal(keysFrame.action, "pane.keys");
+    assert.deepEqual(keysFrame.payload, { paneId: PANE_ID, keys: ["first-key"] });
+    harness.dispatcher.settle(HARNESS_NODE_ID, {
+      requestId: keysFrame.requestId,
+      action: "pane.keys",
+      outcome: "ok",
+      cause: "reply",
+      result: { accepted: true },
+    });
+    await keysPromise;
+
+    const promptPromise = remote.submitPrompt(
+      HARNESS_NODE_ID,
+      PANE_ID,
+      "remote prompt",
+      inputAdmission(OWNER_ID, claimResult.epoch),
+    );
+    await harness.settle();
+    const promptFrame = harness.dispatcher.sentFrames[2];
+    assert.notEqual(promptFrame, undefined);
+    if (promptFrame === undefined) {
+      throw new Error("remote prompt did not dispatch an action frame");
+    }
+    assert.equal(promptFrame.action, "agent.prompt");
+    assert.deepEqual(promptFrame.payload, { paneId: PANE_ID, text: "remote prompt" });
+    harness.dispatcher.settle(HARNESS_NODE_ID, {
+      requestId: promptFrame.requestId,
+      action: "agent.prompt",
+      outcome: "ok",
+      cause: "reply",
+      result: { accepted: true },
+    });
+    await promptPromise;
+  } finally {
+    await harness.stop();
+  }
+});
+
+void test("remote prompt forwards a late ok correction after reporting delivery unconfirmed", async () => {
+  let lateOk: ((settlement: {
+    requestId: string;
+    action: "agent.prompt";
+    outcome: "ok";
+    cause: "reply";
+    result: { accepted: boolean };
+  }) => void) | undefined;
+  const authority: RemoteInputPortOptions["authority"] = {
+    dispatch: (_nodeId, _caller, action, _payload, options) => {
+      if (action !== "agent.prompt") {
+        return { kind: "refused" as const, reason: "unsupported-action" as const };
+      }
+      lateOk = options.onLateOk as typeof lateOk;
+      return {
+        kind: "dispatched" as const,
+        settled: Promise.resolve({
+          settlement: {
+            requestId: "late-remote-prompt",
+            action: "agent.prompt" as const,
+            outcome: "unknown" as const,
+            cause: "reply",
+          },
+          provenance: "unknown" as const,
+        }),
+      };
+    },
+  };
+  const remote = createRemoteInputPort({
+    authority,
+    capabilitiesFor: () => ["agent.prompt"],
+    callDeadlineMs: 2_000,
+    clock: () => 0,
+  });
+  let corrected = 0;
+  await assert.rejects(
+    remote.submitPrompt(
+      HARNESS_NODE_ID,
+      PANE_ID,
+      "/model",
+      inputAdmission(OWNER_ID, 1),
+      () => {
+        corrected += 1;
+      },
+    ),
+    (failureValue: unknown) => assertRemoteErrorCode(failureValue, "delivery-unconfirmed"),
+  );
+  assert.equal(corrected, 0);
+  assert.ok(lateOk !== undefined);
+  lateOk({
+    requestId: "late-remote-prompt",
+    action: "agent.prompt",
+    outcome: "ok",
+    cause: "reply",
+    result: { accepted: true },
+  });
+  assert.equal(corrected, 1);
+});
+
+
+
+void test("remote refusal codes preserve the input handler's existing error vocabulary", async () => {
+  const refusalCases: readonly Readonly<{ reason: UplinkRefusalCode; code: string }>[] = [
+    { reason: "unsupported-action", code: "validation-failed" },
+    { reason: "not-found", code: "not-found" },
+    { reason: "not-connected", code: "machine-not-connected" },
+    { reason: "stale-fence", code: "machine-not-connected" },
+    { reason: "stale-daemon-generation", code: "machine-not-connected" },
+    { reason: "stale-leg", code: "machine-not-connected" },
+    { reason: "no-control-connection", code: "machine-not-connected" },
+    { reason: "socket-not-open", code: "machine-not-connected" },
+    { reason: "send-failed", code: "machine-not-connected" },
+    { reason: "transport-failed", code: "machine-not-connected" },
+    { reason: "not-authorized", code: "internal" },
+    { reason: "invalid-payload", code: "internal" },
+  ];
+
+  for (const refusalCase of refusalCases) {
+    const remote = new RemoteInputPort({
+      authority: {
+        dispatch: () => ({ kind: "refused" as const, reason: refusalCase.reason }),
+      },
+      capabilitiesFor: () => [...REMOTE_CAPABILITIES],
+      callDeadlineMs: 500,
+      clock: () => 12,
+    });
+    await assert.rejects(
+      remote.sendText(HARNESS_NODE_ID, PANE_ID, "text", inputAdmission(OWNER_ID, 1)),
+      (failureValue: unknown) => assertRemoteErrorCode(failureValue, refusalCase.code),
+      refusalCase.reason,
+    );
+  }
+});

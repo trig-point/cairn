@@ -1,0 +1,424 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { reviewPanelRoster, type CodexGatewayRoute } from "@cairn/critic-harness";
+import { configSchema } from "@cairn/contract/config";
+import { sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
+import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { writeFileDurably } from "../durable-write.ts";
+import { geminiChildEnvironment } from "../gemini-launch-env.ts";
+import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
+import { readClientKey, type ClientKeyRead } from "./client-key.ts";
+import type { WindowsPrivacy } from "./windows-privacy.ts";
+import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
+import { CODEX_BASE_PATH, openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
+
+/** What the spawn form shows for a CLI the gateway serves. */
+const GATEWAY_ROUTE_LABEL = "model gateway";
+/** The Codex provider id the gateway route defines on the launch line. */
+const GATEWAY_CODEX_PROVIDER = "cairn-gateway";
+const CODEX_REVIEW_GATEWAY_MODE = configSchema.shape.connector.unwrap().in.shape.modelGateway.unwrap().shape.mode.enum.client;
+/** Loopback stays direct, as the Mac's claude shim leaves it. */
+const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
+const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
+/** The state-root folder where standalone Claude profile launches keep their files. */
+export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
+
+/** Where each production Claude gateway route writes its settings files. */
+export function gatewayRouteDirectories(stateRoot: string): Readonly<{ connector: string; profile: string }> {
+  return { connector: join(stateRoot, "gateway-routes"), profile: join(stateRoot, PROFILE_LAUNCH_FOLDER, "gateway-routes") };
+}
+
+export type GatewayLaunchRouteOptions = Readonly<{
+  /** The loopback port each CLI's traffic enters: the client listener, or the balancer itself on the gateway machine. */
+  ports: Readonly<Partial<Record<SupportedAgentKind, number>>>;
+  clientKeyPath: string;
+  claudeCaCertPath?: string;
+  claudeHome?: string;
+  /** Owner-only directory under the connector's state root holding one settings file per Claude agent. */
+  routeDirectory: string;
+  /** Stores the Codex ingress port, so a Codex lane that outlives a connector restart keeps its route. */
+  codexIngressPortPath?: string;
+  geminiIngressPortPath?: string;
+  geminiRestoreGate?: HerdrRestoreGate;
+  platform?: NodeJS.Platform;
+  /** Required on Windows, where owner-only is an ACL rather than a mode. */
+  windowsPrivacy?: WindowsPrivacy;
+  readKey?: (path: string) => ClientKeyRead;
+  now?: () => number;
+  /** Receives a line when a recovered lane's proxy port cannot be reopened. */
+  onDiagnostic?: (message: string) => void;
+  /** Other route directories where recovery retires keyed files; their key-free files belong to another process. */
+  retireKeyedIn?: readonly string[];
+}>;
+
+/**
+ * The route each spawned agent takes to the gateway, built on its own launch line and never in the
+ * connector's environment. Claude Code gets a per-agent settings file whose proxy is a key-free
+ * loopback port the connector opens for that launch and authenticates upstream; Codex gets a
+ * provider at one connector-owned loopback port that adds the key to each request.
+ */
+export class GatewayLaunchRoute extends ClaudeSettingsFiles {
+  private readonly gatewayOptions: GatewayLaunchRouteOptions;
+  private readonly gatewayPlatform: NodeJS.Platform;
+  private readonly readKey: (path: string) => ClientKeyRead;
+  /** The key file identity whose Windows ACL was last judged, and the verdict. */
+  private windowsKeyVerdict: Readonly<{ identity: string; private: boolean }> | undefined;
+  private windowsKeyCheck: Promise<void> | undefined;
+  private readonly reopening: Promise<void>[] = [];
+  private codexIngress: Promise<LaneIngress> | undefined;
+  private geminiIngress: Promise<LaneIngress> | undefined;
+  private geminiPort: number | undefined;
+
+  public constructor(options: GatewayLaunchRouteOptions) {
+    super(options);
+    this.gatewayOptions = options;
+    this.gatewayPlatform = options.platform ?? process.platform;
+    this.readKey = options.readKey ?? ((path) => readClientKey(path, this.gatewayPlatform));
+  }
+
+  private readonly revisionKey = randomBytes(32);
+
+  public managedRoute(kind: SupportedAgentKind): ManagedRoute | undefined {
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    return key.kind === "read" ? this.routeRevision(kind, key.key) : undefined;
+  }
+
+  private routeRevision(kind: SupportedAgentKind, credential: string): ManagedRoute {
+    return { label: kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL,
+      revision: createHmac("sha256", this.revisionKey).update(JSON.stringify([kind, credential])).digest("hex") };
+  }
+
+  /** The CLIs this route replaces any configured launch route for. */
+  public covers(kind: string): kind is SupportedAgentKind {
+    return SUPPORTED_AGENT_KINDS.some((candidate) => candidate === kind) && this.gatewayOptions.ports[kind as SupportedAgentKind] !== undefined;
+  }
+
+  /** Judges the key file's ACL once at start on Windows, so the first report is not a guess. */
+  public async prepare(): Promise<void> {
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind === "read") await this.windowsKeyIsPrivate(key.identity);
+    await Promise.all(this.reopening.splice(0));
+  }
+
+  public override recover(): void {
+    super.recover();
+    for (const directory of this.gatewayOptions.retireKeyedIn ?? []) {
+      try {
+        for (const name of readdirSync(directory)) {
+          const path = join(directory, name);
+          if (carriesKey(settingsEnv(path))) rmSync(path, { force: true });
+        }
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          this.gatewayOptions.onDiagnostic?.("model gateway: a Claude profile route directory could not be checked for keyed settings");
+        }
+      }
+    }
+  }
+
+  /**
+   * A recovered file whose proxy carries a key predates the key-free route and is removed. Any
+   * other gets its lane's port back, so an agent that outlived a connector restart keeps its route.
+   */
+  protected override adopt(path: string): "retire" | (() => void) | undefined {
+    const env = settingsEnv(path);
+    if (env === undefined) return undefined;
+    if (carriesKey(env)) return "retire";
+    const port = Number(typeof env["HTTPS_PROXY"] === "string" ? new URL(env["HTTPS_PROXY"]).port : Number.NaN);
+    const upstreamPort = this.gatewayOptions.ports.claude;
+    if (!Number.isInteger(port) || port <= 0 || upstreamPort === undefined) return undefined;
+    let ingress: LaneIngress | undefined;
+    let removed = false;
+    this.reopening.push(this.openIngress(upstreamPort, port).then((opened) => {
+      if (removed) opened.close();
+      else ingress = opened;
+    }, () => this.gatewayOptions.onDiagnostic?.("model gateway: a running Claude lane's proxy port could not be reopened")));
+    return () => {
+      removed = true;
+      ingress?.close();
+    };
+  }
+
+  /** On Windows this reports the last ACL verdict for the key file as it is now, and rechecks a changed file. */
+  public report(kind: SupportedAgentKind): LaunchRoute {
+    const reason = this.unusable(kind) ?? this.cachedWindowsKeyReason()
+      ?? (kind === "gemini" ? this.geminiRouteProblem() ?? this.geminiRestoreProblem() : undefined);
+    return reason === undefined ? { route: "configured", label: kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL } : { route: "unusable", reason };
+  }
+
+  public async launchArgs(
+    kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+  ): Promise<LaunchRouteOutcome> {
+    const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
+    if (kind === "gemini") return this.geminiLaunchArgs(refuse);
+    const port = this.gatewayOptions.ports[kind];
+    const unusable = this.unusable(kind);
+    if (port === undefined || unusable !== undefined) return refuse(unusable ?? "missing-route-key");
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind !== "read") return refuse(key.reason);
+    if (!await this.windowsKeyIsPrivate(key.identity)) return refuse("gateway-key-unsafe");
+    const routeField = (credential: string) => managed === true ? { managedRoute: this.routeRevision(kind, credential) } : {};
+    if (kind === "codex") {
+      try {
+        return { accepted: true, flags: this.codexFlags((await this.openCodexIngress()).port), ...routeField(key.key) };
+      } catch {
+        return refuse("route-target-unreadable");
+      }
+    }
+    if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
+    let ingress: LaneIngress;
+    try {
+      ingress = await this.openIngress(port);
+    } catch {
+      return refuse("route-target-unreadable");
+    }
+    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port) };
+    let name: string | undefined;
+    try {
+      name = this.writeSettingsFile(paneId, settings, ingress.close);
+    } finally {
+      if (name === undefined) ingress.close();
+    }
+    if (name === undefined) return refuse("route-target-invalid");
+    const outcome = await this.settingsOutcome(name, profileSettings === undefined ? undefined : settings);
+    return outcome === undefined ? refuse("route-target-unreadable") : { ...outcome, ...routeField(key.key) };
+  }
+
+  private geminiRouteProblem(): LaunchRouteUnusableReason | undefined {
+    if (this.gatewayPlatform !== "darwin" && this.gatewayPlatform !== "linux") return "gemini-marked-platform-unsupported";
+    return this.geminiBaseUrl === undefined ? "route-target-unreadable" : undefined;
+  }
+
+  private geminiRestoreProblem(): LaunchRouteUnusableReason | undefined {
+    const gate = this.gatewayOptions.geminiRestoreGate;
+    return gate === undefined ? "herdr-config-unverified" : gate.report();
+  }
+
+  private async geminiLaunchArgs(refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome): Promise<LaunchRouteOutcome> {
+    const initial = this.unusable("gemini") ?? this.geminiRouteProblem();
+    if (initial !== undefined) return refuse(initial);
+    const gate = this.gatewayOptions.geminiRestoreGate;
+    if (gate === undefined) return refuse("herdr-config-unverified");
+    const restore = await gate.verify();
+    if (restore !== undefined) return refuse(restore);
+    const baseUrl = this.geminiBaseUrl;
+    const route = this.managedRoute("gemini");
+    if (baseUrl === undefined) return refuse("route-target-unreadable");
+    if (route === undefined) return refuse("gateway-key-unsafe");
+    const settings = join(dirname(this.gatewayOptions.routeDirectory), "agy-gateway-settings.json");
+    if (!writeFileDurably(settings, GEMINI_GATEWAY_SETTINGS, 0o600).written) return refuse("route-target-unreadable");
+    return { accepted: true, flags: ["--settings", settings], managedRoute: route, childEnv: geminiChildEnvironment(baseUrl),
+      verify: async () => {
+        const problem = await gate.verify() ?? this.unusable("gemini") ?? this.geminiRouteProblem()
+          ?? (baseUrl !== this.geminiBaseUrl ? "route-target-unreadable" : undefined);
+        if (problem !== undefined) return `the gemini launch route is unusable: ${problem}`;
+        if (!sameManagedRoute(this.managedRoute("gemini"), route)) return "Gemini gateway route changed";
+        try {
+          const file = lstatSync(settings);
+          if (file.isFile() && file.uid === process.getuid?.() && file.nlink === 1 && (file.mode & 0o777) === 0o600
+            && file.size === GEMINI_GATEWAY_SETTINGS.length && readFileSync(settings, "utf8") === GEMINI_GATEWAY_SETTINGS) return undefined;
+        } catch { /* A missing or replaced file cannot supply the provider setting. */ }
+        return "the gemini launch route is unusable: route-target-invalid";
+      } };
+  }
+
+  /** The key is read on every model request, so a replaced or unsafe key file takes effect at once. */
+  private readonly ingressKey = (): string | undefined => {
+    const current = this.readKey(this.gatewayOptions.clientKeyPath);
+    return current.kind === "read" && this.cachedWindowsKeyReason() === undefined ? current.key : undefined;
+  };
+
+  private async openIngress(upstreamPort: number, port?: number): Promise<LaneIngress> {
+    return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey });
+  }
+
+  /** One listener for every Codex lane, opened at gateway start or by the first Codex launch. */
+  public openCodexIngress(): Promise<LaneIngress> {
+    const upstreamPort = this.gatewayOptions.ports.codex;
+    if (upstreamPort === undefined) return Promise.reject(new Error("no Codex gateway port"));
+    this.codexIngress ??= this.listenForCodex(upstreamPort).catch((error: unknown) => {
+      this.codexIngress = undefined;
+      throw error;
+    });
+    return this.codexIngress;
+  }
+
+  public async openReviewCodexRoute(kind: string): Promise<
+    { route: CodexGatewayRoute; release: () => void } | { refusal: "unknown-gateway-route" | "gateway-unqualified" }> {
+    if (kind !== CODEX_REVIEW_GATEWAY_MODE) return { refusal: "unknown-gateway-route" };
+    const upstreamPort = this.gatewayOptions.ports.codex;
+    const billing = reviewPanelRoster.find(seat => seat.kind === "codex");
+    if (billing === undefined || upstreamPort === undefined || this.unusable("codex") !== undefined || this.ingressKey() === undefined) {
+      return { refusal: "gateway-unqualified" };
+    }
+    try {
+      const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
+      return { route: { flags: this.codexFlags(ingress.port), pool: billing.pool, metered: billing.metered }, release: ingress.close };
+    } catch { return { refusal: "gateway-unqualified" }; }
+  }
+
+  private async listenForCodex(upstreamPort: number): Promise<LaneIngress> {
+    const portPath = this.gatewayOptions.codexIngressPortPath;
+    const remembered = portPath === undefined ? undefined : rememberedPort(portPath);
+    const options = { upstreamPort, protocol: "codex", readKey: this.ingressKey } as const;
+    let ingress: LaneIngress;
+    try {
+      ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
+    } catch (error: unknown) {
+      if (remembered === undefined) throw error;
+      this.gatewayOptions.onDiagnostic?.("model gateway: the Codex ingress port of a running lane could not be reopened");
+      ingress = await openLaneIngress(options);
+    }
+    if (portPath !== undefined && ingress.port !== remembered) {
+      mkdirSync(dirname(portPath), { recursive: true });
+      writeFileSync(portPath, `${String(ingress.port)}\n`);
+    }
+    return ingress;
+  }
+
+  public get geminiBaseUrl(): string | undefined {
+    return this.geminiPort === undefined ? undefined : `http://127.0.0.1:${this.geminiPort}`;
+  }
+
+  public async startGeminiIngress(signal?: AbortSignal): Promise<void> {
+    const upstreamPort = this.gatewayOptions.ports.gemini;
+    const portPath = this.gatewayOptions.geminiIngressPortPath;
+    if (upstreamPort === undefined || portPath === undefined || signal?.aborted) return;
+    this.geminiIngress ??= this.listenForGemini(upstreamPort, portPath);
+    const opening = this.geminiIngress;
+    try {
+      const ingress = await opening;
+      if (this.geminiIngress !== opening) return;
+      if (signal?.aborted) {
+        this.geminiIngress = undefined;
+        ingress.close();
+        return;
+      }
+      this.geminiPort = ingress.port;
+    } catch {
+      if (this.geminiIngress === opening) {
+        this.geminiIngress = undefined;
+        this.gatewayOptions.onDiagnostic?.("Gemini ingress port unavailable");
+      }
+    }
+  }
+
+  private async listenForGemini(upstreamPort: number, portPath: string): Promise<LaneIngress> {
+    const remembered = rememberedPort(portPath);
+    const options = { protocol: "gemini", upstreamPort, readKey: this.ingressKey } as const;
+    let ingress: LaneIngress;
+    try {
+      ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
+    } catch (error: unknown) {
+      if (remembered === undefined) throw error;
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+      this.gatewayOptions.onDiagnostic?.(`Gemini ingress could not reopen its saved port (${code})`);
+      ingress = await openLaneIngress(options);
+    }
+    if (ingress.port === remembered) return ingress;
+    try {
+      mkdirSync(dirname(portPath), { recursive: true });
+      writeFileSync(portPath, `${ingress.port}\n`);
+      return ingress;
+    } catch (error) {
+      ingress.close();
+      throw error;
+    }
+  }
+
+  /** Claude settings files and remembered ports stay for the next start. */
+  public override stop(): void {
+    super.stop();
+    const opening = this.codexIngress;
+    this.codexIngress = undefined;
+    void opening?.then((ingress) => ingress.close(), () => undefined);
+    const geminiOpening = this.geminiIngress;
+    this.geminiIngress = undefined;
+    this.geminiPort = undefined;
+    void geminiOpening?.then((ingress) => ingress.close(), () => undefined);
+  }
+
+  private unusable(kind: SupportedAgentKind): LaunchRouteUnusableReason | undefined {
+    if (this.gatewayOptions.ports[kind] === undefined) return "missing-route-key";
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind === "unusable") return key.reason;
+    if (kind === "codex" || kind === "gemini") return undefined;
+    const caCertPath = this.gatewayOptions.claudeCaCertPath;
+    if (caCertPath === undefined) return "missing-route-key";
+    try {
+      return statSync(caCertPath).isFile() ? undefined : "route-target-not-file";
+    } catch {
+      return "route-target-missing";
+    }
+  }
+
+  private cachedWindowsKeyReason(): LaunchRouteUnusableReason | undefined {
+    if (this.gatewayPlatform !== "win32") return undefined;
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind !== "read") return key.reason;
+    if (this.windowsKeyVerdict?.identity === key.identity) return this.windowsKeyVerdict.private ? undefined : "gateway-key-unsafe";
+    this.windowsKeyCheck ??= this.windowsKeyIsPrivate(key.identity).then(() => undefined, () => undefined);
+    return "gateway-key-unsafe";
+  }
+
+  private async windowsKeyIsPrivate(identity: string): Promise<boolean> {
+    if (this.gatewayPlatform !== "win32") return true;
+    if (this.windowsKeyVerdict?.identity === identity) return this.windowsKeyVerdict.private;
+    const privacy = this.gatewayOptions.windowsPrivacy;
+    const verdict = privacy === undefined ? false : await privacy.fileIsPrivate(this.gatewayOptions.clientKeyPath);
+    this.windowsKeyVerdict = { identity, private: verdict };
+    this.windowsKeyCheck = undefined;
+    return verdict;
+  }
+
+  // Lanes always use the default renderer: fullscreen leaves Herdr no scrollback to read (CAI-5695).
+  private claudeSettings(ingressPort: number) {
+    const proxyUrl = `http://127.0.0.1:${String(ingressPort)}`;
+    const env = {
+      // TeamClaude replaces this placeholder with its inference credential.
+      ANTHROPIC_AUTH_TOKEN: "cairn-gateway-placeholder",
+      DISABLE_AUTOUPDATER: "1",
+      NODE_EXTRA_CA_CERTS: this.gatewayOptions.claudeCaCertPath ?? "",
+      ...Object.fromEntries(PROXY_VARIABLES.map((name) => [name, proxyUrl])),
+      NO_PROXY: LOCAL_PROXY_BYPASS,
+      no_proxy: LOCAL_PROXY_BYPASS,
+    };
+    return { env, tui: "default" };
+  }
+
+  private codexFlags(ingressPort: number): readonly string[] {
+    const provider = `model_providers.${GATEWAY_CODEX_PROVIDER}`;
+    return [
+      "-c", `${provider}.name='openai'`,
+      "-c", `${provider}.base_url='http://127.0.0.1:${String(ingressPort)}${CODEX_BASE_PATH}'`,
+      "-c", `${provider}.wire_api='responses'`,
+      "-c", `${provider}.supports_websockets=true`,
+      "-c", `model_provider='${GATEWAY_CODEX_PROVIDER}'`,
+    ];
+  }
+}
+
+function carriesKey(env: Readonly<Record<string, unknown>> | undefined): boolean {
+  return env !== undefined && PROXY_VARIABLES.some((name) => { const value = env[name]; return typeof value === "string" && value.includes("@"); });
+}
+
+function settingsEnv(path: string): Readonly<Record<string, unknown>> | undefined {
+  try {
+    if (!lstatSync(path).isFile()) return undefined;
+    const env = (JSON.parse(readFileSync(path, "utf8")) as { env?: unknown }).env;
+    return typeof env === "object" && env !== null ? env as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberedPort(path: string): number | undefined {
+  try {
+    const port = Number(readFileSync(path, "utf8").trim());
+    return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : undefined;
+  } catch {
+    return undefined;
+  }
+}

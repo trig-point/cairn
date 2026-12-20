@@ -1,0 +1,520 @@
+name: Install runs
+run-name: ${{ github.ref == 'refs/heads/main' && inputs.slot && format('Install runs {0}', inputs.slot) || 'Install runs' }}
+
+concurrency:
+  group: install-runs
+  cancel-in-progress: false
+
+on:
+  schedule:
+    # Run all install targets every night.
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      replica-target:
+        description: 'Test machine'
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+      install-mode:
+        description: 'Install mode'
+        type: choice
+        default: current
+        options:
+          - current
+          - mac-prepare
+      install-build:
+        description: 'Published build commit (empty uses the download page)'
+        type: string
+        default: ''
+      slot:
+        description: 'Nightly slot date in Eastern time (YYYY-MM-DD)'
+        type: string
+        default: ''
+      machines:
+        description: 'Test machines (scheduled runs use home)'
+        type: choice
+        default: home
+        options:
+          - home
+          - cloud
+      runner-wait-minutes:
+        description: 'Maximum minutes a home runner job may wait in queue (1 to 30)'
+        type: number
+        default: 10
+      windows-files-install:
+        description: 'Run only the Windows files and services pilot (current, cloud, windows)'
+        type: boolean
+        default: false
+      pair-control:
+        description: 'Windows and Mac pair control (all, current)'
+        type: choice
+        default: none
+        options:
+          - none
+          - host
+          - member
+          - after-install
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  CAIRN_TEST_SELECTION: nightly
+  CAIRN_INSTALL_MODE: current
+  CAIRN_TELEMETRY_HELPER: ${{ vars.CAIRN_TELEMETRY_HELPER || '' }}
+
+jobs:
+  admit-slot:
+    if: ${{ inputs.slot != '' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: install-slot-${{ inputs.slot }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Admit the first Install run for the slot
+        id: admit
+        env:
+          SLOT: ${{ inputs.slot }}
+          REQUESTED_BUILD: ${{ inputs.install-build }}
+          NIGHTLY_OPTIONS: ${{ inputs.replica-target == 'all' && inputs.install-mode == 'current' && !inputs.windows-files-install && inputs.pair-control == 'none' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=commonjs - <<'JS'
+          const { execFileSync } = require('node:child_process');
+          const { SLOT, REQUESTED_BUILD, NIGHTLY_OPTIONS, GITHUB_REF, GITHUB_RUN_ID, GITHUB_RUN_NUMBER, GITHUB_REPOSITORY } = process.env;
+          if (GITHUB_REF !== 'refs/heads/main' || NIGHTLY_OPTIONS !== 'true') throw new Error('Install slot requires main and nightly options');
+          const date = new Date(`${SLOT}T00:00:00Z`);
+          if (!/^(?!0000)\d{4}-\d{2}-\d{2}$/u.test(SLOT) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== SLOT)
+            throw new Error('Invalid Install slot date');
+          if (!/^[a-f0-9]{40}$/u.test(REQUESTED_BUILD)) throw new Error('Invalid Install build commit');
+          const title = `Install runs ${SLOT}`;
+          const rows = execFileSync('gh', ['api', '--paginate', '--jq',
+            '.workflow_runs[] | select(.event == "workflow_dispatch" and .head_branch == "main") | [.id, .run_number, .display_title] | @json',
+            `repos/${GITHUB_REPOSITORY}/actions/workflows/install-runs.yml/runs?per_page=100`,
+          ], { encoding: 'utf8', windowsHide: true });
+          const matches = rows.split('\n').filter(Boolean).map(row => JSON.parse(row)).filter(([, , name]) => name === title);
+          if (!matches.some(([id, number]) => String(id) === GITHUB_RUN_ID && String(number) === GITHUB_RUN_NUMBER))
+            throw new Error('Install slot run is missing from GitHub');
+          if (matches.some(([, number]) => number < Number(GITHUB_RUN_NUMBER))) throw new Error('Duplicate Install slot');
+          JS
+
+  harness-preflight:
+    needs: admit-slot
+    if: ${{ !cancelled() && (!inputs.slot || github.run_attempt == '1' && needs.admit-slot.result == 'success') }}
+    runs-on: ubuntu-latest
+    outputs:
+      windows-host: ${{ steps.routing.outputs.host }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Validate the Windows files and services selection
+        if: ${{ inputs.windows-files-install && (inputs.machines != 'cloud' || inputs.replica-target != 'windows' || inputs.install-mode != 'current') }}
+        run: |
+          echo 'The Windows files and services pilot requires current, cloud, and windows.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Validate the Mac capture selection
+        if: ${{ inputs.install-mode == 'mac-prepare' }}
+        env:
+          REQUESTED_BUILD: ${{ inputs.install-build }}
+          CAPTURE_TARGET: ${{ inputs.replica-target }}
+          CAPTURE_MACHINES: ${{ inputs.machines }}
+        run: |
+          node --input-type=module -e '
+          if (process.env.CAPTURE_TARGET !== "macos" || process.env.CAPTURE_MACHINES !== "home" ||
+              !/^[a-f0-9]{40}$/.test(process.env.REQUESTED_BUILD ?? ""))
+            throw new Error("Mac capture requires macos, home, and a published install-build commit");'
+      - name: Check the home or cloud machines choice
+        id: routing
+        env:
+          INSTALL_SLOT: ${{ inputs.slot }}
+          MACHINES: ${{ (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') }}
+          REPLICA_TARGET: ${{ inputs.replica-target == 'macos' && 'macos' || 'windows' }}
+          CLOUD_LABELS: ${{ (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud' && vars.CAIRN_CLOUD_WINDOWS_HOST_LABELS || '' }}
+          INSTALL_MODE: ${{ inputs.install-mode || 'current' }}
+        run: node packages/journeys/support/install-preflight.mts route-machines
+      - name: Validate the paired install control selection
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.pair-control != 'none' && inputs.pair-control != '' && (inputs.replica-target != 'all' || inputs.install-mode != 'current') }}
+        run: |
+          echo 'Paired install controls require all and current.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Check configuration used by the selected install jobs
+        id: workflow-inputs
+        env:
+          # Begin generated input checks
+          CAIRN_PREFLIGHT_MISSING_CAIRN_CLOUD_WINDOWS_HOST_LABELS: ${{ (((!(inputs.slot) || ((github.run_attempt == '1') && ((inputs.slot != '') && (github.run_attempt == '1')))) && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')) && vars.CAIRN_CLOUD_WINDOWS_HOST_LABELS == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_CLOUDFLARE_ACCOUNT_ID: ${{ ((((github.event_name != 'schedule') && !(inputs.slot) && (inputs.install-mode != 'mac-prepare')) && ((vars.CAIRN_PUBLIC_DOWNLOADS == 'on') && (github.event_name == 'push') && (github.ref == 'refs/heads/main'))) && vars.CAIRN_CLOUDFLARE_ACCOUNT_ID == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_DOWNLOADS_HOST: ${{ (((!(inputs.slot) || (github.run_attempt == '1')) || ((github.event_name != 'schedule') && !(inputs.slot) && (inputs.install-mode != 'mac-prepare')) || (((github.event_name != 'schedule') && !(inputs.slot) && (inputs.install-mode != 'mac-prepare')) && ((vars.CAIRN_PUBLIC_DOWNLOADS == 'on') && (github.event_name == 'push') && (github.ref == 'refs/heads/main')))) && vars.CAIRN_DOWNLOADS_HOST == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_DOWNLOADS_PAGE_HOST: ${{ (((!(inputs.slot) || (github.run_attempt == '1')) || (((github.event_name != 'schedule') && !(inputs.slot) && (inputs.install-mode != 'mac-prepare')) && ((vars.CAIRN_PUBLIC_DOWNLOADS == 'on') && (github.event_name == 'push') && (github.ref == 'refs/heads/main')))) && vars.CAIRN_DOWNLOADS_PAGE_HOST == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_MACOS_HOST_GUEST_CONFIG: ${{ (((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || ((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows'))) && vars.CAIRN_MACOS_HOST_GUEST_CONFIG == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_MACOS_MEMBER_GUEST_CONFIG: ${{ (((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows')) && (inputs.install-mode != 'mac-prepare')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows')) && (inputs.install-mode == 'mac-prepare'))) && vars.CAIRN_MACOS_MEMBER_GUEST_CONFIG == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_MACOS_REPLICA_INPUT: ${{ (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows')) && vars.CAIRN_MACOS_REPLICA_INPUT == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_MACOS_TEST_REPOSITORY_PREFIX: ${{ ((((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((inputs.pair-control || 'none') != 'none')) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) && ('current' == 'previous-release')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ('current' == 'previous-release')) || ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((github.run_attempt == '1') && ('current' == 'previous-release') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))))) && ('current' == 'previous-release'))) && vars.CAIRN_MACOS_TEST_REPOSITORY_PREFIX == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_R2_ENDPOINT: ${{ ((((github.event_name != 'schedule') && !(inputs.slot) && (inputs.install-mode != 'mac-prepare')) && ((vars.CAIRN_PUBLIC_DOWNLOADS == 'on') && (github.event_name == 'push') && (github.ref == 'refs/heads/main'))) && vars.CAIRN_R2_ENDPOINT == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_WINDOWS_GUEST_CONFIG: ${{ ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((github.run_attempt == '1') && ('current' == 'previous-release') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))))) || ((!(inputs.slot) || (github.run_attempt == '1')) && ((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud'))) && vars.CAIRN_WINDOWS_GUEST_CONFIG == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_WINDOWS_GUEST_TOOL: ${{ ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((github.run_attempt == '1') && ('current' == 'previous-release') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))))) || ((!(inputs.slot) || (github.run_attempt == '1')) && ((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud'))) && vars.CAIRN_WINDOWS_GUEST_TOOL == '') }}
+          CAIRN_PREFLIGHT_MISSING_CAIRN_WINDOWS_REPLICA_INPUT: ${{ ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && vars.CAIRN_WINDOWS_REPLICA_INPUT == '') }}
+          CAIRN_PREFLIGHT_MISSING_NIGHTLY_MAC_MEMBER_MACHINE: ${{ (((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))))) && vars.NIGHTLY_MAC_MEMBER_MACHINE == '') }}
+          CAIRN_PREFLIGHT_MISSING_NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_FILE: ${{ (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows')) && vars.NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_FILE == '') }}
+          CAIRN_PREFLIGHT_MISSING_NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_ID: ${{ (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.pair-control || 'none') == 'none') && ((inputs.replica-target || 'all') != 'windows')) && vars.NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_ID == '') }}
+          CAIRN_PREFLIGHT_MISSING_NIGHTLY_WINDOWS_ACCESS_SERVICE_TOKEN_FILE: ${{ (((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && vars.NIGHTLY_WINDOWS_ACCESS_SERVICE_TOKEN_FILE == '') }}
+          CAIRN_PREFLIGHT_MISSING_NIGHTLY_WINDOWS_ACCESS_SERVICE_TOKEN_ID: ${{ (((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && (!(((inputs.pair-control || 'none') != 'none')) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((inputs.pair-control || 'none') != 'none') && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud')))))) || (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')) && ((((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && (((!(inputs.slot) || (github.run_attempt == '1')) && ((inputs.replica-target || 'all') != 'macos') && ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud')) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))) && (((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud') && ((!(false) && ('current' != 'previous-release')) || (github.run_attempt == '1')))) || ((((github.event_name == 'schedule') && 'home') || (!(inputs.slot) && inputs.machines) || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud'))))) && vars.NIGHTLY_WINDOWS_ACCESS_SERVICE_TOKEN_ID == '') }}
+          # End generated input checks
+        run: node packages/journeys/support/install-preflight.mts workflow-inputs shared
+
+  select-build:
+    needs: harness-preflight
+    if: ${{ !cancelled() && needs.harness-preflight.result == 'success' && (!inputs.slot || github.run_attempt == '1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.select.outputs.build }}
+      downloads: ${{ steps.select.outputs.downloads }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-tools
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Require a published install build before starting a guest
+        id: select
+        env:
+          REQUESTED_BUILD: ${{ github.event_name == 'schedule' && github.sha || inputs.install-build }}
+          DOWNLOADS_HOST: ${{ vars.CAIRN_DOWNLOADS_HOST }}
+          DOWNLOAD_PAGE_HOST: ${{ vars.CAIRN_DOWNLOADS_PAGE_HOST }}
+          PUBLISHER_TOKEN: ${{ (github.event_name == 'schedule' || inputs.slot) && github.token || '' }}
+          INSTALL_SLOT: ${{ inputs.slot }}
+          MAC_CAPTURE: ${{ inputs.install-mode == 'mac-prepare' }}
+        run: node ci/select-install-build.mts
+
+  drivers:
+    needs: [harness-preflight, select-build]
+    if: ${{ !cancelled() && needs.harness-preflight.result == 'success' && needs.select-build.result == 'success' && (!inputs.slot || github.run_attempt == '1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-drivers
+      - uses: actions/upload-artifact@v4
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  runner-watchdog:
+    needs: [harness-preflight, select-build, drivers, archive]
+    if: ${{ !cancelled() && needs.harness-preflight.result == 'success' && needs.drivers.result == 'success' && needs.archive.result == ((github.event_name == 'schedule' || inputs.slot || inputs.install-mode == 'mac-prepare') && 'skipped' || 'success') && (github.event_name == 'schedule' || (!inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') == 'home') && (!inputs.slot || github.run_attempt == '1') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Watch home runner pickup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLICA_TARGET: ${{ inputs.replica-target || 'all' }}
+          PAIR_CONTROL: ${{ inputs.pair-control || 'none' }}
+          RUNNER_WAIT_MINUTES: ${{ inputs.runner-wait-minutes }}
+        run: node packages/journeys/support/install-preflight.mts watch-runners
+
+  windows-harness:
+    if: ${{ !cancelled() && needs.harness-preflight.result == 'success' && needs.drivers.result == 'success' && (!inputs.slot || github.run_attempt == '1') && (inputs.replica-target || 'all') != 'macos' && (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud' }}
+    needs: [harness-preflight, drivers]
+    runs-on: [self-hosted, Windows, replica]
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CAIRN_WINDOWS_GUEST_TOOL: ${{ vars.CAIRN_WINDOWS_GUEST_TOOL }}
+      CAIRN_WINDOWS_GUEST_CONFIG: ${{ vars.CAIRN_WINDOWS_GUEST_CONFIG }}
+      CAIRN_WINDOWS_REPLICA_INPUT: ${{ vars.CAIRN_WINDOWS_REPLICA_INPUT }}
+      CAIRN_WINDOWS_GUEST_CHECKPOINT: clean-preinstall-20261216
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - uses: actions/download-artifact@v4
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Check the install harness
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-preflight.mjs"
+      - name: Validate Windows guest carry-in
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-preflight.mjs" inputs windows-host
+      - name: Report machine not tested
+        if: failure()
+        run: '[IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "Windows host: not tested (Hyper-V preflight failed)`n")'
+
+  archive:
+    # A scheduled archive call could replace a pending main publisher in the per-SHA build queue.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.slot && inputs.install-mode != 'mac-prepare' && needs.harness-preflight.result == 'success' }}
+    needs: harness-preflight
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/build-archive.yml
+
+  windows:
+    if: ${{ (!inputs.slot || github.run_attempt == '1') && !cancelled() && (inputs.replica-target || 'all') != 'macos' && needs.harness-preflight.outputs.windows-host == 'true' && needs.archive.result == ((github.event_name == 'schedule' || inputs.slot) && 'skipped' || 'success') && needs.select-build.result == 'success' && needs.drivers.result == 'success' && (needs.windows-harness.result == 'success' || needs.windows-harness.result == 'skipped' && (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') == 'cloud') }}
+    needs: [harness-preflight, archive, select-build, drivers, windows-harness]
+    concurrency:
+      group: replica-windows
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/install-windows.yml
+    secrets:
+      CAIRN_INSTALL_HANDOFF_KEY: ${{ secrets.CAIRN_INSTALL_HANDOFF_KEY }}
+    with:
+      install-mode: current
+      install-build: ${{ needs['select-build'].outputs['build'] }}
+      downloads: ${{ needs.select-build.outputs.downloads }}
+      macos-member: ${{ (inputs.pair-control || 'none') != 'none' }}
+      machines: ${{ (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') }}
+      files-install: ${{ inputs.windows-files-install == true }}
+      pair-control: ${{ github.event_name == 'workflow_dispatch' && inputs.pair-control || 'none' }}
+
+  windows-pair-not-tested:
+    name: Report unconfirmed Windows and Mac install pair
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && (inputs.pair-control || 'none') != 'none'
+      && (inputs.replica-target || 'all') == 'all'
+      && (inputs.install-mode || 'current') == 'current'
+      && (
+        needs.windows.result == 'skipped'
+        || (
+          (needs.windows.result == 'success' || needs.windows.result == 'failure' && needs.windows.outputs.not-tested == 'true')
+          && needs.windows.outputs.pair-cleanup-outcome != 'success'
+          && !(
+            github.event_name == 'workflow_dispatch'
+            && (inputs.pair-control == 'host' || inputs.pair-control == 'member')
+            && needs.windows.outputs.pair-cleanup-outcome == 'skipped'
+          )
+        )
+      ) }}
+    needs: [harness-preflight, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail when the selected install pair did not complete
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result == 'failure' && needs.windows.outputs.not-tested == 'true' && 'success' || needs.windows.result }}
+        run: |
+          if [ "$WINDOWS_RESULT" = skipped ]; then
+            reason='Windows host workflow skipped'
+          else
+            reason='paired install and cleanup not confirmed'
+          fi
+          message="Windows and Mac install pair: not tested ($reason)"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$message"
+          exit 1
+
+  windows-release:
+    if: ${{ (!inputs.slot || github.run_attempt == '1') && always() && needs.windows.result != 'skipped' && (github.event_name == 'schedule' && 'home' || !inputs.slot && inputs.machines || vars.CAIRN_INSTALL_MACHINES || 'home') != 'cloud' }}
+    needs: [harness-preflight, windows]
+    runs-on: [self-hosted, Windows, replica]
+    timeout-minutes: 17
+    outputs:
+      pair-outcome: ${{ steps.pair-result.outputs.outcome }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CAIRN_WINDOWS_GUEST_TOOL: ${{ vars.CAIRN_WINDOWS_GUEST_TOOL }}
+      CAIRN_WINDOWS_GUEST_CONFIG: ${{ vars.CAIRN_WINDOWS_GUEST_CONFIG }}
+      CAIRN_WINDOWS_GUEST_CHECKPOINT: clean-preinstall-20261216
+      HOST_RESULT: ${{ needs.windows.result == 'failure' && needs.windows.outputs.not-tested == 'true' && 'success' || needs.windows.result }}
+    steps:
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 2
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Release the Windows host guest memory
+        id: release
+        if: always()
+        timeout-minutes: 13
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'CAIRN_WINDOWS_GUEST_TOOL', 'CAIRN_WINDOWS_GUEST_CONFIG') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name" }
+          }
+          $config = Get-Content -Raw -LiteralPath $env:CAIRN_WINDOWS_GUEST_CONFIG -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+          if ($config.vm -isnot [string] -or $config.vm -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$') {
+            throw 'The Windows host guest VM name is invalid'
+          }
+          if ($env:HOST_RESULT -ne 'success') {
+            try {
+              node "$env:RUNNER_TEMP\cairn-drivers\install-windows-evidence-export.mjs" host 2>$null
+              if ($LASTEXITCODE -ne 0) { throw 'Capture export failed' }
+            } catch {
+              $missing = 'Missing Windows host capture export: desktop.png, panes.txt, trust.json, cpu.txt.'
+              Write-Warning $missing
+              try { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $missing + "`n") } catch { Write-Warning 'Capture summary unavailable.' }
+            }
+          }
+          $maintenanceCode = 1
+          try {
+            node "$env:RUNNER_TEMP\cairn-drivers\install-preflight.mjs" maintenance host restore
+            $maintenanceCode = $LASTEXITCODE
+          } catch { Write-Warning "Windows maintenance restore failed: $_" }
+          node $env:CAIRN_WINDOWS_GUEST_TOOL windows stop $config.vm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          exit $maintenanceCode
+      - name: Record the pair outcome after guest release
+        id: pair-result
+        if: ${{ always() && needs.windows.outputs.pair-cleanup-outcome != '' }}
+        timeout-minutes: 1
+        env:
+          PAIR_OUTCOME: ${{ steps.release.outcome == 'success' && needs.windows.outputs.pair-cleanup-outcome || 'failure' }}
+        run: |
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "outcome=$env:PAIR_OUTCOME"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Windows and Mac install pair: $env:PAIR_OUTCOME"
+
+  macos-guest:
+    name: Mac host guest install
+    if: ${{ (!inputs.slot || github.run_attempt == '1') && !cancelled() && (inputs.pair-control || 'none') == 'none' && needs.archive.result == ((github.event_name == 'schedule' || inputs.slot || inputs.install-mode == 'mac-prepare') && 'skipped' || 'success') && needs.select-build.result == 'success' && needs.drivers.result == 'success' && (inputs.replica-target || 'all') != 'windows' }}
+    needs: [harness-preflight, archive, select-build, drivers]
+    runs-on: [self-hosted, replica, macOS]
+    timeout-minutes: 485
+    outputs:
+      receipt-machine: ${{ steps.run.outputs.receipt_machine }}
+      receipt-completed: ${{ steps.teardown.outputs.receipt_completed }}
+    concurrency:
+      group: replica-machines
+      cancel-in-progress: false
+    env:
+      CAIRN_INSTALL_BUILD: ${{ needs['select-build'].outputs['build'] }}
+      CAIRN_INSTALL_DOWNLOADS: ${{ needs.select-build.outputs.downloads }}
+      CAIRN_REPLICA_INPUT: ${{ vars.CAIRN_MACOS_REPLICA_INPUT }}
+      NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE: ${{ vars.NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE || '' }}
+      CAIRN_MACOS_GUEST_CONFIG: ${{ vars.CAIRN_MACOS_HOST_GUEST_CONFIG }}
+      CAIRN_REPLICA_ACCESS_FILE: ${{ vars.NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_FILE }}
+      CAIRN_REPLICA_ACCESS_TOKEN_ID: ${{ vars.NIGHTLY_MACOS_ACCESS_SERVICE_TOKEN_ID }}
+    steps:
+      - uses: actions/setup-node@v4
+        timeout-minutes: 3
+        with:
+          node-version: 22.23.4
+      - name: Download the install drivers built for this commit
+        id: drivers
+        uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Check the Mac runner and remove earlier guests
+        id: readiness
+        if: ${{ inputs.install-mode != 'mac-prepare' }}
+        timeout-minutes: 5
+        env:
+          CAIRN_MACOS_OTHER_GUEST_CONFIG: ${{ vars.CAIRN_MACOS_MEMBER_GUEST_CONFIG }}
+        run: node "$RUNNER_TEMP/cairn-drivers/install-macos-host-guest.mjs" sweep
+      - name: Capture a stopped Mac host candidate
+        id: capture
+        if: ${{ inputs.install-mode == 'mac-prepare' }}
+        timeout-minutes: 165
+        env:
+          CAIRN_MACOS_OTHER_GUEST_CONFIG: ${{ vars.CAIRN_MACOS_MEMBER_GUEST_CONFIG }}
+        run: node "$RUNNER_TEMP/cairn-drivers/install-macos-host-guest.mjs" capture
+      - name: Remove an incomplete Mac candidate
+        if: ${{ always() && steps.capture.outcome != 'success' && steps.capture.outcome != 'skipped' && steps.drivers.outcome == 'success' && inputs.install-mode == 'mac-prepare' }}
+        timeout-minutes: 12
+        run: node "$RUNNER_TEMP/cairn-drivers/install-macos-host-guest.mjs" capture-cleanup
+      - name: Start the Mac host install in the guest Terminal
+        id: run
+        if: ${{ steps.readiness.outputs.ready == 'true' }}
+        timeout-minutes: 145
+        uses: actions/github-script@v7
+        with:
+          script: await exec.exec('node', [require('node:path').join(process.env.RUNNER_TEMP, 'cairn-drivers', 'install-macos-host-guest.mjs'), 'publish-receipts', 'run']);
+      - name: Fail when the Mac host guest was not tested
+        if: ${{ steps.readiness.outputs.not_tested == 'true' || steps.run.outputs.not_tested == 'true' }}
+        run: |
+          echo "::error::Mac host guest was not tested; the reason is in the job summary"
+          exit 1
+      - name: Export evidence and destroy the guest
+        id: teardown
+        if: ${{ always() && steps.readiness.outputs.ready == 'true' }}
+        timeout-minutes: 320
+        env:
+          CAIRN_INSTALL_CONTROLLER_RECEIPTS: ${{ steps.run.outputs.receipt_directory }}
+          CAIRN_GUEST_NOT_TESTED: ${{ steps.run.outcome == 'skipped' || steps.run.outputs.not_tested == 'true' }}
+          GH_TOKEN: ${{ github.token }}
+        uses: actions/github-script@v7
+        with:
+          script: await exec.exec('node', [require('node:path').join(process.env.RUNNER_TEMP, 'cairn-drivers', 'install-macos-host-guest.mjs'), 'publish-receipts', 'teardown']);
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.install-mode != 'mac-prepare' && steps.teardown.outputs.upload_ready == 'true' }}
+        timeout-minutes: 3
+        with:
+          name: macos-guest-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cairn-guest-evidence-${{ github.run_id }}-${{ github.run_attempt }}/
+          retention-days: 7
+          if-no-files-found: error
+
+  install-check-result-macos:
+    if: ${{ (!inputs.slot || github.run_attempt == '1' && needs.admit-slot.result == 'success') && always() && !cancelled() && (inputs.replica-target || 'all') != 'windows' && (inputs.install-mode || 'current') == 'current' && inputs.windows-files-install != true && (inputs.pair-control || 'none') == 'none' }}
+    needs: [admit-slot, harness-preflight, select-build, macos-guest]
+    uses: ./.github/workflows/install-stage-result.yml
+    with:
+      platform: macos
+      build: ${{ needs.select-build.outputs.build }}
+      machine: ${{ needs.macos-guest.outputs.receipt-machine }}
+      completed: ${{ needs.macos-guest.outputs.receipt-completed }}
+      producer-result: ${{ needs.macos-guest.result }}
+
+  install-check-result-windows:
+    if: ${{ (!inputs.slot || github.run_attempt == '1' && needs.admit-slot.result == 'success') && always() && !cancelled() && (inputs.replica-target || 'all') != 'macos' && (inputs.install-mode || 'current') == 'current' && inputs.windows-files-install != true && (inputs.pair-control || 'none') == 'none' }}
+    needs: [admit-slot, harness-preflight, select-build, windows]
+    uses: ./.github/workflows/install-stage-result.yml
+    with:
+      platform: windows
+      build: ${{ needs.select-build.outputs.build }}
+      machine: ${{ needs.windows.outputs.receipt-machine }}
+      completed: ${{ needs.windows.outputs.receipt-completed }}
+      producer-result: ${{ needs.windows.result == 'failure' && needs.windows.outputs.not-tested == 'true' && 'success' || needs.windows.result }}
+      windows-edition: ${{ needs.windows.outputs.windows-edition }}
+
+  confirm-slot-attempt:
+    # A failed-job retry includes this job because it depends on every final job.
+    needs: [runner-watchdog, windows-pair-not-tested, windows-release, install-check-result-macos, install-check-result-windows]
+    if: ${{ always() && inputs.slot != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse another attempt for this slot
+        if: ${{ github.run_attempt != '1' }}
+        run: |
+          echo 'Install slot evidence belongs to attempt 1'
+          exit 1

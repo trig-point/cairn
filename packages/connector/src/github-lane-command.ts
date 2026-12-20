@@ -1,0 +1,161 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Writable } from "node:stream";
+import { GITHUB_HOST } from "@cairn/contract/config";
+import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { githubRepositoryOwner } from "./github-git-relay.ts";
+import { posixLaneGitScript } from "./github-lane-environment.ts";
+import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
+import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
+import { forwardFiltered } from "./github-lane-output.ts";
+
+const commands = new Set(["pr", "issue", "repo", "api", "run", "workflow", "release", "label", "search"]);
+const urlPrefix = /^(?:[a-z][a-z0-9+.-]*:)?\/\//iu;
+const textFlags = new Set(["-b", "--body", "-t", "--title", "-n", "--notes", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "--template"]);
+const repoCommands = new Set(["repo", "issue", "label"]);
+const repoFlag = /^(?:--(?:repo|branch-repo)(?:=|$)|-[a-zA-Z]*?R=?)(.*)$/u;
+const repoCommandFlag = /^(?:--(?:source|template)(?:=|$)|-[a-zA-Z]*?[ps]=?)(.*)$/u;
+type CommandOptions = Readonly<{
+  executable: string; stateRoot: string; credentialPath: string; socketPath: string;
+  windows?: { launcher: string; git: string; systemRoot: string; entry: string };
+}>;
+class LaneCommandError extends Error {}
+const TOKEN_READ_LIMIT_MS = 10_000;
+type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; every(callback: () => void, milliseconds: number): () => void }>;
+const tokenReadClock: TokenReadClock = { signal: milliseconds => AbortSignal.timeout(milliseconds), now: () => performance.now(),
+  every: (callback, milliseconds) => { const timer = setInterval(callback, milliseconds).unref(); return () => clearInterval(timer); } };
+
+function githubUrl(value: string, api: boolean): boolean {
+  // Read the raw authority so even a default port or empty userinfo is refused.
+  const host = /^(?:https:)?\/\/([^/?#]+)/iu.exec(value)?.[1]?.toLowerCase();
+  return host === GITHUB_HOST || (api && host === "api." + GITHUB_HOST);
+}
+
+function foreignRepo(value: string): boolean {
+  if (urlPrefix.test(value)) return !githubUrl(value, false);
+  if (/^[^/\s]+:[^/\s]+\//u.test(value)) return true;
+  const [host, owner, repo, extra] = value.split("/");
+  return extra === undefined && !!owner && !!repo && host?.toLowerCase() !== GITHUB_HOST;
+}
+
+function githubArguments(command: string, args: readonly string[]): string[] {
+  const checked: string[] = [];
+  const refusal = () => new LaneCommandError("Cairn lanes reach " + GITHUB_HOST + " only.");
+  for (const [index, argument] of args.entries()) {
+    if (/^--hostname(?:=|$)/u.test(argument)) throw refusal();
+    const repo = repoFlag.exec(argument) ?? (command === "repo" ? repoCommandFlag.exec(argument) : null);
+    if (repo && foreignRepo(repo[1] || args[index + 1] || "")) throw refusal();
+    const foreign = urlPrefix.test(argument) ? !githubUrl(argument, command === "api") :
+      repoCommands.has(command) && !argument.startsWith("-") && foreignRepo(argument);
+    if (!foreign) { checked.push(argument); continue; }
+    const previous = checked.at(-1);
+    if (previous === undefined || !textFlags.has(previous) || !isTextFlag(command, previous)) throw refusal();
+    // Bind the value to its flag so gh cannot interpret it as a positional URL.
+    checked[checked.length - 1] = previous + "=" + argument;
+  }
+  return checked;
+}
+
+function isTextFlag(command: string, flag: string): boolean {
+  if (flag === "-f" || flag === "-F") return command === "api" || command === "workflow";
+  if (flag === "-n") return command === "release";
+  return flag !== "--template" || command !== "repo";
+}
+
+async function readToken(owner: string, options: CommandOptions, progressOutput: Writable, clock: TokenReadClock): Promise<string> {
+  const started = clock.now();
+  const stopProgress = clock.every(() => {
+    progressOutput.write(`Reading GitHub access (${Math.floor((clock.now() - started) / 1000)}s)\n`);
+  }, 2_000);
+  try {
+    const key = await loadSpawnRelayKey(options.credentialPath, options.stateRoot);
+    return await readTokenBeforeDeadline(owner, signal => readGitHubTokenViaRelay(options.socketPath, key, owner, signal), clock);
+  } finally { stopProgress(); }
+}
+
+/**
+ * One relay read under the lane's deadline. A failure or `unavailable` reply after the deadline is a timeout,
+ * because the listener's deadline starts later and the listener answers `unavailable` while this signal may still be live.
+ */
+async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal) => Promise<GitHubTokenResult>,
+  clock: TokenReadClock): Promise<string> {
+  const signal = clock.signal(TOKEN_READ_LIMIT_MS);
+  const started = clock.now();
+  const timeout = () => signal.aborted || clock.now() - started >= TOKEN_READ_LIMIT_MS
+    ? new LaneCommandError("GitHub access timed out. Try again.") : undefined;
+  let result: GitHubTokenResult;
+  try {
+    result = await read(signal);
+  } catch (error) {
+    throw timeout() ?? error;
+  }
+  if (result.kind === "available") return result.token;
+  if (result.kind === "missing") throw new LaneCommandError(`No GitHub token for ${owner}. Add it in Settings.`);
+  throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
+}
+
+async function prepareChildCommands(bin: string, options: CommandOptions): Promise<NodeJS.ProcessEnv> {
+  const { windows } = options;
+  if (windows !== undefined) {
+    if (!isAbsolute(windows.git)) throw new LaneCommandError("GitHub CLI unavailable.");
+    await prepareWindowsChildCommands(bin, windows.launcher, windows.entry, windows.git, options.stateRoot, options.credentialPath);
+    return { PATH: bin, SystemRoot: windows.systemRoot, PATHEXT: ".EXE" };
+  }
+
+  const entry = fileURLToPath(new URL(import.meta.url.endsWith(".js") ? "./github-lane-entry.js" : "./github-lane-entry.ts", import.meta.url));
+  await writeFile(join(bin, "git"), posixLaneGitScript(entry, "/usr/bin/git", options.stateRoot, options.credentialPath) + "\n", { mode: 0o700 });
+  return { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
+}
+
+export async function runGitHubCli(args: readonly string[], options: CommandOptions,
+  environment = process.env, output: { stdout: Writable; stderr: Writable } = { stdout: process.stdout, stderr: process.stderr },
+  clock: TokenReadClock = tokenReadClock,
+): Promise<number> {
+  try {
+    const [command, ...parameters] = args;
+    if (command === undefined || !commands.has(command)) throw new LaneCommandError("GitHub CLI command unavailable.");
+    const checkedArguments = githubArguments(command, parameters);
+    if (!isAbsolute(options.executable)) throw new LaneCommandError("GitHub CLI unavailable.");
+    const repo = environment.CAIRN_GITHUB_REPO;
+    const owner = githubRepositoryOwner(repo);
+    if (owner === undefined) throw new LaneCommandError("Use an HTTPS GitHub or GitHub relay origin.");
+    const home = await mkdtemp(join(tmpdir(), "cairn-gh-"));
+    try {
+      const bin = join(home, "bin"), config = join(home, "config");
+      await mkdir(bin);
+      await mkdir(config);
+      const commandsEnvironment = await prepareChildCommands(bin, options);
+      const disabled = options.windows === undefined ? "/usr/bin/false" : "false.exe";
+      const token = await readToken(owner, options, output.stderr, clock);
+      const child = spawn(options.executable, [command, ...checkedArguments], { env: {
+        HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
+        ...(options.windows === undefined ? {} : {
+          USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
+        }),
+        LANG: environment.LANG, LC_ALL: environment.LC_ALL, LC_CTYPE: environment.LC_CTYPE, LC_MESSAGES: environment.LC_MESSAGES,
+        TERM: environment.TERM, COLORTERM: environment.COLORTERM, NO_COLOR: environment.NO_COLOR,
+        GH_HOST: GITHUB_HOST, GH_REPO: repo, GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", PAGER: "cat",
+        GH_BROWSER: disabled, GH_EDITOR: disabled, GIT_EDITOR: disabled,
+      }, stdio: ["inherit", "pipe", "pipe"], windowsHide: true });
+      const secrets = [token, ...[token, ":" + token, "x-access-token:" + token].flatMap(value => {
+        const bytes = Buffer.from(value);
+        const basic = bytes.toString("base64");
+        return [basic, basic.replace(/=+$/u, ""), bytes.toString("base64url")];
+      })];
+      forwardFiltered(child.stdout, output.stdout, secrets);
+      forwardFiltered(child.stderr, output.stderr, secrets);
+      const [status] = await once(child, "close") as [number | null];
+      return status ?? 1;
+    } finally {
+      await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() =>
+        output.stderr.write("GitHub command cleanup failed.\n"));
+    }
+  } catch (error) {
+    output.stderr.write((error instanceof LaneCommandError ? error.message : "GitHub token unavailable.") + "\n");
+    return 1;
+  }
+}

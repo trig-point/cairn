@@ -1,0 +1,75 @@
+{
+  "repo": "trig-point/cairn",
+  "number": 838,
+  "headRefOid": "cb5a91074396dfcab967911649c12a8be367c0c1",
+  "mergedAt": "2026-10-11T20:08:42Z",
+  "reviews": [],
+  "comments": [],
+  "reviewThreads": [],
+  "files": [
+    {
+      "path": "apps/web/index.html"
+    },
+    {
+      "path": "apps/web/src/app/layout/Shell.tsx"
+    },
+    {
+      "path": "apps/web/src/shared/layoutRange.ts"
+    },
+    {
+      "path": "apps/web/src/styles.css"
+    },
+    {
+      "path": "apps/web/test/layout-range-browser.test.mts"
+    },
+    {
+      "path": "apps/web/test/layout-range.test.mts"
+    },
+    {
+      "path": "apps/web/test/support/layout-viewports.mts"
+    }
+  ],
+  "commits": [
+    {
+      "commit": {
+        "oid": "834525972f0164bc6cf4ea697dd886c493e34030",
+        "committedDate": "2026-10-11T04:51:29Z"
+      }
+    },
+    {
+      "commit": {
+        "oid": "42d4f6c3dca869a226537a44abce63f00259aac8",
+        "committedDate": "2026-10-11T05:06:35Z"
+      }
+    },
+    {
+      "commit": {
+        "oid": "e6f7a47949e8bd6c699189d37d58a92dd77cf551",
+        "committedDate": "2026-10-11T05:19:41Z"
+      }
+    },
+    {
+      "commit": {
+        "oid": "a82a64fb886d587b0e2414c8be70cccc160f09c7",
+        "committedDate": "2026-10-11T16:55:22Z"
+      }
+    },
+    {
+      "commit": {
+        "oid": "cb5a91074396dfcab967911649c12a8be367c0c1",
+        "committedDate": "2026-10-11T17:56:17Z"
+      }
+    }
+  ],
+  "checkRuns": [
+    {
+      "app": {
+        "slug": "macroscopeapp"
+      },
+      "conclusion": "success",
+      "head_sha": "cb5a91074396dfcab967911649c12a8be367c0c1",
+      "started_at": "2026-10-11T18:45:05Z",
+      "completed_at": "2026-10-11T18:45:37Z"
+    }
+  ]
+}

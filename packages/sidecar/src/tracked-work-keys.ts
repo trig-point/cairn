@@ -1,0 +1,19 @@
+import { scopeKey, type EvidenceRole, type ExternalRef, type RefreshRequest } from "@cairn/contract/tracked-work";
+
+const LINEAR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** A UUID in the lower case the store keeps, or undefined for anything else: a slug, a blank, null. */
+export function linearUuid(value: unknown): string | undefined {
+  return typeof value === "string" && LINEAR_UUID.test(value) ? value.toLowerCase() : undefined;
+}
+
+const ROLE_ORDER: readonly EvidenceRole[] = ["project", "membership", "links", "merge", "deploy", "keel"];
+
+export function refKey(ref: ExternalRef): string {
+  return JSON.stringify([ref.connectionId, ref.externalId]);
+}
+
+/** Identifies one read the evaluator can ask for; the reason is omitted. */
+export function requestKey(request: Pick<RefreshRequest, "role" | "subject" | "scope">): string {
+  return JSON.stringify([ROLE_ORDER.indexOf(request.role), refKey(request.subject), scopeKey(request.scope)]);
+}

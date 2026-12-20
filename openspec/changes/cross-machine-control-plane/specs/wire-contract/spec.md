@@ -1,0 +1,126 @@
+## ADDED Requirements
+
+### Requirement: Single-source wire contract
+Every daemon/web wire message SHALL be defined once in the `@cairn/contract` source-of-truth table, from which Zod validators and TypeScript wire types are generated. Hand-written duplicates of a wire shape are forbidden, and CI MUST fail when generated artifacts are stale relative to the table.
+
+#### Scenario: Contract drift
+- **WHEN** the source table changes but generated validators or types are not regenerated
+- **THEN** the drift check fails CI
+
+### Requirement: Browser-safe public contract root
+The public `@cairn/contract` root SHALL expose only browser-safe values and types. Node-only configuration exports, including `configSchema`, `SecretValue`, and `CairnConfig`, MUST be available through `@cairn/contract/config` and MUST NOT be reachable from the root source graph. The freshly built root MUST load in Chromium through normal package exports without an alias, TypeScript path remapping, or ambient Node shim.
+
+The dependency-cruiser rule is the source-graph fence: it rejects every destination reachable from `packages/contract/src/index.ts` that retains a `node:` specifier or whose bare name is in the runtime Node builtin catalog, with `(/|$)` covering subpaths, including a lazy `Buffer` import from `node:buffer` inside an exported function. The Chromium smoke of the freshly built public root is the browser-runtime proof: it evaluates the module namespace and catches evaluated browser-incompatible global use such as `Buffer`.
+
+#### Scenario: Source graph reaches a Node builtin
+- **WHEN** dependency-cruiser analyzes a source module reachable from `packages/contract/src/index.ts` and that module imports a Node builtin from the complete catalog
+- **THEN** the `no-contract-root-node-imports` rule fails; this is a source-graph proof because the base cruise excludes `dist` and does not follow `node_modules`
+
+#### Scenario: Chromium evaluates the built public root
+- **WHEN** the Chromium smoke imports the freshly built `@cairn/contract` root through normal package exports and evaluates its complete module namespace
+- **THEN** `wireMessageTable`, `isLoopbackBind`, `PROTOCOL_VERSION_MIN`, `PROTOCOL_VERSION_MAX`, and a generated parser are defined and behave correctly, `configSchema` is absent, and evaluated browser-incompatible global use such as `Buffer` fails the smoke
+
+A global `Buffer` reference with no import, used only inside a function the smoke never calls, is outside both checks; this is an evidence limitation, not permission for a public-root export to be unsafe.
+
+### Requirement: Runtime validation at both boundaries
+The sidecar SHALL validate every inbound message against the generated Zod schema before acting, and the web client SHALL validate every inbound message before rendering; a malformed message MUST produce a typed rejection, never silent coercion or a default.
+
+#### Scenario: Malformed inbound message
+- **WHEN** the sidecar receives a message that fails schema validation
+- **THEN** it rejects with a typed validation error naming the failing field, and no partial action is taken
+
+### Requirement: Property and mutation obligations from the first commit
+The lease, the replay fences, and the movement importer SHALL carry fast-check property tests and be included in the Stryker mutation configuration in the same PR that introduces each of them, not as later hardening.
+
+#### Scenario: Guard introduced without its properties
+- **WHEN** a PR adds the lease, a fence, or the importer without fast-check properties and Stryker coverage
+- **THEN** review blocks the PR against this requirement
+
+### Requirement: Fleet-unique identity on the wire
+A managed automatic spawn is the exception to the browser target requirement below. It SHALL carry placement mode and a stable start ID. The sidecar SHALL select, authorize and attach the target node identity before dispatch.
+
+Browser-originated commands SHALL carry a `node_id` naming the target machine for routing and authorization; on the daemon leg, node identity is implicit in the authenticated connection and MUST NOT be trusted from message content. Pane dispatch SHALL key on identity that is unique fleet-wide: `paneId` alone MUST NOT be treated as fleet-unique, because workspace ids are per-daemon allocations and two hosts can mint identical pane ids. Every message that names a pane SHALL carry the same session scope as its counterpart in the exchange; `pane.detach` and `pane.detached` SHALL carry the `sessionId` that `pane.attach` carries.
+
+#### Scenario: Colliding pane ids across machines
+- **WHEN** panes on two fleet machines carry identical `paneId` values and a client is attached to one of them
+- **THEN** attach, output, snapshot, and input are delivered against fleet-unique identity, and no frame or keystroke reaches the same-named pane on the other machine
+
+#### Scenario: Node identity spoofed on the daemon leg
+- **WHEN** a message arriving over a machine's established connection claims a different `node_id` in its payload
+- **THEN** the sidecar attributes the message to the connection's authenticated machine, not the claimed one
+
+### Requirement: Protocol version and capability negotiation
+The daemon leg and the browser leg SHALL each open with a hello exchange negotiating a protocol version range and a set of capability tokens, so peers upgraded on different days meet at the highest mutually supported version. A receiver MUST ignore unknown fields within known message types and MUST reject unknown message types loudly. A connection with no overlapping version range MUST be refused with an explicit version-mismatch error naming both ranges.
+
+`display_agent` and `state_labels` on known `pane.agent_status_changed` events SHALL be ignored as extra fields, including malformed values. Validation of the required `pane_id`, `workspace_id`, and `agent_status` fields SHALL continue to reject malformed events. Other optional fields retain their validation.
+
+#### Scenario: Old node, new server
+- **WHEN** a fleet machine speaking protocol versions 1..2 connects to a sidecar speaking 2..4
+- **THEN** the connection proceeds at version 2 and neither peer emits messages the other cannot parse
+
+#### Scenario: No version overlap
+- **WHEN** a peer's offered range shares no version with the sidecar's
+- **THEN** the connection is refused with a typed version-mismatch error naming both ranges, never silently dropped or half-working
+
+### Requirement: Typed control-leg action and fence frames
+The control leg SHALL use the `@cairn/contract/fleet` frame types below for remote actions and
+authority transitions. Every action request carries the target node, a non-negative `budgetMs`, the
+authorizing non-negative `fence`, and the non-negative `daemonGeneration` whose feed evidence was
+used. The parser SHALL reject missing or invalid required fields and SHALL ignore unknown fields in
+known frames, except that refusal reasons are closed redacted objects containing only `code`.
+
+#### Scenario: Malformed action frame is refused with a field-only diagnostic
+- **WHEN** a control-leg frame of a known type is missing a required field, carries a wrong-typed field, or names an action outside the closed set
+- **THEN** the parser rejects it with a typed error naming only the failing field, never echoing the untrusted value, and a known frame carrying an unknown extra field still parses
+
+| Direction | Frame type | Required fields | Payload or result |
+| --- | --- | --- | --- |
+| Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set |
+| Sidecar to connector | `connector.hello.ack` | `protocolVersion`, `nodeId`, `fence` | The non-executing stub value is `0`; a new leg is initialised with the machine's current fence, which may be nonzero after an authority transition |
+| Sidecar to connector | `connector.action.request` | `requestId`, `nodeId`, `budgetMs`, `fence`, `daemonGeneration`, `action`, `payload` | `workspace.create` uses `workingDirectory` and `label`; `agent.start` uses `paneId`, `name`, `kind`, and `args`; `pane.occupancy`, `pane.readiness`, and `pane.close` use `paneId`; `pane.input` uses `paneId` and `text`; `pane.keys` uses `paneId` and `keys`; `directory.list` uses `relativePath`; `cancel` uses `targetRequestId`; `pane.read` uses `paneId`, an explicit `source` of `visible` or `recent`, and a positive `lines` count capped at 200 and returns `text`. The remote answer port uses it to read pane text. |
+| Connector to sidecar | `connector.action.reply` | `requestId`, `action`, `outcome` | `ok` carries the action result; `refused` and `unsupported` carry a redacted `reason.code`; `unknown` carries neither |
+| Sidecar to connector | `connector.fence` | `nodeId`, `fence` | Raises the machine authority fence |
+| Connector to sidecar | `connector.fence.ack` | `fence`, `legId`, `daemonGeneration` | Acknowledges the highest drained fence on the named leg |
+
+The closed action set is `workspace.create`, `agent.start`, `pane.occupancy`, `pane.readiness`,
+`pane.input`, `pane.keys`, `pane.close`, `directory.list`, `cancel`, and `pane.read`. A missing or empty hello
+capability list means that the connector supports no remote action. Refusal reasons use only the
+typed codes `invalid-payload`, `budget-expired`, `budget-too-large`, `stale-fence`,
+`stale-daemon-generation`, `stale-leg`, `not-authorized`, `not-connected`, `not-found`, `busy`,
+`cancelled`, `daemon-refused`, `transport-failed`, `path-outside-root`, `no-root-configured`,
+`unsupported-action`, and `internal`; paths, messages, stacks, and other sensitive details never
+cross in a refusal.
+
+Each `agent.feed.status` server message may carry an optional `actionCapabilities` array from this
+same closed action set. The sidecar emits it for the machine identified by `nodeId` after accepting
+the connector hello; absence or an empty array means that no remote action is supported. Consumer
+wiring remains in the connector and web action tasks.
+
+Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
+deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
+them appears at the reply root or inside `reason`, so sensitive details never cross the refusal
+redaction boundary.
+
+`CONNECTOR_PROTOCOL_VERSION` started at `2`. Version 2 adds the required hello-ack fence and the action and
+fence frames, so a version 1 peer cannot receive them. Until a peer has negotiated version 2, the
+connection MUST be refused with an explicit version mismatch rather than sending a mixed set of
+frames. A future range negotiation may select version 1 only when neither peer sends version 2
+frames.
+
+Version 8 adds the kill report's two read actions, `pane.processes` and `process.status` (task
+9.19). A mixed pair is refused in both directions, with a different close reason in each: a version
+8 sidecar parses a version 7 hello and closes the leg with "connector protocol version 7 is not 8",
+while a version 7 sidecar cannot parse a version 8 hello that advertises the new action names and
+closes the leg with "malformed connector frame". The browser protocol that carries
+`agent.kill.report` and the ack's `reportDueMs` is 17, assigned in merge order after 16.
+
+The chat view adds two read actions to the closed set, `transcript.read` and `transcript.item.read`
+(design decision 28, task 13.1). `transcript.read` uses `sessionId`, `vendor` (`claude` or `codex`),
+an optional opaque `cursor`, a `direction` of `before` or `after`, and a positive `limit`, and returns
+`items` and a `cursor`; `transcript.item.read` uses `sessionId`, `vendor`, `itemId` and a chunk
+`offset`, and returns one chunk of that item's full output and whether it is the last. Neither carries
+a lease, and neither reply frame exceeds 128 KiB. Version 11 adds them (design decision 28(e),
+orchestrator ruling 2026-09-29). As with version 8, a mixed pair is refused in both directions: a
+version 11 sidecar closes a version 10 connector's leg with "connector protocol version 10 is not
+11", and a version 10 sidecar cannot parse a version 11 hello that advertises the transcript names
+and closes the leg with "malformed connector frame".

@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: count the empty run job",
+  "capturedAt": "2026-09-29T07:24:54.331Z",
+  "operation": "run-job-count",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"active\":0,\"status\":\"counted\"}\r\n",
+  "stderr": ""
+}

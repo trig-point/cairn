@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: terminate the run job until empty",
+  "capturedAt": "2026-09-29T07:24:54.331Z",
+  "operation": "run-job-terminate",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"empty\"}\r\n",
+  "stderr": ""
+}

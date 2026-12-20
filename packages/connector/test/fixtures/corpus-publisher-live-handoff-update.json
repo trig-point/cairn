@@ -1,0 +1,21 @@
+{
+  "bundleRevision": "0.4.0+b90ef422; v0.4.0, build b90ef422 @ 2026-10-09T18:03:05.731Z",
+  "capturedAt": "2026-10-09T18:03:09.870Z",
+  "cases": [
+    {
+      "name": "update-live-handoff",
+      "payload": {
+        "kind": "update",
+        "relativePath": "_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md",
+        "mode": "replace",
+        "content": "# Sandbox handoff\n\nThe handoff, rewritten live by the sandbox run.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "Handoff updated live at _global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md (497 bytes). sha256=8ada1fba6b9aea5fbb3a19cbcdc97ac667a26394666a743df051dac54cb41b8d. base_sha256=290f0e8a895ad131af42f0957c4846475e9ac208cdc9a6f77970a6c2e7e7aae7.",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-10-09T18:03:07.557Z\",\"tool\":\"aidb_update\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-7FnFJV/authoring/_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md\",\"sha256\":\"8ada1fba6b9aea5fbb3a19cbcdc97ac667a26394666a743df051dac54cb41b8d\",\"outcome\":\"updated-live\"}"
+      }
+    }
+  ]
+}

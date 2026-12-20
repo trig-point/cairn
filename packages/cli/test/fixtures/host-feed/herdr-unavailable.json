@@ -1,0 +1,16 @@
+[
+  {
+    "type": "agent.feed.status",
+    "nodeId": "smoke-host",
+    "status": "feed-unavailable",
+    "reason": "herdr event socket closed",
+    "unavailable": "offline"
+  },
+  {
+    "type": "agent.feed.status",
+    "nodeId": "smoke-host",
+    "status": "feed-unavailable",
+    "reason": "connect ENOENT <SCRATCH>/c/herdr/herdr.sock",
+    "unavailable": "offline"
+  }
+]

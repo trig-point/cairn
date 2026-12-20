@@ -1,0 +1,31 @@
+/**
+ * How a switch of an agent's permission mode ended (CAI-2354). Each failure names the step that
+ * stopped it: a refusal or a wrap-up timeout stopped nothing, a stop timeout started nothing, and
+ * the two start outcomes mean the agent was stopped and its relaunch failed or was not seen.
+ */
+export const AGENT_RESTART_OUTCOMES = [
+  "restarted",
+  "unsent-text",
+  "same-mode",
+  "no-conversation",
+  "bypass-not-allowed",
+  "unsupported",
+  "in-progress",
+  "wrap-up-timeout",
+  "stop-timeout",
+  "start-failed",
+  "start-unconfirmed",
+] as const;
+
+export type AgentRestartOutcome = (typeof AGENT_RESTART_OUTCOMES)[number];
+
+/** The one entry a dropped-flag list carries for every token that is not one of the CLI's own flags. */
+export const OTHER_ARGUMENTS_ENTRY = "other arguments";
+
+/**
+ * One entry of a dropped-flag list: a flag's name, never its value, or OTHER_ARGUMENTS_ENTRY. Both
+ * wires check it, so a value copied by mistake is refused rather than shown (a value can be a key).
+ */
+export const DROPPED_FLAG_PATTERN = "^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$";
+export const DROPPED_FLAG_MAX_LENGTH = 64;
+export const DROPPED_FLAGS_MAX = 16;

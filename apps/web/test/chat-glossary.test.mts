@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import test, { after, before } from "node:test";
+import type { ReactNode } from "react";
+import { chromium, type Browser, type Page } from "playwright";
+
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+
+/**
+ * Each test mounts agent messages through the real chat markdown renderer and the real glossary client. The client's
+ * send is a recorder, replies are handed to its receive, and its clock is stepped by hand, so no test waits on time.
+ */
+interface HarnessModules {
+  readonly act: (callback: () => void | Promise<void>) => Promise<void>;
+  readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => ReactNode;
+  readonly createRoot: (container: HTMLElement) => { render: (children: ReactNode) => void };
+}
+
+interface Shown {
+  readonly open: boolean;
+  readonly state: string | null;
+  readonly definition: string | null;
+  readonly definitionHasMarkup: boolean;
+  readonly link: { href: string; label: string; rel: string; target: string } | null;
+}
+
+interface GlossaryHarness {
+  readonly sent: Array<{ requestId: string; term: string; context: string }>;
+  sendWorks: boolean;
+  advance(milliseconds: number): Promise<void>;
+  reply(frame: Record<string, unknown>): Promise<void>;
+  disconnect(): Promise<void>;
+  shown(): Shown;
+}
+
+declare global {
+  interface Window {
+    glossaryHarness: GlossaryHarness;
+  }
+}
+
+const SEARCH = (term: string): string => `https://www.google.com/search?q=${encodeURIComponent(term)}`;
+const LONG_TERM = "x".repeat(90);
+const FILLER = "word ".repeat(80);
+const MESSAGE = [
+  "The rename failed with `EBUSY` because   the file",
+  "was still open.",
+  "",
+  "- Retry after `npm ci` finishes.",
+  "",
+  `${FILLER}then \`${LONG_TERM}\` ends ${FILLER}`,
+  "",
+  "See [`gh pr view`](https://localhost/docs/gh) for details.",
+  "",
+  "```sh",
+  "echo inside a block",
+  "```",
+].join("\n");
+
+const ASTRAL_TERM = `${"y".repeat(79)}\u{1F600}z`;
+const REPEATED = `First \`dup\` here. ${FILLER}${FILLER}Second \`dup\` near the END.`;
+
+let browser: Browser;
+
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+after(async () => {
+  await browser.close();
+});
+
+async function mountMessages(extra = ""): Promise<Page> {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, hasTouch: true });
+  const page = await context.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await page.evaluate(async ({ origin, messageText }) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as HarnessModules;
+    const markdown = await import(`${origin}/src/features/chat/AgentMarkdown.tsx`) as typeof import("../src/features/chat/AgentMarkdown.tsx");
+    const glossary = await import(`${origin}/src/features/transport/glossary.ts`) as typeof import("../src/features/transport/glossary.ts");
+    await import(`${origin}/src/styles.css`);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let now = 0;
+    const timers: Array<{ at: number; run: () => void; live: boolean }> = [];
+    const clock = {
+      now: () => now,
+      schedule: (delay: number, run: () => void) => {
+        const timer = { at: now + delay, run, live: true };
+        timers.push(timer);
+        return () => { timer.live = false; };
+      },
+    };
+    const harness: GlossaryHarness = {
+      sent: [],
+      sendWorks: true,
+      async advance(milliseconds) {
+        await act(async () => {
+          now += milliseconds;
+          for (let due = timers.find((timer) => timer.live && timer.at <= now); due !== undefined; due = timers.find((timer) => timer.live && timer.at <= now)) {
+            due.live = false;
+            due.run();
+          }
+          await Promise.resolve();
+        });
+      },
+      async reply(frame) {
+        await act(async () => {
+          client.receive(frame, JSON.stringify(frame));
+          await Promise.resolve();
+        });
+      },
+      async disconnect() {
+        await act(async () => {
+          client.disconnect();
+          client.connect();
+          await Promise.resolve();
+        });
+      },
+      shown() {
+        // A closing popover can stay in the page while it animates out, so only an open one counts.
+        const popover = document.querySelector("[data-glossary-popover][data-state=open]");
+        const state = popover?.querySelector("[data-glossary-state]");
+        const definition = popover?.querySelector("[data-glossary-definition]");
+        const link = popover?.querySelector<HTMLAnchorElement>("[data-glossary-link]");
+        return {
+          open: popover !== null && popover !== undefined,
+          state: state?.getAttribute("data-glossary-state") ?? null,
+          definition: definition?.textContent ?? null,
+          definitionHasMarkup: (definition?.children.length ?? 0) > 0,
+          link: link ? { href: link.getAttribute("href") ?? "", label: link.textContent ?? "", rel: link.rel, target: link.target } : null,
+        };
+      },
+    };
+    const client = glossary.createGlossaryClient((text) => {
+      if (!harness.sendWorks) return false;
+      harness.sent.push(JSON.parse(text) as GlossaryHarness["sent"][number]);
+      return true;
+    }, clock);
+    client.connect();
+    const chat = document.createElement("div");
+    chat.dataset["testSurface"] = "chat";
+    const plain = document.createElement("div");
+    plain.dataset["testSurface"] = "plain";
+    const control = document.createElement("button");
+    control.dataset["testControl"] = "";
+    control.textContent = "Another control";
+    document.body.append(chat, plain, control);
+    // React's StrictMode element type; the harness exports no StrictMode, and Chat View runs under it in development.
+    const strictMode = Symbol.for("react.strict_mode");
+    await act(() => createRoot(chat).render(createElement(strictMode, null, createElement(markdown.AgentMarkdown, { text: messageText, glossary: client.source }))));
+    await act(() => createRoot(plain).render(createElement(markdown.AgentMarkdown, { text: "Run `pnpm test` now." })));
+    window.glossaryHarness = harness;
+  }, { origin: sharedWebTestServerUrl(), messageText: `${MESSAGE}${extra}` });
+  return page;
+}
+
+async function withPage(body: (page: Page) => Promise<void>, extra = ""): Promise<void> {
+  const page = await mountMessages(extra);
+  try {
+    await body(page);
+  } finally {
+    await page.context().close();
+  }
+}
+
+const harness = {
+  advance: (page: Page, milliseconds: number) => page.evaluate((step) => window.glossaryHarness.advance(step), milliseconds),
+  reply: (page: Page, frame: Record<string, unknown>) => page.evaluate((sent) => window.glossaryHarness.reply(sent), frame),
+  sent: (page: Page) => page.evaluate(() => window.glossaryHarness.sent),
+  shown: (page: Page) => page.evaluate(() => window.glossaryHarness.shown()),
+};
+/** A reply frame for the request, with its fields given separately. */
+function definitionFrame(requestId: string, fields: Record<string, unknown>): Record<string, unknown> {
+  return {
+    type: "glossary.definition",
+    requestId,
+    ...fields,
+  };
+}
+const term = (page: Page, index: number) => page.locator("[data-test-surface=chat] [data-glossary-term]").nth(index);
+const away = async (page: Page) => page.mouse.move(5, 790);
+
+/** Events the browser dispatches outside act render a moment later, so the test waits for the popover to reach the state. */
+const until = (page: Page, open: boolean) => page.waitForFunction((want) => window.glossaryHarness.shown().open === want, open);
+/** Focus is handed back when the popover unmounts, so a focus check waits until it is gone. */
+const gone = (page: Page) => page.waitForFunction(() => document.querySelector("[data-glossary-popover]") === null);
+
+async function hoverOpen(page: Page, index = 0): Promise<void> {
+  await away(page);
+  await term(page, index).hover();
+  await harness.advance(page, 250);
+}
+
+async function lastRequestId(page: Page): Promise<string> {
+  const sent = await harness.sent(page);
+  return sent.at(-1)?.requestId ?? "";
+}
+
+void test("hover opens the popover after 250 ms of continuous hover; leaving sooner opens nothing", () => withPage(async (page) => {
+  await term(page, 0).hover();
+  await harness.advance(page, 249);
+  await away(page);
+  await harness.advance(page, 10);
+  assert.equal((await harness.shown(page)).open, false);
+  assert.deepEqual(await harness.sent(page), []);
+  await hoverOpen(page);
+  assert.equal((await harness.shown(page)).state, "pending");
+  const [request] = await harness.sent(page);
+  assert.equal(request?.term, "EBUSY");
+  assert.equal(request?.context, "The rename failed with EBUSY because the file was still open.");
+}));
+
+void test("a tap opens the popover at once, and the term is cut to 80 characters with a 500 character context around it", () => withPage(async (page) => {
+  await term(page, 2).tap();
+  await until(page, true);
+  assert.equal((await harness.shown(page)).state, "pending");
+  const [request] = await harness.sent(page);
+  assert.equal(request?.term, LONG_TERM.slice(0, 80));
+  assert.equal(request?.context.length, 500);
+  assert.ok(request?.context.includes(LONG_TERM), "the context keeps the term");
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await term(page, 3).tap();
+  await until(page, true);
+  assert.equal((await harness.sent(page)).at(-1)?.term, "y".repeat(79), "the cut never splits a character");
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await term(page, 5).tap();
+  await until(page, true);
+  assert.ok((await harness.sent(page)).at(-1)?.context.endsWith("Second dup near the END."), "the context is centred on the marked span");
+}, `\n\nAstral \`${ASTRAL_TERM}\` cut.\n\n${REPEATED}`));
+
+type Step = (page: Page) => Promise<unknown>;
+type Focused = "term" | "next" | "control" | "link" | "popover" | "body";
+/** One row of the popover's focus contract: how it opened, what closed it, where focus ends and whether it is open. */
+type FocusRow = readonly [name: string, steps: readonly Step[], focused: Focused, open: boolean];
+
+/** Radix hands focus back on a timer after the content unmounts, so a check waits two frames past that. */
+const settle = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const focusedNow = (page: Page): Promise<string> => page.evaluate(() => {
+  const active = document.activeElement;
+  if (active === null || active === document.body) return "body";
+  if (active.hasAttribute("data-test-control")) return "control";
+  if (active.hasAttribute("data-glossary-link")) return "link";
+  return active.getAttribute("aria-label") ?? active.tagName;
+});
+const focusedLabel: Readonly<Record<Focused, string>> = { term: "Define EBUSY", next: "Define npm ci", control: "control", link: "link", popover: "Definition of EBUSY", body: "body" };
+
+const steps = {
+  hover: (page: Page) => hoverOpen(page),
+  focusTerm: (page: Page) => term(page, 0).focus(),
+  enter: async (page: Page) => { await page.keyboard.press("Enter"); await until(page, true); },
+  space: async (page: Page) => { await page.keyboard.press(" "); await until(page, true); },
+  tap: async (page: Page) => { await term(page, 0).tap(); await until(page, true); },
+  click: async (page: Page) => { await term(page, 0).click(); await until(page, true); },
+  link: async (page: Page) => {
+    await harness.reply(page, { type: "error", code: "not-implemented", requestId: await lastRequestId(page), message: "unsupported" });
+    await page.locator("[data-glossary-link]").waitFor();
+  },
+  focusLink: (page: Page) => page.locator("[data-glossary-link]").focus(),
+  escape: (page: Page) => page.keyboard.press("Escape"),
+  tab: (page: Page) => page.keyboard.press("Tab"),
+  shiftTab: (page: Page) => page.keyboard.press("Shift+Tab"),
+  focusControl: (page: Page) => page.locator("[data-test-control]").focus(),
+  clickControl: (page: Page) => page.locator("[data-test-control]").click(),
+  pressElsewhere: (page: Page) => page.mouse.click(5, 790),
+  pointerAway: async (page: Page) => { await away(page); await harness.advance(page, 150); },
+  pointerOnPopover: async (page: Page) => { await page.locator("[data-glossary-popover]").hover(); await harness.advance(page, 200); },
+  clickLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.locator("[data-glossary-link]").click(); await (await opened).close(); },
+  enterOnLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.keyboard.press("Enter"); await (await opened).close(); },
+  closed: (page: Page) => gone(page),
+  hiddenAfterTerm: (page: Page) => page.evaluate(() => {
+    const hidden = document.createElement("button");
+    hidden.style.display = "none";
+    document.querySelector("[data-glossary-term]")?.after(hidden);
+  }),
+  nothingAfterTerm: (page: Page) => page.evaluate(() => {
+    const first = document.querySelector("[data-glossary-term]");
+    for (const element of document.querySelectorAll("a[href], button, [tabindex]")) {
+      if (first !== null && element !== first && (first.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) element.remove();
+    }
+  }),
+} satisfies Record<string, Step>;
+
+const FOCUS_CONTRACT: readonly FocusRow[] = [
+  ["hover, focus on the term, Escape", [steps.focusTerm, steps.hover, steps.escape], "term", false],
+  ["hover, focus on the link, Escape", [steps.hover, steps.link, steps.focusLink, steps.escape], "term", false],
+  ["Enter, Escape", [steps.focusTerm, steps.enter, steps.escape], "term", false],
+  ["Space, Escape", [steps.focusTerm, steps.space, steps.escape], "term", false],
+  ["tap, Escape", [steps.tap, steps.escape], "term", false],
+  ["click, Escape", [steps.click, steps.escape], "term", false],
+  ["Enter, Tab", [steps.focusTerm, steps.enter, steps.tab], "next", false],
+  ["Enter, pending: focus on the popover", [steps.focusTerm, steps.enter], "popover", true],
+  ["Enter, the reply arrives: focus moves to the link", [steps.focusTerm, steps.enter, steps.link], "link", true],
+  ["Enter on a cached answer: focus on the link", [steps.focusTerm, steps.enter, steps.link, steps.escape, steps.closed, steps.enter], "link", true],
+  ["tap, the reply arrives: focus moves to the link", [steps.tap, steps.link], "link", true],
+  ["Enter, the reply, Tab", [steps.focusTerm, steps.enter, steps.link, steps.tab], "next", false],
+  ["Enter, the reply, Shift+Tab", [steps.focusTerm, steps.enter, steps.link, steps.shiftTab], "term", false],
+  ["a hidden button after the term, Enter, Tab", [steps.hiddenAfterTerm, steps.focusTerm, steps.enter, steps.tab], "next", false],
+  ["nothing focusable after the term, Enter, Tab", [steps.nothingAfterTerm, steps.focusTerm, steps.enter, steps.tab], "term", false],
+  ["tap, Tab", [steps.tap, steps.tab], "next", false],
+  ["hover, focus on the link, Tab", [steps.hover, steps.link, steps.focusLink, steps.tab], "next", false],
+  ["Enter, Shift+Tab", [steps.focusTerm, steps.enter, steps.shiftTab], "term", false],
+  ["hover, focus on the link, Shift+Tab", [steps.hover, steps.link, steps.focusLink, steps.shiftTab], "term", false],
+  ["hover with focus on the term, focus another control", [steps.focusTerm, steps.hover, steps.focusControl], "control", false],
+  ["Enter, focus another control", [steps.focusTerm, steps.enter, steps.focusControl], "control", false],
+  ["hover, then Enter, focus another control", [steps.focusTerm, steps.hover, steps.enter, steps.focusControl], "control", false],
+  ["hover, then a click on the term, focus another control", [steps.focusTerm, steps.hover, steps.click, steps.focusControl], "control", false],
+  ["Enter, click another control", [steps.focusTerm, steps.enter, steps.clickControl], "control", false],
+  ["Enter, press elsewhere on the page", [steps.focusTerm, steps.enter, steps.pressElsewhere], "body", false],
+  ["tap, press elsewhere on the page", [steps.tap, steps.pressElsewhere], "body", false],
+  ["hover with focus on another control, pointer leaves", [steps.focusControl, steps.hover, steps.pointerAway], "control", false],
+  ["hover, pointer moves onto the popover", [steps.hover, steps.pointerOnPopover], "body", true],
+  ["hover, click the link", [steps.hover, steps.link, steps.clickLink], "link", true],
+  ["Enter, the reply, Enter on the link", [steps.focusTerm, steps.enter, steps.link, steps.enterOnLink], "link", true],
+  ["hover, focus another control, Enter on the term, Escape", [steps.focusTerm, steps.hover, steps.focusControl, steps.closed, steps.focusTerm, steps.enter, steps.escape], "term", false],
+  ["Enter, press elsewhere, tap, Escape", [steps.focusTerm, steps.enter, steps.pressElsewhere, steps.closed, steps.tap, steps.escape], "term", false],
+  ["Enter, focus the term again, Escape", [steps.focusTerm, steps.enter, steps.focusTerm, steps.escape], "term", false],
+  ["Enter, Escape, Space reopen, press elsewhere", [steps.focusTerm, steps.enter, steps.escape, steps.closed, steps.space, steps.pressElsewhere], "body", false],
+  ["hover with focus elsewhere, Escape, hover reopen, press elsewhere", [steps.focusControl, steps.hover, steps.escape, steps.closed, steps.hover, steps.pressElsewhere], "body", false],
+];
+
+void test("every way into and out of the popover leaves focus where its contract says", async () => {
+  const failures: string[] = [];
+  for (const [name, rowSteps, focused, open] of FOCUS_CONTRACT) {
+    // Each row runs on its own page and a failing row is recorded, so one run lists every row that breaks the contract.
+    await withPage(async (page) => {
+      try {
+        for (const step of rowSteps) await step(page);
+        // A close starts in the frame of the action that causes it, so a popover still open two frames later stays open.
+        await settle(page);
+        if (!open && (await harness.shown(page)).open) {
+          failures.push(`${name}: expected the popover closed, it is still open with focus on ${await focusedNow(page)}`);
+          return;
+        }
+        if (!open) await gone(page);
+        await settle(page);
+      } catch (error) {
+        failures.push(`${name}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+        return;
+      }
+      const actual = { focused: await focusedNow(page), open: (await harness.shown(page)).open };
+      const expected = { focused: focusedLabel[focused], open };
+      if (actual.focused !== expected.focused || actual.open !== expected.open) failures.push(`${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+    });
+  }
+  assert.deepEqual(failures, []);
+});
+
+void test("a definition reply shows the definition as plain text and its https link in a new tab", () => withPage(async (page) => {
+  await hoverOpen(page);
+  await harness.reply(page, definitionFrame(await lastRequestId(page), { definition: "File busy. <b>locked</b> **x**",
+    learnMoreUrl: "https://localhost/docs/errors", learnMoreLabel: "Node.js errors" }));
+  assert.deepEqual(await harness.shown(page), { open: true, state: "definition", definition: "File busy. <b>locked</b> **x**", definitionHasMarkup: false,
+    link: { href: "https://localhost/docs/errors", label: "Node.js errors", rel: "noopener noreferrer", target: "_blank" } });
+}));
+
+void test("unsupported, refused, undecodable, late, unsent and disconnected lookups show only the search link", () => withPage(async (page) => {
+  const searchOnly = { open: true, state: "link-only", definition: null, definitionHasMarkup: false,
+    link: { href: SEARCH("npm ci"), label: "Search the web", rel: "noopener noreferrer", target: "_blank" } };
+  const endings: ReadonlyArray<readonly [string, (requestId: string) => Promise<void>]> = [
+    ["unsupported", async (requestId) => harness.reply(page, { type: "error", code: "not-implemented", requestId, message: "unsupported" })],
+    ["refused", async (requestId) => harness.reply(page, { type: "error", code: "validation-failed", requestId, message: "failed" })],
+    ["undecodable", async (requestId) => harness.reply(page, definitionFrame(requestId, { definition: 7, learnMoreUrl: "https://localhost", learnMoreLabel: "A" }))],
+    ["no definition", async (requestId) => harness.reply(page, definitionFrame(requestId, { learnMoreUrl: "https://localhost/host-link", learnMoreLabel: "Host link" }))],
+    ["deadline, then a late reply", async (requestId) => {
+      await harness.advance(page, 10_000);
+      await harness.reply(page, definitionFrame(requestId, { definition: "late", learnMoreUrl: "https://localhost", learnMoreLabel: "A" }));
+    }],
+    ["disconnect", async () => page.evaluate(() => window.glossaryHarness.disconnect())],
+  ];
+  for (const [name, end] of endings) {
+    await page.evaluate(() => window.glossaryHarness.disconnect());
+    await hoverOpen(page, 1);
+    await end(await lastRequestId(page));
+    assert.deepEqual(await harness.shown(page), searchOnly, name);
+    await page.keyboard.press("Escape");
+    await until(page, false);
+  }
+  await page.evaluate(() => { window.glossaryHarness.sendWorks = false; });
+  await page.evaluate(() => window.glossaryHarness.disconnect());
+  await hoverOpen(page, 1);
+  assert.deepEqual(await harness.shown(page), searchOnly, "send failed");
+}));
+
+void test("a link that is not https falls back to a web search for the term", () => withPage(async (page) => {
+  for (const learnMoreUrl of ["http://localhost/docs", "javascript:alert(1)", "/docs/errors", "not a url"]) {
+    await page.evaluate(() => window.glossaryHarness.disconnect());
+    await hoverOpen(page);
+    await harness.reply(page, definitionFrame(await lastRequestId(page), { definition: "File busy.", learnMoreUrl, learnMoreLabel: "Evil" }));
+    assert.deepEqual((await harness.shown(page)).link, { href: SEARCH("EBUSY"), label: "Search the web", rel: "noopener noreferrer", target: "_blank" }, learnMoreUrl);
+    await page.keyboard.press("Escape");
+    await until(page, false);
+  }
+}));
+
+void test("a repeated hover reuses a kept definition or unsupported answer, while a deadline is retried", () => withPage(async (page) => {
+  await hoverOpen(page, 0);
+  await harness.reply(page, definitionFrame(await lastRequestId(page), { definition: "File busy.", learnMoreUrl: "https://localhost", learnMoreLabel: "A" }));
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await hoverOpen(page, 1);
+  await harness.reply(page, { type: "error", code: "not-implemented", requestId: await lastRequestId(page), message: "unsupported" });
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await hoverOpen(page, 2);
+  await harness.advance(page, 10_000);
+  await away(page);
+  await harness.advance(page, 150);
+  assert.equal((await harness.sent(page)).length, 3);
+  await hoverOpen(page, 0);
+  assert.equal((await harness.shown(page)).definition, "File busy.", "the kept definition shows with no loading line");
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await hoverOpen(page, 1);
+  assert.equal((await harness.shown(page)).state, "link-only");
+  assert.equal((await harness.sent(page)).length, 3);
+  await page.keyboard.press("Escape");
+  await until(page, false);
+  await hoverOpen(page, 2);
+  assert.equal((await harness.shown(page)).state, "pending");
+  assert.equal((await harness.sent(page)).length, 4, "a deadline is not kept, so the next hover asks again");
+}));
+
+void test("inline code inside a fenced block or a link, or in a message with no glossary source, is never a term", () => withPage(async (page) => {
+  const marks = await page.evaluate(() => ({
+    terms: Array.from(document.querySelectorAll("[data-test-surface=chat] [data-glossary-term]"), (node) => node.getAttribute("data-glossary-term")),
+    blockCode: document.querySelector("[data-test-surface=chat] pre code")?.outerHTML,
+    plain: document.querySelector("[data-test-surface=plain] [data-chat-markdown]")?.innerHTML,
+  }));
+  assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)]);
+  assert.equal(marks.blockCode, "<code class=\"language-sh\">echo inside a block\n</code>");
+  assert.equal(marks.plain, "<p>Run <code>pnpm test</code> now.</p>");
+  const opened = page.context().waitForEvent("page");
+  await page.locator("[data-test-surface=chat] a code").click();
+  await (await opened).close();
+  assert.equal((await harness.shown(page)).open, false, "a linked code span opens only its link");
+}));

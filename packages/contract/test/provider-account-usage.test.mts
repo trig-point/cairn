@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fc from "fast-check";
+import {
+  decodeProviderUsageUpdate, decodeUsageSnapshot, encodeProviderUsageUpdate, encodeUsageSnapshot,
+  MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot,
+} from "../src/index.ts";
+import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFrame, parseProviderUsageEnvelope,
+  MAX_PROVIDER_USAGE_FRAME_BYTES, PROVIDER_USAGE_FRAME } from "../src/fleet.ts";
+
+const observedAt = "2026-11-22T07:00:00.000Z";
+const window = { status: "available", percentUsed: 0, resetAt: null, measuredAt: null };
+const unavailable = { status: "unavailable" };
+const row = { provider: "claude", displayLabel: null, observedAt, fiveHour: window, weekly: unavailable };
+const update = { version: 1, provider: "claude", status: "available", observedAt, accounts: [] };
+const fresh = { status: "fresh", observedAt, accounts: [] };
+const unconfigured = { status: "unconfigured" };
+const otherProvider = { ...unavailable, reason: "reader-disabled", lastObservedAt: observedAt };
+const snapshot = { version: 1, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
+  providers: { claude: fresh, codex: otherProvider } };
+
+void test("known-empty usage survives both wire round trips", () => {
+  assert.deepEqual(decodeProviderUsageUpdate(encodeProviderUsageUpdate(update)), update);
+  assert.deepEqual(decodeUsageSnapshot(encodeUsageSnapshot(snapshot)), snapshot);
+});
+
+void test("usage codecs preserve accepted readings and normalize signed zero", () => {
+  fc.assert(fc.property(fc.integer({ min: 0, max: 10_000 }), fc.boolean(), (basisPoints, stale) => {
+    const account = { ...row, fiveHour: { ...window, percentUsed: basisPoints / 100 } };
+    const payload = { ...update, accounts: [account, account] };
+    const planeRow = { ...account, fiveHour: { ...account.fiveHour, stale } };
+    const plane = { ...snapshot, providers: { ...snapshot.providers, claude: { ...fresh, accounts: [planeRow, planeRow] } } };
+    assert.deepEqual(decodeProviderUsageUpdate(encodeProviderUsageUpdate(payload)), payload);
+    assert.deepEqual(decodeUsageSnapshot(encodeUsageSnapshot(plane)), plane);
+  }));
+  const negativeZero = { ...row, fiveHour: { ...window, percentUsed: -0 } };
+  assert.deepEqual(parseProviderUsageUpdate({ ...update, accounts: [negativeZero] }), { ...update, accounts: [row] });
+  assert.equal(parseUsageSnapshot({ ...snapshot, nextFreshnessInMs: -0 })?.nextFreshnessInMs, 0);
+});
+
+void test("both usage codecs reject private fields and malformed windows", () => {
+  for (const badRow of [
+    { ...row, email: "private" }, { ...row, vendorId: "private" }, { ...row, alias: "private" },
+    ...["masked@label", "bad\u0085label", "\u202Elabel", "\uD800", " spaced "].map((displayLabel) => ({ ...row, displayLabel })),
+    ...[-1, 101, Infinity, NaN, "0", undefined].map((percentUsed) => ({ ...row, fiveHour: { ...window, percentUsed } })),
+    { ...row, fiveHour: { ...window, resetAt: undefined } },
+    { ...row, weekly: { ...unavailable, percentUsed: 0 } }, { ...row, provider: "codex" },
+  ]) {
+    const payload = { ...update, accounts: [badRow] };
+    const planeRow = { ...badRow, fiveHour: { ...badRow.fiveHour, stale: false } };
+    const plane = { ...snapshot, providers: { ...snapshot.providers, claude: { ...fresh, accounts: [planeRow] } } };
+    assert.equal(encodeProviderUsageUpdate(payload), undefined);
+    assert.equal(decodeUsageSnapshot(JSON.stringify(plane)), undefined);
+  }
+  assert.equal(decodeUsageSnapshot("{"), undefined);
+});
+
+void test("measurement skew uses canonical millisecond timestamps in both bodies", () => {
+  for (const [measuredAt, valid] of [
+    ["2026-11-22T07:00:30.000Z", true], ["2026-11-22T07:00:30.001Z", false],
+    ["2026-11-22T07:00:30.0009Z", false], ["2026-02-30T07:00:00.000Z", false],
+  ] as const) {
+    const fiveHour = { ...window, measuredAt };
+    assert.equal(encodeProviderUsageUpdate({ ...update, accounts: [{ ...row, fiveHour }] }) !== undefined, valid);
+    const claude = { ...fresh, accounts: [{ ...row, fiveHour: { ...fiveHour, stale: false } }] };
+    assert.equal(encodeUsageSnapshot({ ...snapshot, providers: { claude, codex: unconfigured } }) !== undefined, valid);
+  }
+});
+
+void test("provider failures withdraw readings and unconfigured providers have no deadline", () => {
+  const plane = { ...snapshot, nextFreshnessInMs: null, providers: { claude: unconfigured, codex: otherProvider } };
+  assert.deepEqual(decodeUsageSnapshot(encodeUsageSnapshot(plane)), plane);
+  assert.equal(encodeUsageSnapshot({ ...plane, nextFreshnessInMs: 0 }), undefined);
+  assert.equal(encodeUsageSnapshot({ ...plane, providers: { ...plane.providers, codex: { ...otherProvider, accounts: [] } } }), undefined);
+  assert.equal(encodeProviderUsageUpdate({ version: 1, provider: "codex", ...otherProvider }), undefined);
+});
+
+void test("usage limits count rows, Unicode label characters and complete UTF-8 frames", () => {
+  const account = { ...row, displayLabel: "😀".repeat(80) };
+  const payload = { ...update, accounts: Array.from({ length: 256 }, () => account) };
+  const wire = encodeProviderUsageUpdate(payload);
+  assert.ok(wire);
+  assert.equal(encodeProviderUsageUpdate({ ...payload, accounts: [...payload.accounts, account] }), undefined);
+  assert.equal(encodeProviderUsageUpdate({ ...payload, accounts: [{ ...account, displayLabel: account.displayLabel + "a" }] }), undefined);
+  const claude = { ...fresh, accounts: payload.accounts.map((entry) => ({ ...entry, fiveHour: { ...window, stale: false } })) };
+  const codex = { ...fresh, accounts: claude.accounts.map((entry) => ({ ...entry, provider: "codex" })) };
+  const planeWire = encodeUsageSnapshot({ ...snapshot, providers: { claude, codex } });
+  assert.ok(planeWire);
+  for (const [decode, text, limit] of [[decodeProviderUsageUpdate, wire, MAX_PROVIDER_USAGE_BYTES],
+    [decodeUsageSnapshot, planeWire, MAX_USAGE_SNAPSHOT_BYTES]] as const) {
+    const padded = text.padEnd(text.length + limit - Buffer.byteLength(text), " ");
+    assert.ok(decode(padded));
+    assert.equal(decode(padded + " "), undefined);
+  }
+});
+
+void test("usage envelopes bound UTF-8 while leaving provider bodies opaque", () => {
+  const frame = { type: PROVIDER_USAGE_FRAME, provider: "claude", generation: 2, revision: 1, pollNonce: "42",
+    body: "🧪".repeat(MAX_PROVIDER_USAGE_BYTES / 4) } as const;
+  const text = encodeProviderUsageFrame(frame);
+  assert.ok(text);
+  assert.equal(isProviderUsageFrame(text), true);
+  assert.deepEqual(decodeProviderUsageFrame(text), frame);
+  const extra = parseProviderUsageEnvelope(JSON.stringify({ ...frame, body: "{}", ["__proto__"]: {} }));
+  assert.ok(extra);
+  assert.equal(extra.body, undefined);
+  assert.ok(encodeProviderUsageFrame({ ...frame, body: frame.body + "!" }) === undefined, "UTF-8 body exceeds the limit");
+  assert.equal(encodeProviderUsageFrame({ ...frame, body: "\\".repeat(MAX_PROVIDER_USAGE_BYTES) }), undefined);
+  assert.equal(decodeProviderUsageFrame(text.padEnd(text.length + MAX_PROVIDER_USAGE_FRAME_BYTES - Buffer.byteLength(text) + 1)), undefined);
+  assert.equal(decodeProviderUsageFrame(JSON.stringify({ ...frame, generation: 0 })), undefined);
+});

@@ -1,0 +1,1119 @@
+{
+  "no-test-child-process": {
+    "files": {
+      "apps/web/test/support/command-launch.mts": {
+        "count": 1,
+        "reason": "execFileAsync: execFile(...) (child launch)."
+      },
+      "apps/web/test/support/run-web-test-suite.mts": {
+        "count": 1,
+        "reason": "module setup: spawn(...) (child launch)."
+      },
+      "packages/cli/test/admission-probe-transport-controls.test.mts": {
+        "count": 1,
+        "reason": "test \"verified TLS refuses a reachable self-signed admission endpoint\": execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/backup-deadline.test.mts": {
+        "count": 1,
+        "reason": "startSteppedController: spawn(...) (child launch)."
+      },
+      "packages/cli/test/backup-init.test.mts": {
+        "count": 2,
+        "reason": "test \"the passphrase check tells a throwaway key without a passphrase from one with\": execFileSync launches a child process in a unit test.; test \"the passphrase check tells a throwaway key without a passphrase from one with\": execFileSync launches a child process in a unit test."
+      },
+      "packages/cli/test/backup-run.test.mts": {
+        "count": 1,
+        "reason": "test \"a hostile global git config changes no blob\": execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/backup-supervision.test.mts": {
+        "count": 2,
+        "reason": "startRun: spawn launches a child process in a unit test.; startRun: execFileSync launches a child process in a unit test."
+      },
+      "packages/cli/test/backup-verify.test.mts": {
+        "count": 3,
+        "reason": "tamper: execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/backup-windows-key.test.mts": {
+        "count": 5,
+        "reason": "makeKey: execFileSync launches a child process in a unit test.; icacls: execFileSync launches a child process in a unit test.; currentUserSid: execFileSync launches a child process in a unit test.; highIntegrity: execFileSync launches a child process in a unit test.; setAccessList: execFileSync launches a child process in a unit test."
+      },
+      "packages/cli/test/backup-windows-run.test.mts": {
+        "count": 3,
+        "reason": "startRun: spawn launches a child process in a unit test.; runScriptFor: execFile launches a child process in a unit test.; holdWithoutDeleteSharing: spawn launches a child process in a unit test."
+      },
+      "packages/cli/test/command-telemetry.test.mts": {
+        "count": 3,
+        "reason": "run: spawn launches a child process in a unit test.; cliProcess: spawn launches a child process in a unit test.; test \"Node transport debug settings disable telemetry without printing credentials\": Cannot analyze child_process: child_process is reached other than by a named import of its launchers, so its launches cannot be followed."
+      },
+      "packages/cli/test/corpus-git.test.mts": {
+        "count": 2,
+        "reason": "git: runFile(...) (child launch); test \"preserves a destination created after preflight when the native exclusive rename loses the race\": runFile(...) (child launch)."
+      },
+      "packages/cli/test/corpus-init.test.mts": {
+        "count": 3,
+        "reason": "git and withFixture launch legacy backup Git and key tools; T12 starts an independent SQLite child."
+      },
+      "packages/cli/test/corpus-launch-mux.test.mts": {
+        "count": 6,
+        "reason": "recordDaemon: promisify(execFile)(...) (child launch); test \"E2 real pinned mux: poisoned first daemon, second isolated owner, replacement and separate install\": promisify(execFile)(...) (child launch); test `E2 shutdown race ${wait ? \"waits for retirement before a fresh daemon starts\" : \"without the wait fails after fast_ping with spawn ENOENT\"}`: promisify(execFile)(...) (child launch); test `E2 shutdown race ${wait ? \"waits for retirement before a fresh daemon starts\" : \"without the wait fails after fast_ping with spawn ENOENT\"}`: spawn(...) (child launch)."
+      },
+      "packages/cli/test/corpus-launch.test.mts": {
+        "count": 1,
+        "reason": "run: promisify(execFile)(...) (child launch)."
+      },
+      "packages/cli/test/corpus-restart-mux.test.mts": {
+        "count": 1,
+        "reason": "test \"R3 R7 a wrong expected bundle restarts nothing, and restart after stop acknowledgement starts nothing\": execFile launches a child process in a unit test."
+      },
+      "packages/cli/test/corpus-restart-publication.test.mts": {
+        "count": 1,
+        "reason": "test \"R4 a holder killed with SIGKILL releases the publication lock (red: a live holder keeps competitors out)\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/fixtures/backup-cli.mts": {
+        "count": 7,
+        "reason": "module initializer originalSpawn: childProcess.spawn (unanalyzable reference); module setup: childProcess.spawn = ... (unanalyzable reference); module initializer child: childProcess (unanalyzable reference); module initializer child: originalSpawn (unanalyzable reference); beforeStep: spawn(...) (child launch)."
+      },
+      "packages/cli/test/fixtures/backup-windows-cli.mts": {
+        "count": 5,
+        "reason": "module initializer ORPHANER: generated source: `const { spawn } = require(\"node:child_process\"); const leaf = spawn(process.execPath, [\"-e\", \"setInterval(() => undefined, 1 << 30)\"], { detached: true, stdio: \"ignore\", windowsHide: true }); require(\"node:fs\").appendFileSync(process.argv[1], \"orphan \" + leaf.pid + \"\\\\n\"); leaf.unref();` (unanalyzable reference); failedCount: execFile(...) (child launch); spawnLogged: spawn(...) (child launch); stalledHolder: spawn(...) (child launch)."
+      },
+      "packages/cli/test/fixtures/stepped-controller.mts": {
+        "count": 1,
+        "reason": "startWorker: spawn(...) (child launch)."
+      },
+      "packages/cli/test/fixtures/witness-worker.mts": {
+        "count": 1,
+        "reason": "module setup: spawn(...) (child launch)."
+      },
+      "packages/cli/test/gateway-kind-selection.test.mts": {
+        "count": 1,
+        "reason": "test \"terminal selection asks only when both streams are terminals; pipes use the recorded kinds\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/herdr-signing-swap.test.mts": {
+        "count": 1,
+        "reason": "startNode: runs signer exit, stale lock, and isolated macOS discard fixtures."
+      },
+      "packages/cli/test/install-progress.test.mts": {
+        "count": 1,
+        "reason": "test \"real stderr progress survives a closed pipe\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/lane-brief.test.mts": {
+        "count": 1,
+        "reason": "test \"lane brief refuses a real FIFO without waiting for a writer\": execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/member-admission-controls.test.mts": {
+        "count": 1,
+        "reason": "test \"member's printed admit command preserves the flag-shaped secret through a POSIX shell\": spawnSync(...) (child launch)."
+      },
+      "packages/cli/test/member-revoke-pipe.test.mts": {
+        "count": 1,
+        "reason": "test \"member keeps its pipe open until the connector flushes the reply before revoked exit\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/model-gateway-command.test.mts": {
+        "count": 1,
+        "reason": "test \"gateway CLI retains its usage refusal when telemetry configuration is malformed\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/model-gateway-docker.test.mts": {
+        "count": 1,
+        "reason": "mockDockerSpawn patches the external Docker process for cancellation, terminal, diagnostic-tail and WSL outcomes."
+      },
+      "packages/cli/test/settings.test.mts": {
+        "count": 1,
+        "reason": "test \"command resolves connector IPC from the selected config and main bin dispatches it\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/setup-cloudflare-tunnel.test.mts": {
+        "count": 1,
+        "reason": "test \"publication crash aliases are reconciled before verifying existing credentials\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/setup-handoffs.test.mts": {
+        "count": 1,
+        "reason": "test \"terminal abort sends SIGTERM then kills an uncooperative real child after the stepped grace\": spawn launches a child process in a unit test."
+      },
+      "packages/cli/test/setup-questions.test.mts": {
+        "count": 1,
+        "reason": "run: spawn(...) (child launch)."
+      },
+      "packages/cli/test/setup-receipt-footprint.test.mts": {
+        "count": 1,
+        "reason": "serveDownloads: execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/setup-runner.test.mts": {
+        "count": 1,
+        "reason": "test \"busy lock refuses; process death releases stale ownership\": spawn(...) (child launch)."
+      },
+      "packages/cli/test/setup-tool-cooperative-process.test.mts": {
+        "count": 1,
+        "reason": "mockTaskkill: Cannot analyze child_process: child_process is reached other than by a named import of its launchers, so its launches cannot be followed."
+      },
+      "packages/cli/test/setup-tool-install.test.mts": {
+        "count": 1,
+        "reason": "test \"cloudflared downloads require the matching release asset digest\": execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/setup-tool-process-group.test.mts": {
+        "count": 4,
+        "reason": "module setup: mock.module(\"node:child_process\") (unanalyzable reference); module setup: childProcesses (unanalyzable reference); spawn: childProcesses.spawn(...) (unanalyzable reference); spawnSync: childProcesses.spawnSync(...) (unanalyzable reference)."
+      },
+      "packages/cli/test/setup-tool-windows-runner-native.test.mts": {
+        "count": 11,
+        "reason": "test `Windows runner ${scenario}`: generated source: `import {listenForStdinCancel} from ${JSON.stringify(utility)}; import {appendFileSync} from 'node:fs'; import {spawn} from 'node:child_process'; import {createServer} from 'node:net'; appendFileSync(${JSON.stringify(counter)},process.pid+'\\\\n'); const mode=${JSON.stringify(scenario)}; const server=createServer(); let descendant; const leave=()=>{ dispose(); server.close(); process.stdout.write('final-report\\\\n',()=>process.exit(0)); }; const dispose=listenForStdinCancel(process.stdin,()=>{console.log('helper-eof');if(mode==='contained'||mode==='timeout')leave();else if(mode.startsWith('fallback'))throw Error('unexpected fallback EOF')}); server.on('connection',socket=>{ socket.end(); if(mode==='fallback-success'||mode==='fallback-crash')leave(); else process.stdout.write('x'.repeat(8192)); }); server.listen(0,'127.0.0.1',()=>{ if(!['fallback-success','fallback-failure','fallback-crash','pre-marker','zero-grace'].includes(mode)){ descendant=spawn(process.execPath,['-e',\"require('node:net').createServer().listen(0,'127.0.0.1')\"],{windowsHide:true,detached:true,stdio:'ignore'}); descendant.once('spawn',()=>{console.log(JSON.stringify({ready:true,pid:process.pid,descendant:descendant.pid}));if(mode==='overflow')process.stdout.write('x'.repeat(8192));if(mode==='survivors')leave()}); }else{ console.log(JSON.stringify({ ready:true,pid:process.pid, port:server.address().port })); } });` (unanalyzable reference); test \"native Windows cooperative runner\": childProcess.spawn (unanalyzable reference); test \"native Windows cooperative runner\": childProcess.spawnSync (unanalyzable reference); test \"native Windows cooperative runner\": childProcess (unanalyzable reference); kill: childProcess.ChildProcess.prototype.kill.call(...) (unanalyzable reference); test \"native Windows cooperative runner\": childProcess.ChildProcess.prototype.kill.call(...) (unanalyzable reference); test \"native Windows cooperative runner\": originalSpawn(...) (unanalyzable reference); test \"native Windows cooperative runner\": spawnSyncBeforeMock(...) (unanalyzable reference); cleanup: spawnSyncBeforeMock(...) (unanalyzable reference)."
+      },
+      "packages/cli/test/setup-windows-tool-resolution.test.mts": {
+        "count": 2,
+        "reason": "module initializer probe: spawnSync(...) (child launch); run: execute(...) (child launch)."
+      },
+      "packages/cli/test/support/backup-sandbox.mts": {
+        "count": 2,
+        "reason": "gitIn: execFileSync(...) (child launch); blobAt: execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/support/corpus-launch-client.mts": {
+        "count": 1,
+        "reason": "constructor: spawn(...) (child launch)."
+      },
+      "packages/cli/test/support/corpus-launch-fixture.mts": {
+        "count": 1,
+        "reason": "realNodeProbe: promisify(execFile)(...) (child launch)."
+      },
+      "packages/cli/test/support/corpus-restart-capture.mts": {
+        "count": 3,
+        "reason": "invoke: promisify(execFile)(...) (child launch); module initializer response: promisify(execFile)(...) (child launch); module setup: promisify(execFile)(...) (child launch)."
+      },
+      "packages/cli/test/support/corpus-restart-scene.mts": {
+        "count": 1,
+        "reason": "control: promisify(execFile)(...) (child launch)."
+      },
+      "packages/cli/test/support/installation-home-guard.mts": {
+        "count": 2,
+        "reason": "spawnCairnBin: spawnSync(...) (child launch); launchCairnBin: spawn(...) (child launch)."
+      },
+      "packages/cli/test/support/lane-start-fixture.mts": {
+        "count": 1,
+        "reason": "startLaneStartFixture runCli: spawn(...) runs the lane CLI entry point (child launch)."
+      },
+      "packages/cli/test/support/processes.mts": {
+        "count": 3,
+        "reason": "processRecord: execFileSync(...) (child launch); isAlive: execFileSync(...) (child launch)."
+      },
+      "packages/cli/test/support/setup-process-tree.mts": {
+        "count": 3,
+        "reason": "setupProcessTree: generated source: `${socketCode} import {spawn} from 'node:child_process'; spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(socketCode)}],{stdio:${options.inheritOutput ? \"['ignore',process.stdout,process.stderr]\" : \"'ignore'\"},windowsHide:true});` (unanalyzable reference); setupProcessTree: generated source: ` import {connect} from 'node:net'; import {createInterface} from 'node:readline'; import {spawn} from 'node:child_process'; let eof=false; const signals=[]; let descendant; const socket=connect(${address.port},${JSON.stringify(address.address)}); const send=event=>socket.write(JSON.stringify({event,pid:process.pid,eof,signals,descendant:descendant?.pid})+'\\\\n'); for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>signals.push(signal)); const leave=()=>process.stdout.write('final-report\\\\n',()=>{socket.end();process.exit(0)}); const mode=${JSON.stringify(options.mode)}; socket.on('connect',()=>{ if(mode==='early-root'||mode==='escaped-pipe'||mode==='ignore-tree') { descendant=spawn(process.execPath,['-e','process.on(\"SIGTERM\",()=>{});process.stdin.resume();setInterval(()=>{},2147483647)'],{detached:mode==='escaped-pipe',stdio:mode==='escaped-pipe'?['ignore',process.stdout,process.stderr]:'ignore',windowsHide:true}); descendant.on('spawn',()=>{send('ready');if(mode==='escaped-pipe')leave()}); } else send('ready'); }); process.stdin.on('end',()=>{eof=true;send('eof');if(mode==='early-root')leave()});process.stdin.resume(); createInterface({input:socket}).on('line',command=>{ if(command==='finish')leave(); else if(command==='progress')process.stdout.write('progress-record\\\\n',()=>send(command)); else if(command==='overflow')process.stdout.write('x'.repeat(4096)+'later-report\\\\n',()=>send(command)); else send(command); });` (unanalyzable reference); processIsAlive: spawnSync(...) (child launch)."
+      },
+      "packages/cli/test/support/setup-windows-job-helper.mts": {
+        "count": 1,
+        "reason": "descendant: spawn(...) (child launch)."
+      },
+      "packages/cli/test/support/telemetry-git-fixture.mts": {
+        "count": 3,
+        "reason": "mockTelemetryGit: childProcess.execFile (unanalyzable reference); mockTelemetryGit: childProcess (unanalyzable reference); mockTelemetryGit: execFile(...) (unanalyzable reference)."
+      },
+      "packages/cli/test/support/windows-ssh-descriptor.mts": {
+        "count": 4,
+        "reason": "powershell: run(...) (child launch); tokenFacts: run(...) (child launch); createElevatedSshFixture: run(...) (child launch)."
+      },
+      "packages/cli/test/uninstall-after-exit-start.test.mts": {
+        "count": 8,
+        "reason": "module setup: mock.module(\"node:child_process\") replaces spawn and passes through seven original exports; no launch is added."
+      },
+      "packages/cli/test/uninstall-after-exit.test.mts": {
+        "count": 2,
+        "reason": "test \"CAI-3547: cleanup waits for verified exits and survives its parent\": spawn(...) (owned alive target); spawn(...) (owned parent using the built entry point)."
+      },
+      "packages/connector/test/bin.test.mts": {
+        "count": 9,
+        "reason": "restartConnector waiting-launcher regression: one native fixture launch remains from the operator exception on Nov 5 for CAI-3722; test \"the real systemctl runner kills a never-answering child and its descendant at the stepped deadline\": generated source: [ `#!${process.execPath}`, 'const { spawn } = require(\"node:child_process\");', 'const { writeFileSync, renameSync } = require(\"node:fs\");', 'const descendant = spawn(process.execPath, [\"-e\", \"process.send(process.pid); setInterval(() => {}, 60000)\"], { stdio: [\"ignore\", \"inherit\", \"inherit\", \"ipc\"] });', `descendant.once(\"message\", (grandchild) => { writeFileSync(${JSON.stringify(readyPath + \".tmp\")}, JSON.stringify({ parent: process.pid, grandchild })); renameSync(${JSON.stringify(readyPath + \".tmp\")}, ${JSON.stringify(readyPath)}); });`, ].join(\"\\n\") (unanalyzable reference); test \"the no-supervisor path stops the recorded process before starting its replacement\": spawn(...) (child launch); test \"the Windows kill path accepts node.exe for the Node executable\": spawn(...) (child launch); test `refuses an impostor command line when ${impostor.label}`: spawn(...) (child launch); test \"refuses a connector record when the process start time changed\": spawn(...) (child launch); test \"rechecks process start time immediately before sending SIGTERM\": spawn(...) (child launch); test \"a revoked connector exits 3 after printing the typed reason\": runFile(...) (child launch)."
+      },
+      "packages/connector/test/corpus-operation-crash.test.mts": {
+        "count": 1,
+        "reason": "probe: spawn(...) (child launch)."
+      },
+      "packages/connector/test/corpus-publication-collector.test.mts": {
+        "count": 2,
+        "reason": "git: execFileSync(...) (child launch); gitBytes: execFileSync(...) (child launch)."
+      },
+      "packages/connector/test/corpus-publisher-lingering.test.mts": {
+        "count": 3,
+        "reason": "test \"a caller can await publisher teardown before removing its cache\": childProcess.spawn (unanalyzable reference); test \"a caller can await publisher teardown before removing its cache\": childProcess (unanalyzable reference); test \"a caller can await publisher teardown before removing its cache\": spawn(...) (unanalyzable reference)."
+      },
+      "packages/connector/test/gateway-docker-exec.test.mts": {
+        "count": 1,
+        "reason": "test \"Windows connector selects native Docker before refusing WSL and keeps secrets on stdin\": childProcess (unanalyzable reference)"
+      },
+      "packages/connector/test/gateway-key-ancestor-windows.test.mts": {
+        "count": 1,
+        "reason": "setForeignGrant: execute(...) (child launch)."
+      },
+      "packages/connector/test/gateway-key-folder-windows.test.mts": {
+        "count": 1,
+        "reason": "test \"on Windows, a folder open to another account is refused by the certificate step, not made private\": execFileSync(...) (child launch)."
+      },
+      "packages/connector/test/gateway-key-retention.test.mts": {
+        "count": 1,
+        "reason": "test \"process death after the last rejection and before replacement leaves retry material durable\": spawn(...) (child launch)."
+      },
+      "packages/connector/test/gateway-key-scripts.test.mts": {
+        "count": 1,
+        "reason": "run: spawn(...) (child launch)."
+      },
+      "packages/connector/test/gateway-shutdown.test.mts": {
+        "count": 1,
+        "reason": "test \"a successor cannot overwrite retained keys while the old reconcile drains\": spawn(...) (child launch)."
+      },
+      "packages/connector/test/harness-versions.test.mts": {
+        "count": 3,
+        "reason": "test \"after the grace the whole process group is killed, even when the git stand-in itself has exited\": generated source: [ \"const { spawn } = require('node:child_process');\", `spawn(process.execPath, ['-e', ${JSON.stringify(grandchildScript)}], { stdio: 'inherit' });`, \"process.on('SIGTERM', () => process.exit(0));\", \"setInterval(() => undefined, 1000);\", ].join(\"\\n\") (unanalyzable reference); git: execFileSync(...) (child launch)."
+      },
+      "packages/connector/test/model-gateway-smoke.test.mts": {
+        "count": 1,
+        "reason": "test \"the gateway smoke passes end to end against echo balancers with the stand-in agent\": execFile(...) (child launch)."
+      },
+      "packages/connector/test/model-settings.test.mts": {
+        "count": 1,
+        "reason": "exitedPid: spawn(...) (child launch)."
+      },
+      "packages/connector/test/node-lock.test.mts": {
+        "count": 1,
+        "reason": "runProbe: spawn(...) (child launch)."
+      },
+      "packages/connector/test/restart.property.test.mts": {
+        "count": 1,
+        "reason": "test \"Property: an entrypoint with an added argv suffix is never accepted\": spawn(...) (child launch)."
+      },
+      "packages/connector/test/roster-mutation.test.mts": {
+        "count": 1,
+        "reason": "test \"a child process lock rejects mutations and releases after SIGKILL\": spawn(...) (child launch)."
+      },
+      "packages/connector/test/settings-reset.test.mts": {
+        "count": 1,
+        "reason": "test \"restart recovers the owned socket left by a killed reset process\": fork(...) (child launch)."
+      },
+      "packages/connector/test/shutdown.test.mts": {
+        "count": 2,
+        "reason": "test \"a clean process reaches natural exit without a watchdog diagnostic\": spawn(...) (child launch); test \"a stepped drain timeout holds the real lock until the watchdog exits the holder\": spawn(...) (child launch)"
+      },
+      "packages/connector/test/socket-qualification.test.mts": {
+        "count": 1,
+        "reason": "launch: fork gives each fixture endpoint an independently verified process identity."
+      },
+      "packages/connector/test/startup-error.test.mts": {
+        "count": 2,
+        "reason": "test \"the executable starts without a recovery warning when the corpus paths are set\": spawn(...) (child launch); test \"the executable exits 1 and tells an old config's owner to rerun the install\": runFile(...) (child launch)."
+      },
+      "packages/connector/test/support/publication-ssh.mts": {
+        "count": 1,
+        "reason": "module initializer result: spawnSync(...) (child launch)."
+      },
+      "packages/connector/test/support/socket-qualification.mts": {
+        "count": 1,
+        "reason": "peerOnRequest: spawn lets the Darwin probe inherit the actual request descriptor."
+      },
+      "packages/connector/test/transcript-codex-app-server.test.mts": {
+        "count": 2,
+        "reason": "groupLauncher: generated source: `#!${process.execPath} const { appendFileSync } = require(\"node:fs\"); const { spawn } = require(\"node:child_process\"); const { createInterface } = require(\"node:readline\"); appendFileSync(${JSON.stringify(spawnLog)}, process.pid + \"\\\\n\"); const worker = spawn(process.execPath, [\"-e\", \"process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);\"], { stdio: [\"ignore\", \"pipe\", \"ignore\"] }); const workerReady = new Promise((resolve) => worker.stdout.once(\"data\", resolve)); process.on(\"SIGTERM\", () => process.exit(0)); createInterface({ input: process.stdin }).on(\"line\", (line) => { const request = JSON.parse(line); if (request.id === undefined) return; const answer = (body) => process.stdout.write(JSON.stringify({ id: request.id, ...body }) + \"\\\\n\"); if (request.method === \"initialize\") { answer({ result: { userAgent: \"stub/0.159.0 (stub)\", codexHome: process.env.CODEX_HOME } }); } else if (request.method === \"stub/describe\") { workerReady.then(() => answer({ result: { launcher: process.pid, worker: worker.pid } })); } else { answer({ error: { code: -32601, message: \"not supported yet\" } }); } }); ` (unanalyzable reference)."
+      },
+      "packages/connector/test/windows-lane-native.test.mts": {
+        "count": 1,
+        "reason": "run: execute(...) (child launch)."
+      },
+      "packages/contract/test/config.test.mts": {
+        "count": 1,
+        "reason": "test \"CAI-2528: default existing-config warnings stay off stdout across repeated reads\": spawn(...) (child launch)."
+      },
+      "packages/contract/test/corpus-home-policy.test.mts": {
+        "count": 1,
+        "reason": "test \"Windows aliases and a single supplied home normalize the supplied environment and children\": spawn(...) (child launch)."
+      },
+      "packages/contract/test/release-build.test.mts": {
+        "count": 1,
+        "reason": "git: execFileSync(...) (child launch)."
+      },
+      "packages/corpus-core/eval/bakeoff-parity-cli.test.ts": {
+        "count": 1,
+        "reason": "parity: execFileAsync(...) (child launch)."
+      },
+      "packages/corpus-core/eval/judge-seats.test.ts": {
+        "count": 2,
+        "reason": "test \"reports a timeout and kills the whole process group when a grandchild still holds stdout\": generated source: [ \"const {spawn} = require('node:child_process');\", \"const grandchild = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true});\", `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));`, \"process.stdout.write('started');\", \"setInterval(()=>{},1000);\", ].join(\"\") (unanalyzable reference)."
+      },
+      "packages/corpus-core/eval/labeling.test.ts": {
+        "count": 1,
+        "reason": "agreement: execFileAsync(...) (child launch)."
+      },
+      "packages/corpus-core/src/corpus-ssh.test.mts": {
+        "count": 1,
+        "reason": "test \"SSH command round-trips control-free paths through sh\": execFileSync(...) (child launch)."
+      },
+      "packages/corpus-core/src/corpus-write-guard.test.ts": {
+        "count": 8,
+        "reason": "test \"requires the -s argument, on a host whose full name differs\": vi.doMock(\"node:child_process\") (unanalyzable reference); test \"requires the -s argument, on a host whose full name differs\": vi.doUnmock(\"node:child_process\") (unanalyzable reference); test \"falls back to the OS name when the command succeeds with empty output\": vi.doMock(\"node:child_process\") (unanalyzable reference); test \"falls back to the OS name when the command succeeds with empty output\": vi.doUnmock(\"node:child_process\") (unanalyzable reference); test \"keeps the POSIX and Windows branches distinct when the two forms disagree\": vi.doMock(\"node:child_process\") (unanalyzable reference); test \"keeps the POSIX and Windows branches distinct when the two forms disagree\": vi.doUnmock(\"node:child_process\") (unanalyzable reference); test \"async hostname lookup shares every sync fallback\": vi.doMock(\"node:child_process\") (unanalyzable reference); test \"async hostname lookup shares every sync fallback\": vi.doUnmock(\"node:child_process\") (unanalyzable reference)."
+      },
+      "packages/corpus-core/src/corpus-write-lock-node.test.ts": {
+        "count": 2,
+        "reason": "startChild: spawn(...) (child launch); killProcessTree: spawnSync(...) (child launch)."
+      },
+      "packages/corpus-core/src/publisher-durability.test.ts": {
+        "count": 2,
+        "reason": "startPublisherChild: spawn(...) (child launch); test \"stays orphaned after EOF and descriptor reuse\": spawn(...) (child launch)."
+      },
+      "packages/corpus-core/test/support/windows-file-holder.testing.ts": {
+        "count": 1,
+        "reason": "holdWithoutDeleteSharing: spawn launches PowerShell to hold a scratch file with Windows delete sharing disabled."
+      },
+      "packages/host-service/test/native-file-retry.test.mts": {
+        "count": 1,
+        "reason": "fixture: childProcess (unanalyzable reference)."
+      },
+      "packages/host-service/test/native-file-security-source.test.mts": {
+        "count": 2,
+        "reason": "currentUserSid: spawnSync(...) (child launch); setAccessList: spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/native-file.test.mts": {
+        "count": 1,
+        "reason": "test \"a Windows replacement failure retains the native step, exit and basenames\": childProcess (unanalyzable reference)."
+      },
+      "packages/host-service/test/support/atomic-session-harness.mts": {
+        "count": 3,
+        "reason": "startGuardian: spawn(...) (child launch); holdEvent: spawn(...) (child launch); compileGuardian: spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/support/process-tree.mts": {
+        "count": 2,
+        "reason": "observeTree: spawn(...) (child launch); stopLeftBehind: spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/systemd-user.test.mts": {
+        "count": 3,
+        "reason": "test \"the real tool runner kills a never-answering child and its descendant at the stepped deadline\": generated source: [ `#!${process.execPath}`, 'const { spawn } = require(\"node:child_process\");', 'const { writeFileSync, renameSync } = require(\"node:fs\");', 'const descendant = spawn(process.execPath, [\"-e\", \"process.send(process.pid); setInterval(() => {}, 60000)\"], { stdio: [\"ignore\", \"inherit\", \"inherit\", \"ipc\"] });', `descendant.once(\"message\", (grandchild) => { writeFileSync(${JSON.stringify(readyPath + \".tmp\")}, JSON.stringify({ parent: process.pid, grandchild })); renameSync(${JSON.stringify(readyPath + \".tmp\")}, ${JSON.stringify(readyPath)}); });`, ].join(\"\\n\") (unanalyzable reference); runExecStart: execFile(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-assets.test.mts": {
+        "count": 1,
+        "reason": "verify: execute(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-guardian-cleanup.test.mts": {
+        "count": 2,
+        "reason": "test \"the guardian ends the supervisor, removes the run directory and exits when its owner dies mid-run\": spawn(...) (child launch); test \"an owner that dies while the supervisor is starting, before its handle is published, still ends the supervisor and removes the run directory\": spawn(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-guardian.test.mts": {
+        "count": 1,
+        "reason": "probeReceipts: promisify(execFile)(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-session.test.mts": {
+        "count": 2,
+        "reason": "test \"a pipe client that is not the named owner is refused before any frame is sent\": spawn(...) (child launch); test \"the guardian ends with a failure exit when its owner dies while it waits for the pipe client, and leaves no pipe\": spawn(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-supervisor-faults.test.mts": {
+        "count": 1,
+        "reason": "test \"the guardian reports the creation time of the live process that owns it\": spawn(...) (child launch)."
+      },
+      "packages/host-service/test/windows-atomic-supervisor-session.test.mts": {
+        "count": 3,
+        "reason": "test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawn(...) (child launch); test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/windows-job-restart.test.mts": {
+        "count": 4,
+        "reason": "test \"the actual launcher job type recovers from captured AlreadyExists and bounds both waits on a stepped clock\": execFileSync(...) (child launch); module initializer dotnet: spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/windows-task-xml-check.mts": {
+        "count": 1,
+        "reason": "module initializer hasPowerShell: spawnSync(...) (child launch)."
+      },
+      "packages/host-service/test/windows-user-path.test.mts": {
+        "count": 2,
+        "reason": "realScript: execFile(...) (child launch); module initializer hasPowerShell: spawnSync(...) (child launch)."
+      },
+      "packages/mcp/test/build-publication.test.mts": {
+        "count": 2,
+        "reason": "loaded: spawnSync launches a child process in a unit test.; built: spawnSync launches a child process in a unit test."
+      },
+      "packages/mcp/test/build-stamp-cache.test.mts": {
+        "count": 1,
+        "reason": "run: spawnSync(...) (child launch)."
+      },
+      "packages/model-relay/test/bin.test.mts": {
+        "count": 1,
+        "reason": "startRelayProcess: spawn(...) (child launch)."
+      },
+      "packages/model-relay/test/support.mts": {
+        "count": 1,
+        "reason": "bumpChangeTime: promisify(execFile)(...) (child launch)."
+      },
+      "packages/movement/test/claim-mutex.test.mts": {
+        "count": 1,
+        "reason": "child: spawn launches a child process in a unit test."
+      },
+      "packages/movement/test/movement.test.mts": {
+        "count": 6,
+        "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
+      },
+      "packages/movement/test/pre-push-windows.test.mts": {
+        "count": 2,
+        "reason": "runHook: spawnSync runs the real hook. The Turbo fixture spawns a descendant to hold the real stdout pipe open."
+      },
+      "packages/movement/test/support/exclusive-sqlite-holder.mts": {
+        "count": 1,
+        "reason": "startExclusiveSqliteHolder: spawn(...) (child launch)."
+      },
+      "packages/notify/test/standalone-install.test.mts": {
+        "count": 5,
+        "reason": "write: spawnSync launches a child process in a unit test.; test \"the POSIX Cairn host probe answers absent only for a missing file and fails on a config it cannot read as an object\": spawnSync launches a child process in a unit test.; homeless: spawnSync launches a child process in a unit test.; powerShell: spawnSync launches a child process in a unit test.; probe: spawnSync launches a child process in a unit test."
+      },
+      "packages/notify/test/standalone.test.mts": {
+        "count": 1,
+        "reason": "child: spawn launches a child process in a unit test."
+      },
+      "packages/notify/test/startup.test.mts": {
+        "count": 1,
+        "reason": "child: spawn launches a child process in a unit test."
+      },
+      "packages/sidecar/smoke/host-install-snapshot.test.mts": {
+        "count": 1,
+        "reason": "run: runFile(...) (child launch)."
+      },
+      "packages/sidecar/test/feed-smoke.mts": {
+        "count": 2,
+        "reason": "runHerdrAgentList: spawn(...) (child launch); runHerdr: spawn(...) (child launch)."
+      },
+      "packages/sidecar/test/input-smoke.mts": {
+        "count": 1,
+        "reason": "runHerdr: spawn(...) (child launch)."
+      },
+      "packages/sidecar/test/occurrence-smoke.mts": {
+        "count": 1,
+        "reason": "stamp: execFileSync(...) (child launch)."
+      },
+      "packages/sidecar/test/private-file-fixtures.mts": {
+        "count": 1,
+        "reason": "makeNonPrivate: spawnSync(...) (child launch)."
+      },
+      "packages/sidecar/test/round1-lock-controls.test.mts": {
+        "count": 1,
+        "reason": "spawnWorker: fork(...) (child launch)."
+      },
+      "packages/sidecar/test/router-smoke.mts": {
+        "count": 2,
+        "reason": "main: spawn(...) (child launch); main: executeFile(...) (child launch)."
+      },
+      "packages/sidecar/test/shared-session-live-smoke.mts": {
+        "count": 2,
+        "reason": "herdr: run(...) (child launch); module setup: run(...) (child launch)."
+      },
+      "packages/sidecar/test/spawn-smoke.mts": {
+        "count": 1,
+        "reason": "runHerdr: spawn(...) (child launch)."
+      },
+      "packages/sidecar/test/starting-smoke.mts": {
+        "count": 1,
+        "reason": "stamp: execFileSync(...) (child launch)."
+      },
+      "packages/sidecar/test/startup-composition-exit.test.mts": {
+        "count": 1,
+        "reason": "test \"a fleet composition failure at startup ends the sidecar with a non-zero exit\": spawn(...) (child launch)."
+      },
+      "scripts/bootstrap-checkout.test.mts": {
+        "count": 1,
+        "reason": "git: execFileSync launches a child process in a unit test."
+      },
+      "scripts/bootstrap-lock.test.mts": {
+        "count": 3,
+        "reason": "run: spawn launches a child process in a unit test.; test \"macOS bootstrap lock records its shell owner and refuses a live owner\": spawnSync launches a child process in a unit test.; test \"macOS bootstrap lock recovers after SIGKILL\": spawnSync launches a child process in a unit test."
+      },
+      "scripts/bootstrap-process-tree.test.mts": {
+        "count": 5,
+        "reason": "result: spawnSync launches a child process in a unit test.; listing: spawnSync launches a child process in a unit test.; probe: spawnSync launches a child process in a unit test.; probe: spawnSync launches a child process in a unit test.; program: Cannot analyze generated source: spawn in it: unit test launch."
+      },
+      "scripts/bootstrap-tools.test.mts": {
+        "count": 3,
+        "reason": "run: two POSIX entry-script fixture launches; runPowerShell: shared boundary launcher for PowerShell entry-script fixtures and timing prelude, using a real terminal and redirected stdout."
+      },
+      "scripts/check-eslint-baseline.test.mts": {
+        "count": 6,
+        "reason": "test \"ESLint exits without JSON report the process failure instead of a JSON parse error\": generated source: ` import childProcess from \"node:child_process\"; import { syncBuiltinESMExports } from \"node:module\"; childProcess.spawnSync = (_command, _args, options) => { if (options.env.NODE_OPTIONS.split(\" \").at(-1) !== \"--max-old-space-size=8192\") { throw new Error(\"ESLint heap limit must be 8192 MB\"); } return ${JSON.stringify(simulatedRun)}; }; syncBuiltinESMExports(); await import(${JSON.stringify(new URL(\"./check-eslint-baseline.mts\", import.meta.url).href)}); ` (unanalyzable reference); test \"saved ESLint reports pass clean files and reject errors, new warnings, empty and malformed reports\": generated source: ` import childProcess from \"node:child_process\"; import { syncBuiltinESMExports } from \"node:module\"; const originalSpawn = childProcess.spawnSync; childProcess.spawnSync = (command, ...argumentsList) => { if (command !== \"git\") throw new Error(\"Saved reports must not launch ESLint\"); return originalSpawn(command, ...argumentsList); }; syncBuiltinESMExports(); process.argv = [process.execPath, \"baseline\", \"--report\", ${JSON.stringify(reportPath)}]; await import(${JSON.stringify(new URL(\"./check-eslint-baseline.mts\", import.meta.url).href)}); ` (unanalyzable reference); test \"ESLint exits without JSON report the process failure instead of a JSON parse error\": spawnSync(...) (child launch); test \"saved ESLint reports pass clean files and reject errors, new warnings, empty and malformed reports\": spawnSync(...) (child launch)."
+      },
+      "scripts/ci-runner.test.mts": {
+        "count": 1,
+        "reason": "runScript: spawnSync launches a child process in a unit test."
+      },
+      "scripts/launchd-bootout-sites.test.mts": {
+        "count": 1,
+        "reason": "listed: execFileSync launches a child process in a unit test."
+      },
+      "scripts/no-test-child-process-rule.test.mts": {
+        "count": 1,
+        "reason": "module initializer invalidRows: generated source: \"import {spawn} from \\\"node:child_process\\\"; spawn(\\\"git\\\", [], {windowsHide:true});\" (unanalyzable reference); module initializer invalidRows: generated source: \"import {execFile} from \\\"node:child_process\\\"; import {promisify} from \\\"node:util\\\"; promisify(execFile)(\\\"git\\\", [], {windowsHide:true});\" (unanalyzable reference); module initializer invalidRows: generated source: \"import {execFile} from \\\"node:child_process\\\"; import {promisify} from \\\"node:util\\\"; const run=promisify(execFile); run(\\\"git\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"import * as cp from \\\"node:child_process\\\"; cp.spawn(\\\"git\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"require(\\\"node:child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"createRequire(import.meta.url)(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const load=require; load(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const first=require; const second=first; second(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const {getBuiltinModule:load}=process; load(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const {...rest}=process; rest.getBuiltinModule(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const load=process.getBuiltinModule.bind(process); load(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"require.call(null,\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"require.apply(null,[\\\"child_process\\\"]);\" (unanalyzable reference); module initializer invalidRows: generated source: \"let load; load=require; load(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"function run(load){load(\\\"child_process\\\");} run(require);\" (unanalyzable reference); module initializer invalidRows: generated source: \"const factory=()=>require; factory()(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const target=\\\"node:child_process\\\"; require(target);\" (unanalyzable reference); module initializer invalidRows: generated source: \"import(\\\"node:child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"(createRequire)(import.meta.url)(\\\"node:child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"process.getBuiltinModule?.(\\\"child_process\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"import {spawn} from \\\"node:child_process\\\"; const run=spawn as typeof spawn; run(\\\"git\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"import {spawn} from \\\"node:child_process\\\"; function run(launch){launch(\\\"git\\\");} run(spawn);\" (unanalyzable reference); module initializer invalidRows: generated source: \"import {spawn} from \\\"node:child_process\\\"; let run; run=spawn; run(\\\"git\\\");\" (unanalyzable reference); module initializer invalidRows: generated source: \"const source='import {spawn} from \\\"node:child_process\\\"; spawn(\\\"git\\\");';\" (unanalyzable reference); module initializer invalidRows: generated source: 'import childProcess from \"node:child_process\"; childProcess.spawn(\"one\"); childProcess.spawn(\"two\");' (unanalyzable reference); module initializer counted: generated source: \"import {spawn} from \\\"node:child_process\\\"; spawn(\\\"git\\\", [], {windowsHide:true});\" (unanalyzable reference); module initializer referenceCases: generated source: 'import childProcess from \"node:child_process\"; const original = childProcess.spawn;' (unanalyzable reference); module initializer referenceCases: generated source: 'const processes = await import(\"node:child_process\");' (unanalyzable reference); module initializer referenceCases: generated source: 'const childProcess = require(\"node:child_process\") as typeof import(\"node:child_process\");' (unanalyzable reference); module initializer referenceCases: generated source: 'const {spawn} = require(\"node:child_process\");' (unanalyzable reference); module setup: generated source: 'import * as childProcess from \"node:child_process\"; function run(module) { module.spawn(\"one\"); module.spawn(\"two\"); } run(childProcess);' (unanalyzable reference); module setup: generated source: 'import * as childProcess from \"node:child_process\"; const refused = assert.rejects(use(childProcess)); await refused; await assert.rejects(use(childProcess));' (unanalyzable reference); module setup: generated source: 'import * as childProcess from \"node:child_process\"; const result = childProcess.spawnSync(\"git\"); result.stdout; result.status;' (unanalyzable reference); module setup: generated source: 'import {spawn} from \"node:child_process\"; const run = spawn.bind(null); run(\"a\"); run(\"b\");' (unanalyzable reference); module setup: generated source: 'import * as cp from \"node:child_process\"; cp.spawn.call(cp, \"x\");' (unanalyzable reference); module setup: generated source: `import {spawn} from \"node:child_process\"; const result = spawn.${method}(null, ${method === \"call\" ? '\"x\"' : '[\"x\"]'}); result.stdout;` (unanalyzable reference); module setup: generated source: '\"node:child_process\"' (unanalyzable reference); module setup: generated source: '[\"node:child_process\"]' (unanalyzable reference); module setup: generated source: 'import * as childProcess from \"node:child_process\"; childProcess.spawn(\"one\"); childProcess.spawn(\"two\");' (unanalyzable reference). test \"child-process catches survive allowances and exclude ordinary launches\": two in-memory child_process fixture strings; no process is launched."
+      },
+      "scripts/package-task-report.test.mts": {
+        "count": 3,
+        "reason": "runScript: execFile launches a child process in a unit test.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed."
+      },
+      "scripts/pre-push-affected-base.test.mts": {
+        "count": 1,
+        "reason": "gitCommand: execFileSync(...) (child launch)."
+      },
+      "scripts/pre-push-forwarding.test.mts": {
+        "count": 2,
+        "reason": "test \"the regular pre-push hook forwards ref bytes, arguments and the gate exit code\": execFileSync(...) (child launch); run: spawnSync(...) (child launch)."
+      },
+      "scripts/pre-push-node-pin.test.mts": {
+        "count": 1,
+        "reason": "run: spawnSync launches a child process in a unit test."
+      },
+      "scripts/run-script-tests.test.mts": {
+        "count": 1,
+        "reason": "runRunnerFixture: spawnSync(...) (child launch)."
+      },
+      "scripts/story-test-selection.test.mts": {
+        "count": 1,
+        "reason": "test \"on the live repository the plan is the answer of Storybook's own stats build\": execFileSync launches a child process in a unit test."
+      },
+      "scripts/test-file-progress.test.mts": {
+        "count": 5,
+        "reason": "result: spawnSync launches a child process in a unit test.; child: spawn launches a child process in a unit test.; test \"a run killed while a file hangs leaves that file named in the report\": spawnSync launches a child process in a unit test.; killed: spawnSync launches a child process in a unit test.; result: spawnSync launches a child process in a unit test."
+      },
+      "scripts/test-process-guard.test.mts": {
+        "count": 4,
+        "reason": "runProbe: generated source: `import { spawnSync } from \"node:child_process\";\\n${source}\\n` (unanalyzable reference); test \"CAI-3172: under node --test, as package scripts run it, a passing test file that starts docker fails the run\": generated source: `import { spawnSync } from \"node:child_process\";\\nimport test from \"node:test\";\\ntest(\"swallows the failure\", () => { spawnSync(\"docker\", [\"info\"]); });\\n` (unanalyzable reference); test \"CAI-3172: a guarded child killed before it reports still fails the run through its log\": generated source: `import { spawnSync } from \"node:child_process\"; spawnSync(\"docker\", [\"ps\"]); process.kill(process.pid, \"SIGKILL\");` (unanalyzable reference); test \"CAI-3172: a guarded child given a PATH without the shims gets them back first\": generated source: `import { spawnSync } from \"node:child_process\"; spawnSync(\"launchctl\", [\"help\"]);` (unanalyzable reference); runProbe: spawnSync(...) (child launch); test \"CAI-3172: under node --test, as package scripts run it, a passing test file that starts docker fails the run\": spawnSync(...) (child launch)."
+      },
+      "scripts/turbo-workspace-coverage.test.mts": {
+        "count": 1,
+        "reason": "commandRun: spawnSync launches a child process in a unit test."
+      },
+      "scripts/verify-corpus-manifest.test.mts": {
+        "count": 1,
+        "reason": "runFixture: spawn(...) (child launch)."
+      },
+      "scripts/web-test-progress.test.mts": {
+        "count": 4,
+        "reason": "test \"an interrupted test leaves its file named in the timeout report\": spawn(...) (child launch); test \"the live reporter names each unfinished file and preserves test failure exit codes\": spawnSync(...) (child launch); terminateFixture: spawnSync(...) (child launch); test \"a passing file does not clear an earlier failed file from the progress report\": spawnSync(...) (child launch)."
+      }
+    }
+  },
+  "no-internal-module-mock": {
+    "files": {
+      "packages/cli/test/corpus-launch.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/corpus-restart-census.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/mcp-mux-runtime.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/mcp-registration.test.mts": {
+        "count": 4,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/model-gateway-command.test.mts": {
+        "count": 3,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-cloudflare-flow.test.mts": {
+        "count": 4,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-cloudflare-tunnel.test.mts": {
+        "count": 1,
+        "reason": "test \"failed atomic publication leaves credentials absent and resumes without another create\": context.mock.method(nodeConfigWriteOperations)"
+      },
+      "packages/cli/test/setup-cloudflare.test.mts": {
+        "count": 2,
+        "reason": "helper actionSession: mock.method(SYSTEM_TOOL_CLOCK); helper actionSession: mock.method(SYSTEM_TOOL_CLOCK)"
+      },
+      "packages/cli/test/setup-command-flows.test.mts": {
+        "count": 2,
+        "reason": "shared setup for tests `default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, \"CAI-3134 setup hands its browser to the runner and the final check only in an interactive terminal\", \"CAI-3195 a setup question waits past ten minutes for its answer\", \"CAI-3195 off a terminal setup refuses at once and never waits for a question\": mock.module(\"../src/setup-answers.ts\"); shared setup for tests `default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, \"CAI-3134 setup hands its browser to the runner and the final check only in an interactive terminal\", \"CAI-3195 a setup question waits past ten minutes for its answer\", \"CAI-3195 off a terminal setup refuses at once and never waits for a question\": mock.module(\"../src/setup-runner.ts\")"
+      },
+      "packages/cli/test/setup-command-tools.test.mts": {
+        "count": 2,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-gateway-runtime.test.mts": {
+        "count": 4,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-mcp.test.mts": {
+        "count": 3,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-readiness-docker.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-receipt-footprint.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-tool-install.test.mts": {
+        "count": 2,
+        "reason": "module setup: Use the real workspace module in this test.; module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/setup-windows-tool-resolution.test.mts": {
+        "count": 1,
+        "reason": "module setup: Use the real workspace module in this test."
+      },
+      "packages/cli/test/uninstall-gateway-client.test.mts": {
+        "count": 1,
+        "reason": "test \"CAI-3199: a member whose host confirms the revoke prints no gateway key line\": Use the real workspace module in this test."
+      },
+      "packages/corpus-core/src/bridges-cache.test.ts": {
+        "count": 2,
+        "reason": "shared setup for tests \"bridge embedding cache\", \"saves two completed batches before a failure and resumes only missing texts in order\", \"saves 256 missing chunks once and 257 missing chunks as 256 then 1\", \"returns an empty index without embedding or saving vectors\", \"returns literal warm-cache bridge bytes with zero embeds and keeps a disabled cache untouched\": vi.mock(\"./embed.ts\"); shared setup for tests \"bridge embedding cache\", \"saves two completed batches before a failure and resumes only missing texts in order\", \"saves 256 missing chunks once and 257 missing chunks as 256 then 1\", \"returns an empty index without embedding or saving vectors\", \"returns literal warm-cache bridge bytes with zero embeds and keeps a disabled cache untouched\": vi.mock(\"./vec-store.ts\")"
+      },
+      "packages/corpus-core/src/corpus.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"loadCorpus coverage\", \"surfaces a readdir failure as a coverage record\", \"surfaces an unreadable _topics directory as a coverage record\", \"does not record a missing optional _topics directory\", \"follows a valid root symlink consistently for documents and topics\", \"records and skips a live _topics symlink outside the corpus\", \"records an ENOENT for a nested _topics directory\", \"records an ENOENT for a dangling _topics symlink\", \"records a symlinked topic manifest as a slug-scoped failure\", \"records a symlinked topic directory as a broad enumeration failure\", \"surfaces a topic readFile failure as a coverage record\", \"surfaces a topic stat failure as a coverage record\", \"records a root failure when the root disappears before optional _topics is checked\", \"surfaces a topic parse null as a coverage record\", \"surfaces a thrown topic parse failure as a coverage record\", \"surfaces a readFile failure as a coverage record\", \"surfaces a stat failure as a coverage record\", \"does not render a clean disposition miss when an unread document was dropped\", \"strips every corpus-root occurrence from an unstructured coverage reason\", \"reports complete coverage and preserves the clean miss for a readable corpus\", \"loadTopics coverage\", \"returns a coverage failure when the topic directory cannot be read\", \"reports complete coverage for a readable empty topic set\", \"records a missing AIDB root as a corpus load failure\", \"fails closed for an unrecognized topic coverage operation\": vi.mock(\"@cairn/core\")"
+      },
+      "packages/corpus-core/src/dedupe.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"sharedStem\", \"is true when one normalized stem is a -boundary prefix of the other\", \"is true for an identical stem in two folders\", \"rejects template collisions whose stems merely share a genre token\", \"nearDuplicates\", \"flags near-identical pairs on cosine alone (no shared stem required)\", \"flags mid-band pairs only WITH a shared stem (possible-overlap)\", \"rejects a mid-band pair without a shared stem (template collision)\", \"excludes the handoff genre even at cosine 1.0\", \"duplicatesOfText\", \"returns the near-dups of a candidate's content, excluding its own path\": vi.mock(\"./embed.ts\")"
+      },
+      "packages/corpus-core/src/embed-source.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"the embedder loads only the verified pinned model\", \"hands fastembed the verified directory and the pinned graph, never its own download\", [\n\t\t[\"MODEL_HASH_MISMATCH\", \"cached onnx/model.onnx has SHA-256 0000, expected 828e\"],\n\t\t[\"MODEL_DOWNLOAD_FAILED\", \"the pinned source answered HTTP 403 for onnx/model.onnx\"],\n\t\t[\"MODEL_SOURCE_UNREACHABLE\", \"could not reach the pinned source to download onnx/model.onnx\"],\n\t] as const: vi.mock(\"./model-source.ts\")"
+      },
+      "packages/corpus-core/src/embed.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"withTimeout\", \"rejects when the promise never settles\", \"embedder init stall → BM25 degrade (CAI-135)\", \"returns null + marks the embedder unavailable instead of hanging\", \"short-circuits subsequent dense calls once unavailable\", \"the reason dense search is off (CAI-2457)\", \"records the load failure on one line once the embedder is unavailable\": vi.mock(\"./model-source.ts\")"
+      },
+      "packages/corpus-core/src/handoff.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"createHandoff\", \"refuses a header whose last line opens a quote it never closes, with nothing written\", \"writes the dated file AND updates INDEX.md live, with NO _inbox/ artifact\", \"rejects a non-handoff doc with NOT_A_HANDOFF\", \"refuses a secret in the body unless allow_secrets is set\", \"relinks the chain: prior SupersededBy, new Supersedes, INDEX head/status/summary\", \"first-in-series: Supersedes 'none \\u2014 first in series' and a fresh INDEX row appended\", \"aborts and rolls back on a stale INDEX (no new live file, prior head restored)\", \"keeps the new handoff and prior-head relink when prior-head durability is unconfirmed\", \"keeps the new handoff, prior-head relink, and INDEX when INDEX durability is unconfirmed\", \"stamps the new handoff file trust: trusted\", \"rejects a poisoned INDEX Head that is not a bare handoff basename (F2 path injection)\", \"stamps Scope authoritatively from the arg, overriding a contradicting/absent body (F8)\", \"REPLACES (not duplicates) SupersededBy when the prior head has CRLF line endings (F4)\": vi.mock(\"./stage-live.ts\")"
+      },
+      "packages/corpus-core/src/hybrid.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"rrfFuse\", \"ranks a doc placed high in both lists first\", \"sums reciprocal ranks across lists (k=60)\", \"dedupes a doc appearing in one list only\", \"rrfFuseScored\", \"returns each path with its fused score, sorted descending\", \"denseRank\", \"ranks by max-pooled cosine and reports the best chunk\": vi.mock(\"./embed.ts\")"
+      },
+      "packages/corpus-core/src/inbox-publisher-concurrency.test.ts": {
+        "count": 1,
+        "reason": "test \"(e) the second public promotion enters only after the first final topic operation\": vi.spyOn(queue)"
+      },
+      "packages/corpus-core/src/inbox-publisher-scanner-stub.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"promoteInbox with a scanner that cannot run (CAI-2067)\", \"refuses secret-scan-failed and leaves the entry staged with nothing written\": vi.mock(\"./secret-scan.ts\")"
+      },
+      "packages/corpus-core/src/inbox-publisher-secret-oracle.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"no unconsented credential reaches the bytes a promotion writes (CAI-2067)\", `holds for a credential planted in the ${placement} placement`, \"holds for several credentials planted together, beside a visible same-kind example\", \"sees every placement reach disk once the scan is out of the way, so the property above can fail\": vi.mock(\"./secret-scan.ts\")"
+      },
+      "packages/corpus-core/src/labels.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"extractTags\", \"parses an inline array, lowercasing + de-quoting + de-duping\", \"parses a block list\", \"parses CRLF frontmatter identically\", \"suggestLabelsForDoc: gap-finder\", \"scores an ad-hoc vector through the shared core\", \"suggests a tag ≥2 near neighbours carry that the anchor lacks\", \"never suggests a label the anchor already has (it's a gap-finder)\", \"suggests topic membership from neighbours' topics\", \"suggestLabelsScan\", \"flattens suggestions across docs, tagged with their path, sorted by confidence\": vi.mock(\"./embed.ts\")"
+      },
+      "packages/corpus-core/src/register-tools-provenance.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"aidb_get carries provenance labels\", \"labels a trusted-stamped handoff unreviewed and agent-written, with its author, above a note on its own frontmatter\", SEARCH_FIXTURES.map((fixture) => [fixture.path, fixture] as const), \"labels the bytes it returns when the file changed after the corpus loaded\", [\n\t[\"hybrid\", {dense: true, regex: false}],\n\t[\"keyword-only\", {dense: false, regex: false}],\n\t[\"regex\", {dense: false, regex: true}],\n], \"aidb_recurrence carries provenance labels on every hit\", RECURRENCE_FIXTURES.map((fixture) => [fixture.path, fixture] as const), \"aidb_disposition_lookup carries provenance labels on every match\", DISPOSITION_FIXTURES.map((fixture) => [fixture.path, fixture] as const), \"author labels cannot forge corpus tool responses\", \"rejects forged labels in get, search, recurrence and disposition responses while preserving a real semicolon\": vi.mock(\"./hybrid.ts\")"
+      },
+      "packages/corpus-core/src/register-tools-refusal.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"staged-write refusal boundary\", \"preserves the complete fixed reconnect action in text and structured refusals\", [\n\t\t\"/mcp\",\n\t\t\"Cairn was updated. Run /mcp/child to reconnect, then retry.\",\n\t\t\"Cairn was updated. Run /mcp to reconnect, then retry. /tmp/cai2731/private.md\",\n\t\t\"Cairn was updated. Run /mcp to reconnect, then retry. ENOENT: open '/tmp/cai2731/private.md'\",\n\t\t\"ENOENT: Cairn was updated. Run /mcp to reconnect, then retry.\",\n\t\t\"Prefix Cairn was updated. Run /mcp to reconnect, then retry.\",\n\t\t\"Cairn was updated. Run /mcp to reconnect, then retry. suffix\",\n\t\t\"Cairn was updated. Run /mcp to reconnect, then retry. \",\n\t], \"keeps the failure kind while removing generated POSIX, Windows, and errno details\", guardRefusalCases, [\n\t\t{\n\t\t\tkind: \"quoted POSIX\",\n\t\t\treason: \"cannot read\",\n\t\t\tmessage: \"cannot read '/tmp/CAI-2073 Sentinel/My Documents/secret-notes.md'\",\n\t\t},\n\t\t{\n\t\t\tkind: \"unquoted POSIX\",\n\t\t\treason: \"expected a canonical block\",\n\t\t\tmessage: \"expected a canonical block in /tmp/CAI-2073 Sentinel/.config/cairn/corpus.json\",\n\t\t},\n\t\t{\n\t\t\tkind: \"quoted Windows\",\n\t\t\treason: \"cannot read\",\n\t\t\tmessage: String.raw`cannot read \"C:\\CAI-2073 Sentinel\\My Documents\\secret-notes.md\"`,\n\t\t},\n\t\t{\n\t\t\tkind: \"unquoted Windows\",\n\t\t\treason: \"expected a canonical block\",\n\t\t\tmessage: String.raw`expected a canonical block in C:\\CAI-2073 Sentinel\\.config\\cairn\\corpus.json`,\n\t\t},\n\t], \"read, search, and index status refusals keep their code and reason without filesystem details\", \"coverage refusals keep their relative failure while redacting foreign paths and filesystem errors\", pathFreeRefusalMessages: vi.mock(\"./write.ts\")"
+      },
+      "packages/corpus-core/src/register-tools-search-mode.test.ts": {
+        "count": 1,
+        "reason": "shared setup for tests \"aidb_search names its mode and why it is keyword-only\", \"says hybrid and carries no keyword-only line when the model loaded\", \"says keyword-only and the load failure when the model did not load\", \"says keyword-only because dense is turned off, not because the model failed\", \"names the reason on a search with no matches\", \"keeps the regex mode line and adds no keyword-only line on the regex path\", \"never omits the mode, and says keyword-only exactly when the model is not loaded\", \"similarity tools refuse with the reason instead of answering empty\", calls, \"search health check and index_status report the downgrade\", \"fails loudly with the reason when the model did not load, and keeps serving\", \"states the configured keyword-only mode without failing\", \"passes with no downgrade text when the model loaded\": vi.mock(\"./model-source.ts\")"
+      },
+      "packages/corpus-core/src/register-tools-write-errors.test.ts": {
+        "count": 2,
+        "reason": "shared setup for tests \"publisher errors through MCP tools\", [\n\t\t[\"aidb_write\", \"DURABILITY_UNCONFIRMED\"],\n\t\t[\"aidb_write\", \"PUBLISHER_ORPHANED\"],\n\t\t[\"create_handoff\", \"DURABILITY_UNCONFIRMED\"],\n\t\t[\"create_handoff\", \"PUBLISHER_ORPHANED\"],\n\t] as const: vi.mock(\"./write.ts\"); shared setup for tests \"publisher errors through MCP tools\", [\n\t\t[\"aidb_write\", \"DURABILITY_UNCONFIRMED\"],\n\t\t[\"aidb_write\", \"PUBLISHER_ORPHANED\"],\n\t\t[\"create_handoff\", \"DURABILITY_UNCONFIRMED\"],\n\t\t[\"create_handoff\", \"PUBLISHER_ORPHANED\"],\n\t] as const: vi.mock(\"./handoff.ts\")"
+      },
+      "packages/corpus-core/src/topic-warning.test.ts": {
+        "count": 2,
+        "reason": "shared setup for tests \"topicless write warnings\", \"warns after staging, keeps the file, and renders ranked suggestions plus the follow-up\", \"keeps suggestions and the roster when a non-canonical manifest is present\", \"returns the existing success result without warning or embedding when topics are assigned\", \"reports unavailable suggestions and still prints the roster\", \"reports an index failure explicitly instead of rendering an empty success\", \"redacts paths and filesystem diagnostics from topic warning failures\", \"returns the staged locator when total warning work times out\", \"marks the parsed roster partial when corpus coverage is incomplete\", \"keeps suggestions and parsed topics visible when a canonical manifest fails\", \"marks the fallback roster partial when the staged file cannot be read\", \"redacts the corpus root and absolute staged path from a read failure warning\", \"topicless update warnings\", \"gives aidb_update the same warning after staging the revision\", \"does not warn when the live document already belongs to a topic manifest\": vi.mock(\"./embed.ts\"); shared setup for tests \"topicless write warnings\", \"warns after staging, keeps the file, and renders ranked suggestions plus the follow-up\", \"keeps suggestions and the roster when a non-canonical manifest is present\", \"returns the existing success result without warning or embedding when topics are assigned\", \"reports unavailable suggestions and still prints the roster\", \"reports an index failure explicitly instead of rendering an empty success\", \"redacts paths and filesystem diagnostics from topic warning failures\", \"returns the staged locator when total warning work times out\", \"marks the parsed roster partial when corpus coverage is incomplete\", \"keeps suggestions and parsed topics visible when a canonical manifest fails\", \"marks the fallback roster partial when the staged file cannot be read\", \"redacts the corpus root and absolute staged path from a read failure warning\", \"topicless update warnings\", \"gives aidb_update the same warning after staging the revision\", \"does not warn when the live document already belongs to a topic manifest\": vi.mock(\"./hybrid.ts\")"
+      },
+      "packages/corpus-core/vitest.setup.ts": {
+        "count": 1,
+        "reason": "ensureModelFiles guard shared by corpus-core tests: vi.mock(\"./src/model-source.ts\")"
+      },
+      "packages/sidecar/test/compose-fleet-startup.test.mts": {
+        "count": 2,
+        "reason": "test \"a dial arriving before the startup reconciliation commits is unavailable\": context.mock.method(ConnectorUplinkServer); test \"a corrupt state document starts no uplink, names the recovery step, and keeps serving the browser\": context.mock.method(ConnectorUplinkServer)"
+      }
+    }
+  },
+  "no-test-sleep": {
+    "files": {
+      "apps/web/test/agent-take-over-below-takeover-protocol.test.mts": {
+        "count": 1,
+        "reason": "mountAgentPage: patches the React act flag through an opaque global-object argument."
+      },
+      "apps/web/test/chat-code-copy.test.mts": {
+        "count": 1,
+        "reason": "mountAgentMessage: patches the React act flag through an opaque global-object argument."
+      },
+      "apps/web/test/corpus-scripted-server.mts": {
+        "count": 1,
+        "reason": "scheduleBody: spaces scripted body replies."
+      },
+      "apps/web/test/sidecar-socket.test.mts": {
+        "count": 31,
+        "reason": "dispose: deletes the replaced global setTimeout property when restoring the browser environment. createSidecarHookHarness: reads and installs socket, window and timer descriptors and retains their opaque results; dispose: restores descriptors and deletes missing global properties; the reachable-probe test callback: replaces and restores fetch and location through opaque global-object calls."
+      },
+      "apps/web/test/support/command-launch.mts": {
+        "count": 2,
+        "reason": "execFileAsync: enforces the command timeout and escalates a child that survives the kill grace."
+      },
+      "apps/web/test/support/corpus-inbox-switch-measure.mts": {
+        "count": 4,
+        "reason": "untilBodiesArrived: polls body reply counts; openInboxBefore: observes delayed inbox replies before switching."
+      },
+      "apps/web/test/support/corpus-mount-measure.mts": {
+        "count": 2,
+        "reason": "openSignedInFleet: waits for fleet observations to accumulate; measureCorpusClick: retains the body-arrival measurement window."
+      },
+      "apps/web/test/support/fake-sidecar-socket.mts": {
+        "count": 3,
+        "reason": "constructor: schedules socket opening; sendLoginMessage: defers the login reply; deliver: defers socket messages."
+      },
+      "apps/web/test/support/fleet-dashboard-page.mts": {
+        "count": 1,
+        "reason": "openDashboardPage: patches the React act flag through an opaque global-object argument."
+      },
+      "apps/web/test/support/live-smoke-support.mts": {
+        "count": 1,
+        "reason": "waitForExit: bounds child shutdown."
+      },
+      "apps/web/test/support/run-web-test-suite.mts": {
+        "count": 1,
+        "reason": "setTimeout in run-web-test-suite startup: bounds the test worker startup before its reporting channel opens."
+      },
+      "apps/web/test/support/smoke-runtime.mts": {
+        "count": 1,
+        "reason": "waitForHttp: polls the smoke runtime health endpoint."
+      },
+      "apps/web/test/support/touch-targets.mts": {
+        "count": 1,
+        "reason": "mountPageStory: patches the React act flag through an opaque global-object argument."
+      },
+      "apps/web/test/support/user-input-browser-harness.mts": {
+        "count": 1,
+        "reason": "mountUserInput: lets xterm record composition completion before Enter."
+      },
+      "apps/web/test/tunnel-session.test.mts": {
+        "count": 12,
+        "reason": "withServedWindow and the unauthenticated-transport test callback: read, replace, delete and restore the window slot and use its opaque saved value."
+      },
+      "packages/cli/test/corpus-restart-canary.test.mts": {
+        "count": 1,
+        "reason": "until: polls the restart canary condition."
+      },
+      "packages/cli/test/corpus-restart-control.test.mts": {
+        "count": 1,
+        "reason": "test R8 a child that stops reading its input fails the request instead of crashing the process: waits for the child marker before testing EPIPE."
+      },
+      "packages/cli/test/fixtures/backup-cli.mts": {
+        "count": 1,
+        "reason": "the fixture callback for blocked backup acquisition: deliberately blocks the worker with Atomics wait after recording its marker."
+      },
+      "packages/cli/test/fixtures/backup-windows-cli.mts": {
+        "count": 3,
+        "reason": "whenControlSays: polls the external control file; steppedScheduler: polls the named fire command. the pre-hello stalled-worker branch: deliberately blocks with Atomics wait for the runner timeout control."
+      },
+      "packages/cli/test/fixtures/stepped-scheduler.mts": {
+        "count": 1,
+        "reason": "fileSteppedScheduler: polls the external scheduler control file."
+      },
+      "packages/cli/test/fixtures/witness-worker.mts": {
+        "count": 1,
+        "reason": "setInterval in the witness-worker push branch: keeps the child alive after its push witness."
+      },
+      "packages/cli/test/mcp-mux-runtime.test.mts": {
+        "count": 3,
+        "reason": "mockFetch: installs a network fake through an opaque global-object argument and retains the returned mock for restoration."
+      },
+      "packages/cli/test/setup-cloudflare-flow.test.mts": {
+        "count": 1,
+        "reason": "test \"default command creates tunnel, DNS and Access in order and fresh flow adopts them\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source."
+      },
+      "packages/cli/test/setup-cloudflare.test.mts": {
+        "count": 1,
+        "reason": "test \"a missing page, malformed envelope, wrong page, and denied observations never become absence\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source."
+      },
+      "packages/cli/test/setup-receipt-footprint.test.mts": {
+        "count": 1,
+        "reason": "serveDownloads: installs the download fake through an opaque global-object argument."
+      },
+      "packages/cli/test/setup-tool-install.test.mts": {
+        "count": 10,
+        "reason": "test \"a verified download becomes executable and resolves from the next login shell\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"a verified download becomes executable and resolves from the next login shell\": Cannot analyze timer reach request.mock.callCount(): unsupported use of a scheduling source.; test \"failed, empty and corrupt downloads never publish a tool or PATH line\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"an existing target or symlink is left untouched\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"an unsupported POSIX shell is refused before the real lookup spawn\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"checks of every absent tool perform no network or filesystem writes\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"checks of every absent tool perform no network or filesystem writes\": Cannot analyze timer reach request.mock.callCount(): unsupported use of a scheduling source.; test \"checks of every absent tool perform no network or filesystem writes\": Cannot analyze timer reach request.mock.callCount(): unsupported use of a scheduling source.; test \"new tools and staging output stay private under umask 002\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source.; test \"cloudflared downloads require the matching release asset digest\": Cannot analyze timer reach globalThis: unsupported use of a scheduling source."
+      },
+      "packages/cli/test/support/corpus-launch-fixture.mts": {
+        "count": 1,
+        "reason": "waitForCorpusDaemonExit: polls the daemon process until it exits."
+      },
+      "packages/cli/test/support/corpus-restart-scene.mts": {
+        "count": 1,
+        "reason": "until: polls the restart scene condition with its abort signal."
+      },
+      "packages/cli/test/support/processes.mts": {
+        "count": 1,
+        "reason": "waitFor: spaces process observations while respecting cancellation."
+      },
+      "packages/cli/test/support/telemetry-git-fixture.mts": {
+        "count": 1,
+        "reason": "mockTelemetryGit: kills a child at the supplied command timeout and restores the unref mock after close."
+      },
+      "packages/connector/test/corpus-lingering-publisher.mts": {
+        "count": 3,
+        "reason": "setInterval in corpus-lingering-publisher: keeps the fixture alive; setTimeout in the reply-then-audit and split-audit output callbacks: schedules delayed audit output."
+      },
+      "packages/connector/test/corpus-operation-crash.test.mts": {
+        "count": 1,
+        "reason": "probe: kills a crash-control child at the connector hang ceiling."
+      },
+      "packages/connector/test/corpus-relay-listener.test.mts": {
+        "count": 1,
+        "reason": "waitUntil: bounds the relay-listener condition wait."
+      },
+      "packages/connector/test/dispatch-roster-agent-id.test.mts": {
+        "count": 2,
+        "reason": "test the connector stamps identities before the roster merge, so a renamed parent keeps its lanes: supplies real schedulers to both dispatch participants."
+      },
+      "packages/connector/test/dispatch-roster.test.mts": {
+        "count": 1,
+        "reason": "waitFor: spaces roster-condition observations."
+      },
+      "packages/connector/test/launch-models-runner.test.mts": {
+        "count": 1,
+        "reason": "until: polls the launched-model condition."
+      },
+      "packages/connector/test/node-lock-probe.mts": {
+        "count": 1,
+        "reason": "main: keeps the lock-probe process alive after setup."
+      },
+      "packages/connector/test/node-lock.test.mts": {
+        "count": 3,
+        "reason": "waitForOperation: bounds the lock operation; runProbe: bounds child completion and individual line delivery."
+      },
+      "packages/connector/test/roster-mutation.test.mts": {
+        "count": 2,
+        "reason": "scheduleRealTimeout: binds the real timer before the roster tests replace globals. withTestHangCeiling: invokes the opaque bound real timer to bound roster operations."
+      },
+      "packages/connector/test/support/await-with-deadline.mts": {
+        "count": 1,
+        "reason": "awaitWithDeadline: rejects a connector test operation that exceeds its deadline."
+      },
+      "packages/connector/test/support/settle.mts": {
+        "count": 1,
+        "reason": "waitUntil: spaces connector-condition observations."
+      },
+      "packages/connector/test/transcript-codex-app-server-executor.test.mts": {
+        "count": 1,
+        "reason": "test a missing codex executable refuses the codex start, typed, and the connector keeps serving other actions: supplies the executor timer adapter."
+      },
+      "packages/corpus-core/src/publisher-durability.test.ts": {
+        "count": 1,
+        "reason": "withChildHangCeiling: bounds a publisher child during durability checks."
+      },
+      "packages/herdr-client/test/applied-pane-geometry.test.mts": {
+        "count": 3,
+        "reason": "source: setTimeout(() => undefined, 0) schedules a timer in test code.; source: setTimeout(callback, delayMs) schedules a timer in test code.; source: setTimeout(() => undefined, 0) schedules a timer in test code."
+      },
+      "packages/herdr-client/test/daemon-socket-client.test.mts": {
+        "count": 6,
+        "reason": "setRealTimeout: Cannot analyze timer reach globalThis.setTimeout.bind(globalThis): unsupported use of a scheduling source.; timeoutOperation: Cannot analyze timer reach timeoutHandle = setRealTimeout(() => {\n        rejectTimeout(new Error(\n          `${testName}: awaited operation exceeded the real-time test ceiling`,\n        ));\n      }, REAL_TEST_AWAIT_CEILING_MILLISECONDS): unsupported use of a scheduling source.; fixture: setTimeout(() => socket.emitData(\"{\"), 4) schedules a timer in test code.; fixture: setTimeout(() => socket.emitData(\"\\\"id\\\":\"), 8) schedules a timer in test code.; fixture: setTimeout(() => socket.emitData(\"\\\"still-partial\\\"\"), 12) schedules a timer in test code.; fixture: setTimeout(() => {\n        respond(socket, request.id, {\n          type: \"pong\",\n          version: \"test\",\n          protocol: HERDR_DAEMON_PROTOCOL_VERSION,\n          capabilities: {},\n        });\n      }, pingDelayMs) schedules a timer in test code."
+      },
+      "packages/herdr-client/test/feed-cycle-diagnostics.test.mts": {
+        "count": 3,
+        "reason": "source: setTimeout(() => undefined, 0) schedules a timer in test code.; source: setTimeout(callback, delayMs) schedules a timer in test code.; source: setTimeout(() => undefined, 0) schedules a timer in test code."
+      },
+      "packages/herdr-client/test/herdr-client.test.mts": {
+        "count": 3,
+        "reason": "timeout: setTimeout(() => {\n          if (settled) {\n            return;\n          }\n          settled = true;\n          const waiterIndex = this.commandWaiters.indexOf(waiter);\n          if (waiterIndex >= 0) {\n            this.commandWaiters.splice(waiterIndex, 1);\n          }\n          reject(new Error(\n            `timed out waiting for ${method} command after ${timeoutMilliseconds} ms`,\n          ));\n        }, remainingMilliseconds) schedules a timer in test code.; waitForCondition: setTimeout(resolve, 5) schedules a timer in test code.; inertHandle: setTimeout(() => undefined, 0) schedules a timer in test code."
+      },
+      "packages/mcp/test/forward-write.test.mts": {
+        "count": 1,
+        "reason": "ceiling: setTimeout(() => {\n\t\texpired = true;\n\t}, HANG_CEILING_MILLISECONDS) schedules a timer in test code."
+      },
+      "packages/mcp/test/support.mts": {
+        "count": 1,
+        "reason": "waitForFrame: rejects missing MCP wire frames at its deadline."
+      },
+      "packages/movement/test/support/test-helpers.mts": {
+        "count": 1,
+        "reason": "waitForPromiseWithTimeout: rejects an unsettled movement-test promise at the package ceiling."
+      },
+      "packages/sidecar/test/attach-smoke.mts": {
+        "count": 2,
+        "reason": "send: delays a smoke send; runSmoke: observes attachment after sending."
+      },
+      "packages/sidecar/test/bypass-spawn.test.mts": {
+        "count": 1,
+        "reason": "untilListed: polls the bypass-spawn listing."
+      },
+      "packages/sidecar/test/cairn-agent-id-harness.mts": {
+        "count": 2,
+        "reason": "identityHarness: supplies a cancellable real timer; until: polls identity observations."
+      },
+      "packages/sidecar/test/compose-fleet-startup.test.mts": {
+        "count": 1,
+        "reason": "settle: spaces fleet-startup observations."
+      },
+      "packages/sidecar/test/compose-local-connector.test.mts": {
+        "count": 1,
+        "reason": "test: bounds each named composition case with a watchdog."
+      },
+      "packages/sidecar/test/connector-uplink-harness.mts": {
+        "count": 1,
+        "reason": "waitFor: polls the real uplink harness condition."
+      },
+      "packages/sidecar/test/connector-uplink-lifetime.property.test.mts": {
+        "count": 1,
+        "reason": "waitUntil: spaces uplink-lifetime observations."
+      },
+      "packages/sidecar/test/connector-uplink-memory-transport.mts": {
+        "count": 1,
+        "reason": "openLink: schedules the delayed-open transport hazard."
+      },
+      "packages/sidecar/test/connector-uplink-readmit-attach.test.mts": {
+        "count": 1,
+        "reason": "test a streaming pane accepts the replacement connector baseline across a process swap: answers newly recorded observations on an interval."
+      },
+      "packages/sidecar/test/connector-uplink-test-deadline.mts": {
+        "count": 2,
+        "reason": "awaitUplinkOperation: bounds an uplink operation; waitForUplinkCondition: spaces uplink observations."
+      },
+      "packages/sidecar/test/connector-uplink-two-session.test.mts": {
+        "count": 1,
+        "reason": "waitForFloodDiffs: polls flood progress within the remaining deadline."
+      },
+      "packages/sidecar/test/corpus-inbox-handler.test.mts": {
+        "count": 1,
+        "reason": "nextFrame: wakes the corpus-inbox frame waiter when no frame arrives."
+      },
+      "packages/sidecar/test/corpus-write-handler.test.mts": {
+        "count": 1,
+        "reason": "nextFrame: wakes the corpus-write frame waiter when no frame arrives."
+      },
+      "packages/sidecar/test/feed-question-harness.mts": {
+        "count": 4,
+        "reason": "withFakeClock: replaces and restores the timer for stepped question-harness callbacks. withFakeClock: also tracks references retained through opaque global timer assignments."
+      },
+      "packages/sidecar/test/feed-smoke.mts": {
+        "count": 2,
+        "reason": "startAgentWhenShellIsReady: spaces shell-readiness retries; waitForFrame: polls smoke wire frames."
+      },
+      "packages/sidecar/test/feed.test.mts": {
+        "count": 1,
+        "reason": "wait: observes the feed timer window."
+      },
+      "packages/sidecar/test/fleet-answer-port.test.mts": {
+        "count": 2,
+        "reason": "REAL_SET_TIMEOUT: binds the real timer before fleet-answer fake clocks; withRealTestDeadline: invokes the bound real timer for its ceiling."
+      },
+      "packages/sidecar/test/fleet-fence-harness.mts": {
+        "count": 1,
+        "reason": "waitFor: spaces fleet-fence condition observations."
+      },
+      "packages/sidecar/test/fleet-spawn-harness.mts": {
+        "count": 2,
+        "reason": "waitForRealHarness: polls real fleet-spawn observations; realTimer: supplies a cancellable scheduler."
+      },
+      "packages/sidecar/test/handshake.test.mts": {
+        "count": 2,
+        "reason": "scheduleRealTestTimeout: binds the real timer before handshake fake clocks; withRealHangCeiling: invokes the bound real timer for its ceiling."
+      },
+      "packages/sidecar/test/helpers.mts": {
+        "count": 4,
+        "reason": "withTestDeadline and waitForTestCondition: enforce operation ceilings; rawUpgrade: bounds the upgrade response; assertSocketStaysMute: observes a no-message window."
+      },
+      "packages/sidecar/test/host-feed-identity.test.mts": {
+        "count": 1,
+        "reason": "waitForCondition: spaces host-feed identity observations."
+      },
+      "packages/sidecar/test/input-smoke.mts": {
+        "count": 1,
+        "reason": "delayFor: spaces input-smoke actions."
+      },
+      "packages/sidecar/test/lease-smoke.mts": {
+        "count": 1,
+        "reason": "delay in the lease-smoke expiry phase: waits past the lease TTL before inspecting expiry events."
+      },
+      "packages/sidecar/test/occurrence-smoke.mts": {
+        "count": 8,
+        "reason": "request and next: bound unanswered daemon operations; createStartedAgent: waits for an interactive start; waitForInteractiveAgent: polls session readiness; startAgentWhenPaneFrees: spaces busy-pane retries; waitForLocalSpawnCapability: polls capability; exitAgentInPane: spaces interrupts and observes shutdown."
+      },
+      "packages/sidecar/test/round1-lock-controls.test.mts": {
+        "count": 1,
+        "reason": "withWorkers: aborts the lock-control workers at the package hang ceiling."
+      },
+      "packages/sidecar/test/router-smoke.mts": {
+        "count": 3,
+        "reason": "waitForHealth: spaces health probes; waitForFrame: bounds wire delivery; main: observes the router-smoke state window."
+      },
+      "packages/sidecar/test/router.test.mts": {
+        "count": 4,
+        "reason": "withInjectedPropertyTimers: replaces and restores scheduling for property cases; also tracks references retained through opaque global timer assignments."
+      },
+      "packages/sidecar/test/starting-smoke.mts": {
+        "count": 5,
+        "reason": "request and next: bound unanswered daemon operations; createStartedAgent: waits for interactive startup; waitForInteractiveAgent: polls readiness; startAgentWhenPaneFrees: spaces busy-pane retries."
+      },
+      "scripts/contract-browser-smoke.test.mts": {
+        "count": 1,
+        "reason": "the browser-contract smoke callback: reads the completion flag through an opaque global-object argument."
+      },
+      "scripts/package-task-report.test.mts": {
+        "count": 1,
+        "reason": "test \"an expired ceiling kills the launch and its child, and says it timed out\": setTimeout(resolve, 10) schedules a timer in test code."
+      }
+    }
+  },
+  "no-test-layout-matrix": {
+    "layout": "apps/web/test/layout-range-browser.test.mts",
+    "files": {
+      "apps/web/test/layout-range-dashboard-browser.test.mts": {
+        "count": 2,
+        "reason": "The test \"the home page shows the dashboard without horizontal scroll below desktop and the overview at desktop\" resizes across layouts and maps the expected viewport names."
+      },
+      "apps/web/test/touch-targets-stories.test.mts": {
+        "count": 2,
+        "reason": "module setup: existing setter-in-loop at for (const storyFile of storyFiles) { test `on a touch screen, every control in ${storyFile} is at least 44 px or exempt for an allowed reason`: existing setter-in-loop at for (const viewport of scanViewports) {"
+      }
+    }
+  },
+  "no-assertion-free-test": {
+    "files": {
+      "packages/cli/test/support/shared-test-powershell.mts": {
+        "count": 1,
+        "reason": "test: wrapper; forwards each test body to node:test."
+      },
+      "packages/connector/test/gateway-key-retention.test.mts": {
+        "count": 1,
+        "reason": "test: wrapper; forwards each test body to node:test."
+      },
+      "packages/connector/test/support/native-private-fixture.mts": {
+        "count": 1,
+        "reason": "privateFixtureTest: wrapper; forwards each test body to node:test."
+      },
+      "packages/corpus-core/src/corpus-write-lock-node.test.ts": {
+        "count": 4,
+        "reason": "test \"lets the next section in once the first releases\": no assertion; passes when lock.acquire does not throw; test \"lets the next section in after an abandoned one, not just a released one\": no assertion; passes when lock.acquire does not throw; test \"becomes available again once the holding process releases\": no assertion; passes when lock.acquire does not throw; test killProcessTreeTestName: no assertion; passes when lock.acquire does not throw."
+      },
+      "packages/critic-harness/test/seat-launcher.test.mts": {
+        "count": 1,
+        "reason": "test \"fleet handoff permits sibling creation under a held ancestor\": no assertion; passes when recheck does not throw."
+      },
+      "packages/host-service/test/windows-atomic-assets.test.mts": {
+        "count": 1,
+        "reason": "test \"extracted real index and asset stay inside packed dist with exact committed bytes\": helper; imported verifyAtomicPackage asserts."
+      },
+      "packages/host-service/test/windows-task-host-asset.test.mts": {
+        "count": 1,
+        "reason": "test \"extracted real index and asset stay inside packed dist with exact committed bytes\": helper; imported verifyHostPackage asserts."
+      },
+      "packages/sidecar/test/answer.test.mts": {
+        "count": 1,
+        "reason": "test: wrapper; forwards each test body to node:test."
+      },
+      "packages/sidecar/test/compose-local-connector.test.mts": {
+        "count": 1,
+        "reason": "test: wrapper; forwards each test body to node:test."
+      },
+      "packages/sidecar/test/registry-reload-windows.test.mts": {
+        "count": 1,
+        "reason": "test \"the real directory watch fires on a request moved into place\": no assertion; waits for two reloads; a missed watch fails only at the hang ceiling."
+      },
+      "scripts/check-eslint-rule-fixtures.test.mts": {
+        "count": 1,
+        "reason": "test \"the repository config reports each fixture's expected rule and severity\": helper; imported checkEslintRuleFixtures throws on a mismatch."
+      }
+    }
+  }
+}

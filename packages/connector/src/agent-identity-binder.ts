@@ -1,0 +1,310 @@
+import { supportedAgentKindFor } from "@cairn/contract";
+import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
+
+import type {
+  AgentIdentityRecord,
+  AgentIdentityStoreRead,
+  IdentityHintUpdate,
+  LaunchProcessUpdate,
+  ProcessIdentity,
+  ProviderTuple,
+  SessionRotation,
+} from "./agent-identities.ts";
+
+/** The newest reading of a terminal's agent process, and the session that terminal listed when it began. */
+export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined }>;
+
+/** Undefined when the terminal has no reading, including one that failed. */
+export type ProcessReadings = (terminalId: string) => ProcessReading | undefined;
+
+export type AgentIdentityStamp = Readonly<{
+  cairnAgentId: string | null;
+  status: RawCairnAgentIdStatus;
+}>;
+
+/** The listed agent's provider tuple, or undefined when herdr lists no session for it yet. */
+export function listedTuple(agent: RawAgentSnapshot): ProviderTuple | undefined {
+  const session = agent.agent_session;
+  if (session === undefined || session === null || agent.agent === undefined || session.agent !== agent.agent) {
+    return undefined;
+  }
+  return { agent: session.agent, source: session.source, kind: session.kind, value: session.value };
+}
+
+function tupleKey(tuple: ProviderTuple): string {
+  return JSON.stringify([tuple.agent, tuple.source, tuple.kind, tuple.value]);
+}
+
+/**
+ * The binding rule, level-based: an agent is bound to a record only when its listed tuple appears
+ * exactly once in this list and exactly one record holds it. Nothing else is read: no event, no
+ * earlier list, and no pane, terminal or name hint (CAI-2034). The store's tuple can follow a
+ * rotation proven by pid and start time (`sessionRotations`), so this rule itself never changes.
+ */
+export function stamp(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+): readonly AgentIdentityStamp[] {
+  const listedCounts = new Map<string, number>();
+  const tuples = agents.map(listedTuple);
+  for (const tuple of tuples) {
+    if (tuple !== undefined) {
+      const key = tupleKey(tuple);
+      listedCounts.set(key, (listedCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const holders = new Map<string, string[]>();
+  for (const record of records) {
+    const key = tupleKey(record.tuple);
+    holders.set(key, [...(holders.get(key) ?? []), record.cairnAgentId]);
+  }
+  return tuples.map((tuple): AgentIdentityStamp => {
+    if (tuple === undefined) {
+      return { cairnAgentId: null, status: "none" };
+    }
+    const key = tupleKey(tuple);
+    const recordIds = holders.get(key) ?? [];
+    if (recordIds.length === 0) {
+      return { cairnAgentId: null, status: "none" };
+    }
+    const [recordId] = recordIds;
+    if (recordIds.length === 1 && listedCounts.get(key) === 1 && recordId !== undefined) {
+      return { cairnAgentId: recordId, status: "bound" };
+    }
+    return { cairnAgentId: null, status: "unproven" };
+  });
+}
+
+/**
+ * The display label: the stamps, except that an unbound agent of a record's kind sitting in that
+ * record's launch pane (before its first bind) or its last bound terminal reads unproven. The
+ * only reader of hints, and it never turns a stamp into or out of bound.
+ */
+export function label(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  stamps: readonly AgentIdentityStamp[],
+): readonly AgentIdentityStamp[] {
+  const boundIds = new Set(stamps.flatMap((entry) => entry.cairnAgentId === null ? [] : [entry.cairnAgentId]));
+  const waiting = records.filter((record) => !boundIds.has(record.cairnAgentId));
+  return stamps.map((entry, index) => {
+    const agent = agents[index];
+    if (entry.status !== "none" || agent === undefined) {
+      return entry;
+    }
+    const occupied = waiting.find((record) => record.agentKind === supportedAgentKindFor(agent.agent) && (
+      record.lastBoundTerminalId === undefined
+        ? record.launchPaneId === agent.pane_id
+        : record.lastBoundTerminalId === agent.terminal_id));
+    if (occupied === undefined) {
+      return entry;
+    }
+    return { cairnAgentId: null, status: "unproven" };
+  });
+}
+
+/** A record whose launch terminal can be read for its process: this herdr session, not muse, has a terminal. */
+export function hasReadableLaunch(record: AgentIdentityRecord, herdrSession: string): boolean {
+  return record.herdrSession === herdrSession && record.agentKind !== "muse" && record.launchTerminalId !== undefined;
+}
+
+function bypassLaunches(records: readonly AgentIdentityRecord[]): readonly AgentIdentityRecord[] {
+  return records.filter((record) => record.permissionMode === "bypass" && record.launchTerminalId !== undefined);
+}
+
+/** A reading taken under another session may predate a replacement, so only one taken under the session listed now counts. */
+function currentReading(agent: RawAgentSnapshot, readings: ProcessReadings): ProcessReading | undefined {
+  const reading = readings(agent.terminal_id);
+  return reading !== undefined && reading.listedSession === listedTuple(agent)?.value ? reading : undefined;
+}
+
+/** The launch's own process once it is recorded and read; until then, or unread, the launch's session. */
+function launchHolds(record: AgentIdentityRecord, agent: RawAgentSnapshot, reading: ProcessReading | undefined): boolean {
+  if (record.launchProcess !== undefined && reading !== undefined) {
+    return record.launchProcess.pid === reading.process.pid && record.launchProcess.startedAtMs === reading.process.startedAtMs;
+  }
+  const tuple = listedTuple(agent);
+  return tuple !== undefined && tupleKey(tuple) === tupleKey(record.tuple);
+}
+
+/**
+ * The Bypass mark, apart from binding: an agent is marked only on a bypass launch's terminal, while
+ * it is that launch's process. A /clear keeps the process and the mark; a later process in that
+ * terminal, or a resume of the session anywhere else, is never marked.
+ */
+function bypassMarks(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+): readonly boolean[] {
+  const launches = bypassLaunches(records);
+  return agents.map((agent) => {
+    const reading = currentReading(agent, readings);
+    return launches.some((record) => record.launchTerminalId === agent.terminal_id && launchHolds(record, agent, reading));
+  });
+}
+
+/** Each unrecorded launch's process, from a reading taken while its terminal listed the launch's own session. */
+function launchProcessUpdates(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+  herdrSession: string,
+): readonly LaunchProcessUpdate[] {
+  return records.flatMap((record) => {
+    const { launchTerminalId } = record;
+    if (record.launchProcess !== undefined || launchTerminalId === undefined || !hasReadableLaunch(record, herdrSession)) {
+      return [];
+    }
+    const agent = agents.find((candidate) => candidate.terminal_id === launchTerminalId
+      && sameListedTuple(candidate, record.tuple));
+    const reading = agent === undefined ? undefined : currentReading(agent, readings);
+    return reading === undefined ? [] : [{
+      cairnAgentId: record.cairnAgentId,
+      launchProcess: reading.process,
+      launchId: record.launchId,
+      launchTerminalId,
+      tuple: record.tuple,
+    }];
+  });
+}
+
+function sameListedTuple(agent: RawAgentSnapshot, tuple: ProviderTuple): boolean {
+  const listed = listedTuple(agent);
+  return listed !== undefined && tupleKey(listed) === tupleKey(tuple);
+}
+
+function sameProcess(left: ProcessIdentity, right: ProcessIdentity): boolean {
+  return left.pid === right.pid && left.startedAtMs === right.startedAtMs;
+}
+
+/**
+ * A record's session rotates when its own process (same launch terminal, exact pid and start time,
+ * read under the session listed now) lists a tuple no record holds. Every ambiguity emits nothing.
+ */
+export function sessionRotations(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+): readonly SessionRotation[] {
+  const stamps = stamp(agents, records);
+  const listedCounts = new Map<string, number>();
+  for (const tuple of agents.map(listedTuple)) {
+    if (tuple !== undefined) {
+      listedCounts.set(tupleKey(tuple), (listedCounts.get(tupleKey(tuple)) ?? 0) + 1);
+    }
+  }
+  const boundIds = new Set(stamps.flatMap((entry) => entry.cairnAgentId === null ? [] : [entry.cairnAgentId]));
+  const rotations: SessionRotation[] = [];
+  agents.forEach((agent, index) => {
+    const tuple = listedTuple(agent);
+    const reading = currentReading(agent, readings);
+    if (tuple === undefined || reading === undefined || stamps[index]?.status !== "none" || listedCounts.get(tupleKey(tuple)) !== 1) {
+      return;
+    }
+    const matching = records.filter((record) => record.launchTerminalId === agent.terminal_id
+      && record.agentKind === supportedAgentKindFor(agent.agent)
+      && record.tuple.agent === tuple.agent && record.tuple.source === tuple.source && record.tuple.kind === tuple.kind
+      && record.launchProcess !== undefined && sameProcess(record.launchProcess, reading.process));
+    const [match] = matching;
+    const unmatchedInTerminal = agents.filter((other, otherIndex) => other.terminal_id === agent.terminal_id
+      && other.agent === agent.agent && stamps[otherIndex]?.status === "none").length;
+    if (matching.length !== 1 || match === undefined || match.launchProcess === undefined || match.launchTerminalId === undefined
+      || unmatchedInTerminal !== 1 || boundIds.has(match.cairnAgentId) || match.codexProfileDigest !== undefined) {
+      return;
+    }
+    rotations.push({
+      cairnAgentId: match.cairnAgentId,
+      fromTuple: match.tuple,
+      tuple,
+      launchProcess: match.launchProcess,
+      launchTerminalId: match.launchTerminalId,
+      launchId: match.launchId,
+    });
+  });
+  return rotations;
+}
+
+/** The display hints a list proves for its bound records, where they differ from the store. */
+function hintUpdates(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  stamps: readonly AgentIdentityStamp[],
+): readonly IdentityHintUpdate[] {
+  const byId = new Map(records.map((record) => [record.cairnAgentId, record]));
+  const updates: IdentityHintUpdate[] = [];
+  stamps.forEach((entry, index) => {
+    const agent = agents[index];
+    const record = entry.cairnAgentId === null ? undefined : byId.get(entry.cairnAgentId);
+    if (agent === undefined || record === undefined) {
+      return;
+    }
+    const name = typeof agent.name === "string" && agent.name.length > 0 ? agent.name : undefined;
+    if (record.lastBoundTerminalId !== agent.terminal_id
+      || record.lastBoundPaneId !== agent.pane_id
+      || (name !== undefined && record.lastName !== name)) {
+      updates.push({
+        cairnAgentId: record.cairnAgentId,
+        lastBoundTerminalId: agent.terminal_id,
+        lastBoundPaneId: agent.pane_id,
+        ...(name === undefined ? {} : { lastName: name }),
+      });
+    }
+  });
+  return updates;
+}
+
+/** Stamps every agent of a complete list; any other event passes through unchanged. */
+export function stampFeedEvent(
+  event: RawFeedEvent,
+  store: AgentIdentityStoreRead,
+  herdrSession: string,
+  readings: ProcessReadings = () => undefined,
+): Readonly<{
+  event: RawFeedEvent;
+  hints: readonly IdentityHintUpdate[];
+  launchProcesses: readonly LaunchProcessUpdate[];
+  sessionRotations: readonly SessionRotation[];
+}> {
+  if (event.event !== "agent.list") {
+    return { event, hints: [], launchProcesses: [], sessionRotations: [] };
+  }
+  if (store.kind === "unreadable") {
+    return {
+      event: {
+        ...event,
+        agents: event.agents.map((agent) => ({ ...agent, cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" })),
+      },
+      hints: [],
+      launchProcesses: [],
+      sessionRotations: [],
+    };
+  }
+  // Muse records cannot bind rows or show Bypass until session binding lands.
+  const records = store.records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+  const stamps = stamp(event.agents, records);
+  const labels = label(event.agents, records, stamps);
+  const marks = bypassMarks(event.agents, records, readings);
+  const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
+  return {
+    event: {
+      ...event,
+      agents: event.agents.map((agent, index) => {
+        const entry: AgentIdentityStamp = labels[index] ?? { cairnAgentId: null, status: "none" };
+        const restoredName = entry.cairnAgentId === null || agent.name?.trim()
+          ? undefined
+          : recordsById.get(entry.cairnAgentId)?.lastName;
+        return {
+          ...agent,
+          cairn_agent_id: entry.cairnAgentId,
+          cairn_agent_id_status: entry.status,
+          ...(restoredName?.trim() ? { restored_name: restoredName } : {}),
+          ...(marks[index] === true ? { permission_mode: "bypass" as const } : {}),
+        };
+      }),
+    },
+    hints: hintUpdates(event.agents, records, stamps),
+    launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
+    sessionRotations: sessionRotations(event.agents, records, readings),
+  };
+}

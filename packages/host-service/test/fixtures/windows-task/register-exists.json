@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts fix-2 run, call 21-register",
+  "capturedAt": "2026-09-28T14:52:37.483Z",
+  "operation": "register",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"exists\"}\r\n",
+  "stderr": ""
+}

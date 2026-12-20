@@ -1,0 +1,606 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { LaunchEnvironment, LaunchEnvironmentUncheckedReason } from "@cairn/contract";
+import {
+  Deadline,
+  HerdrDaemonClientError,
+  HerdrDaemonGenerationError,
+  monotonicNowMs,
+  type MonotonicClock,
+} from "@cairn/herdr-client";
+
+import { readEnvProbeFrame, readPaneCodexContext, type PaneCodexContext } from "./env-probe-frame.ts";
+import type { UplinkTimer } from "./uplink/socket.ts";
+
+/** One herdr call made on the probe's own deadline, outside the executor's admission. */
+export type EnvironmentProbeDaemon = Readonly<{
+  request(
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    expectedResultType: string,
+    options: Readonly<{ deadline: Deadline; expectedGeneration: number }>,
+  ): Promise<Readonly<Record<string, unknown>>>;
+}>;
+
+export type EnvironmentProbeOptions = Readonly<{
+  daemon: EnvironmentProbeDaemon;
+  /** `<stateRoot>/env-probe.json`: the nonces whose workspaces this machine may still hold. */
+  statePath: string;
+  nodePath: string;
+  helperPath: string;
+  homeDirectory: string;
+  codexProbeDirectory?: string;
+  platform: NodeJS.Platform;
+  onDiagnostic: (message: string) => void;
+  clock?: MonotonicClock;
+  timer?: UplinkTimer;
+  /** Waits between polls; a test resolves it at once. */
+  pause?: (milliseconds: number) => Promise<void>;
+  newNonce?: () => string;
+  /** The pane CLI reading's shell text, completion check and collector; runs only with codexProbeDirectory, the spawn root. */
+  paneHarness?: Readonly<{ command(directory: string): string; done(directory: string): boolean; collect(directory: string): void }>;
+}>;
+
+const ENV_PROBE_LABEL_PREFIX = "cairn-env-probe-";
+export const ENV_PROBE_WORK_MILLISECONDS = 12_000;
+export const ENV_PROBE_CLOSE_MILLISECONDS = 15_000;
+const ENV_PROBE_INTERVAL_MILLISECONDS = 60 * 60 * 1000;
+export const ENV_PROBE_RECONNECT_MIN_MILLISECONDS = 10 * 60 * 1000;
+const ENV_PROBE_MAX_CLOSE_FAILURES = 3;
+const POLL_MILLISECONDS = 200;
+const READ_LINES = 200;
+const QUALIFIED_SHELLS = new Set(["zsh", "bash", "sh"]);
+// Both shells get one pattern: the typed line always names the helper file.
+const HISTORY_PATTERN = "*env-probe.js*";
+
+type ProbeRecord = { nonce: string; workspaceId?: string; closeFailures: number };
+
+type ProbeOutcome =
+  | Readonly<{ status: "present" | "absent"; codex?: PaneCodexContext }>
+  | Readonly<{ status: "could-not-check"; reason: LaunchEnvironmentUncheckedReason }>;
+
+type Observation = Readonly<{ outcome: ProbeOutcome; observedAtMilliseconds: number; generation: number }>;
+
+class ProbeStopped extends Error {}
+
+class ProbeStepFailed extends Error {
+  public readonly reason: LaunchEnvironmentUncheckedReason;
+
+  public constructor(reason: LaunchEnvironmentUncheckedReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+const systemTimer: UplinkTimer = {
+  setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export function envProbeLabel(nonce: string): string {
+  return `${ENV_PROBE_LABEL_PREFIX}${nonce}`;
+}
+
+/** POSIX single quoting: every `'` is written as `'\''`. */
+export function quoteForPosixShell(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** The whole line typed into the probe pane: two quoted paths and the nonce, nothing else. */
+export function envProbeCommandLine(nodePath: string, helperPath: string, nonce: string): string {
+  return `${quoteForPosixShell(nodePath)} ${quoteForPosixShell(helperPath)} ${nonce}`;
+}
+
+export function foregroundShellVerdict(processInfo: unknown): "qualified" | "not-qualified" | "not-yet" {
+  if (typeof processInfo !== "object" || processInfo === null) {
+    return "not-yet";
+  }
+  const info = processInfo as Record<string, unknown>;
+  const foreground = info.foreground_processes;
+  if (!Array.isArray(foreground) || foreground.length !== 1) {
+    return "not-yet";
+  }
+  const only = foreground[0] as Record<string, unknown> | null;
+  if (typeof only !== "object" || only === null || only.pid !== info.shell_pid || typeof only.name !== "string") {
+    return "not-yet";
+  }
+  // A login shell reports its name as -zsh or -bash.
+  const name = only.name.replace(/^-/u, "").split("/").pop()?.toLowerCase() ?? "";
+  return QUALIFIED_SHELLS.has(name) ? "qualified" : "not-qualified";
+}
+
+function deadlineLeft(deadline: Deadline): boolean {
+  return deadline.remainingMs() > POLL_MILLISECONDS;
+}
+
+type ListedWorkspace = Readonly<{ workspaceId: string; label: string }>;
+
+type RecoveryVerdict =
+  | Readonly<{ kind: "close"; workspaceId: string }>
+  | Readonly<{ kind: "drop" }>
+  | Readonly<{ kind: "ambiguous"; count: number }>;
+
+/**
+ * A recorded id is closed only while it still carries the nonce's exact label; a missing id falls back
+ * to the label, closed only when exactly one workspace carries it.
+ */
+function recoveryVerdict(record: ProbeRecord, listed: readonly ListedWorkspace[]): RecoveryVerdict {
+  const label = envProbeLabel(record.nonce);
+  const byId = record.workspaceId === undefined
+    ? undefined
+    : listed.find((workspace) => workspace.workspaceId === record.workspaceId);
+  if (byId !== undefined) {
+    return byId.label === label ? { kind: "close", workspaceId: byId.workspaceId } : { kind: "drop" };
+  }
+  const matching = listed.filter((workspace) => workspace.label === label);
+  const [only] = matching;
+  // An empty match forgets the nonce; a create that herdr completes after this list is outside the threat model.
+  if (only === undefined) {
+    return { kind: "drop" };
+  }
+  return matching.length === 1 ? { kind: "close", workspaceId: only.workspaceId } : { kind: "ambiguous", count: matching.length };
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new HerdrDaemonClientError("malformed-response", "herdr answered the environment probe with a non-object");
+  }
+  return value as Record<string, unknown>;
+}
+
+function stringOf(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new HerdrDaemonClientError("malformed-response", `herdr answered the environment probe without ${key}`);
+  }
+  return value;
+}
+
+/**
+ * Whether ANTHROPIC_API_KEY is set in a fresh pane of this machine's herdr server, in the home
+ * directory. Runs at the first daemon generation, hourly, and on a later generation change at most
+ * every 10 minutes; one run at a time, advisory only, and never through the executor's admission.
+ */
+export class EnvironmentProbe {
+  private readonly options: EnvironmentProbeOptions;
+  private readonly clock: MonotonicClock;
+  private readonly timer: UplinkTimer;
+  private readonly pause: (milliseconds: number) => Promise<void>;
+  private readonly newNonce: () => string;
+  private generation: number | undefined;
+  private started = false;
+  private halted = false;
+  private running: Promise<void> | undefined;
+  private rerunRequested = false;
+  private hourlyHandle: unknown;
+  private latest: Observation | undefined;
+  private lastRunStartedAt: number | undefined;
+  private runCount = 0;
+
+  public constructor(options: EnvironmentProbeOptions) {
+    this.options = options;
+    this.clock = options.clock ?? monotonicNowMs;
+    this.timer = options.timer ?? systemTimer;
+    this.pause = options.pause ?? (async (milliseconds) => {
+      await new Promise<void>((resolve) => {
+        this.timer.setTimeout(resolve, milliseconds);
+      });
+    });
+    this.newNonce = options.newNonce ?? (() => randomBytes(16).toString("hex"));
+  }
+
+  /** Probe runs begun so far, for tests that count triggers. */
+  public get runsStarted(): number {
+    return this.runCount;
+  }
+
+  /** Resolves once no probe run is in flight. */
+  public async settled(): Promise<void> {
+    while (this.running !== undefined) {
+      await this.running;
+    }
+  }
+
+  public current(): LaunchEnvironment {
+    if (this.options.platform === "win32") {
+      return { anthropicApiKey: { status: "could-not-check", reason: "not-qualified" } };
+    }
+    const latest = this.latest;
+    if (latest === undefined) {
+      return { anthropicApiKey: { status: "could-not-check", reason: "probe-pending" } };
+    }
+    return {
+      anthropicApiKey: latest.outcome.status === "could-not-check" ? latest.outcome : { status: latest.outcome.status },
+      observedAgeMilliseconds: Math.max(0, Math.round(this.clock() - latest.observedAtMilliseconds)),
+    };
+  }
+
+  public codexContext(): PaneCodexContext | undefined {
+    const latest = this.latest;
+    return latest !== undefined && latest.generation === this.generation && latest.outcome.status !== "could-not-check"
+      && this.clock() - latest.observedAtMilliseconds <= ENV_PROBE_INTERVAL_MILLISECONDS ? latest.outcome.codex : undefined;
+  }
+
+  /** A probe now, as when a pane-resolved CLI path vanished. */
+  public refreshSoon(): void {
+    if (this.started) this.trigger();
+  }
+
+  public start(): void {
+    if (this.started || this.options.platform === "win32") {
+      return;
+    }
+    this.started = true;
+    this.halted = false;
+    this.armHourly();
+    if (this.generation !== undefined) {
+      this.trigger();
+    }
+  }
+
+  /** Stops scheduling and ends an in-flight run before its next herdr call. */
+  public stop(): void {
+    this.started = false;
+    this.halted = true;
+    this.rerunRequested = false;
+    if (this.hourlyHandle !== undefined) {
+      this.timer.clearTimeout(this.hourlyHandle);
+      this.hourlyHandle = undefined;
+    }
+  }
+
+  /**
+   * A reconnect changes the generation as much as a new daemon does, so the last result is kept
+   * with its age, and a new generation starts a probe only 10 minutes after the last one began.
+   */
+  public generationChanged(generation: number | undefined): void {
+    const unchanged = generation === this.generation;
+    this.generation = generation;
+    if (!this.started || generation === undefined || unchanged) {
+      return;
+    }
+    const lastStart = this.lastRunStartedAt;
+    if (lastStart !== undefined) {
+      const delay = ENV_PROBE_RECONNECT_MIN_MILLISECONDS - (this.clock() - lastStart);
+      if (delay > 0) {
+        if (this.options.codexProbeDirectory !== undefined) this.armHourly(delay);
+        return;
+      }
+    }
+    if (this.options.codexProbeDirectory !== undefined) this.armHourly();
+    this.trigger();
+  }
+
+  private armHourly(delay = ENV_PROBE_INTERVAL_MILLISECONDS): void {
+    if (this.hourlyHandle !== undefined) this.timer.clearTimeout(this.hourlyHandle);
+    this.hourlyHandle = this.timer.setTimeout(() => {
+      this.hourlyHandle = undefined;
+      if (!this.started) {
+        return;
+      }
+      this.armHourly();
+      this.trigger();
+    }, delay);
+  }
+
+  private trigger(): void {
+    if (this.running !== undefined) {
+      this.rerunRequested = true;
+      return;
+    }
+    this.running = this.runUntilSettled();
+  }
+
+  private async runUntilSettled(): Promise<void> {
+    try {
+      do {
+        this.rerunRequested = false;
+        const generation = this.generation;
+        if (!this.started || generation === undefined) {
+          break;
+        }
+        await this.runOnce(generation);
+      } while (this.rerunRequested && this.started);
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`environment probe: run failed: ${error instanceof Error ? error.name : "unknown error"}`);
+    } finally {
+      this.running = undefined;
+    }
+  }
+
+  /** Visible for tests: one complete probe on the given generation. */
+  public async runOnce(generation: number): Promise<void> {
+    this.runCount += 1;
+    const startedAt = this.clock();
+    // Counted whether or not its result is kept, so reconnects during a run cannot chain new ones.
+    this.lastRunStartedAt = startedAt;
+    const work = Deadline.at(startedAt + ENV_PROBE_WORK_MILLISECONDS, this.clock);
+    const closeBy = Deadline.at(startedAt + ENV_PROBE_CLOSE_MILLISECONDS, this.clock);
+    let outcome: ProbeOutcome;
+    try {
+      outcome = await this.probe(generation, work, closeBy);
+    } catch (error: unknown) {
+      if (error instanceof ProbeStopped) {
+        return;
+      }
+      throw error;
+    }
+    if (this.generation !== generation) {
+      return;
+    }
+    this.latest = { outcome, observedAtMilliseconds: this.clock(), generation };
+  }
+
+  private async probe(generation: number, work: Deadline, closeBy: Deadline): Promise<ProbeOutcome> {
+    await this.recover(generation, work);
+    const nonce = this.newNonce();
+    const records = this.load();
+    records.push({ nonce, closeFailures: 0 });
+    if (!this.save(records)) {
+      return { status: "could-not-check", reason: "workspace-failed" };
+    }
+    let workspaceId: string;
+    let paneId: string;
+    try {
+      const created = await this.call("workspace.create", {
+        cwd: this.options.codexProbeDirectory ?? this.options.homeDirectory,
+        label: envProbeLabel(nonce),
+        focus: false,
+        env: { HISTORY_IGNORE: HISTORY_PATTERN, HISTIGNORE: HISTORY_PATTERN },
+      }, "workspace_created", generation, work);
+      workspaceId = stringOf(recordOf(created.workspace), "workspace_id");
+      paneId = stringOf(recordOf(created.root_pane), "pane_id");
+    } catch (error: unknown) {
+      // The create may have landed, so its nonce stays recorded for the next sweep to find.
+      return this.failedStep(error, "workspace-failed");
+    }
+    this.update((record) => record.nonce === nonce, (record) => ({ ...record, workspaceId }));
+    const harness = this.options.paneHarness !== undefined && this.options.codexProbeDirectory !== undefined
+      ? mkdtempSync(join(tmpdir(), "cairn-pane-harness-")) : undefined;
+    let outcome: ProbeOutcome;
+    try {
+      try {
+        outcome = await this.observe(paneId, nonce, generation, work, harness);
+      } catch (error: unknown) {
+        outcome = this.failedStep(error, "no-frame");
+      }
+      await this.closeRecorded(nonce, workspaceId, generation, closeBy);
+      if (harness !== undefined) this.options.paneHarness?.collect(harness);
+    } finally {
+      if (harness !== undefined) rmSync(harness, { recursive: true, force: true });
+    }
+    return outcome;
+  }
+
+  private failedStep(error: unknown, fallback: LaunchEnvironmentUncheckedReason): ProbeOutcome {
+    if (error instanceof ProbeStopped) {
+      throw error;
+    }
+    if (error instanceof ProbeStepFailed) {
+      return { status: "could-not-check", reason: error.reason };
+    }
+    if (error instanceof HerdrDaemonClientError && error.kind === "deadline-exceeded") {
+      return { status: "could-not-check", reason: "probe-timeout" };
+    }
+    return { status: "could-not-check", reason: fallback };
+  }
+
+  private async observe(paneId: string, nonce: string, generation: number, work: Deadline, harness?: string): Promise<ProbeOutcome> {
+    for (;;) {
+      const info = await this.call("pane.process_info", { pane_id: paneId }, "pane_process_info", generation, work);
+      const verdict = foregroundShellVerdict(info.process_info);
+      if (verdict === "qualified") {
+        break;
+      }
+      if (verdict === "not-qualified") {
+        throw new ProbeStepFailed("shell-not-qualified");
+      }
+      await this.waitWithin(work, "shell-not-qualified");
+    }
+    await this.call("pane.send_input", {
+      pane_id: paneId,
+      text: this.probeCommandText(nonce, harness),
+      keys: ["Enter"],
+    }, "ok", generation, work);
+    for (;;) {
+      const read = await this.call("pane.read", {
+        pane_id: paneId,
+        source: "recent",
+        lines: READ_LINES,
+        format: "text",
+      }, "pane_read", generation, work);
+      // The pane text is searched only for the frame; it is never logged, kept or attached to an error.
+      const text = recordOf(read.read).text;
+      const status = typeof text === "string" ? readEnvProbeFrame(text, nonce) : undefined;
+      if (status !== undefined && typeof text === "string") {
+        // Alternates run after the frame; past the deadline they stay not checked.
+        while (harness !== undefined && this.options.paneHarness?.done(harness) === false && deadlineLeft(work)) await this.pause(POLL_MILLISECONDS);
+        const codex = readPaneCodexContext(text, nonce);
+        return { status, ...(codex === undefined ? {} : { codex }) };
+      }
+      await this.waitWithin(work, "no-frame");
+    }
+  }
+
+  private probeCommandText(nonce: string, harness: string | undefined): string {
+    return (harness === undefined ? "" : `${this.options.paneHarness?.command(harness) ?? ":"}; `)
+      + envProbeCommandLine(this.options.nodePath, this.options.helperPath, nonce)
+      + (this.options.codexProbeDirectory === undefined ? "" : ' "$(command -v codex)" "$(command -v claude)"')
+      + (harness === undefined ? "" : ` ${quoteForPosixShell(harness)}`);
+  }
+
+  private async waitWithin(deadline: Deadline, reason: LaunchEnvironmentUncheckedReason): Promise<void> {
+    if (deadline.remainingMs() <= POLL_MILLISECONDS) {
+      throw new ProbeStepFailed(reason);
+    }
+    await this.pause(POLL_MILLISECONDS);
+    if (deadline.expired()) {
+      throw new ProbeStepFailed(reason);
+    }
+  }
+
+  /** Every call is bounded by the probe's own deadline and pinned to the probe's generation. */
+  private async call(
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    expectedResultType: string,
+    generation: number,
+    deadline: Deadline,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    if (this.halted) {
+      throw new ProbeStopped();
+    }
+    if (deadline.expired()) {
+      throw new HerdrDaemonClientError("deadline-exceeded", `environment probe ${method} had no time left`);
+    }
+    let handle: unknown;
+    const expiry = new Promise<never>((_resolve, reject) => {
+      handle = this.timer.setTimeout(() => {
+        reject(new HerdrDaemonClientError("deadline-exceeded", `environment probe ${method} passed its deadline`));
+      }, Math.max(0, Math.ceil(deadline.remainingMs())));
+    });
+    try {
+      return await Promise.race([
+        this.options.daemon.request(method, params, expectedResultType, { deadline, expectedGeneration: generation }),
+        expiry,
+      ]);
+    } finally {
+      this.timer.clearTimeout(handle);
+    }
+  }
+
+  private async closeRecorded(nonce: string, workspaceId: string, generation: number, closeBy: Deadline): Promise<void> {
+    try {
+      await this.call("workspace.close", { workspace_id: workspaceId }, "ok", generation, closeBy);
+      this.update((record) => record.nonce === nonce, () => undefined);
+    } catch (error: unknown) {
+      if (error instanceof ProbeStopped) {
+        return;
+      }
+      this.noteCloseFailure(nonce, error);
+    }
+  }
+
+  // A close refused for a generation mismatch never ran, so it does not count toward the drop.
+  private noteCloseFailure(nonce: string, error: unknown): void {
+    if (error instanceof HerdrDaemonGenerationError) {
+      return;
+    }
+    this.update((record) => record.nonce === nonce, (record) => {
+      const closeFailures = record.closeFailures + 1;
+      if (closeFailures >= ENV_PROBE_MAX_CLOSE_FAILURES) {
+        this.options.onDiagnostic(`environment probe: gave up closing probe workspace ${envProbeLabel(record.nonce)} after ${closeFailures} failures; it is left open`);
+        return undefined;
+      }
+      this.options.onDiagnostic(`environment probe: could not close probe workspace ${envProbeLabel(record.nonce)}; kept for the next sweep`);
+      return { ...record, closeFailures };
+    });
+  }
+
+  /** Closes only workspaces this machine recorded, matched by id and exact nonce label. */
+  private async recover(generation: number, work: Deadline): Promise<void> {
+    const records = this.load();
+    if (records.length === 0) {
+      return;
+    }
+    let listed: readonly ListedWorkspace[];
+    try {
+      const result = await this.call("workspace.list", {}, "workspace_list", generation, work);
+      const workspaces = result.workspaces;
+      if (!Array.isArray(workspaces)) {
+        throw new HerdrDaemonClientError("malformed-response", "workspace.list had no workspaces");
+      }
+      listed = workspaces.map((workspace) => {
+        const entry = recordOf(workspace);
+        return { workspaceId: stringOf(entry, "workspace_id"), label: typeof entry.label === "string" ? entry.label : "" };
+      });
+    } catch (error: unknown) {
+      if (error instanceof ProbeStopped) {
+        throw error;
+      }
+      // Only a successful list may close a workspace or forget a nonce.
+      this.options.onDiagnostic(`environment probe: workspace list failed; kept ${records.length} recorded probe workspace(s)`);
+      return;
+    }
+    for (const record of records) {
+      const verdict = recoveryVerdict(record, listed);
+      if (verdict.kind === "drop") {
+        this.update((kept) => kept.nonce === record.nonce, () => undefined);
+        continue;
+      }
+      if (verdict.kind === "ambiguous") {
+        this.options.onDiagnostic(`environment probe: ${verdict.count} workspaces carry ${envProbeLabel(record.nonce)}; closed none`);
+        continue;
+      }
+      const target = verdict.workspaceId;
+      try {
+        await this.call("workspace.close", { workspace_id: target }, "ok", generation, work);
+        this.update((kept) => kept.nonce === record.nonce, () => undefined);
+      } catch (error: unknown) {
+        if (error instanceof ProbeStopped) {
+          throw error;
+        }
+        this.noteCloseFailure(record.nonce, error);
+      }
+    }
+  }
+
+  private load(): ProbeRecord[] {
+    let text: string;
+    try {
+      text = readFileSync(this.options.statePath, "utf8");
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.options.onDiagnostic(`environment probe: could not read ${this.options.statePath}`);
+      }
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(text) as { probes?: unknown };
+      if (!Array.isArray(parsed.probes)) {
+        throw new TypeError("no probes list");
+      }
+      return parsed.probes.flatMap((entry: unknown): ProbeRecord[] => {
+        const record = entry as Record<string, unknown> | null;
+        if (typeof record?.nonce !== "string" || !/^[0-9a-f]{32}$/u.test(record.nonce)) {
+          return [];
+        }
+        const closeFailures = typeof record.closeFailures === "number" ? record.closeFailures : 0;
+        return [{
+          nonce: record.nonce,
+          ...(typeof record.workspaceId === "string" ? { workspaceId: record.workspaceId } : {}),
+          closeFailures,
+        }];
+      });
+    } catch {
+      this.options.onDiagnostic(`environment probe: ${this.options.statePath} is unreadable; its workspaces are left alone`);
+      return [];
+    }
+  }
+
+  private save(records: readonly ProbeRecord[]): boolean {
+    const temporary = `${this.options.statePath}.tmp`;
+    try {
+      writeFileSync(temporary, `${JSON.stringify({ probes: records })}\n`, { mode: 0o600 });
+      renameSync(temporary, this.options.statePath);
+      return true;
+    } catch {
+      this.options.onDiagnostic(`environment probe: could not write ${this.options.statePath}`);
+      return false;
+    }
+  }
+
+  private update(matches: (record: ProbeRecord) => boolean, change: (record: ProbeRecord) => ProbeRecord | undefined): void {
+    const next = this.load().flatMap((record) => {
+      if (!matches(record)) {
+        return [record];
+      }
+      const changed = change(record);
+      return changed === undefined ? [] : [changed];
+    });
+    this.save(next);
+  }
+}

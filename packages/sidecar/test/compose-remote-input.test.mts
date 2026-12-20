@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import test from "node:test";
+import {
+  PROTOCOL_VERSION_MAX,
+  PROTOCOL_VERSION_MIN,
+  SIDECAR_AUTH_SUBPROTOCOL,
+  type AgentCliPresence,
+  type ServerMessage,
+} from "@cairn/contract";
+import {
+  CONNECTOR_PROTOCOL_VERSION,
+  decodeSocketText,
+  machineSubprotocols,
+  serializeFrame,
+  type ConnectorActionRequestFrame,
+  type UplinkActionName,
+} from "@cairn/contract/fleet";
+import { configSchema, type CairnConfig } from "@cairn/contract/config";
+import type { Deadline } from "@cairn/herdr-client";
+import WebSocket, { type RawData } from "ws";
+import { composeSidecar, subscribePromptReconnect } from "../src/compose.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
+import {
+  MachineAuthorityRegistry,
+  type AuthorityCaller,
+  type DispatchedSettlement,
+} from "../src/connector-uplink/machine-authority.ts";
+import { runClientHello } from "../src/handshake/hello.ts";
+import { RemoteInputPort } from "../src/input/remote-port.ts";
+import {
+  SessionInputHandler,
+  type SessionInputHandlerOptions,
+  type InputAdmissionValidator,
+} from "../src/input/index.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import {
+  ALLOWED_ORIGIN,
+  TEST_HANG_CEILING_MILLISECONDS,
+  closeWebSocket,
+  openWebSocket,
+  withTestDeadline,
+} from "./helpers.mts";
+import { CompositionFeedServer } from "./composition-daemon-server.mts";
+import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
+
+// These connectors send no harness report, so every compared field reads unknown, not reported (CAI-2440).
+
+
+const REMOTE_NODE_ID = "node-remote-compose";
+const REMOTE_SECRET = "remote-compose-secret-value";
+const REMOTE_PANE_ID = "remote-compose-pane";
+
+type AuthorityActionPayload<TAction extends UplinkActionName> = Extract<
+  ConnectorActionRequestFrame,
+  Readonly<{ action: TAction }>
+>["payload"];
+
+type AuthorityDispatchOptions<TAction extends UplinkActionName> = Readonly<{
+  deadline: Deadline;
+  mutation: boolean;
+  onLateOk?: (settlement: DispatchedSettlement<TAction>) => void;
+  onSent?: (requestId: string) => void;
+  holderKeys?: readonly string[];
+}>;
+
+
+function composeRemoteInputConfig(
+  socketPath: string,
+  statePath: string,
+  credentialPath: string,
+): CairnConfig {
+  return configSchema.parse({
+    sidecar: {
+      bindHost: "127.0.0.1",
+      port: 0,
+      helloTimeoutMilliseconds: 500,
+      allowedOrigins: [ALLOWED_ORIGIN],
+      authToken: null,
+      uplink: {
+        initialTransitAllowanceMs: 0,
+        maximumTransitAllowanceMs: 1,
+        minimumActionBudgetMs: 1,
+        lateReplyGraceMs: 1,
+        maxPendingActions: 16,
+      },
+      fleet: {
+        machines: [{ nodeId: REMOTE_NODE_ID, credentialPath }],
+        statePath,
+        uplink: { bindHost: "127.0.0.1", port: 0 },
+      },
+    },
+    daemon: {
+      baseUrl: "http://127.0.0.1:4000",
+      stateFeedUrl: compositionDaemonStateFeedUrl(socketPath),
+      nodeId: "node-compose",
+    },
+    lease: { ttlMilliseconds: 10_000 },
+    attach: {
+      maxQueueBytes: 262_144,
+      stalledSendTimeoutMilliseconds: 2_000,
+      maxFrameRingBytes: 524_288,
+      rebaselineTimeoutMilliseconds: 5_000,
+    },
+    input: {
+      daemonCallDeadlineMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
+      maxReplyFrameBytes: 65_536,
+      deliveryTimeoutMilliseconds: 500,
+      pollIntervalMilliseconds: 10,
+      observationLines: 40,
+    },
+    spawn: {
+      startTimeoutMilliseconds: 60_000,
+      readinessTimeoutMilliseconds: 30_000,
+      daemonCallTimeoutMilliseconds: 10_000,
+    },
+    kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5_000 },
+    feed: {
+      heartbeatSilenceMilliseconds: 2_000,
+      heartbeatIntervalMilliseconds: 1_000,
+    },
+    paths: { sessionRoot: "/sessions", corpusRoot: "/corpus" },
+    tunnel: { name: "cairn" },
+  });
+}
+
+
+
+
+void test("a restored member roster waits for its held fence acknowledgement before waking a prompt", async () => {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  for (const first of ["roster", "ack", "live-leg"]) {
+    const source = new ScriptedFeedSource(REMOTE_NODE_ID);
+    const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
+    const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
+    const leg = {};
+    const listening = Promise.withResolvers<void>();
+    const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
+    const lease = leases.claim({ nodeId: REMOTE_NODE_ID, sessionId: "session-remote" }, "owner", "claim");
+    assert.equal(lease.type, "lease.granted");
+    let connected = first === "live-leg";
+    let writes = 0;
+    let wakeCount = 0;
+    source.open(1);
+    source.emit(agentList([rawAgent("remote")]));
+    source.close("uplink disconnected");
+    try {
+      authority.controlAdmitted(REMOTE_NODE_ID, leg);
+      source.open(2);
+      const roster = () => source.emit(agentList([rawAgent("remote")]));
+      const acknowledge = () => assert.equal(authority.fenceAcknowledged(REMOTE_NODE_ID, leg, {
+        type: "connector.fence.ack", fence: authority.announcedFence(REMOTE_NODE_ID), legId: "returning-leg", daemonGeneration: 1,
+      }).accepted, true);
+      if (first === "live-leg") roster();
+      const options = {
+        leases, locator: consumer, isConnectedFor: () => connected,
+        isReadyForPrompt: () => authority.controlReadiness(REMOTE_NODE_ID).acknowledgedFence !== undefined,
+        onReconnect: (nodeId: string, wake: () => void) => {
+          const stop = subscribePromptReconnect(consumer, authority, nodeId, () => { wakeCount += 1; wake(); });
+          listening.resolve();
+          return stop;
+        },
+        observer: { readRecent: () => Promise.resolve().then(() => {
+          assert.notEqual(authority.controlReadiness(REMOTE_NODE_ID).acknowledgedFence, undefined, "baseline must wait for the current fence acknowledgement");
+          return writes === 0 ? composer : `hello\n${composer}`;
+        }) },
+        port: { sendText: () => Promise.reject(new Error("unexpected text")), sendKeys: () => Promise.reject(new Error("unexpected keys")), submitPrompt: () => { writes += 1; return Promise.resolve(); } },
+        deliveryTimeoutMs: 500, pollIntervalMs: 10, observationLines: 40, now: () => 0, timer: () => () => undefined,
+      } satisfies SessionInputHandlerOptions;
+      const pending = new SessionInputHandler(options).handleClientMessage({ type: "session.prompt", requestId: "held-ack", nodeId: REMOTE_NODE_ID, sessionId: "session-remote", epoch: lease.epoch, prompt: "hello" }, "owner");
+      await Promise.race([listening.promise, pending.then((response) => assert.fail(`${first}: prompt settled before its held acknowledgement: ${JSON.stringify(response)}`))]);
+      connected = true;
+      if (first === "roster") roster();
+      else if (first === "ack") acknowledge();
+      assert.equal(wakeCount, 0, "one restored signal cannot authorize the baseline read");
+      if (first !== "ack") acknowledge();
+      else roster();
+      assert.equal((await withTestDeadline(pending, "roster and acknowledged fence")).type, "prompt.accepted");
+      assert.equal(wakeCount, 1);
+      assert.equal(writes, 1);
+    } finally { consumer.close(); }
+  }
+});
+
+void test("input is refused without dispatch when the lease changes during fence readiness", async () => {
+  const dispatchedActions: UplinkActionName[] = [];
+  let currentLeaseOwner = "safety-owner-a";
+  let readinessSignalRequested = false;
+  const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
+  const controlLeg = {};
+  authority.controlAdmitted(REMOTE_NODE_ID, controlLeg);
+  const dispatchAuthority: MachineAuthorityRegistry["dispatch"] = <TAction extends UplinkActionName>(
+    _nodeId: string,
+    _caller: AuthorityCaller,
+    action: TAction,
+    payload: AuthorityActionPayload<TAction>,
+    options: AuthorityDispatchOptions<TAction>,
+  ) => {
+    void payload;
+    void options;
+    dispatchedActions.push(action);
+    return { kind: "refused", reason: "not-authorized" };
+  };
+  const inputAuthority = {
+    dispatch: dispatchAuthority,
+    waitForCurrentFenceAcknowledgement: (nodeId: string) => {
+      readinessSignalRequested = true;
+      return authority.waitForCurrentFenceAcknowledgement(nodeId);
+    },
+  };
+  const remote = new RemoteInputPort({
+    authority: inputAuthority,
+    capabilitiesFor: () => {
+      if (!readinessSignalRequested) {
+        currentLeaseOwner = "safety-owner-b";
+      }
+      return ["pane.keys"];
+    },
+    isConnectedFor: () => true,
+    callDeadlineMs: 200,
+  });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: {
+      nodeId: REMOTE_NODE_ID,
+      sessionId: "safety-session",
+      paneId: REMOTE_PANE_ID,
+      ownerId: "safety-owner-a",
+      epoch: 1,
+    },
+    admit: () => currentLeaseOwner === "safety-owner-a"
+      ? { kind: "ok" }
+      : { kind: "stale-owner", ownerId: currentLeaseOwner, epoch: 2 },
+  };
+
+  const pendingInput = remote.sendKeys(REMOTE_NODE_ID, REMOTE_PANE_ID, ["left"], admission);
+  currentLeaseOwner = "safety-owner-b";
+  const currentFence = authority.inspect(REMOTE_NODE_ID).fence;
+  const acknowledgement = authority.fenceAcknowledged(REMOTE_NODE_ID, controlLeg, {
+    type: "connector.fence.ack",
+    fence: currentFence,
+    legId: "safety-control-leg",
+    daemonGeneration: 1,
+  });
+  assert.equal(acknowledgement.accepted, true);
+  await assert.rejects(pendingInput, (failureValue: unknown) => {
+    if (!(failureValue instanceof Error)) {
+      return false;
+    }
+    assert.equal((failureValue as Error & { routerCode?: unknown }).routerCode, "internal");
+    assert.deepEqual(
+      (failureValue as Error & { admissionVerdict?: unknown }).admissionVerdict,
+      { kind: "stale-owner", ownerId: "safety-owner-b", epoch: 2 },
+    );
+    return true;
+  });
+  assert.deepEqual(dispatchedActions, [], "a previous holder is not dispatched after the lease changes");
+});
+
+function compositionDaemonSocketPath(root: string): string {
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\${basename(root)}`;
+  }
+  return join(root, "daemon.sock");
+}
+
+function compositionDaemonStateFeedUrl(socketPath: string): string {
+  if (process.platform === "win32") {
+    const normalizedSocketPath = socketPath.replaceAll("\\", "/");
+    return `unix:///${encodeURIComponent(normalizedSocketPath.slice(1))}`;
+  }
+  return `unix://${socketPath}`;
+}
+
+void test("composition relays each connector hello's launch models to the browser for that machine", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-compose-launch-models-"));
+  const credentialPath = join(root, "remote.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET }), "utf8");
+  const daemonSocketPath = compositionDaemonSocketPath(root);
+  const daemon = new CompositionFeedServer(daemonSocketPath, { agents: [] });
+  await daemon.ready();
+  let sidecar: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+  let browser: WebSocket | undefined;
+  const controls: WebSocket[] = [];
+  const diagnostics: unknown[] = [];
+  try {
+    sidecar = await composeSidecar(
+      composeRemoteInputConfig(daemonSocketPath, join(root, "state", "fleet-revocation.json"), credentialPath),
+      { onDiagnostic: (message) => diagnostics.push(message) },
+    );
+    const uplink = sidecar.connectorUplink;
+    if (uplink === undefined) {
+      throw new Error("remote composition did not create an uplink");
+    }
+    browser = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL]);
+    const browserMessages: ServerMessage[] = [];
+    browser.on("message", (data: RawData) => {
+      browserMessages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
+    });
+    await runClientHello(browser, {
+      requestId: "compose-launch-models-hello",
+      protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+      capabilities: [],
+      timeoutMilliseconds: 500,
+    });
+    browser.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "compose-launch-models-feed" }));
+
+    const connect = async (launchModels: Readonly<Record<string, readonly string[]>>, agentCliPresence?: AgentCliPresence, geminiKind?: true): Promise<WebSocket> => {
+      const control = await openUplinkSocket(() => undefined, uplink.address().port, machineSubprotocols(REMOTE_SECRET));
+      controls.push(control);
+      control.send(serializeFrame({
+        type: "connector.hello",
+        protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
+        daemonProtocolVersion: 20,
+        launchModels,
+        ...(agentCliPresence === undefined ? {} : { agentCliPresence }), ...(geminiKind === undefined ? {} : { geminiKind }),
+      }));
+      control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      return control;
+    };
+    const latestRemoteLaunchModels = (): unknown => browserMessages.findLast(
+      (message) => message.type === "agent.feed.status"
+        && message.nodeId === REMOTE_NODE_ID
+        && message.status === "feed-available",
+    )?.launchModels;
+
+    const latestPresence = (): unknown => browserMessages.findLast((message) => message.type === "agent.feed.status"
+      && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available")?.agentCliPresence;
+    const first = await connect({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }, { claude: "missing", codex: "present" });
+    await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }), "the first hello's launch models in the browser feed");
+    assert.deepEqual(latestPresence(), { claude: "missing", codex: "present" });
+    await closeWebSocket(first);
+    const second = await connect({ claude: ["opus"], codex: ["gpt-7"] }, { claude: "present", codex: "missing" });
+    await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], codex: ["gpt-7"] }), "the second hello's launch models in the browser feed");
+    assert.deepEqual(latestPresence(), { claude: "present", codex: "missing" });
+    await closeWebSocket(second);
+    const legacy = await connect({ zed: ["example-model"], gemini: ["gemini-4-neon"], claude: [], codex: ["gpt-7.1"] });
+    await waitFor(
+      () => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ codex: ["gpt-7.1"] }),
+      "a hello naming an unknown kind still connecting and relaying its known kinds",
+    );
+    assert.equal(latestPresence(), undefined);
+    await closeWebSocket(legacy);
+    const negotiated = await connect({ claude: ["opus"] }, { gemini: "present" }, true);
+    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models", sentAtMilliseconds: 0, launchModels: { gemini: ["gemini-4-neon"] } }));
+    await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], gemini: ["gemini-4-neon"] }), "negotiated models in the browser feed");
+    assert.ok(diagnostics.some((message) => String(message).includes(
+      `connector ${REMOTE_NODE_ID} hello: launch models ignored (zed: unknown agent kind; claude: empty list)`,
+    )));
+  } finally {
+    if (browser !== undefined) {
+      await closeWebSocket(browser);
+    }
+    for (const control of controls) {
+      await closeWebSocket(control);
+    }
+    await sidecar?.close();
+    await daemon.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+void test("a prompt refused while waiting for the fence logs its settlement line with the browser request", async () => {
+  for (const row of [
+    { fenceAcknowledged: false, admit: { kind: "ok" } as const, code: "machine-not-connected" },
+    { fenceAcknowledged: true, admit: { kind: "stale-owner", ownerId: "fence-owner-b", epoch: 2 } as const, code: "stale-owner" },
+  ]) {
+  const diagnostics: string[] = [];
+  const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true, onDiagnostic: (message) => diagnostics.push(String(message)) });
+  const controlLeg = {};
+  authority.controlAdmitted(REMOTE_NODE_ID, controlLeg);
+  if (row.fenceAcknowledged) {
+    authority.fenceAcknowledged(REMOTE_NODE_ID, controlLeg, { type: "connector.fence.ack", fence: authority.inspect(REMOTE_NODE_ID).fence, legId: "fence-leg", daemonGeneration: 1 });
+  }
+  const remote = new RemoteInputPort({
+    authority,
+    capabilitiesFor: () => ["agent.prompt"],
+    isConnectedFor: () => true,
+    callDeadlineMs: 200,
+    timer: (callback) => {
+      callback();
+      return () => undefined;
+    },
+  });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "fence-session", paneId: REMOTE_PANE_ID, ownerId: "fence-owner", epoch: 1 },
+    admit: () => row.admit,
+  };
+  await assert.rejects(remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "secret prompt words", admission, undefined, undefined, { composerGuard: true, requestId: "browser-request-9" }));
+  assert.deepEqual(diagnostics.filter((line) => line.startsWith("action agent.prompt")).map((line) => line.replace(/after \d+ ms/u, "after N ms")), [
+    `action agent.prompt none settled refused code ${row.code} after N ms browser request browser-request-9`,
+  ]);
+  }
+});

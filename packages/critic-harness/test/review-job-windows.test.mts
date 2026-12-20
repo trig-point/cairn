@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+import test from "node:test";
+import { AtomicSessionError, type AtomicReceiptFacts } from "@cairn/host-service";
+import type { WindowsJobToolOptions } from "@cairn/host-service/windows-job-tool";
+import { runWindowsReviewJob } from "../src/review-job-windows.ts";
+import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
+
+void test("Windows review job distinguishes a rejected permit, a clean exit and unverified drain", async () => {
+  const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+  const scenarios = [
+    { name: "refused before offer", offer: false, reject: false, acknowledge: false, cleanup: false, records: [undefined], drained: true },
+    { name: "clean", offer: true, reject: false, acknowledge: true, cleanup: true, records: [42], drained: true },
+    { name: "recheck failed", offer: true, reject: true, acknowledge: true, cleanup: true, records: [42], drained: true },
+    { name: "non-clean", offer: true, reject: false, acknowledge: true, cleanup: false, records: [42], drained: false },
+    { name: "lost acknowledgement", offer: true, reject: false, acknowledge: false, cleanup: false, records: [42], drained: false },
+  ];
+  for (const scenario of scenarios) {
+    const records: Array<number | undefined> = [];
+    let checked = 0;
+    let resumed = false;
+    const signal = new AbortController().signal;
+    const result = await runWindowsReviewJob({
+      command: "fixture-node.exe", args: ["--version"], cwd: process.cwd(), env: {}, deadline: 600, now: () => 100,
+      record: pid => records.push(pid),
+      checkLaunch: () => {
+        checked += 1;
+        if (checked === 2 && scenario.reject) throw new Error("Launcher changed");
+      },
+      capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
+    }, signal, (options: WindowsJobToolOptions) => {
+      assert.equal(options.executable, "fixture-node.exe");
+      assert.equal(options.runMs, 500, scenario.name);
+      const stdout = new PassThrough(), stderr = new PassThrough();
+      const started = Promise.resolve().then(async () => {
+        if (!scenario.offer) throw new Error("No worker was offered");
+        await options.beforeResume?.(identity, signal);
+        resumed = true;
+        if (!scenario.acknowledge) throw new Error("Resume acknowledgement lost");
+        return identity;
+      });
+      const exited = started.then(() => undefined, (failure: unknown) => failure).then(failure => {
+        stdout.end();
+        stderr.end();
+        const workerExit = scenario.reject ? 17217 : failure === undefined ? 0 : undefined;
+        return { workerExit, cleanup: scenario.cleanup, receipt: undefined, failure };
+      });
+      return { stdout, stderr, stdin: new PassThrough(), started, exited, channel: undefined, stop() {} };
+    });
+    assert.deepEqual(records, scenario.records, scenario.name);
+    assert.equal(resumed, scenario.offer && !scenario.reject, scenario.name);
+    assert.equal(result.drained, scenario.drained, scenario.name);
+    assert.equal(result.code, scenario.offer && !scenario.reject && scenario.acknowledge ? 0 : null, scenario.name);
+  }
+});
+
+void test("Windows job keeps the verified worker exit when its stdin write fails", async () => {
+  for (const code of [0, 17]) await verifyInputFailure(code);
+});
+
+async function verifyInputFailure(code: number) {
+  const signal = new AbortController().signal;
+  const identity = { runId: "fixture", worker: { pid: 42, birth: 1n, cutoff: 600 }, holder: { pid: 43, birth: 2n } };
+  const receipt: AtomicReceiptFacts = { cleanup: true, active: 0, signaled: true, failure: "Worker refused",
+    supervisorSignaled: true, guardianSignaled: true, filesRemoved: true, workerExit: code, runUntil: "600" };
+  const failure = code === 0 ? undefined : new AtomicSessionError({ outcome: "worker-failed", exitCode: code, receipt });
+  const exit = { workerExit: code, cleanup: true, receipt, failure };
+  const workerExited = Promise.withResolvers<typeof exit>();
+  const stdin = new Writable({ write(_bytes, _encoding, callback) {
+    if (code === 0) workerExited.resolve(exit);
+    queueMicrotask(() => callback(new Error("Input pipe closed")));
+  } });
+  const result = await runWindowsReviewJob({
+    command: "fixture-node.exe", args: [], cwd: process.cwd(), env: {}, input: "fixture", deadline: 600, now: () => 100,
+    record: pid => assert.equal(pid, identity.worker.pid),
+    capture: ({ stdout, stderr }) => { stdout.resume(); stderr.resume(); },
+  }, signal, options => {
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    const started = Promise.resolve().then(async () => {
+      await options.beforeResume?.(identity, signal);
+      return identity;
+    });
+    const afterInputError = once(stdin, "error").then(() => {
+      stdout.end();
+      stderr.end();
+      return exit;
+    });
+    const exited = code === 0 ? workerExited.promise : afterInputError;
+    return { stdout, stderr, stdin, started, exited, channel: undefined, stop() {} };
+  });
+  assert.deepEqual(result, { code, started: true, drained: true, failure: undefined });
+}
+
+void test("Windows native job drains after refusing the worker permit", { skip: process.platform !== "win32" }, async context => {
+  let checks = 0;
+  const records: Array<number | undefined> = [];
+  const result = await runWindowsReviewJob({
+    command: process.execPath, args: ["--version"], cwd: process.cwd(), deadline: Date.now() + 15_000,
+    record: pid => records.push(pid),
+    checkLaunch() { if (++checks === 2) throw new Error("Fixture withheld the worker permit"); },
+    capture({ stdout, stderr }, fail) {
+      for (const stream of [stdout, stderr]) stream.on("data", () => fail(new Error("Refused worker produced output")));
+    },
+  }, context.signal);
+  assert.equal(checks, 2);
+  assert.ok(records[0] && records[0] !== process.pid);
+  assert.equal(result.code, null);
+  assert.equal(result.started, false);
+  assert.equal(result.drained, true);
+  assert.ok(result.failure instanceof Error);
+});
+
+void test("Windows preparation runs inside the admitted job and retains output limits", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const records: Array<number | undefined> = [];
+  const start: SeatProcessGate = action => Promise.resolve(action(pid => records.push(pid)));
+  let drainUnverified = false;
+  const gate = Object.assign(start, { windowsPreparation: {
+    deadline: Date.now() + 15_000, unverifiedDrain: () => { drainUnverified = true; },
+  } });
+  const command = { command: process.execPath, args: ["-e", "process.stderr.write('fixture warning')"], cwd: process.cwd() };
+  const output = await runReviewPreparation({ ...command, limit: 100, stderrFallback: true }, context.signal, gate);
+  assert.equal(output.toString(), "fixture warning");
+  await assert.rejects(runReviewPreparation({ ...command, limit: 4, stderrFallback: true }, context.signal, gate), { code: "ENOBUFS" });
+  assert.equal(records.length, 2);
+  assert.ok(records.every(pid => pid && pid !== process.pid));
+  assert.equal(drainUnverified, false);
+});
+
+void test("Windows CLI seat drains the native job and captures output through admission", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const records: Array<number | undefined> = [];
+  const lines: string[] = [];
+  const gate: SeatProcessGate = start => Promise.resolve(start(pid => records.push(pid)));
+  const reading = await runSeatCli({
+    command: process.execPath, args: ["-e", "console.log('review fixture')"], cwd: process.cwd(), env: process.env,
+    windowsDeadline: Date.now() + 15_000,
+  }, context.signal, {
+    record: line => lines.push(line),
+    finish: ({ code, droppedRow }) => ({ status: "reviewed", text: JSON.stringify({ code, droppedRow, lines }), usage: null }),
+  }, gate);
+  assert.equal(records.length, 1);
+  assert.ok(records[0] && records[0] !== process.pid);
+  assert.equal(reading.canRemoveScratch, true);
+  assert.deepEqual(reading.outcome, { status: "reviewed", text: '{"code":0,"droppedRow":false,"lines":["review fixture"]}', usage: null });
+  const rejected = await runSeatCli({
+    command: process.execPath, args: ["-e", "console.error('worker refusal'); process.exitCode = 17"], cwd: process.cwd(), env: process.env,
+    windowsDeadline: Date.now() + 15_000,
+  }, context.signal, {
+    record() {},
+    finish: ({ code, diagnostic }) => ({ status: "unavailable", reason: `${code}: ${diagnostic.trim()}` }),
+  }, gate);
+  assert.equal(rejected.canRemoveScratch, true);
+  assert.deepEqual(rejected.outcome, { status: "unavailable", reason: "17: worker refusal" });
+});

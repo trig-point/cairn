@@ -1,0 +1,755 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { WebSocketServer, type WebSocket } from "ws";
+import test from "node:test";
+import { HerdrDaemonClient, type DaemonSocket } from "@cairn/herdr-client";
+import {
+  FleetConnector,
+  type FleetConnectorOptions,
+} from "../src/index.ts";
+import {
+  CONNECTOR_PROTOCOL_VERSION,
+  parseConnectorFrame,
+  serializeFrame,
+  type ConnectorActionRequestFrame,
+  type MachineCredential,
+} from "@cairn/contract/fleet";
+import { fakeObservations } from "./support/fake-observation.mts";
+import { fakeSockets, type FakeSocket, type FakeSocketWorld } from "./support/fake-socket.mts";
+import { settle, waitUntil } from "./support/settle.mts";
+import { readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { ActionExecutor } from "../src/actions/executor.ts";
+import { AgentProcessReader } from "../src/agent-process-reader.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
+
+const CREDENTIAL: MachineCredential = {
+  nodeId: "node-fence-restart",
+  secret: "fence-restart-secret",
+};
+const NODE_ID = CREDENTIAL.nodeId;
+
+type WrittenDaemonRequest = Readonly<{ id: string; method: string }>;
+
+type DaemonReplyControl = {
+  paused: boolean;
+  heldReplies: Array<() => void>;
+  terminalId?: string;
+  onStartWrite?: () => void;
+};
+
+class RecordingDaemonSocket implements DaemonSocket {
+  private readonly emitter = new EventEmitter();
+  private readonly replyControl: DaemonReplyControl;
+  public readonly written: WrittenDaemonRequest[] = [];
+  public destroyed = false;
+
+  public constructor(replyControl: DaemonReplyControl) {
+    this.replyControl = replyControl;
+  }
+
+  public connect(): this {
+    this.emitter.emit("connect");
+    return this;
+  }
+
+  public setEncoding(encoding: BufferEncoding): this {
+    void encoding;
+    return this;
+  }
+
+  public write(text: string): boolean {
+    const frame = JSON.parse(text) as Readonly<{ id: string; method: string }>;
+    this.written.push({ id: frame.id, method: frame.method });
+    const result = frame.method === "ping"
+      ? { type: "pong", version: "test", protocol: 20, capabilities: {} }
+      : frame.method === "workspace.create"
+        ? { type: "workspace_created", workspace: { workspace_id: "work" }, root_pane: { pane_id: "pane", terminal_id: "terminal" } }
+        : frame.method === "agent.start"
+          ? { type: "agent_started", agent: { pane_id: "pane", terminal_id: "terminal" } }
+          : frame.method === "pane.get"
+            ? { type: "pane_info", pane: { terminal_id: this.replyControl.terminalId ?? "terminal" } }
+            : { type: "ok" };
+    const deliverReply = (): void => {
+      this.emitter.emit("data", `${JSON.stringify({ id: frame.id, result })}\n`);
+    };
+    const onStartWrite = frame.method === "agent.start" ? this.replyControl.onStartWrite : undefined;
+    if (onStartWrite !== undefined || (this.replyControl.paused && frame.method !== "ping")) {
+      this.replyControl.heldReplies.push(deliverReply);
+      onStartWrite?.();
+    } else {
+      queueMicrotask(deliverReply);
+    }
+    return true;
+  }
+
+  public on(eventName: "data", listener: (chunk: string) => void): this {
+    this.emitter.on(eventName, listener);
+    return this;
+  }
+
+  public once(eventName: string, listener: (...argumentsList: never[]) => void): this {
+    this.emitter.once(eventName, listener as (...argumentsList: unknown[]) => void);
+    return this;
+  }
+
+  public destroy(): this {
+    this.destroyed = true;
+    return this;
+  }
+}
+
+type ConnectorWorld = Readonly<{
+  connector: FleetConnector;
+  sockets: FakeSocketWorld;
+  diagnostics: string[];
+}>;
+
+async function withConnector(
+  run: (world: ConnectorWorld) => Promise<void>,
+  overrides: Partial<FleetConnectorOptions> = {},
+): Promise<void> {
+  const sockets = fakeSockets();
+  const observations = fakeObservations();
+  const diagnostics: string[] = [];
+  const connector = new FleetConnector({
+    ...connectorOptions(),
+    onDiagnostic: (message) => diagnostics.push(message),
+    socketFactory: sockets.factory,
+    observationFactory: observations.factory,
+    ...overrides,
+  });
+  connector.start();
+  sockets.control().open();
+  try {
+    await run({ connector, sockets, diagnostics });
+  } finally {
+    await connector.stop();
+  }
+}
+
+function connectorOptions(): FleetConnectorOptions {
+  return {
+    uplinkUrl: "memory://connector",
+    credential: CREDENTIAL,
+    daemon: {
+      clientSocketPath: "/unused",
+      protocolVersion: 20,
+      forkCommit: "8504e5cf",
+      helloTimeoutMs: 1_000,
+      maxFrameBytes: 4_194_304,
+    },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 256,
+      maxPendingBytes: 1_048_576,
+      reobserveBudget: 32,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 5_000,
+    },
+    feedSource: { nodeId: NODE_ID, subscribe: () => () => undefined },
+    reconnectInitialDelayMs: 1_000,
+    reconnectMaxDelayMs: 1_000,
+    closeGraceMs: 25,
+  };
+}
+
+function hello(socket: FakeSocket, incarnation: string, fence: number): void {
+  socket.receive(serializeFrame({
+    type: "connector.hello.ack",
+    protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+    nodeId: NODE_ID,
+    incarnation,
+    fence,
+  }));
+}
+
+function raise(socket: FakeSocket, fence: number): void {
+  socket.receive(serializeFrame({ type: "connector.fence", nodeId: NODE_ID, fence }));
+}
+
+function sendAction(socket: FakeSocket, requestId: string): void {
+  const frame: ConnectorActionRequestFrame = {
+    type: "connector.action.request",
+    requestId,
+    nodeId: NODE_ID,
+    budgetMs: 5_000,
+    fence: 8,
+    daemonGeneration: 7,
+    action: "pane.input",
+    payload: { paneId: "pane-a", text: requestId },
+  };
+  socket.receive(serializeFrame(frame));
+}
+
+function fenceAcknowledgements(socket: FakeSocket): number[] {
+  return socket.sent
+    .map((text) => parseConnectorFrame(text))
+    .filter((frame) => frame.type === "connector.fence.ack")
+    .map((frame) => frame.fence);
+}
+
+function actionWrites(sockets: readonly RecordingDaemonSocket[]): WrittenDaemonRequest[] {
+  return sockets
+    .flatMap((socket) => socket.written)
+    .filter((written) => written.method === "pane.send_text");
+}
+
+void test("F1: a written old-incarnation action blocks the replacement fence until its reply settles", async () => {
+  const replyControl: DaemonReplyControl = { paused: false, heldReplies: [] };
+  const daemonSockets: RecordingDaemonSocket[] = [];
+  const daemonClient = new HerdrDaemonClient({
+    nodeId: NODE_ID,
+    stateFeedUrl: "unix:///fence-restart-daemon",
+    callDeadlineMs: 5_000,
+    maxReplyFrameBytes: 65_536,
+    socketFactory: () => {
+      const socket = new RecordingDaemonSocket(replyControl);
+      daemonSockets.push(socket);
+      queueMicrotask(() => socket.connect());
+      return socket;
+    },
+  });
+  daemonClient.setFeedGeneration(7);
+
+  await withConnector(async (world) => {
+    const first = world.sockets.control();
+    world.connector.daemonGenerationChanged(7);
+    hello(first, "sidecar-a", 8);
+    raise(first, 8);
+
+    sendAction(first, "warm");
+    await settle(12);
+    assert.equal(actionWrites(daemonSockets).length, 1);
+
+    replyControl.paused = true;
+    sendAction(first, "held");
+    await settle(12);
+    assert.equal(replyControl.heldReplies.length, 1);
+
+    first.remoteClose("sidecar restarted");
+    assert.equal(
+      await waitUntil(() => world.sockets.sockets.length === 2, 1_000),
+      true,
+    );
+    const second = world.sockets.latest();
+    second.open();
+    hello(second, "sidecar-b", 0);
+    raise(second, 1);
+    await settle(12);
+
+    const evidence = {
+      acksBeforeDaemonReply: fenceAcknowledgements(second),
+      heldDaemonReplies: replyControl.heldReplies.length,
+      oldActionWrites: actionWrites(daemonSockets).length,
+    };
+    console.log(JSON.stringify(evidence));
+    assert.deepEqual(evidence.acksBeforeDaemonReply, []);
+
+    replyControl.paused = false;
+    for (const deliverReply of replyControl.heldReplies.splice(0)) {
+      deliverReply();
+    }
+    await settle(12);
+    assert.deepEqual(fenceAcknowledgements(second), [1]);
+  }, { daemonClient, reconnectInitialDelayMs: 1, reconnectMaxDelayMs: 1 });
+});
+
+void test("F2: a retired hello cannot consume the successor hello slot", async () => {
+  await withConnector(async (world) => {
+    const first = world.sockets.control();
+    world.connector.daemonGenerationChanged(7);
+    hello(first, "sidecar-a", 8);
+    raise(first, 8);
+    first.remoteClose("sidecar restarted");
+    assert.equal(
+      await waitUntil(() => world.sockets.sockets.length === 2, 1_000),
+      true,
+    );
+
+    const second = world.sockets.latest();
+    second.open();
+    hello(first, "sidecar-a", 8);
+    hello(second, "sidecar-b", 0);
+    raise(second, 1);
+    await settle(12);
+
+    const evidence = {
+      highestAfterRetiredHello: world.connector.executionFence.highestAcknowledgedFence,
+      acks: fenceAcknowledgements(second),
+    };
+    console.log(JSON.stringify(evidence));
+    assert.equal(evidence.highestAfterRetiredHello, 1);
+    assert.deepEqual(evidence.acks, [1]);
+  }, { reconnectInitialDelayMs: 1, reconnectMaxDelayMs: 1 });
+});
+
+void test("F2: a retired fence cannot raise the successor namespace", async () => {
+  await withConnector(async (world) => {
+    const first = world.sockets.control();
+    world.connector.daemonGenerationChanged(7);
+    hello(first, "sidecar-a", 8);
+    raise(first, 8);
+    first.remoteClose("sidecar restarted");
+    assert.equal(
+      await waitUntil(() => world.sockets.sockets.length === 2, 1_000),
+      true,
+    );
+
+    const second = world.sockets.latest();
+    second.open();
+    hello(second, "sidecar-b", 0);
+    raise(second, 1);
+    await settle(12);
+    hello(first, "sidecar-a", 8);
+    raise(first, 9);
+    await settle(12);
+
+    const evidence = {
+      highestAfterRetiredFence: world.connector.executionFence.highestAcknowledgedFence,
+      acks: fenceAcknowledgements(second),
+    };
+    console.log(JSON.stringify(evidence));
+    assert.equal(evidence.highestAfterRetiredFence, 1);
+    assert.deepEqual(evidence.acks, [1]);
+  }, { reconnectInitialDelayMs: 1, reconnectMaxDelayMs: 1 });
+});
+
+void test("a real connector fences replay and recovers a discarded start receipt across restart", { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-attempt-"));
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const daemons: RecordingDaemonSocket[] = [];
+  const startWrite = Promise.withResolvers<void>();
+  const replyControl: DaemonReplyControl = { paused: false, heldReplies: [] };
+  context.after(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(typeof address === "object" && address !== null);
+  const { port } = address;
+  const attemptId = "a0000000-0000-4000-8000-000000000000";
+  const workspace: Pick<Extract<ConnectorActionRequestFrame, { action: "workspace.create" }>, "action" | "payload"> = { action: "workspace.create", payload: { workingDirectory: root, label: "managed", attemptId, profile: null } } as const;
+  const start: Pick<Extract<ConnectorActionRequestFrame, { action: "agent.start" }>, "action" | "payload"> = { action: "agent.start", payload: { paneId: "pane", attempt: { id: attemptId, terminalId: "terminal" }, name: "lane", kind: "claude", args: [] } } as const;
+  const reconcile: Pick<Extract<ConnectorActionRequestFrame, { action: "agent.start.attempt" }>, "action" | "payload"> = { action: "agent.start.attempt", payload: { attemptId, revoke: true } };
+  const pane = { workspaceId: "work", paneId: "pane", terminalId: "terminal" };
+  async function connect() {
+    const daemonClient = new HerdrDaemonClient({
+      nodeId: NODE_ID, stateFeedUrl: "unix:///attempt-test", callDeadlineMs: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+      maxReplyFrameBytes: 65_536, socketFactory: () => {
+        const daemon = new RecordingDaemonSocket(replyControl);
+        daemons.push(daemon);
+        queueMicrotask(() => daemon.connect());
+        return daemon;
+      },
+    });
+    daemonClient.setFeedGeneration(7);
+    const connector = new FleetConnector({
+      ...connectorOptions(), uplinkUrl: `ws://127.0.0.1:${port}/connector`,
+      daemonClient, startAttemptStateRoot: root, probeAgentCliPresence: () => Promise.resolve("present"),
+    });
+    context.after(() => connector.stop());
+    const connection = once(server, "connection");
+    connector.daemonGenerationChanged(7);
+    connector.start();
+    const [socket] = await connection as [WebSocket];
+    const helloFrame = parseConnectorFrame(String((await once(socket, "message"))[0]));
+    assert.ok(helloFrame.type === "connector.hello" && helloFrame.managedStartAttempts);
+    assert.equal(helloFrame.capabilities?.includes("agent.start.attempt"), false);
+    socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: NODE_ID, fence: 8 }));
+    socket.send(serializeFrame({ type: "connector.fence", nodeId: NODE_ID, fence: 8 }));
+    let ready = false;
+    while (!ready) ready = parseConnectorFrame(String((await once(socket, "message"))[0])).type === "connector.fence.ack";
+    return { connector, async send(requestId: string, action: typeof workspace | typeof start | typeof reconcile) {
+      socket.send(serializeFrame({ type: "connector.action.request", nodeId: NODE_ID, requestId, fence: 8,
+        daemonGeneration: 7, budgetMs: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS, ...action }));
+      for (;;) {
+        const frame = parseConnectorFrame(String((await once(socket, "message"))[0]));
+        if (frame.type === "connector.action.reply" && frame.requestId === requestId) return frame;
+      }
+    } };
+  }
+  const first = await connect();
+  await first.send("discarded-create", workspace);
+  const status = await first.send("recover-discarded-create", { ...reconcile, payload: { attemptId, revoke: false } });
+  assert.ok(status.outcome === "ok" && status.action === "agent.start.attempt");
+  assert.deepEqual(status.result, { kind: "bound", pane, start: "available" });
+  assert.equal((await first.send("duplicate-create", workspace)).outcome, "refused");
+  replyControl.terminalId = "replacement";
+  const wrongTerminal = await first.send("wrong-terminal", start);
+  assert.ok(wrongTerminal.outcome === "refused" && wrongTerminal.reason.code === "not-authorized");
+  replyControl.terminalId = "terminal";
+  replyControl.onStartWrite = startWrite.resolve;
+  const started = first.send("first-start", start);
+  await startWrite.promise;
+  const recovered = await first.send("recover-bound", reconcile);
+  assert.ok(recovered.outcome === "ok" && recovered.action === "agent.start.attempt");
+  const consumed = { kind: "bound", pane, start: "consumed",
+    receipt: { result: { agentId: pane.terminalId, paneId: pane.paneId, sessionId: null } } };
+  assert.deepEqual(recovered.result, consumed);
+  delete replyControl.onStartWrite;
+  replyControl.heldReplies.shift()!();
+  assert.equal((await started).outcome, "ok");
+  const duplicate = await first.send("duplicate-start", start);
+  assert.ok(duplicate.outcome === "refused" && duplicate.reason.code === "not-authorized");
+  await first.connector.stop();
+  const second = await connect();
+  assert.equal((await second.send("restart-replay", workspace)).outcome, "refused");
+  const afterRestart = await second.send("restart-evidence", reconcile);
+  assert.ok(afterRestart.outcome === "ok" && afterRestart.action === "agent.start.attempt");
+  assert.deepEqual(afterRestart.result, consumed);
+  const mutations = daemons.flatMap(({ written }) => written.map(({ method }) => method))
+    .filter((method) => method === "workspace.create" || method === "agent.start");
+  assert.deepEqual(mutations, ["workspace.create", "agent.start"]);
+  await second.connector.stop();
+});
+
+void test("a full connector attempt store retains revoked and unconfirmed records", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-attempt-limit-"));
+  const attempts = new StartAttempts(root, NODE_ID, 2);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  assert.deepEqual(attempts.read("revoked", true, 7), { kind: "revoked" });
+  assert.equal(attempts.consumeCreate("revoked", 7), false);
+  assert.equal(attempts.consumeCreate("unconfirmed", 7), true);
+  assert.throws(() => attempts.consumeCreate("new", 7), /store is full/u);
+  assert.throws(() => attempts.read("missing", true, 7), /store is full/u);
+  assert.deepEqual(attempts.read("missing", false, 7), { kind: "missing" });
+  assert.deepEqual(attempts.read("unconfirmed", true, 7), { kind: "create-unconfirmed" });
+});
+
+void test("an acknowledged start stays unresolved until an exact ready observation", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-launch-evidence-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  assert.equal(attempts.inventoryReason(), "coverage-unproven");
+  assert.equal(attempts.journalLaunch("request", 7, "pane", "lane"), "ok");
+  assert.equal(attempts.inventoryReason(), "start-in-flight");
+  attempts.endLaunchWrite("request", true, "terminal");
+  attempts.observeLaunches(7, []);
+  assert.equal(attempts.inventoryReason(), "start-unconfirmed");
+  const ready = { pane_id: "pane", name: "lane", terminal_id: "terminal", workspace_id: "workspace",
+    agent_status: "idle" as const, interactive_ready: true };
+  attempts.observeLaunches(8, [ready]);
+  attempts.observeLaunches(7, [{ ...ready, terminal_id: "other" }, { ...ready, interactive_ready: false }]);
+  assert.equal(attempts.inventoryReason(), "start-unconfirmed");
+  attempts.observeLaunches(7, [ready]);
+  assert.equal(attempts.inventoryReason(), "coverage-unproven");
+  assert.ok(attempts.holdSource("operation"));
+  assert.equal(attempts.journalLaunch("held", 7, "pane", "lane"), "source-held");
+});
+
+void test("a consumed launch settles once and keeps its proof across connector restart", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-launch-evidence-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  const stores = [attempts];
+  // After hooks run in registration order, and Windows cannot remove an open SQLite file.
+  context.after(async () => { for (const open of stores) open.close(); await rm(root, { recursive: true, force: true }); });
+  const pane = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+  for (const attempt of ["ready", "fenced", "no-write", "legacy"] as const) {
+    assert.ok(attempts.consumeCreate(attempt, 7));
+    attempts.bind(attempt, 7, pane);
+    const marker = { link: "/marker/link", script: "/marker/script", argvDigest: "digest" };
+    const receipt = { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null },
+      launch: { ...marker, notBeforeMs: 1, leg: "leg" } };
+    const consume = () => attempts.consumeStart(attempt, 7, pane.paneId, pane.terminalId, receipt);
+    assert.equal(attempts.journalLaunch(attempt, 7, "pane", "lane", consume, attempt === "legacy" ? undefined : attempt), "ok");
+    assert.equal(attempts.inventoryReason(), "start-in-flight");
+    if (attempt !== "no-write") attempts.acknowledgeLaunch(attempt);
+    if (attempt !== "no-write") attempts.endLaunchWrite(attempt, true);
+    assert.equal(attempts.canRetireLauncher(attempt), false);
+    assert.equal(attempts.launchSettlement(attempt), undefined);
+    if (attempt === "legacy" || attempt === "fenced") {
+      assert.equal(attempts.settleFencedLaunch(attempt, "different", marker), false);
+      assert.equal(attempts.settleFencedLaunch(attempt, attempt, { ...marker, link: "/other/link" }), false);
+      assert.equal(attempts.settleFencedLaunch(attempt, attempt, marker), attempt === "fenced");
+    }
+    if (attempt === "legacy") continue;
+    if (attempt === "ready") assert.equal(attempts.settleLaunch(attempt, "ready"), true);
+    if (attempt === "no-write") attempts.endLaunchWrite(attempt, false);
+    assert.equal(attempts.settleLaunch(attempt, "fenced"), false);
+    assert.equal(attempts.canRetireLauncher(attempt), true);
+  }
+  assert.equal(attempts.inventoryReason(), "start-unconfirmed");
+  assert.ok(attempts.holdSource("operation"));
+  assert.equal(attempts.journalLaunch("held", 7, "pane", "lane"), "source-held");
+  attempts.close();
+  const reopened = new StartAttempts(root, NODE_ID);
+  stores.push(reopened);
+  assert.deepEqual(reopened.launchSettlement("fenced"), { kind: "fenced", attemptId: "fenced" });
+  assert.deepEqual(reopened.launchSettlement("no-write"), { kind: "no-write", attemptId: "no-write" });
+  assert.equal(reopened.launchSettlement("legacy"), undefined);
+  assert.equal(reopened.inventoryReason(), "coverage-unproven");
+  assert.equal(reopened.sourceHold(), "operation");
+});
+
+function journalAttempt(attempts: StartAttempts, id: string, cairnAgentId: string): void {
+  const pane = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+  assert.equal(attempts.consumeCreate(id, 7), true);
+  attempts.bind(id, 7, pane);
+  const receipt = { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, cairnAgentId };
+  const consume = () => attempts.consumeStart(id, 7, pane.paneId, pane.terminalId, receipt);
+  assert.equal(attempts.journalLaunch(id, 7, pane.paneId, "lane", consume, id), "ok");
+  attempts.endLaunchWrite(id, true);
+}
+
+void test("the first store call sweeps prior-instance launches with and without attempts", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-launch-sweep-"));
+  const previous = new StartAttempts(root, NODE_ID);
+  const handles: (StartAttempts | DatabaseSync)[] = [previous];
+  context.after(async () => {
+    for (const handle of handles) handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  assert.equal(previous.journalLaunch("no-attempt", 7, "pane", "lane"), "ok");
+  previous.endLaunchWrite("no-attempt", true);
+  journalAttempt(previous, "attempt-backed", "cairn-agent");
+  previous.close();
+
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  handles.push(database);
+  const rows = database.prepare("SELECT id, terminal FROM unresolved_launches ORDER BY id");
+  const priorRows = [["attempt-backed", null], ["no-attempt", null]];
+  const readRows = () => rows.all().map(row => [row.id, row.terminal]);
+  assert.deepEqual(readRows(), priorRows);
+  const restarted = new StartAttempts(root, NODE_ID);
+  handles.push(restarted);
+  assert.deepEqual(readRows(), priorRows);
+  restarted.sourceHold();
+  assert.deepEqual(readRows(), []);
+  assert.equal(restarted.inventoryReason(), "coverage-unproven");
+});
+
+void test("a launch journaled after first open stays unconfirmed until normal settlement", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-current-launch-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+
+  assert.equal(attempts.journalLaunch("current", 7, "pane", "lane"), "ok");
+  attempts.endLaunchWrite("current", true);
+  assert.equal(attempts.sourceHold(), null);
+  assert.equal(attempts.inventoryReason(), "start-unconfirmed");
+  assert.equal(attempts.settleLaunch("current", "ready"), true);
+  assert.equal(attempts.inventoryReason(), "coverage-unproven");
+});
+
+void test("sweeping a prior launch preserves its settlement, consumed receipt and ticket precedence", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-launch-sweep-receipts-"));
+  const previous = new StartAttempts(root, NODE_ID);
+  const handles: (StartAttempts | DatabaseSync)[] = [previous];
+  context.after(async () => {
+    for (const handle of handles) handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const agentId = "cairn-agent";
+  journalAttempt(previous, "older", agentId);
+  previous.recordTicket("older", "CAI-6038");
+  assert.equal(previous.settleLaunch("older", "ready"), true);
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  handles.push(database);
+  assert.equal(readLaneTickets(database, [agentId]).get(agentId), "CAI-6038");
+
+  journalAttempt(previous, "newer", agentId);
+  const consumed = previous.read("newer", false, 7);
+  assert.equal(consumed.kind, "bound");
+  assert.equal(consumed.start, "consumed");
+  assert.ok(consumed.receipt);
+  assert.equal(readLaneTickets(database, [agentId]).has(agentId), false);
+  previous.close();
+
+  const restarted = new StartAttempts(root, NODE_ID);
+  handles.push(restarted);
+  assert.equal(restarted.launchSettlement("newer"), undefined);
+  const settlement = database.prepare("SELECT outcome FROM launch_settlements WHERE attempt = ?").get("newer");
+  assert.equal(settlement?.outcome, null);
+  assert.deepEqual(restarted.read("newer", false, 7), consumed);
+  assert.equal(readLaneTickets(database, [agentId]).has(agentId), false);
+});
+
+void test("a failed prior-instance sweep leaves rows intact and retries on the same store", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-launch-sweep-retry-"));
+  const previous = new StartAttempts(root, NODE_ID);
+  const handles: (StartAttempts | DatabaseSync)[] = [previous];
+  context.after(async () => {
+    for (const handle of handles) handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  assert.equal(previous.journalLaunch("no-attempt", 7, "pane", "lane"), "ok");
+  previous.endLaunchWrite("no-attempt", true);
+  journalAttempt(previous, "attempt-backed", "cairn-agent");
+  previous.close();
+
+  const database = new DatabaseSync(startAttemptsPath(root, NODE_ID));
+  handles.push(database);
+  database.exec(`
+    CREATE TRIGGER abort_sweep BEFORE DELETE ON unresolved_launches
+    WHEN OLD.id = 'no-attempt'
+    BEGIN SELECT RAISE(ABORT, 'forced sweep failure'); END;
+  `);
+  const rows = database.prepare("SELECT id FROM unresolved_launches ORDER BY id");
+  const reopened = new StartAttempts(root, NODE_ID);
+  handles.push(reopened);
+  assert.throws(() => reopened.inventoryReason(), /forced sweep failure/);
+  assert.deepEqual(rows.all().map(row => row.id), ["attempt-backed", "no-attempt"]);
+  database.exec("DROP TRIGGER abort_sweep");
+  assert.equal(reopened.inventoryReason(), "coverage-unproven");
+  assert.deepEqual(rows.all(), []);
+});
+
+void test("a ready proof binds to the attempt's marker and survives reopen, while a proofless ready stays unreported", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-ready-proof-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  const stores = [attempts];
+  context.after(async () => { for (const open of stores) open.close(); await rm(root, { recursive: true, force: true }); });
+  const pane = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+  const marker = { link: "/marker/link", script: "/marker/script", argvDigest: "digest" };
+  for (const attempt of ["proven", "pinned"]) {
+    assert.ok(attempts.consumeCreate(attempt, 7));
+    attempts.bind(attempt, 7, pane);
+    const receipt = { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: { ...marker, notBeforeMs: 1, leg: "leg" } };
+    attempts.journalLaunch(attempt, 7, "pane", "lane", () => attempts.consumeStart(attempt, 7, pane.paneId, pane.terminalId, receipt), attempt);
+    attempts.endLaunchWrite(attempt, true);
+  }
+  const proof = { pid: 42, startedAtMs: 3_000, sequence: 9, argvDigest: "digest" };
+  assert.equal(attempts.settleReadyLaunch("proven", { ...marker, link: "/other/link" }, proof), undefined);
+  assert.deepEqual(attempts.settleReadyLaunch("proven", marker, proof), proof);
+  assert.deepEqual(attempts.settleReadyLaunch("proven", marker, { ...proof, sequence: 12 }), proof);
+  assert.equal(attempts.settleReadyLaunch("proven", marker, { ...proof, pid: 43 }), undefined);
+  assert.equal(attempts.settleLaunch("pinned", "ready"), true);
+  assert.equal(attempts.settleReadyLaunch("pinned", marker, proof), undefined);
+  attempts.close();
+  const reopened = new StartAttempts(root, NODE_ID);
+  stores.push(reopened);
+  assert.deepEqual(reopened.readyProof("proven"), proof);
+  assert.equal(reopened.readyProof("pinned"), undefined);
+  assert.equal(reopened.canRetireLauncher("proven"), true);
+});
+
+void test("a managed attempt keeps its first sample in the accepting generation", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-first-foreground-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const pane = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+  const processIdentity = { pid: 42, startedAtMs: 3_000 };
+  const launch = { link: "private-link", script: "private-script", argvDigest: "digest", notBeforeMs: 3_000, leg: "current-leg" };
+  const receipt = { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch };
+  for (const [id, first, verified] of [
+    ["matching", processIdentity, true], ["unreadable", undefined, false],
+    ["replacement", { pid: 44, startedAtMs: 3_000 }, false], ["before-write", { pid: 42, startedAtMs: 2_000 }, true],
+  ] as const) {
+    assert.equal(attempts.consumeCreate(id, 7), true);
+    attempts.bind(id, 7, pane);
+    assert.equal(attempts.consumeStart(id, 7, pane.paneId, pane.terminalId, receipt), true);
+    attempts.sampleStart(id, 7, pane.paneId, first, verified);
+    attempts.sampleStart(id, 7, pane.paneId, processIdentity, true);
+    assert.deepEqual(attempts.verifiedSample(id, 7, "current-leg")?.process, id === "matching" ? processIdentity : undefined);
+    assert.equal(attempts.verifiedSample(id, 8, "current-leg"), undefined);
+    assert.equal(attempts.verifiedSample(id, 7, "new-leg"), undefined);
+    const publicReceipt = JSON.stringify(attempts.read(id, false, 7));
+    assert.equal(publicReceipt.includes(launch.link) || publicReceipt.includes(launch.leg), false);
+  }
+});
+
+void test("launch candidates require the exact target, generation and leg", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-proof-candidates-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const pane = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+  const process = { pid: 42, startedAtMs: 3_000 };
+  const argv = ["/marker/link"];
+  const launch = { link: argv[0]!, script: "/marker/script", argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex"), notBeforeMs: 3_000, leg: "leg",
+    runtime: { workspaceId: pane.workspaceId, shell: process, kind: "claude" as const } };
+  assert.equal(attempts.launchCandidates(pane, 7, "leg"), undefined);
+  const record = (id: string, identity = process, marker = launch, target = pane, generation = 7) => {
+    assert.equal(attempts.consumeCreate(id, generation), true);
+    attempts.bind(id, generation, target);
+    assert.equal(attempts.consumeStart(id, generation, target.paneId, target.terminalId,
+      { result: { paneId: target.paneId, agentId: target.terminalId, sessionId: null }, launch: marker }), true);
+    attempts.sampleStart(id, generation, target.paneId, identity, true);
+  };
+  record("exact");
+  for (const field of ["workspaceId", "paneId", "terminalId"] as const)
+    assert.deepEqual(attempts.launchCandidates({ ...pane, [field]: "other" }, 7, "leg"), [], field);
+  assert.deepEqual([attempts.launchCandidates(pane, 8, "leg"), attempts.launchCandidates(pane, 7, "old-leg")], [[], []]);
+  const database = attempts["open"]();
+  database.exec("BEGIN IMMEDIATE");
+  for (let index = 0; index < 1025; index += 1) {
+    if (index % 2 === 0) record(`older-${index}`, process, launch, pane, 6);
+    else record(`other-pane-${index}`, process, launch, { ...pane, paneId: "other" });
+  }
+  database.exec("COMMIT");
+  assert.deepEqual(attempts.launchCandidates(pane, 7, "leg"), [{ id: "exact", marker: launch, process }]);
+  let reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const link = { send(text: string) { reply.resolve(parseConnectorFrame(text)); } };
+  let connection = { link, generation: 7 };
+  let current = process;
+  let duringBirth = () => {};
+  let negotiated = false;
+  let foregroundKind: "claude" | "codex" = "claude";
+  let paneWorkspace: string | undefined = pane.workspaceId;
+  const info = () => ({ foreground_process_group_id: current.pid, foreground_processes: [{ pid: current.pid, argv }] });
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 1, platform: "darwin", startAttempts: attempts, clock: () => 0,
+    isAdmittedLink: () => true, supportsStartLaunchProof: () => negotiated,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    isCurrentLink: candidate => candidate === connection.link, currentLaunchConnection: () => connection,
+    client: { request(_node, method, _params, _type, options) {
+      assert.equal(options?.expectedGeneration, 7);
+      if (method === "agent.list") return Promise.resolve({ agents: [{ pane_id: pane.paneId, terminal_id: pane.terminalId,
+        workspace_id: pane.workspaceId, agent: foregroundKind, agent_status: "idle", state_change_seq: 9 }] });
+      return Promise.resolve(method === "pane.get" ? { pane: { workspace_id: paneWorkspace, terminal_id: pane.terminalId } } : { process_info: info() });
+    } },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info()), readStartedAtMs: pid => {
+      duringBirth();
+      return Promise.resolve((pid === current.pid ? current : process).startedAtMs);
+    } }),
+  });
+  executor["managedLaunchLegs"].set(link, "leg");
+  assert.deepEqual(await executor.readLaunchProof(pane), { ...pane, attemptId: "exact" });
+  const remoteId = "a0000000-0000-4000-8000-000000000000";
+  const readRemote = async (requestId: string, revoke: boolean, budgetMs = 2_000, kind: "claude" | "codex" = "claude") => {
+    foregroundKind = kind;
+    reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+    executor.receive({ type: "connector.action.request", requestId, action: "agent.start.attempt", nodeId: NODE_ID,
+      daemonGeneration: 7, fence: 1, budgetMs, payload: { attemptId: remoteId, revoke } }, link);
+    const frame = await reply.promise;
+    assert.ok(frame.type === "connector.action.reply" && frame.action === "agent.start.attempt" && frame.outcome === "ok" && frame.result.kind === "bound");
+    assert.deepEqual(frame.result.foreground, { kind: foregroundKind, name: null, sequence: 9 });
+    return frame.result.launchProof;
+  };
+  current = { ...process, startedAtMs: process.startedAtMs + 1 };
+  assert.equal(await executor.readLaunchProof(pane), undefined);
+  current = process;
+  duringBirth = () => { connection = { link: { send() {} }, generation: 7 }; };
+  assert.equal(await executor.readLaunchProof(pane), undefined, "link replaced during birth read");
+  connection = { link, generation: 7 };
+  current = { ...current, pid: process.pid + 1 };
+  record("replacement", current);
+  duringBirth = () => {};
+  assert.deepEqual(await executor.readLaunchProof(pane), { ...pane, attemptId: "replacement" });
+  duringBirth = () => record("ambiguous", current);
+  assert.equal(await executor.readLaunchProof(pane), undefined);
+  duringBirth = () => {};
+  current = { ...current, pid: current.pid + 1 };
+  record(remoteId, current);
+  assert.equal(await readRemote("legacy", false), undefined);
+  negotiated = true;
+  assert.deepEqual(await readRemote("negotiated", false),
+    { ...pane, attemptId: remoteId, format: 1, kind: "claude", name: null, sequence: 9 });
+  assert.equal(await readRemote("wrong-runtime", false, 2_000, "codex"), undefined);
+  assert.equal(await readRemote("short-budget", false, 49), undefined);
+  paneWorkspace = undefined;
+  assert.equal(await readRemote("missing-workspace", false), undefined);
+  paneWorkspace = pane.workspaceId;
+  assert.equal(await readRemote("revoke", true), undefined);
+  record("malformed", current, { ...launch, argvDigest: "malformed" });
+  assert.equal(await readRemote("malformed-journal", false), undefined);
+});

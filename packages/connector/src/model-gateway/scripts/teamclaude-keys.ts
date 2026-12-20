@@ -1,0 +1,89 @@
+/**
+ * Runs inside the TeamClaude container as `node --input-type=module -`, after a header line
+ * defining INPUT. Add, delete and list reload from container loopback and count that reload
+ * only when its reply body says `ok: true`:
+ * - `add` writes one entry under its name. A name already holding that key is left as it is; a name
+ *   held by any other key is refused with nothing written and no reload.
+ * - `delete` removes the named entries whose names certify their own key's SHA-256, and never any
+ *   other. When the proxy has no shared `apiKey` and the removal would leave no usable entry, it
+ *   first adds a placeholder key that nobody holds, because TeamClaude 1.1.21 lets every request
+ *   through when it has no key at all (server.js:289 to 299).
+ * - `list` reports the Cairn entries the live proxy loaded, by fingerprint. It reads the config,
+ *   reloads, and reads again, and reports only when both reads agree.
+ * - `retain` transfers only certified client entries to the connector's private pipe before deletion.
+ * Writes go through TeamClaude's own `atomicConfigUpdate`, which holds the config lock across the
+ * read and the write. The script refuses before writing when the module or its config path is not
+ * what it expects. Only the private retain reply contains raw client keys.
+ */
+export const TEAMCLAUDE_KEYS_SCRIPT = String.raw`
+import { createHash, randomBytes } from "node:crypto";
+
+const MANAGED_NAME = /^cairn-[A-Za-z0-9][A-Za-z0-9._-]{0,63}-([0-9a-f]{12})$/u;
+const fingerprintOf = (key) => createHash("sha256").update(key).digest("hex");
+const certified = (entry) => typeof entry?.key === "string" && typeof entry?.name === "string"
+  && MANAGED_NAME.exec(entry.name)?.[1] === fingerprintOf(entry.key).slice(0, 12);
+const usable = (entry) => typeof entry?.name === "string" && entry.name.trim() !== "" && Boolean(entry?.key);
+const entriesOf = (config) => Array.isArray(config?.proxy?.clientKeys) ? config.proxy.clientKeys : [];
+
+async function reloaded() {
+  try {
+    const reply = await fetch(INPUT.reloadUrl, { method: "POST" });
+    const body = await reply.json();
+    return reply.ok && body?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+function listing(entries) {
+  return entries.filter(certified).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) }));
+}
+
+async function run() {
+  let config;
+  try {
+    config = await import(INPUT.configModule);
+  } catch {
+    return { refused: "gateway-container-mismatch" };
+  }
+  if (typeof config.atomicConfigUpdate !== "function" || typeof config.loadConfig !== "function"
+    || typeof config.getConfigPath !== "function" || config.getConfigPath() !== INPUT.configPath) {
+    return { refused: "gateway-container-mismatch" };
+  }
+  try {
+    if (INPUT.op === "retain") {
+      return { entries: entriesOf(await config.loadConfig()).filter(certified).map((entry) => ({ name: entry.name, key: entry.key })) };
+    }
+    if (INPUT.op === "list") {
+      const before = JSON.stringify(entriesOf(await config.loadConfig()));
+      if (!await reloaded()) return { unavailable: true };
+      const after = entriesOf(await config.loadConfig());
+      return JSON.stringify(after) === before ? { entries: listing(after) } : { unavailable: true };
+    }
+    let taken = false;
+    await config.atomicConfigUpdate((current) => {
+      current.proxy ??= {};
+      const entries = entriesOf(current);
+      if (INPUT.op === "add") {
+        const named = entries.filter((entry) => entry?.name === INPUT.name);
+        taken = named.some((entry) => entry?.key !== INPUT.key);
+        if (named.length === 0) current.proxy.clientKeys = [...entries, { name: INPUT.name, key: INPUT.key }];
+        return;
+      }
+      const doomed = new Set(INPUT.names);
+      const kept = entries.filter((entry) => !doomed.has(entry?.name) || !certified(entry));
+      if (!current.proxy.apiKey && !kept.some(usable)) {
+        const key = "cairn-placeholder-" + randomBytes(24).toString("hex");
+        kept.push({ name: INPUT.placeholderPrefix + fingerprintOf(key).slice(0, 12), key });
+      }
+      current.proxy.clientKeys = kept;
+    });
+    if (taken) return { refused: "gateway-key-name-taken" };
+    return await reloaded() ? { done: true } : { refused: "gateway-container-unreachable" };
+  } catch {
+    return { refused: "gateway-container-unreachable" };
+  }
+}
+
+process.stdout.write(JSON.stringify(await run()));
+`;

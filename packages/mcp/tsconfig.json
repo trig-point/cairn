@@ -1,0 +1,73 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@cairn/contract": [
+        "../contract/src/index.ts"
+      ],
+      "@cairn/contract/config": [
+        "../contract/src/config.ts"
+      ],
+      "@cairn/contract/fleet": [
+        "../contract/src/fleet.ts"
+      ],
+      "@cairn/contract/connect-retry": [
+        "../contract/src/connect-retry.ts"
+      ],
+      "@cairn/contract/protocol": [
+        "../contract/src/protocol.ts"
+      ],
+      "@cairn/core": [
+        "../core/src/index.ts"
+      ],
+      "@cairn/corpus-core": [
+        "../corpus-core/src/index.ts"
+      ],
+      "@cairn/corpus-core/aidb-root": [
+        "../corpus-core/src/aidb-root.ts"
+      ],
+      "@cairn/corpus-core/corpus": [
+        "../corpus-core/src/corpus.ts"
+      ],
+      "@cairn/corpus-core/errors": [
+        "../corpus-core/src/errors.ts"
+      ],
+      "@cairn/corpus-core/read": [
+        "../corpus-core/src/read.ts"
+      ],
+      "@cairn/corpus-core/read-path": [
+        "../corpus-core/src/read-path.ts"
+      ],
+      "@cairn/corpus-core/inbox": [
+        "../corpus-core/src/inbox/index.ts"
+      ],
+      "@cairn/corpus-core/inbox/testing": [
+        "../corpus-core/src/inbox/corpus-replace.testing.ts"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "build",
+    "test",
+    "scripts"
+  ]
+}

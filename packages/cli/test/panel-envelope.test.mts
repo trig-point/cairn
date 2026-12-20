@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { defaultReviewPanelSeats, reviewPanelRoster } from "@cairn/critic-harness";
+import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+
+void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
+  const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
+  const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  const timing = { startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false } as const;
+  const seats: readonly PanelSeatResult[] = [{
+    seat: { id: "codex-exec-review", displayName: "Codex exec review (gpt-5.6-sol)", model: "gpt-5.6-sol", metered: false, transport: "cli" },
+    outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null },
+    ...timing,
+  }, {
+    seat: { id: "glm", displayName: "GLM-5.2", model: "z-ai/glm-5.2", metered: true, transport: "agentic-harness" },
+    outcome: { status: "unavailable", reason: "provider transport unavailable" },
+    ...timing,
+  }];
+  const input = {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main",
+    snapshot: { headSha: "0123456789abcdef0123456789abcdef01234567", treeClean: true },
+    selectedSeatIds: ["codex-exec-review", "glm"], expectedSeats: 2,
+    billing: { detected: "personal", requested: "personal", overridden: true, useGateway: false, chargedPools: ["codex-cap", "dollars"], warnings: [] },
+  } as const;
+  const envelope = buildPanelEnvelope(seats, input);
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), fixture);
+
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-review-sidecar-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const unavailable = seats[1];
+  assert.ok(unavailable);
+  writeSeatSidecar(scratch, unavailable);
+  assert.deepEqual(JSON.parse(readFileSync(join(scratch, "glm.json"), "utf8")), envelope.seats[1]);
+
+  const reviewed = seats[0];
+  assert.ok(reviewed);
+  for (const [text, verdict] of [["VERDICT: HOLD", "HOLD"], ["VERDICT: SHIP\nVERDICT: HOLD", null], ["", null]] as const) {
+    const tied = buildPanelEnvelope([
+      { ...reviewed, seat: { ...reviewed.seat, transport: "agentic-harness" }, outcome: { status: "reviewed", text, usage: null } },
+      unavailable,
+    ], input);
+    assert.equal(tied.panelStatus, "failed");
+    assert.equal(tied.seats[0]?.outcome.verdict, verdict);
+  }
+});
+
+void test("fails an all-CLI panel without a reviewed majority", () => {
+  const selectedSeatIds = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
+  const input = {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+    selectedSeatIds, expectedSeats: selectedSeatIds.length,
+    billing: { detected: "personal", requested: "personal", overridden: false, useGateway: false, chargedPools: ["codex-cap", "claude-cap"], warnings: [] },
+  } as const;
+  for (const [reviewCount, expected] of [[0, "failed"], [1, "failed"], [2, "passed"]] as const) {
+    const seats = selectedSeatIds.map((id, index): PanelSeatResult => ({
+      seat: { id, displayName: id, model: id, metered: false, transport: "cli" },
+      startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false,
+      outcome: index < reviewCount
+        ? { status: "reviewed", text: "VERDICT: SHIP", usage: null }
+        : { status: "unavailable", reason: "CLI unavailable" },
+    }));
+    assert.equal(buildPanelEnvelope(seats, input).panelStatus, expected, `${reviewCount} seats reviewed`);
+  }
+});
+
+void test("the full roster replaces Carbon with Neon and includes the Ergo observer", () => {
+  const neon = defaultReviewPanelSeats.find(seat => seat.id === "gemini-4-neon");
+  const ergo = defaultReviewPanelSeats.find(seat => seat.id === "ergo-1.0-gw");
+  assert.deepEqual(neon, {
+    id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "Gemini 4 Neon",
+    kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536,
+    transport: "agentic-harness", metered: true, pool: "dollars",
+  });
+  assert.deepEqual(ergo, {
+    id: "ergo-1.0-gw", callerId: "ergo-1.0", displayName: "Ergo 1.0 (gateway)",
+    kind: "gateway", provider: "ergo", model: "ergo-1.0", effort: "default", tokens: 131_072, temperature: "omit",
+    transport: "agentic-harness", metered: true, pool: "gateway-budget", voteWeight: 0,
+  });
+  assert.ok(reviewPanelRoster.every(seat => seat.id !== "gemini-4-carbon"));
+});
+
+void test("the Ergo observer cannot give the panel a reviewed majority", () => {
+  const selectedSeatIds = ["codex-gpt-6.2-sol", "sonnet", "ergo-1.0-gw"];
+  const input = {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+    selectedSeatIds, expectedSeats: selectedSeatIds.length,
+    billing: { detected: "personal", requested: "work", overridden: false, useGateway: true,
+      chargedPools: ["codex-cap", "claude-cap", "gateway-budget"], warnings: [] },
+  } as const;
+  const seats = selectedSeatIds.map((id, index): PanelSeatResult => ({
+    seat: { id, displayName: id, model: id, metered: index === 2, transport: index === 2 ? "agentic-harness" : "cli",
+      ...(index === 2 ? { voteWeight: 0 } : {}) },
+    startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false,
+    outcome: index === 1
+      ? { status: "unavailable", reason: "CLI unavailable" }
+      : { status: "reviewed", text: "VERDICT: SHIP", usage: null },
+  }));
+  const envelope = buildPanelEnvelope(seats, input);
+  assert.equal(envelope.panelStatus, "failed");
+  assert.equal(envelope.seats[2]?.outcome.status, "reviewed");
+});

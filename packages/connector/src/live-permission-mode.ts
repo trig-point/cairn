@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import { open, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep, win32 } from "node:path";
+import { supportedAgentKindFor } from "@cairn/contract";
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
+import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
+import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
+import { paneProcessInfoFrom } from "./process-capture.ts";
+
+type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
+
+export const CLAUDE_PERMISSION_MODES = {
+  bypassPermissions: "bypass",
+  default: "default",
+  plan: "plan",
+  acceptEdits: "accept-edits",
+  auto: "auto",
+  dontAsk: "dont-ask",
+} as const satisfies Readonly<Record<string, LivePermissionMode>>;
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export function isPermissionModeRecord(harness: string, value: unknown): boolean {
+  const record = object(value);
+  return harness === "claude"
+    ? record?.isSidechain !== true && (record?.type === "permission-mode" || (record?.type === "user" && Object.hasOwn(record, "permissionMode")))
+    : harness === "codex" && record?.type === "turn_context";
+}
+
+export function permissionModeFromRecord(harness: string, value: unknown): LivePermissionMode | undefined {
+  if (!isPermissionModeRecord(harness, value)) return undefined;
+  const record = object(value)!;
+  if (harness === "claude") {
+    const mode = record.permissionMode;
+    return typeof mode === "string" && Object.hasOwn(CLAUDE_PERMISSION_MODES, mode)
+      ? CLAUDE_PERMISSION_MODES[mode as keyof typeof CLAUDE_PERMISSION_MODES] : undefined;
+  }
+  const payload = object(record.payload);
+  const sandbox = object(payload?.sandbox_policy)?.type;
+  const approval = payload?.approval_policy;
+  if (!["never", "on-request", "on-failure", "untrusted"].includes(String(approval))
+    || !["danger-full-access", "workspace-write", "read-only", "external-sandbox"].includes(String(sandbox))) return undefined;
+  return approval === "never" && sandbox === "danger-full-access" ? "bypass" : "default";
+}
+
+const MAX_READ_BYTES = 1024 * 1024;
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined };
+
+export class CodexPermissionModeReader {
+  readonly #server: CodexAppServerClient;
+  readonly #home: string;
+  readonly #states = new Map<string, RolloutState>();
+
+  public constructor(server: CodexAppServerClient, codexHome: string) {
+    this.#server = server;
+    this.#home = codexHome;
+  }
+
+  public async read(sessionId: string): Promise<LivePermissionMode | undefined> {
+    if (!/^[0-9a-f-]{36}$/iu.test(sessionId)) return undefined;
+    const state = await this.#stateFor(sessionId);
+    if (state === undefined) return undefined;
+    const handle = await open(state.path, "r");
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) return undefined;
+      const identity = `${stat.dev}:${stat.ino}`;
+      const previousAnchor = Buffer.alloc(Math.min(state.offset, 4096));
+      const anchorStart = state.offset - previousAnchor.length;
+      const anchorRead = await handle.read(previousAnchor, 0, previousAnchor.length, anchorStart);
+      const anchor = createHash("sha256").update(previousAnchor.subarray(0, anchorRead.bytesRead)).digest("hex");
+      const reset = state.identity !== identity || stat.size < state.offset || anchor !== state.anchor;
+      const start = reset ? Math.max(0, stat.size - MAX_READ_BYTES) : state.offset;
+      if (stat.size - start > MAX_READ_BYTES) {
+        state.mode = undefined;
+      }
+      const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
+      const buffer = Buffer.alloc(stat.size - boundedStart);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, boundedStart);
+      const completeEnd = buffer.subarray(0, bytesRead).lastIndexOf(0x0a);
+      let mode = reset ? undefined : state.mode;
+      if (completeEnd >= 0) {
+        const lines = buffer.subarray(0, completeEnd).toString("utf8").split("\n");
+        if (boundedStart > start || (reset && boundedStart > 0)) lines.shift();
+        for (const line of lines) {
+          let record: unknown;
+          try { record = JSON.parse(line); } catch { mode = undefined; continue; }
+          if (isPermissionModeRecord("codex", record)) mode = permissionModeFromRecord("codex", record);
+        }
+        state.offset = boundedStart + completeEnd + 1;
+      } else if (reset || boundedStart > start) {
+        state.offset = boundedStart;
+      }
+      const nextAnchor = Buffer.alloc(Math.min(state.offset, 4096));
+      const nextAnchorRead = await handle.read(nextAnchor, 0, nextAnchor.length, state.offset - nextAnchor.length);
+      state.anchor = createHash("sha256").update(nextAnchor.subarray(0, nextAnchorRead.bytesRead)).digest("hex");
+      state.identity = identity;
+      state.mode = mode;
+      this.#states.set(sessionId, state);
+      return mode;
+    } catch (error: unknown) {
+      this.#states.delete(sessionId);
+      throw error;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async #stateFor(sessionId: string): Promise<RolloutState | undefined> {
+    const cached = this.#states.get(sessionId);
+    if (cached !== undefined) return cached;
+    const deadline = performance.now() + 5_000;
+    const reply = object(await this.#server.call({
+      method: "thread/read",
+      params: { threadId: sessionId, includeTurns: false },
+      remainingMs: () => Math.max(0, deadline - performance.now()),
+      signal: AbortSignal.timeout(5_000),
+    }));
+    const thread = object(reply?.thread);
+    if (thread?.id !== sessionId || typeof thread.path !== "string") return undefined;
+    const root = await realpath(join(this.#home, "sessions"));
+    const path = await realpath(thread.path);
+    const within = relative(root, path);
+    if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
+    return { path, identity: "", offset: 0, anchor: "", mode: undefined };
+  }
+
+  public retain(sessionIds: ReadonlySet<string>): void {
+    for (const sessionId of this.#states.keys()) if (!sessionIds.has(sessionId)) this.#states.delete(sessionId);
+  }
+}
+
+type PermissionReaderOptions = Readonly<{
+  readClaude: (sessionId: string) => Promise<LivePermissionMode | undefined>;
+  codex: CodexPermissionModeReader;
+  /** The daemon's `pane.process_info` for a Gemini pane; without it Gemini lanes carry no live mode. */
+  readGeminiProcessInfo?: (paneId: string) => Promise<unknown>;
+  onDiagnostic: (message: string, error?: unknown) => void;
+}>;
+
+// The same argv reading the sidecar's Gemini restart check gets from pane.processes, on the harness the launch readback uses.
+async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unknown>, paneId: string): Promise<LivePermissionMode | undefined> {
+  const processInfo = await readProcessInfo(paneId);
+  const pid = agentProcessId(processInfo);
+  const record = object(processInfo);
+  // agy, agy.exe and the launch marker link all end in agy; any other leader is not the Gemini harness.
+  const leaderIsAgy = ["agy", "agy.exe"].includes(win32.basename(harnessArgv(processInfo)?.[0] ?? ""));
+  return pid === undefined || record === undefined || !leaderIsAgy ? undefined : geminiProcessPermissionMode(paneProcessInfoFrom(record), pid);
+}
+
+export class LivePermissionModeReader {
+  readonly #options: PermissionReaderOptions;
+  readonly #readings = new Map<string, LivePermissionMode>();
+  readonly #pending = new Map<string, Promise<void>>();
+  readonly #inFlight = new Set<Promise<void>>();
+
+  public constructor(options: PermissionReaderOptions) { this.#options = options; }
+
+  public apply(event: RawFeedEvent): RawFeedEvent {
+    if (event.event !== "agent.list") return event;
+    const keys = new Set<string>();
+    const codexSessions = new Set<string>();
+    const agents = event.agents.map((agent): RawAgentSnapshot => {
+      const { live_permission_mode: previousMode, ...withoutMode } = agent;
+      void previousMode;
+      const session = agent.agent_session;
+      const readGemini = this.#options.readGeminiProcessInfo;
+      let key: string;
+      let read: () => Promise<LivePermissionMode | undefined>;
+      if (supportedAgentKindFor(agent.agent) === "gemini" && readGemini !== undefined) {
+        key = `gemini:${agent.pane_id}:${agent.terminal_id}:${session?.kind === "id" ? session.value : ""}`;
+        read = () => readGeminiMode(readGemini, agent.pane_id);
+      } else if ((agent.agent === "claude" || agent.agent === "codex") && session?.kind === "id" && session.agent === agent.agent) {
+        key = `${agent.agent}:${session.value}`;
+        if (agent.agent === "codex") codexSessions.add(session.value);
+        read = agent.agent === "claude" ? () => this.#options.readClaude(session.value) : () => this.#options.codex.read(session.value);
+      } else {
+        return withoutMode;
+      }
+      keys.add(key);
+      if (!this.#pending.has(key)) {
+        // Settles only its own key: a lane that left and returned has a newer read in flight.
+        const reading: Promise<void> = read().then((mode) => {
+          if (this.#pending.get(key) !== reading) return;
+          if (mode === undefined) this.#readings.delete(key);
+          else this.#readings.set(key, mode);
+        }, (error: unknown) => {
+          if (this.#pending.get(key) === reading) this.#readings.delete(key);
+          this.#options.onDiagnostic("Live permission mode unreadable", error);
+        }).finally(() => {
+          if (this.#pending.get(key) === reading) this.#pending.delete(key);
+          this.#inFlight.delete(reading);
+        });
+        this.#pending.set(key, reading);
+        this.#inFlight.add(reading);
+      }
+      const mode = this.#readings.get(key);
+      return mode === undefined ? withoutMode : { ...withoutMode, live_permission_mode: mode };
+    });
+    for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
+    for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);
+    this.#options.codex.retain(codexSessions);
+    return { ...event, agents };
+  }
+
+  public async settled(): Promise<void> { await Promise.all(this.#inFlight); }
+}

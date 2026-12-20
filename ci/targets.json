@@ -1,0 +1,33 @@
+{
+  "requiredPlatforms": [],
+  "prMinutes": {
+    "route": 10,
+    "web-tests": 10,
+    "storybook": 10,
+    "checks": 10,
+    "windows": 14,
+    "macos": 10,
+    "ci-result": 10,
+    "platform-result": 10,
+    "build-test-cli": 10,
+    "build-test-sidecar": 10,
+    "build-test-rest": 10,
+    "coverage": 5
+  },
+  "setupMinutes": {
+    "route": 0,
+    "web-tests": 2,
+    "storybook": 2,
+    "checks": 2,
+    "windows": 2,
+    "macos": 2,
+    "ci-result": 0,
+    "platform-result": 0,
+    "build-test-cli": 2,
+    "build-test-sidecar": 2,
+    "build-test-rest": 2,
+    "coverage": 1
+  },
+  "testTimeoutMs": 150000,
+  "hangCeilingMs": 120000
+}

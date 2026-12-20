@@ -1,0 +1,55 @@
+name: OpenSpec
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['openspec/**', '.github/workflows/openspec.yml']
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+jobs:
+  openspec-validate:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate OpenSpec changes
+        run: |
+          set -euo pipefail
+          npm install --global @fission-ai/openspec@1.6.0
+          openspec_binary=openspec
+          changes_found=false
+          for change_path in openspec/changes/*/; do
+            if [ ! -d "${change_path}" ]; then
+              continue
+            fi
+            changes_found=true
+            change_name="${change_path%/}"
+            change_name="${change_name##*/}"
+            printf -- '- `%s`\n' "${change_name}" >> "${GITHUB_STEP_SUMMARY}"
+            pnpm exec "${openspec_binary}" validate --strict -- "${change_name}"
+          done
+          if [ "${changes_found}" = false ]; then
+            echo 'No OpenSpec changes found to validate.' >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi

@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { renderGeneratedFiles } from "../scripts/generator.mts";
+import {
+  type WireMessageTable,
+} from "../src/message-table.ts";
+
+type GeneratedSchema = {
+  safeParse(input: unknown):
+    | { success: true; data: Record<string, unknown> }
+    | { success: false };
+};
+
+const optionMatrixTable = {
+  matrix: {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "matrix" },
+      requiredString: { kind: "string", minLength: 1 },
+      optionalString: { kind: "string", optional: true },
+      nullableString: { kind: "string", minLength: 1, nullable: true },
+      optionalNullableString: {
+        kind: "string",
+        minLength: 1,
+        optional: true,
+        nullable: true,
+      },
+      boundedNumber: { kind: "number", min: 1, max: 3 },
+      boundedInteger: { kind: "integer", min: 1, max: 3 },
+      booleanValue: { kind: "boolean" },
+      base64Value: { kind: "base64" },
+      literalValue: { kind: "literal", value: "fixed" },
+      enumValue: { kind: "enum", values: ["first", "second"] },
+      arrayValue: {
+        kind: "array",
+        items: { kind: "string", minLength: 1 },
+        minItems: 1,
+      },
+      objectValue: {
+        kind: "object",
+        fields: { nested: { kind: "string", minLength: 1 } },
+      },
+    },
+  },
+} as const satisfies WireMessageTable;
+
+const validOptionMatrixMessage = {
+  type: "matrix",
+  requiredString: "required",
+  optionalString: "present",
+  nullableString: "present",
+  optionalNullableString: "present",
+  boundedNumber: 2,
+  boundedInteger: 2,
+  booleanValue: true,
+  base64Value: "AQ==",
+  literalValue: "fixed",
+  enumValue: "first",
+  arrayValue: ["item"],
+  objectValue: { nested: "value" },
+};
+
+function withMatrixChanges(changes: Record<string, unknown>): Record<string, unknown> {
+  return { ...validOptionMatrixMessage, ...changes };
+}
+
+async function loadMatrixSchema(): Promise<GeneratedSchema> {
+  const fixtureDirectory = mkdtempSync(join(process.cwd(), ".contract-generator-test-"));
+  try {
+    const generatedFiles = renderGeneratedFiles(optionMatrixTable);
+    for (const [fileName, content] of generatedFiles) {
+      writeFileSync(join(fixtureDirectory, fileName), content, "utf8");
+    }
+    const validatorUrl = `${pathToFileURL(join(fixtureDirectory, "validators.ts")).href}?fixture=${encodeURIComponent(fixtureDirectory)}`;
+    const generatedModule = (await import(validatorUrl)) as { matrixSchema: GeneratedSchema };
+    return generatedModule.matrixSchema;
+  } finally {
+    rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
+}
+
+void test("the generated option matrix enforces every field option", async () => {
+  const matrixSchema = await loadMatrixSchema();
+  const assertAccepted = (input: unknown, description: string): void => {
+    assert.equal(matrixSchema.safeParse(input).success, true, description);
+  };
+  const assertRejected = (input: unknown, description: string): void => {
+    assert.equal(matrixSchema.safeParse(input).success, false, description);
+  };
+
+  assertAccepted(withMatrixChanges({ optionalString: undefined }), "optional accepts undefined");
+  assertRejected(withMatrixChanges({ optionalString: null }), "optional rejects null");
+  assertAccepted(withMatrixChanges({ nullableString: null }), "nullable accepts null");
+  assertRejected(withMatrixChanges({ nullableString: undefined }), "nullable rejects undefined");
+  assertAccepted(
+    withMatrixChanges({ optionalNullableString: undefined }),
+    "optional nullable accepts undefined",
+  );
+  assertAccepted(
+    withMatrixChanges({ optionalNullableString: null }),
+    "optional nullable accepts null",
+  );
+  assertRejected(withMatrixChanges({ requiredString: "" }), "minLength rejects empty strings");
+  assertAccepted(withMatrixChanges({ boundedNumber: 1 }), "min accepts its lower bound");
+  assertRejected(withMatrixChanges({ boundedNumber: 0 }), "min rejects values below its bound");
+  assertAccepted(withMatrixChanges({ boundedNumber: 3 }), "max accepts its upper bound");
+  assertRejected(withMatrixChanges({ boundedNumber: 4 }), "max rejects values above its bound");
+  assertAccepted(withMatrixChanges({ boundedInteger: 2 }), "integer accepts whole numbers");
+  assertRejected(withMatrixChanges({ boundedInteger: 1.5 }), "integer rejects fractions");
+  assertAccepted(withMatrixChanges({ booleanValue: false }), "boolean accepts booleans");
+  assertRejected(withMatrixChanges({ booleanValue: "true" }), "boolean rejects strings");
+  assertAccepted(withMatrixChanges({ base64Value: "AQ==" }), "base64 accepts encoded bytes");
+  assertRejected(withMatrixChanges({ base64Value: "not base64" }), "base64 rejects invalid bytes");
+  assertAccepted(withMatrixChanges({ literalValue: "fixed" }), "literal accepts its value");
+  assertRejected(withMatrixChanges({ literalValue: "other" }), "literal rejects other values");
+  assertAccepted(withMatrixChanges({ enumValue: "second" }), "enum accepts listed values");
+  assertRejected(withMatrixChanges({ enumValue: "third" }), "enum rejects unlisted values");
+  assertAccepted(withMatrixChanges({ arrayValue: ["item", "another"] }), "array accepts items");
+  assertRejected(withMatrixChanges({ arrayValue: [] }), "minItems rejects empty arrays");
+  assertRejected(withMatrixChanges({ arrayValue: [""] }), "array item minLength rejects empty strings");
+  assertAccepted(withMatrixChanges({ objectValue: { nested: "updated" } }), "object accepts fields");
+  const unknownFieldResult = matrixSchema.safeParse(
+    withMatrixChanges({ objectValue: { nested: "value", unexpected: true }, future: 1 }),
+  );
+  assert.equal(unknownFieldResult.success, true, "wire objects accept unknown fields");
+  if (!unknownFieldResult.success) {
+    throw new Error("expected wire object with unknown fields to validate");
+  }
+  assert.deepEqual(unknownFieldResult.data.objectValue, { nested: "value" });
+  assert.equal(Object.hasOwn(unknownFieldResult.data, "future"), false);
+});
+
+const refinementMatrixTable = {
+  gate: {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "gate" },
+      code: { kind: "enum", values: ["gated", "other"] },
+      requiredWhenGated: { kind: "string", minLength: 1, optional: true, nullable: true },
+      nullWhenOther: { kind: "string", minLength: 1, nullable: true },
+      absentOrNullWhenOther: { kind: "string", minLength: 1, optional: true, nullable: true },
+      lower: { kind: "integer", min: 0 },
+      upper: { kind: "integer", min: 0 },
+    },
+    refinements: [
+      {
+        kind: "field-nullability",
+        field: "requiredWhenGated",
+        when: { field: "code", operator: "equals", value: "gated" },
+        requirement: "non-null",
+      },
+      {
+        kind: "field-nullability",
+        field: "nullWhenOther",
+        when: { field: "code", operator: "equals", value: "other" },
+        requirement: "null",
+      },
+      {
+        kind: "field-nullability",
+        field: "absentOrNullWhenOther",
+        when: { field: "code", operator: "equals", value: "other" },
+        requirement: "absent-or-null",
+      },
+      { kind: "field-order", lowerField: "lower", upperField: "upper" },
+    ],
+  },
+} as const satisfies WireMessageTable;
+
+const validGateMessage = {
+  type: "gate",
+  code: "other",
+  requiredWhenGated: null,
+  nullWhenOther: null,
+  lower: 1,
+  upper: 2,
+};
+
+async function loadGateSchema(): Promise<GeneratedSchema> {
+  const fixtureDirectory = mkdtempSync(join(process.cwd(), ".contract-refinement-test-"));
+  try {
+    const generatedFiles = renderGeneratedFiles(refinementMatrixTable);
+    for (const [fileName, content] of generatedFiles) {
+      writeFileSync(join(fixtureDirectory, fileName), content, "utf8");
+    }
+    const validatorUrl = `${pathToFileURL(join(fixtureDirectory, "validators.ts")).href}?fixture=${encodeURIComponent(fixtureDirectory)}`;
+    const generatedModule = (await import(validatorUrl)) as { gateSchema: GeneratedSchema };
+    return generatedModule.gateSchema;
+  } finally {
+    rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
+}
+
+void test("the generated refinement matrix enforces every refinement kind and requirement", async () => {
+  const gateSchema = await loadGateSchema();
+  const withGateChanges = (changes: Record<string, unknown>): Record<string, unknown> => ({
+    ...validGateMessage,
+    ...changes,
+  });
+  const assertAccepted = (input: unknown, description: string): void => {
+    assert.equal(gateSchema.safeParse(input).success, true, description);
+  };
+  const assertRejected = (input: unknown, description: string): void => {
+    assert.equal(gateSchema.safeParse(input).success, false, description);
+  };
+
+  assertAccepted(validGateMessage, "the baseline gate message validates");
+
+  assertRejected(
+    withGateChanges({ code: "gated", requiredWhenGated: null, nullWhenOther: "present" }),
+    "non-null rejects null when its condition holds",
+  );
+  assertRejected(
+    withGateChanges({ code: "gated", requiredWhenGated: undefined, nullWhenOther: "present" }),
+    "non-null rejects an absent field when its condition holds",
+  );
+  assertAccepted(
+    withGateChanges({ code: "gated", requiredWhenGated: "present", nullWhenOther: "present" }),
+    "non-null accepts a value when its condition holds",
+  );
+
+  assertRejected(withGateChanges({ nullWhenOther: "present" }), "null rejects a value");
+  assertRejected(
+    withGateChanges({ nullWhenOther: undefined }),
+    "null rejects an absent field, which is why absent-or-null exists",
+  );
+  assertAccepted(withGateChanges({ nullWhenOther: null }), "null accepts an explicit null");
+
+  assertRejected(
+    withGateChanges({ absentOrNullWhenOther: "present" }),
+    "absent-or-null rejects a value",
+  );
+  assertAccepted(
+    withGateChanges({ absentOrNullWhenOther: null }),
+    "absent-or-null accepts an explicit null",
+  );
+  assertAccepted(
+    withGateChanges({ absentOrNullWhenOther: undefined }),
+    "absent-or-null accepts an absent field",
+  );
+  assertAccepted(
+    withGateChanges({ code: "gated", requiredWhenGated: "present", absentOrNullWhenOther: "present" }),
+    "absent-or-null permits a value when its condition does not hold",
+  );
+
+  assertRejected(withGateChanges({ lower: 3, upper: 2 }), "field-order rejects an inverted pair");
+  assertAccepted(withGateChanges({ lower: 2, upper: 2 }), "field-order accepts an equal pair");
+});

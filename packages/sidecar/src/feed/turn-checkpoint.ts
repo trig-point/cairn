@@ -1,0 +1,191 @@
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** How a machine's lists show finished turns: by `completion_seq` (Herdr 0.9.5) or by status transitions (0.9.1). */
+export type TurnMode = "unknown" | "sequence" | "transition";
+export type CheckpointAgent = Readonly<{ key: string; completionSeq: number | undefined; stateSeq: number | undefined; sawWorking: boolean }>;
+type CheckpointMachine = Readonly<{ mode: TurnMode; highWater: number | undefined; lastSeenMs: number }>;
+export type StoredMachine = CheckpointMachine & Readonly<{ nodeId: string; agents: readonly CheckpointAgent[] }>;
+/** One machine's changes from one list; `replace` rewrites every agent row the machine has. */
+export type MachineWrite = Readonly<{
+  nodeId: string; machine: CheckpointMachine | undefined; upserts: readonly CheckpointAgent[]; deletes: readonly string[]; replace: boolean;
+}>;
+export type WriteOutcome = "written" | "failed" | "off";
+export type TurnCheckpointOptions = Readonly<{ path: string; nowMs?: (() => number) | undefined; onDiagnostic?: ((message: string, error?: unknown) => void) | undefined }>;
+
+/** Bumped when the tables change; a file stamped with any other version is dropped and recreated. */
+const SCHEMA_VERSION = 1;
+const MODES: ReadonlySet<string> = new Set<TurnMode>(["unknown", "sequence", "transition"]);
+const TABLES = "CREATE TABLE IF NOT EXISTS machine (node_id TEXT PRIMARY KEY, mode TEXT NOT NULL, high_water INTEGER, last_seen_ms INTEGER NOT NULL);"
+  + "CREATE TABLE IF NOT EXISTS agent (node_id TEXT NOT NULL, agent_key TEXT NOT NULL, completion_seq INTEGER, state_change_seq INTEGER,"
+  + " saw_working INTEGER NOT NULL, PRIMARY KEY (node_id, agent_key));";
+
+/** A failed ROLLBACK, or one after SQLite already rolled back, must not replace the error that caused it. */
+function rollbackQuietly(db: DatabaseSync): void {
+  try {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  } catch { /* The original error is the one reported. */ }
+}
+
+function deleteMachine(db: DatabaseSync, nodeId: string): void {
+  db.prepare("DELETE FROM agent WHERE node_id = ?").run(nodeId);
+  db.prepare("DELETE FROM machine WHERE node_id = ?").run(nodeId);
+}
+
+const optionalSeq = (value: unknown): number | undefined | null =>
+  value === null ? undefined : typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+
+/**
+ * The sidecar's record of the last turn it saw finish for each session-keyed agent on a Herdr 0.9.5 machine, so a lane
+ * that finishes while the sidecar restarts is still noticed. It holds detection state only, never a notice or a report.
+ *
+ * Residuals: a Herdr restart while the sidecar is down whose counter already passes the stored high-water, with no lane
+ * going backwards, cannot be told apart from new finishes and costs at most one extra notice per lane. Rolling back to a build
+ * without this file and upgrading again within 24 hours can repeat one notice per lane that finished in between; the
+ * rollback runbook deletes the file.
+ *
+ * Open and load errors turn the store off for the process. A failed write keeps it on and reports `failed`, so the
+ * caller rewrites that machine in full on the next success. Each kind of error is logged once, and a write error is logged
+ * again after a successful write; a closed store writes nothing.
+ */
+export class TurnCheckpointStore {
+  readonly #path: string;
+  readonly #onDiagnostic: ((message: string, error?: unknown) => void) | undefined;
+  public readonly nowMs: () => number;
+  #db: DatabaseSync | undefined;
+  #off = false;
+  #closed = false;
+  readonly #logged = new Set<string>();
+  /** Machines whose delete failed; the next successful write deletes them first, so a readmitted machine restores nothing stale. */
+  readonly #pendingForgets = new Set<string>();
+
+  public constructor(options: TurnCheckpointOptions) {
+    this.#path = options.path;
+    this.nowMs = options.nowMs ?? (() => Date.now());
+    this.#onDiagnostic = options.onDiagnostic;
+  }
+
+  /** Logs `message` the first time `kind` is seen in this process. */
+  public logOnce(kind: string, message: string, error?: unknown): void {
+    if (this.#logged.has(kind)) return;
+    this.#logged.add(kind);
+    this.#onDiagnostic?.(message, error);
+  }
+
+  /** Every stored machine with its agent rows; an unreadable file turns the store off and loads nothing. */
+  public load(): readonly StoredMachine[] {
+    const db = this.#open();
+    if (db === undefined) return [];
+    try {
+      const agents = new Map<string, CheckpointAgent[]>();
+      for (const row of db.prepare("SELECT node_id, agent_key, completion_seq, state_change_seq, saw_working FROM agent").all()) {
+        const completionSeq = optionalSeq(row.completion_seq);
+        const stateSeq = optionalSeq(row.state_change_seq);
+        if (typeof row.node_id !== "string" || typeof row.agent_key !== "string" || completionSeq === null || stateSeq === null
+          || (row.saw_working !== 0 && row.saw_working !== 1)) continue;
+        const list = agents.get(row.node_id) ?? [];
+        list.push({ key: row.agent_key, completionSeq, stateSeq, sawWorking: row.saw_working === 1 });
+        agents.set(row.node_id, list);
+      }
+      return db.prepare("SELECT node_id, mode, high_water, last_seen_ms FROM machine").all().flatMap((row): StoredMachine[] => {
+        const highWater = optionalSeq(row.high_water);
+        if (typeof row.node_id !== "string" || typeof row.mode !== "string" || !MODES.has(row.mode) || highWater === null
+          || typeof row.last_seen_ms !== "number" || !Number.isSafeInteger(row.last_seen_ms)) return [];
+        return [{ nodeId: row.node_id, mode: row.mode as TurnMode, highWater, lastSeenMs: row.last_seen_ms, agents: agents.get(row.node_id) ?? [] }];
+      });
+    } catch (error: unknown) {
+      this.#turnOff("be read", error);
+      return [];
+    }
+  }
+
+  /** Applies every write in one transaction, committed before this returns. */
+  public write(writes: readonly MachineWrite[]): WriteOutcome {
+    const db = this.#open();
+    if (db === undefined) return "off";
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const upsertMachine = db.prepare("INSERT INTO machine (node_id, mode, high_water, last_seen_ms) VALUES (?, ?, ?, ?)"
+          + " ON CONFLICT (node_id) DO UPDATE SET mode = excluded.mode, high_water = excluded.high_water, last_seen_ms = excluded.last_seen_ms");
+        const upsertAgent = db.prepare("INSERT INTO agent (node_id, agent_key, completion_seq, state_change_seq, saw_working) VALUES (?, ?, ?, ?, ?)"
+          + " ON CONFLICT (node_id, agent_key) DO UPDATE SET completion_seq = excluded.completion_seq,"
+          + " state_change_seq = excluded.state_change_seq, saw_working = excluded.saw_working");
+        const deleteAgent = db.prepare("DELETE FROM agent WHERE node_id = ? AND agent_key = ?");
+        for (const nodeId of this.#pendingForgets) deleteMachine(db, nodeId);
+        for (const { nodeId, machine, upserts, deletes, replace } of writes) {
+          if (machine !== undefined) upsertMachine.run(nodeId, machine.mode, machine.highWater ?? null, machine.lastSeenMs);
+          if (replace) db.prepare("DELETE FROM agent WHERE node_id = ?").run(nodeId);
+          for (const key of deletes) deleteAgent.run(nodeId, key);
+          for (const agent of upserts) upsertAgent.run(nodeId, agent.key, agent.completionSeq ?? null, agent.stateSeq ?? null, agent.sawWorking ? 1 : 0);
+        }
+        db.exec("COMMIT");
+      } catch (error: unknown) {
+        rollbackQuietly(db);
+        throw error;
+      }
+      this.#pendingForgets.clear();
+      this.#logged.delete("write");
+      return "written";
+    } catch (error: unknown) {
+      this.logOnce("write", `Lane turn checkpoint at ${this.#path} could not be written; finishes during a restart may be missed`, error);
+      return "failed";
+    }
+  }
+
+  /** Deletes a machine and its agent rows. */
+  public forgetMachine(nodeId: string): WriteOutcome {
+    const db = this.#open();
+    if (db === undefined) return "off";
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      deleteMachine(db, nodeId);
+      db.exec("COMMIT");
+      this.#pendingForgets.delete(nodeId);
+      this.#logged.delete("write");
+      return "written";
+    } catch (error: unknown) {
+      rollbackQuietly(db);
+      this.#pendingForgets.add(nodeId);
+      this.logOnce("write", `Lane turn checkpoint at ${this.#path} could not be written; finishes during a restart may be missed`, error);
+      return "failed";
+    }
+  }
+
+  public close(): void {
+    this.#closed = true;
+    this.#db?.close();
+    this.#db = undefined;
+  }
+
+  #open(): DatabaseSync | undefined {
+    if (this.#closed || this.#off) return undefined;
+    if (this.#db !== undefined) return this.#db;
+    let db: DatabaseSync | undefined;
+    try {
+      mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
+      closeSync(openSync(this.#path, "a", 0o600));
+      db = new DatabaseSync(this.#path);
+      db.exec("PRAGMA journal_mode = WAL;");
+      const version = db.prepare("PRAGMA user_version").get()?.user_version;
+      if (version !== SCHEMA_VERSION) {
+        if (version !== 0) this.logOnce("version", `Lane turn checkpoint at ${this.#path} has version ${String(version)}; starting it again`);
+        db.exec(`DROP TABLE IF EXISTS agent; DROP TABLE IF EXISTS machine; ${TABLES} PRAGMA user_version = ${String(SCHEMA_VERSION)};`);
+      }
+      this.#db = db;
+      return db;
+    } catch (error: unknown) {
+      db?.close();
+      this.#turnOff("be opened", error);
+      return undefined;
+    }
+  }
+
+  #turnOff(failure: "be opened" | "be read", error: unknown): void {
+    this.#off = true;
+    this.#db?.close();
+    this.#db = undefined;
+    this.logOnce(failure, `Lane turn checkpoint at ${this.#path} could not ${failure}; lane turns are kept in memory only`, error);
+  }
+}

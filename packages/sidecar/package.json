@@ -1,0 +1,43 @@
+{
+  "name": "@cairn/sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./registry-install": {
+      "types": "./dist/registry-install.d.ts",
+      "import": "./dist/registry-install.js"
+    }
+  },
+  "bin": {
+    "cairn-sidecar": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "smoke:attach-e2e": "node --test smoke/attach-e2e-smoke.mts",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "tsc --project tsconfig.typecheck.json --noEmit"
+  },
+  "dependencies": {
+    "@cairn/connector": "workspace:*",
+    "@cairn/contract": "workspace:*",
+    "@cairn/corpus-core": "workspace:*",
+    "@cairn/herdr-client": "workspace:*",
+    "@cairn/host-service": "workspace:*",
+    "jose": "6.2.12",
+    "ws": "8.21.3",
+    "@cairn/fleet-settings": "workspace:*"
+  },
+  "devDependencies": {
+    "@cairn/review-store": "workspace:*",
+    "@types/ws": "8.18.1",
+    "fast-check": "4.8.0"
+  }
+}

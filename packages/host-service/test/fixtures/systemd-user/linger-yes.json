@@ -1,0 +1,13 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 1, as cairn-agent with linger on",
+  "call": [
+    "loginctl",
+    "show-user",
+    "--property=Linger",
+    "--",
+    "cairn-agent"
+  ],
+  "exitCode": 0,
+  "stdout": "Linger=yes\n",
+  "stderr": ""
+}

@@ -1,0 +1,387 @@
+import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CONNECTOR_PROTOCOL_VERSION,
+  MANAGED_CODEX_VERSION,
+  parseConnectorFrame,
+  serializeFrame,
+  UPLINK_ACTION_NAMES,
+  type MachineCredential,
+} from "@cairn/contract/fleet";
+import {
+  ConnectorDirectoryListing,
+  FleetConnector,
+  type FleetConnectorOptions,
+} from "../src/index.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { waitUntil } from "./support/settle.mts";
+import { fakeObservations } from "./support/fake-observation.mts";
+import { fakeSocket, type FakeSocket } from "./support/fake-socket.mts";
+
+const CREDENTIAL: MachineCredential = { nodeId: "node-a", secret: "node-a-secret-value-here" };
+
+function connectorOn(
+  socket: FakeSocket,
+  diagnostics: string[],
+  directoryListing: FleetConnectorOptions["directoryListing"] = undefined,
+  daemonClient: FleetConnectorOptions["daemonClient"] = undefined,
+  fleetSettings: FleetConnectorOptions["fleetSettings"] = undefined,
+  diagnosticError?: (error: unknown) => void,
+  socketFactory?: FleetConnectorOptions["socketFactory"],
+  presence?: FleetConnectorOptions["agentCliPresence"],
+  probePresence?: FleetConnectorOptions["probeAgentCliPresence"],
+): FleetConnector {
+  return new FleetConnector({
+    nodeLock: { path: "/fixture/node.lock", release: () => Promise.resolve() },
+    uplinkUrl: "ws://127.0.0.1:1/connector",
+    credential: CREDENTIAL,
+    daemon: {
+      clientSocketPath: "/unused",
+      protocolVersion: 20,
+      forkCommit: "8504e5cf",
+      helloTimeoutMs: 1_000,
+      maxFrameBytes: 4_194_304,
+    },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 8,
+      maxPendingBytes: 65_536,
+      reobserveBudget: 4,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 1_000,
+    },
+    feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (_event, lifecycle) => { lifecycle?.open?.(1); return () => undefined; } },
+    reconnectInitialDelayMs: 60_000,
+    reconnectMaxDelayMs: 60_000,
+    onDiagnostic: (message, error) => { diagnostics.push(message); diagnosticError?.(error); },
+    socketFactory: socketFactory ?? (() => socket),
+    observationFactory: fakeObservations().factory,
+    ...(presence === undefined ? {} : { agentCliPresence: presence }),
+    ...(probePresence === undefined ? {} : { probeAgentCliPresence: probePresence }),
+    ...(directoryListing === undefined ? {} : { directoryListing }),
+    ...(daemonClient === undefined ? {} : { daemonClient }),
+    ...(fleetSettings === undefined ? {} : { fleetSettings }),
+  });
+}
+
+// Offered only by the canonical machine's connector, which these connectors are not.
+const CANONICAL_ONLY_ACTIONS: readonly string[] = ["corpus.write", "corpus.inbox", "corpus.promote", "corpus.discard"];
+// Test contract corrected because: CAI-2039's two kill-report reads are offered only by a connector
+// with a process-table reader, which these connectors are not.
+const PROCESS_TABLE_ACTIONS: readonly string[] = ["pane.processes", "process.status"];
+// Neither transcript read is served in this build, so neither is offered (CAI-2173).
+const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.item.read"];
+// Hello flags let older sidecars continue to parse the capability list.
+const FLAG_OFFERED_ACTIONS: readonly string[] = [
+  "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
+  "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint",
+];
+// Test contract corrected because: the past-conversation list is offered only by a connector with a
+// session lister, which these connectors are not (CAI-2459).
+const SESSION_LIST_ACTIONS: readonly string[] = ["agent.sessions.list"];
+// Test contract corrected because: the gateway key actions are offered only by a connector with a
+// model gateway configured, which these connectors are not (CAI-2412).
+const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile"];
+// Test contract corrected because: no connector offers file.read since file reads were archived
+// (CAI-3396).
+const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
+const NOT_OFFERED_HERE: readonly string[] = [
+  ...CANONICAL_ONLY_ACTIONS,
+  ...PROCESS_TABLE_ACTIONS,
+  ...TRANSCRIPT_ACTIONS,
+  ...FLAG_OFFERED_ACTIONS,
+  ...SESSION_LIST_ACTIONS,
+  ...GATEWAY_KEY_ACTIONS,
+  ...FILE_READ_ACTIONS,
+];
+
+void test("Muse and Gemini report missing relay support only after hello acknowledgement", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, []);
+  const muse = { relay: 1, kind: "muse", profile: null, nodeId: "target", name: "lane", workingDirectory: "/work", keepOpen: false, firstPrompt: "Start" } as const;
+  const gemini = { relay: 1, kind: "gemini", profile: null, nodeId: "target", name: "lane", workingDirectory: "/work", keepOpen: false, firstPrompt: "Start" } as const;
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(await connector.relaySpawn(muse), { outcome: "refused", code: "machine-not-connected" });
+    assert.partialDeepStrictEqual(await connector.relaySpawn(gemini), { outcome: "refused", code: "machine-not-connected" });
+    socket.receive(JSON.stringify({ type: ["connector", "hello", "ack"].join("."), protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "node-a", fence: 0 }));
+    assert.partialDeepStrictEqual(await connector.relaySpawn(muse), { outcome: "refused", code: "muse-relay-unsupported" });
+    assert.partialDeepStrictEqual(await connector.relaySpawn(gemini), { outcome: "refused", code: "gemini-relay-unsupported" });
+  } finally { await connector.stop(); }
+});
+
+void test("Claude resume keeps an older host connected and sends only to a supporting host", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const request = { relay: 1, kind: "claude", nodeId: "target", name: "lane", workingDirectory: "/work", keepOpen: false,
+    firstPrompt: "Resume", resumeSessionId: "11111111-1111-4111-8111-111111111111" } as const;
+  for (const supported of [true, false]) {
+    const socket = fakeSocket();
+    const reply = { relay: 1, outcome: "refused", code: "fixture-received" } as const;
+    const spawnFrames: unknown[] = [];
+    const connector = connectorOn({ ...socket, send: (text: string) => {
+      socket.send(text);
+      const frame = parseConnectorFrame(text);
+      if (frame.type !== "connector.agent.spawn") return;
+      spawnFrames.push(frame);
+      if (!supported && frame.kind === "claude" && frame.resumeSessionId !== undefined) {
+        socket.closedWith = "invalid spawn frame";
+        socket.remoteClose(socket.closedWith, 1008);
+      } else socket.receive(serializeFrame({ type: "connector.agent.spawn.reply", requestId: frame.requestId, result: reply }));
+    } }, []);
+    try {
+      connector.start(); socket.open();
+      socket.receive(JSON.stringify({ type: ["connector", "hello", "ack"].join("."), protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, ...(supported ? { claudeResumeRelay: true } : {}) }));
+      const result = await connector.relaySpawn(request);
+      assert.equal(socket.closedWith, undefined, "host dropped the control link");
+      if (supported) {
+        assert.deepEqual(result, reply);
+        assert.partialDeepStrictEqual(spawnFrames, [{ kind: "claude", resumeSessionId: request.resumeSessionId }]);
+      } else {
+        assert.deepEqual(result, { relay: 1, outcome: "refused", code: "claude-resume-relay-unsupported",
+          message: "Host does not support Claude resume yet; upgrade the host first" });
+        assert.deepEqual(spawnFrames, []);
+        assert.deepEqual(await connector.relaySpawn({ ...request, kind: "codex" }), reply);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+
+void test("qualified resume keeps an older host connected and sends only to a supporting host", async () => {
+  const request = { relay: 1, kind: "codex", nodeId: "target", name: "lane", workingDirectory: "/work",
+    keepOpen: false, firstPrompt: "Resume", resumeSessionId: "11111111-1111-4111-8111-111111111111",
+    parentName: "crew-orch", parentNode: "third-machine" } as const;
+  for (const supported of [false, true]) {
+    const socket = fakeSocket();
+    const reply = { relay: 1, outcome: "refused", code: "fixture-received" } as const;
+    const frames: unknown[] = [];
+    const connector = connectorOn({ ...socket, send: (text: string) => {
+      socket.send(text);
+      const frame = parseConnectorFrame(text);
+      if (frame.type !== "connector.agent.spawn") return;
+      frames.push(frame);
+      if (!supported && frame.parentNode !== undefined) {
+        socket.closedWith = "malformed connector frame";
+        socket.remoteClose(socket.closedWith, 1008);
+        return;
+      }
+      socket.receive(serializeFrame({ type: "connector.agent.spawn.reply", requestId: frame.requestId, result: reply }));
+    } }, []);
+    try {
+      connector.start();
+      socket.open();
+      socket.receive(JSON.stringify({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+        nodeId: CREDENTIAL.nodeId, fence: 0, ...(supported ? { resumeParentMachine: true } : {}) }));
+      const result = await connector.relaySpawn(request);
+      assert.equal(socket.closedWith, undefined);
+      if (supported) {
+        assert.deepEqual(result, reply);
+        assert.partialDeepStrictEqual(frames, [{ parentName: request.parentName, parentNode: request.parentNode }]);
+      } else {
+        assert.partialDeepStrictEqual(result, { outcome: "refused", code: "resume-parent-machine-unsupported" });
+        assert.deepEqual(frames, []);
+        const { parentNode, ...unqualified } = request;
+        void parentNode;
+        assert.deepEqual(await connector.relaySpawn(unqualified), reply);
+      }
+    } finally { await connector.stop(); }
+  }
+});
+void test("lane history leaves an older sidecar connected and settles on disconnect", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, []);
+  const hello = { type: ["connector", "hello", "ack"].join("."), protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+    nodeId: CREDENTIAL.nodeId, fence: 0 };
+  const signal = new AbortController().signal;
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(JSON.stringify(hello));
+    const beforeRead = socket.sent.length;
+    assert.deepEqual(await connector.readLaneAttempts(0, signal), { kind: "unsupported" });
+    assert.equal(socket.sent.length, beforeRead);
+    assert.equal(socket.closedWith, undefined);
+
+    socket.receive(JSON.stringify({ ...hello, laneAttemptsRead: true }));
+    const pending = connector.readLaneAttempts(7, signal);
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent.at(-1) ?? ""), { type: "connector.lane-attempts.read", after: 7 });
+    socket.remoteClose("host stopped", 1001);
+    assert.deepEqual(await pending, { kind: "sidecar-unreachable" });
+  } finally { await connector.stop(); }
+});
+
+void test("an installed executor omits directory.list without a configured root", () => {
+  const socket = fakeSocket();
+  const diagnostics: string[] = [];
+  const connector = connectorOn(socket, diagnostics, undefined, {
+    request: () => Promise.resolve({ type: "ok" }),
+  });
+  try {
+    connector.start();
+    socket.open();
+    const hello = parseConnectorFrame(socket.sent[0] ?? "");
+    assert.equal(hello.type, "connector.hello");
+    if (hello.type === "connector.hello") {
+      assert.equal(hello.capabilities?.includes("pane.read"), true);
+      assert.deepEqual(
+        hello.capabilities,
+        UPLINK_ACTION_NAMES.filter((actionName) => actionName !== "directory.list"
+          && actionName !== "directory.resolve"
+          && !NOT_OFFERED_HERE.includes(actionName)),
+      );
+    }
+  } finally {
+    void connector.stop();
+  }
+});
+
+void test("an installed executor advertises directory.list with a configured root", () => {
+  const socket = fakeSocket();
+  const diagnostics: string[] = [];
+  const connector = connectorOn(
+    socket,
+    diagnostics,
+    new ConnectorDirectoryListing(CREDENTIAL.nodeId, "/configured"),
+    { request: () => Promise.resolve({ type: "ok" }) },
+  );
+  try {
+    connector.start();
+    socket.open();
+    const hello = parseConnectorFrame(socket.sent[0] ?? "");
+    assert.equal(hello.type, "connector.hello");
+    if (hello.type === "connector.hello") {
+      assert.deepEqual(
+        hello.capabilities,
+        UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),
+      );
+    }
+  } finally {
+    void connector.stop();
+  }
+});
+
+void test("a rooted directory listing is advertised in the connector hello", () => {
+  const socket = fakeSocket();
+  const diagnostics: string[] = [];
+  const connector = connectorOn(
+    socket,
+    diagnostics,
+    new ConnectorDirectoryListing(CREDENTIAL.nodeId, "/configured"),
+  );
+  try {
+    connector.start();
+    socket.open();
+    const hello = parseConnectorFrame(socket.sent[0] ?? "");
+    assert.equal(hello.type, "connector.hello");
+    if (hello.type === "connector.hello") {
+      assert.deepEqual(hello.capabilities, ["directory.list", "directory.resolve"]);
+    }
+  } finally {
+    void connector.stop();
+  }
+});
+
+void test("a no-root listing refuses directory access and is omitted from hello", async () => {
+  const listing = new ConnectorDirectoryListing(CREDENTIAL.nodeId, undefined);
+  const refusal = await listing.list({
+    type: "directory.list",
+    requestId: "hello-capability",
+    nodeId: CREDENTIAL.nodeId,
+    relativePath: "",
+  });
+  assert.equal(refusal.type, "error");
+  if (refusal.type === "error") {
+    assert.equal(refusal.code, "not-found");
+  }
+
+  const socket = fakeSocket();
+  const diagnostics: string[] = [];
+  const connector = connectorOn(socket, diagnostics, listing, {
+    request: () => Promise.resolve({ type: "ok" }),
+  });
+  try {
+    connector.start();
+    socket.open();
+    const hello = parseConnectorFrame(socket.sent[0] ?? "");
+    assert.equal(hello.type, "connector.hello");
+    if (hello.type === "connector.hello") {
+      assert.deepEqual(
+        hello.capabilities,
+        UPLINK_ACTION_NAMES.filter((actionName) => actionName !== "directory.list"
+          && actionName !== "directory.resolve"
+          && !NOT_OFFERED_HERE.includes(actionName)),
+      );
+    }
+    assert.equal(
+      diagnostics.includes("directory.list not advertised: connector.paths.spawnRoot is unset"),
+      true,
+    );
+  } finally {
+    await connector.stop();
+  }
+});
+
+for (const omitted of [false, true]) for (const kind of ["claude", "codex"] as const) void test(`FleetConnector refuses ${omitted ? "omitted" : "missing"} ${kind} on the current version without a daemon call`, async () => {
+  const socket = fakeSocket();
+  const calls: string[] = [];
+  const connector = connectorOn(socket, [], undefined, { request: (_node, method) => { calls.push(method); return Promise.resolve({ type: "ok" }); } }, undefined, undefined, undefined, () => omitted ? (kind === "claude" ? { codex: "present" } : { claude: "present" }) : ({ claude: kind === "claude" ? "missing" : "present", codex: kind === "codex" ? "missing" : "present" }));
+  try {
+    connector.start(); socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "node-a", fence: 0 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "missing-kind", nodeId: "node-a", action: "agent.start", budgetMs: 1000, fence: 0, daemonGeneration: 0, payload: { kind, paneId: "pane-a", name: "agent-a", args: [] } }));
+    assert.equal(await waitUntil(() => socket.sent.some((frame) => parseConnectorFrame(frame).type === "connector.action.reply"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+    const reply = socket.sent.map((frame) => parseConnectorFrame(frame)).find((frame) => frame.type === "connector.action.reply");
+    assert.deepEqual(reply, { type: "connector.action.reply", requestId: "missing-kind", action: "agent.start", outcome: "refused", reason: { code: `${kind}-cli-missing` } });
+    assert.deepEqual(calls, []);
+  } finally { await connector.stop(); }
+});
+
+void test("a version-25 sidecar ack is refused by the current connector", () => {
+  const socket = fakeSocket();
+  const diagnostics: string[] = [];
+  const connector = connectorOn(socket, diagnostics);
+  try {
+    connector.start(); socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: 25, nodeId: "node-a", fence: 0 }));
+    assert.equal(diagnostics.join("\n"), `sidecar answered on connector protocol version 25, not ${CONNECTOR_PROTOCOL_VERSION}`);
+    assert.notEqual(socket.closedWith, undefined);
+  } finally { void connector.stop(); }
+});
+
+for (const kind of ["claude", "codex"] as const) void test(`FleetConnector re-probes ${kind} when aggregate presence is unavailable`, async () => {
+  const socket = fakeSocket();
+  const calls: string[] = [];
+  const probed: string[] = [];
+  const pane = { terminal_id: "term-a", pane_id: "pane-a" };
+  const windows = process.platform === "win32";
+  // A Codex start reads the pane's Codex version before it launches.
+  const codexVersionCheck = new Map<string, (params: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>>([
+    ["pane.get", () => ({ type: "pane_info", pane })],
+    ["pane.process_info", () => ({ type: "pane_process_info", process_info: { shell_pid: 42, foreground_process_group_id: 42, foreground_processes: [{ pid: 42, name: windows ? "cmd.exe" : "zsh" }] } })],
+    ["pane.send_input", params => {
+      const answer = windows ? answerWindowsCodexVersionProbe : answerCodexVersionProbe;
+      assert.ok(answer(params.text, MANAGED_CODEX_VERSION), "Missing pane Codex version probe");
+      return { type: "ok" };
+    }],
+  ]);
+  const connector = connectorOn(socket, [], undefined, {
+    request: (_node, method, params) => {
+      calls.push(method);
+      return Promise.resolve(codexVersionCheck.get(method)?.(params) ?? { type: "agent_started", agent: pane });
+    },
+  }, undefined, undefined, undefined, () => undefined, (requestedKind) => {
+    probed.push(requestedKind);
+    return Promise.resolve("present");
+  });
+  try {
+    connector.start(); socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "node-a", fence: 0 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId: "recovered-kind", nodeId: "node-a", action: "agent.start", budgetMs: 10_000, fence: 0, daemonGeneration: 0, payload: { kind, paneId: "pane-a", name: "agent-a", args: [] } }));
+    assert.equal(await waitUntil(() => socket.sent.some((frame) => parseConnectorFrame(frame).type === "connector.action.reply"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+    const reply = socket.sent.map((frame) => parseConnectorFrame(frame)).find((frame) => frame.type === "connector.action.reply");
+    assert.equal(reply?.type === "connector.action.reply" ? reply.outcome : undefined, "ok");
+    assert.deepEqual(probed, [kind]);
+    assert.deepEqual([calls.at(-1), calls.filter(method => method === "pane.send_input").length], ["agent.start", kind === "codex" ? 1 : 0]);
+  } finally { await connector.stop(); }
+});

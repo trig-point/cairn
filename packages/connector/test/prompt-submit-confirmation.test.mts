@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import type { DaemonRequestOptions } from "@cairn/herdr-client";
+import type { ConnectorActionReplyFrame } from "@cairn/contract/fleet";
+import {
+  ActionExecutor,
+  type ActionControlLink,
+  type ActionDaemonRequestClient,
+  type ActionTimer,
+} from "../src/actions/executor.ts";
+import type { PromptAttachmentPort } from "../src/actions/prompt-attachment-store.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { settle } from "./support/settle.mts";
+
+const NODE_ID = "node-a";
+const PANE_ID = "w1K:p1";
+const SESSION_ID = "5b529266-68ee-4cf1-9146-1ef00c34441a";
+const IMAGE_PATH = "/state/prompt-images/a.png";
+const BUDGET_MILLISECONDS = 30_000;
+const PNG_BASE64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).toString("base64");
+const PROMPT_TEXT = "All right, new bug that has been happening a little bit, just starting this evening. "
+  + "I send a message in the chat view and it shows there, then I go over to terminal and it is just sitting in the box. "
+  + "Reply with only the word OK. T2-retry-idle";
+
+function fixture(name: string): string {
+  return readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+}
+
+// Real Claude Code 2.1.293 screens from the CAI-2506 repro, read before and after the paste.
+const RULE = "─".repeat(60);
+const BEFORE_SCREEN = ["❯ an earlier prompt", "", RULE, "❯", RULE, "  cwd │ Ctx: 3%"].join("\n");
+const HELD_SCREEN = fixture("image-prompt-held");
+const SUBMITTED_SCREEN = fixture("image-prompt-submitted");
+const PASTING_SCREEN = fixture("image-prompt-pasting");
+const QUESTION_SCREEN = fixture("claude-single-question-plain");
+const PERMISSION_SCREEN = fixture("bash-permission-prompt");
+// The held screen with a suffix the operator typed at the end of the composer's last line.
+const COMPOSER_LAST_LINE_END = HELD_SCREEN.lastIndexOf("  Attached image:") + "  Attached image:".length;
+const HELD_WITH_SUFFIX_SCREEN =
+  `${HELD_SCREEN.slice(0, COMPOSER_LAST_LINE_END)} and one more thing${HELD_SCREEN.slice(COMPOSER_LAST_LINE_END)}`;
+const DRAFT_SCREEN = ["❯ an earlier prompt", "", RULE, "❯\u00a0I will look into this tomorrow", RULE, "  cwd"].join("\n");
+const PERMISSION_UNDER_OLD_TURN = [
+  "❯ an earlier prompt that is not this one",
+  "",
+  RULE,
+  " Bash command",
+  " Do you want to proceed?",
+  " ❯ 1. Yes",
+  "   2. No",
+  "",
+  " Esc to cancel · Tab to amend",
+].join("\n");
+
+type DaemonCall = Readonly<{ method: string; params: Readonly<Record<string, unknown>> }>;
+type ScreenStep = string | Error;
+
+/** Answers each pane read with the next scripted screen (the first is the read before the paste). */
+class ScriptedDaemon implements ActionDaemonRequestClient {
+  public readonly calls: DaemonCall[] = [];
+  private readonly screens: ScreenStep[];
+  private readonly agentKind: string;
+  private readonly sessions: string[];
+
+  public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID]) {
+    this.agentKind = agentKind;
+    this.screens = [...screens];
+    this.sessions = [...sessions];
+  }
+
+  public request(
+    _nodeId: string,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    _expectedResultType: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<Readonly<Record<string, unknown>>> {
+    const verdict = options.admission?.admit();
+    if (verdict !== undefined && verdict.kind !== "ok") {
+      return Promise.reject(new Error(`admission refused: ${verdict.kind}`));
+    }
+    options.onAdmitted?.(7);
+    this.calls.push({ method, params });
+    if (method === "agent.prompt") {
+      return Promise.resolve({ type: "agent_prompted", agent: this.agent(SESSION_ID) });
+    }
+    if (method === "agent.get") {
+      const session = this.sessions.length > 1 ? this.sessions.shift() : this.sessions[0];
+      return Promise.resolve({ type: "agent_info", agent: this.agent(session ?? SESSION_ID) });
+    }
+    if (method === "pane.read") {
+      const step = this.screens.length > 1 ? this.screens.shift() : this.screens[0];
+      if (step === undefined || step instanceof Error) {
+        return Promise.reject(step ?? new Error("no scripted screen"));
+      }
+      return Promise.resolve({ type: "pane_read", read: { text: step, truncated: false } });
+    }
+    return Promise.resolve({ type: "ok" });
+  }
+
+  public methods(): string[] {
+    return this.calls.map((call) => call.method);
+  }
+
+  private agent(session: string): Readonly<Record<string, unknown>> {
+    return {
+      agent: this.agentKind,
+      pane_id: PANE_ID,
+      agent_session: { agent: this.agentKind, kind: "id", source: `herdr:${this.agentKind}`, value: session },
+    };
+  }
+}
+
+/**
+ * A pane whose screen the test changes while agent.get is still unanswered. Each read returns the
+ * screen as it is when the read is requested, so a read started alongside agent.get sees the old one.
+ */
+class PendingAgentGetDaemon extends ScriptedDaemon {
+  public screen = BEFORE_SCREEN;
+  private readonly unanswered: Array<() => void> = [];
+
+  public constructor() {
+    super("claude", [BEFORE_SCREEN]);
+  }
+
+  public override request(
+    nodeId: string,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    expectedResultType: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<Readonly<Record<string, unknown>>> {
+    const screenAtRequest = this.screen;
+    const reply = super.request(nodeId, method, params, expectedResultType, options);
+    if (method === "agent.prompt") {
+      this.screen = HELD_SCREEN;
+    }
+    if (method === "pane.read") {
+      return reply.then(() => ({ type: "pane_read", read: { text: screenAtRequest, truncated: false } }));
+    }
+    if (method === "agent.get") {
+      return reply.then((answer) => new Promise((resolve) => {
+        this.unanswered.push(() => resolve(answer));
+      }));
+    }
+    return reply;
+  }
+
+  public unansweredAgentGets(): number {
+    return this.unanswered.length;
+  }
+
+  public answerAgentGet(): void {
+    this.unanswered.shift()?.();
+  }
+}
+
+type ScheduledTimer = { readonly dueMs: number; readonly callback: () => void; cancelled: boolean };
+
+/** Time moves only when the test fires the next timer, so no assertion depends on the machine's speed. */
+class SteppedClock {
+  public nowMs = 0;
+  private readonly timers: ScheduledTimer[] = [];
+  public readonly clock = (): number => this.nowMs;
+  public readonly timer: ActionTimer = (callback, delayMs) => {
+    const scheduled: ScheduledTimer = { dueMs: this.nowMs + delayMs, callback, cancelled: false };
+    this.timers.push(scheduled);
+    return () => {
+      scheduled.cancelled = true;
+    };
+  };
+
+  /** Fires the earliest pending timer other than the action's own deadline; false when none is pending. */
+  public fireNext(deadlineMs: number): boolean {
+    const pending = this.timers
+      .filter((scheduled) => !scheduled.cancelled && scheduled.dueMs < deadlineMs)
+      .sort((left, right) => left.dueMs - right.dueMs)[0];
+    if (pending === undefined) {
+      return false;
+    }
+    pending.cancelled = true;
+    this.nowMs = pending.dueMs;
+    pending.callback();
+    return true;
+  }
+}
+
+const attachmentStore: PromptAttachmentPort = {
+  write: () => Promise.resolve([IMAGE_PATH]),
+  remove: () => Promise.resolve(),
+  forgetPane: () => Promise.resolve(),
+};
+
+type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frames: string[] }>;
+
+function promptWorld(
+  daemon: ScriptedDaemon,
+  options: Readonly<{ budgetMs?: number; withImage?: boolean }> = {},
+): PromptWorld {
+  const clock = new SteppedClock();
+  const frames: string[] = [];
+  const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID,
+    client: daemon,
+    maxBudgetMilliseconds: BUDGET_MILLISECONDS,
+    maxOutstandingActions: 4,
+    isCurrentLink: (candidate) => candidate === link,
+    clock: clock.clock,
+    timer: clock.timer,
+    promptAttachments: attachmentStore,
+  });
+  const payload = options.withImage === false
+    ? { paneId: PANE_ID, text: PROMPT_TEXT }
+    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: [{ data: PNG_BASE64 }] };
+  executor.receive({
+    type: "connector.action.request",
+    requestId: "prompt-1",
+    nodeId: NODE_ID,
+    budgetMs: options.budgetMs ?? BUDGET_MILLISECONDS,
+    fence: 3,
+    daemonGeneration: 7,
+    action: "agent.prompt",
+    payload,
+  }, link);
+  return { daemon, clock, frames };
+}
+
+/** Steps through every pause the action takes until it replies or has nothing left to wait on. */
+async function runUntilReply(world: PromptWorld, budgetMs = BUDGET_MILLISECONDS): Promise<ConnectorActionReplyFrame | undefined> {
+  const reply = (): ConnectorActionReplyFrame | undefined => world.frames
+    .map((frameText) => JSON.parse(frameText) as ConnectorActionReplyFrame)
+    .find((frame) => frame.type === "connector.action.reply");
+  await settle();
+  while (reply() === undefined && world.clock.fireNext(budgetMs)) {
+    await settle();
+  }
+  return reply();
+}
+
+function submissionOf(reply: ConnectorActionReplyFrame | undefined): unknown {
+  return reply?.outcome === "ok" ? (reply.result as Readonly<Record<string, unknown>>).submission : `not ok: ${String(reply?.outcome)}`;
+}
+
+function enterPresses(daemon: ScriptedDaemon): number {
+  return daemon.calls.filter((call) => call.method === "pane.send_keys"
+    && JSON.stringify(call.params.keys) === JSON.stringify(["enter"])).length;
+}
+
+const hang = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+void test("an image prompt Claude Code took is confirmed with no extra Enter", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN]));
+  assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
+  assert.deepEqual(world.daemon.methods(), ["pane.read", "agent.prompt", "pane.read"]);
+});
+
+void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN, HELD_SCREEN, SUBMITTED_SCREEN]));
+  assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
+  assert.deepEqual(
+    world.daemon.methods(),
+    ["pane.read", "agent.prompt", "pane.read", "agent.get", "pane.read", "pane.send_keys", "pane.read"],
+  );
+  assert.equal(enterPresses(world.daemon), 1);
+});
+
+void test("a prompt the composer never lets go of reports held after a bounded number of Enters", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN]));
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  const presses = enterPresses(world.daemon);
+  assert.ok(presses >= 1 && presses <= 4, `expected one to four extra Enters, saw ${String(presses)}`);
+  assert.equal(world.daemon.calls.filter((call) => call.method === "agent.prompt").length, 1);
+});
+
+void test("a permission prompt under an older turn gets no Enter and is unconfirmed", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, PERMISSION_UNDER_OLD_TURN]));
+  const reply = await runUntilReply(world);
+  assert.equal(enterPresses(world.daemon), 0);
+  assert.equal(submissionOf(reply), "unconfirmed");
+});
+
+void test("a question whose body carries the prompt text gets no Enter", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, QUESTION_SCREEN]));
+  const reply = await runUntilReply(world);
+  assert.equal(enterPresses(world.daemon), 0);
+  assert.equal(submissionOf(reply), "unconfirmed");
+});
+
+void test("an unrelated draft in the composer gets no Enter", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, DRAFT_SCREEN]));
+  const reply = await runUntilReply(world);
+  assert.equal(enterPresses(world.daemon), 0);
+  assert.equal(submissionOf(reply), "unconfirmed");
+});
+
+void test("a draft the operator had in the composer before the paste blocks every Enter", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [DRAFT_SCREEN, HELD_SCREEN]));
+  const reply = await runUntilReply(world);
+  assert.equal(enterPresses(world.daemon), 0);
+  assert.equal(submissionOf(reply), "unconfirmed");
+});
+
+void test("a pane now hosting another Claude session gets no Enter, even with matching content", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN], ["another-session"]));
+  const reply = await runUntilReply(world);
+  assert.equal(enterPresses(world.daemon), 0);
+  assert.equal(submissionOf(reply), "unconfirmed");
+  assert.ok(world.daemon.methods().includes("agent.get"));
+});
+
+void test("the occupant is checked again before every Enter, not once", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, HELD_SCREEN], [SESSION_ID, "another-session"]));
+  assert.equal(submissionOf(await runUntilReply(world)), "unconfirmed");
+  assert.equal(enterPresses(world.daemon), 1);
+  assert.equal(world.daemon.calls.filter((call) => call.method === "agent.get").length, 2);
+});
+
+for (const [change, screenDuringAgentGet] of [
+  ["a suffix the operator types", HELD_WITH_SUFFIX_SCREEN],
+  ["a permission prompt that opens", PERMISSION_SCREEN],
+] as const) {
+  void test(`${change} while agent.get is unanswered gets no Enter`, hang, async () => {
+    const daemon = new PendingAgentGetDaemon();
+    const world = promptWorld(daemon);
+    assert.equal(await runUntilReply(world), undefined);
+    assert.equal(daemon.unansweredAgentGets(), 1);
+    daemon.screen = screenDuringAgentGet;
+    daemon.answerAgentGet();
+    const reply = await runUntilReply(world);
+    assert.equal(enterPresses(daemon), 0);
+    assert.equal(submissionOf(reply), "unconfirmed");
+  });
+}
+
+void test("a paste still loading is waited on without an Enter and then confirmed", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, PASTING_SCREEN, PASTING_SCREEN, SUBMITTED_SCREEN]));
+  assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
+  assert.equal(enterPresses(world.daemon), 0);
+});

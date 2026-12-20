@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+/*
+ * @cairn/mcp: AIDB MCP server (C27.0).
+ *
+ * The thin host. It creates the server, registers the corpus tools with the write forwarder,
+ * connects stdio and reports the live build. Review and research stay in aidb (CAI-1895).
+ *
+ * Transport: local stdio (C27 design §6). HARD stdio constraints: JSON-RPC
+ * only on stdout, ALL logs/audit on stderr. `console.log` is therefore banned
+ * in this process; use `console.error` / the stderr audit line.
+ */
+import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract";
+import {canonicalBrowserOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
+import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
+
+import {readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION} from "@cairn/corpus-core";
+import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
+
+import {armBundleStalenessWarning, createBundleStalenessCheck} from "./bundle-staleness.ts";
+import {warnOncePerProcess} from "./config-warning.ts";
+import {createForwardWrite} from "./forward/forward-write.ts";
+import {createForwardRead} from "./forward/forward-read.ts";
+import {createPublicationReader} from "./publication.ts";
+import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
+
+try {
+	await preflightCorpusHome(process.env);
+} catch (error) {
+	if (!(error instanceof CorpusHomePolicyError)) throw error;
+	console.error(`[cairn-mcp] ${error.message}`);
+	process.exit(1);
+}
+
+// Injected by build.mjs at bundle time (esbuild `define`). Under tsx/dev they
+// are undefined; `typeof` guards that without throwing, reporting "dev".
+declare const __BUILD_HASH__: string;
+declare const __BUILD_TIME__: string;
+const BUILD_HASH = typeof __BUILD_HASH__ === "string" ? __BUILD_HASH__ : "dev";
+const BUILD_TIME = typeof __BUILD_TIME__ === "string" ? __BUILD_TIME__ : "dev";
+
+// The build rides in the reported version, not only the boot banner: a client
+// can read serverInfo, whereas "connected" says nothing about which bundle a
+// session is talking to (CAI-1091).
+const server = new McpServer({
+	name: "cairn-aidb",
+	version: `${SERVER_VERSION}+${BUILD_HASH}`,
+});
+
+const checkBundleStaleness = createBundleStalenessCheck(BUILD_HASH);
+
+async function resolveDocumentUrl(relativePath: string): Promise<string | undefined> {
+	// Connector helpers require a single text block. The MCP that answers the agent adds the URL.
+	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
+	try {
+		const config = await loadConfig({onWarning: warnOncePerProcess});
+		const memberOrigin = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
+		const origin = memberOrigin === undefined
+			? configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname)
+			: canonicalBrowserOrigin(memberOrigin);
+		return origin?.startsWith("https:") === true ? `${origin}${corpusDocumentHref(sanitizeReadPath(relativePath))}` : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+registerCorpusTools(server, {
+	buildHash: BUILD_HASH,
+	buildTime: BUILD_TIME,
+	forwardWrite: createForwardWrite(undefined, checkBundleStaleness),
+	admitDirectPublish: async () => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
+		? readDirectPublishAdmission() : undefined,
+	forwardRead: createForwardRead(),
+	readPublication: createPublicationReader(),
+	resolveReadRoot: () => resolveReadRoot(),
+	resolveDocumentUrl,
+	publisherEnvironment: process.env,
+});
+
+async function main(): Promise<void> {
+	const transport = new StdioServerTransport();
+	await server.connect(transport);
+	// After connect, so the SDK's own onmessage is in place to delegate to.
+	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
+	console.error(
+		`[cairn-mcp] aidb server ready - v${SERVER_VERSION}, build ${BUILD_HASH} @ ${BUILD_TIME} (stdio). ` +
+		`Tools: aidb_conventions, aidb_write, aidb_update, aidb_propose_topic, create_handoff, aidb_search, aidb_get, aidb_backlinks, aidb_graph, aidb_topics, aidb_recurrence, aidb_disposition_lookup, aidb_find_duplicates, aidb_suggest_labels, aidb_suggest_bridges, cockpit_handoff, index_status.`,
+	);
+
+	// Non-blocking: warm the dense cache + self-test search without delaying boot.
+	void resolveReadRoute().then((route) => {
+		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot());
+		return undefined;
+	}).catch((error: unknown) => console.error("[cairn-mcp] search healthcheck unavailable:", error));
+}
+
+main().catch((error: unknown) => {
+	console.error("[cairn-mcp] fatal:", error);
+	process.exit(1);
+});

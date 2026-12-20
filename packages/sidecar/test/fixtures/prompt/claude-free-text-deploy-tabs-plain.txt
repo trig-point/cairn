@@ -1,0 +1,24 @@
+
+⚠ Your login expires in 2 days · run /login to renew
+
+❯ Deployment smoke only. Use AskUserQuestion directly once with two
+  questions in the same call. First: "Which deployment colour?", header
+  "Colour", options "Amber" (warm colour) and "Indigo" (cool colour).
+  Second: "Which evidence size?", header "Size", options "Small" (one
+  screenshot) and "Large" (two screenshots). Do not run other tools or
+  write files. Leave the question menu open and unanswered; do not proceed
+  without an answer.
+───────────────────────────────────────────────────────────────────────────
+←  ☐ Colour  ☐ Size  ✔ Submit  →
+
+Which deployment colour?
+
+❯ 1. Amber
+     Warm colour
+  2. Indigo
+     Cool colour
+  3. Type something.
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

@@ -1,0 +1,175 @@
+import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
+import { parseArgs } from "node:util";
+import {
+  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN, directorInboxRequestSchema, validateDirectorReport, validateDirectorStatus,
+  type DirectorInboxRequestMessage, type DirectorInboxResultMessage,
+} from "@cairn/contract";
+import { admissionClock } from "./admission-probe.ts";
+import { readBody } from "./body-file.ts";
+import { emitCommandRun } from "./command-telemetry.ts";
+import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError } from "./setup-plane-client.ts";
+
+export const DIRECTOR_USAGE = [
+  "  cairn director post --kind <decision|blocked|named-result> --body-file <json> [--id <uuid>]",
+  "  cairn director read",
+  "  cairn director ack <id>",
+  "  cairn director escalate <id>",
+  "  cairn director status --body-file <json>",
+  "  cairn director status --read",
+  "  Set HERDR_PANE_ID. Retry an unconfirmed post with its --id.",
+  "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
+].join("\n");
+
+const EXIT = { invalid: 2, "not-configured": 3, "host-unreachable": 4, refused: 5, "not-found": 6 };
+const RESPONSE_KIND = { post: "entry", read: "unread", ack: "entry", escalate: "entry", "status-put": "status-saved", "status-read": "status" };
+type Operation = DirectorInboxRequestMessage["operation"];
+type Result = DirectorInboxResultMessage["result"];
+
+class DirectorError extends Error {
+  readonly code: keyof typeof EXIT;
+  readonly reason: string | undefined;
+
+  constructor(code: keyof typeof EXIT, message: string, reason?: string) {
+    super(message);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+type DirectorIo = Readonly<{
+  environment: NodeJS.ProcessEnv;
+  print: (line: string) => Promise<void>;
+  warn: (line: string) => void;
+  deadline?: (milliseconds: number) => AbortSignal;
+}>;
+
+async function jsonBody(path: string): Promise<unknown> {
+  try { return JSON.parse(await readBody(path)) as unknown; }
+  catch { throw new DirectorError("invalid", "Provide a readable JSON body file"); }
+}
+
+async function postOperation(kind: string, path: string, id: string): Promise<Operation> {
+  const body = await jsonBody(path);
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new DirectorError("invalid", "Body must be a JSON object");
+  }
+  if ("kind" in body && body.kind !== kind) throw new DirectorError("invalid", "Body kind must match --kind");
+  const validated = validateDirectorReport({ ...body, kind }, new Date());
+  if (!validated.ok) throw new DirectorError("invalid", `Invalid report field: ${validated.field}`);
+  return { action: "post", id: id.toLowerCase(), body: validated.entry };
+}
+
+async function parseOperation(args: readonly string[]): Promise<Operation> {
+  const [action, ...rest] = args;
+  const { values, positionals } = parseArgs({
+    args: rest, strict: true, allowPositionals: true, options: {
+      kind: { type: "string" }, "body-file": { type: "string" }, id: { type: "string" }, read: { type: "boolean" },
+    },
+  });
+  const bodyFile = values["body-file"];
+  const [entryId] = positionals;
+  if (action === "post" && values.kind !== undefined && bodyFile !== undefined && values.read === undefined && positionals.length === 0) {
+    return postOperation(values.kind, bodyFile, values.id ?? randomUUID());
+  }
+  if (action === "status" && values.kind === undefined && values.id === undefined && positionals.length === 0) {
+    if (values.read && bodyFile === undefined) return { action: "status-read" };
+    if (values.read === undefined && bodyFile !== undefined) {
+      const validated = validateDirectorStatus(await jsonBody(bodyFile));
+      if (!validated.ok) throw new DirectorError("invalid", `Invalid status field: ${validated.field}`);
+      return { action: "status-put", body: validated.entry };
+    }
+  }
+  if (Object.keys(values).length === 0) {
+    if (action === "read" && positionals.length === 0) return { action };
+    if ((action === "ack" || action === "escalate") && entryId !== undefined && positionals.length === 1) {
+      return { action, id: entryId.toLowerCase() };
+    }
+  }
+  throw new DirectorError("invalid", "See cairn director --help");
+}
+
+async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, signal: AbortSignal): Promise<Exclude<Result, { kind: "error" }>> {
+  const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 4 * 1024 * 1024).catch(() => {
+    signal.throwIfAborted();
+    throw new DirectorError("not-configured", "Could not load the Cairn connection");
+  });
+  const connection = await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
+    const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+    if ((cause && "status" in cause && [401, 403].includes(cause.status))
+        || (error instanceof Error && error.message.startsWith("plane refused the hello"))) {
+      throw new DirectorError("refused", "The host refused the connection");
+    }
+    throw error;
+  });
+  try {
+    const ack = connection.history().find(message => message.type === "hello.ack");
+    if (ack === undefined || ack.protocolVersion < DIRECTOR_INBOX_PROTOCOL_VERSION_MIN) {
+      throw new DirectorError("refused", "Update the host to use the director inbox", "host-too-old");
+    }
+    const from = connection.history().length;
+    connection.send(request);
+    const result = await connection.waitFor(message => {
+      if (!("requestId" in message) || message.requestId !== request.requestId) return undefined;
+      if (message.type === "error") throw new DirectorError("refused", message.message, message.code);
+      return message.type === "director.inbox.result" ? message.result : undefined;
+    }, signal, from);
+    if (result.kind === "error") {
+      const code = result.code === "not-found" ? "not-found" : "refused";
+      throw new DirectorError(code, result.detail ?? (code === "not-found" ? "Entry not found" : "The host refused the request"), result.code);
+    }
+    if (result.kind !== RESPONSE_KIND[request.operation.action]) {
+      throw new DirectorError("refused", "Unexpected reply from the host");
+    }
+    return result;
+  } finally { connection.close("terminate"); }
+}
+
+async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo) {
+  const signal = (io.deadline ?? AbortSignal.timeout)(3_000);
+  const started = admissionClock.now();
+  const cancelProgress = admissionClock.schedule(() => {
+    io.warn(`cairn director: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
+  }, 2_000);
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    listener = addAbortListener(signal, () => reject(new DirectorError("host-unreachable", "Timed out waiting for the host")));
+  });
+  try { return await Promise.race([timeout, exchange(request, io, signal)]); }
+  finally {
+    listener?.[Symbol.dispose]();
+    cancelProgress();
+  }
+}
+
+export async function runDirectorCommand(args: readonly string[], io: DirectorIo): Promise<number> {
+  if (args.length === 1 && args[0] === "--help") {
+    await io.print(`${DIRECTOR_USAGE}\n`);
+    return 0;
+  }
+  const started = process.hrtime.bigint();
+  let exitCode = 0;
+  let id: string | undefined;
+  let output: unknown;
+  try {
+    const operation = await parseOperation(args).catch((error: unknown) => {
+      if (error instanceof DirectorError) throw error;
+      throw new DirectorError("invalid", "See cairn director --help");
+    });
+    const paneId = io.environment.HERDR_PANE_ID?.trim();
+    if (!paneId) throw new DirectorError("invalid", "Set HERDR_PANE_ID");
+    const parsed = directorInboxRequestSchema.safeParse({ type: "director.inbox.request", requestId: randomUUID(), paneId, operation });
+    if (!parsed.success) throw new DirectorError("invalid", "Check the pane ID and entry UUID");
+    if (operation.action === "post") id = operation.id;
+    output = { ok: true, result: await contactHost(parsed.data, io) };
+  } catch (error) {
+    const refusal = error instanceof DirectorError ? error : new DirectorError("host-unreachable", "Could not reach the host");
+    const { code, message, reason } = refusal;
+    exitCode = EXIT[code];
+    output = { ok: false, code, message, reason, id };
+    io.warn(`cairn director: ${message}`);
+  }
+  await io.print(`${JSON.stringify(output)}\n`);
+  await emitCommandRun("director", started, exitCode, io.environment);
+  return exitCode;
+}

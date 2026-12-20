@@ -1,0 +1,7 @@
+codex --ask-for-approval untrusted --sandbox workspace-write
+/private/tmp/claude-501/-fixture-operator-Developer-cairn/6241a3c0-4bb0-489b-be6d-609f40e5815c/scratchpad/cap-cwd $ codex --ask-for-approval untrusted --sandbox workspace-write
+error: invalid value 'untrusted' for '--ask-for-approval <APPROVAL_POLICY>'
+  [possible values: on-request, never]
+
+For more information, try '--help'.
+/private/tmp/claude-501/-fixture-operator-Developer-cairn/6241a3c0-4bb0-489b-be6d-609f40e5815c/scratchpad/cap-cwd $

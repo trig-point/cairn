@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test, { type TestContext } from "node:test";
+import type { DirectorInboxResultMessage } from "@cairn/contract";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { machineSubprotocols } from "@cairn/contract/fleet";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { runDirectorCommand } from "../src/director-command.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/backup-hang-ceiling.mts";
+import { launchCairnBin } from "./support/installation-home-guard.mts";
+import { startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
+
+type Result = DirectorInboxResultMessage["result"];
+type Entry = Extract<Result, { kind: "entry" }>["entry"];
+const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
+const body = { ticket: "CAI-6097", need: "Select a release", evidence: "#3057" };
+const timestamp = "2026-12-17T14:00:00.000Z";
+const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
+
+async function member(context: TestContext, paneId: string, url?: string) {
+  const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
+  const secret = randomBytes(32).toString("base64url");
+  const protocols = machineSubprotocols(secret);
+  if (url !== undefined) {
+    const nodeId = paneId;
+    const config = buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url });
+    const configPath = resolveConfigFilePath(environment);
+    const credentialPath = config.connector!.uplink.credentialPath;
+    await mkdir(dirname(configPath), { recursive: true });
+    await mkdir(dirname(credentialPath), { recursive: true });
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(credentialPath, JSON.stringify({ nodeId, secret }), { mode: 0o600 });
+  }
+  return { environment, protocols };
+}
+
+async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) {
+  const { child, exited } = launchCairnBin(process.execPath, [bin, "director", ...args], environment);
+  context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  const { code } = await exited;
+  return { code, stdout, stderr };
+}
+
+async function jsonFile(environment: NodeJS.ProcessEnv, value: unknown) {
+  const path = join(environment.HOME!, "body.json");
+  await writeFile(path, JSON.stringify(value));
+  return path;
+}
+
+async function plane(context: TestContext, answer: NonNullable<FakePlaneOptions["directorReplies"]>) {
+  const host = await startFakePlane({ statuses: [], path: "/lane", directorReplies: answer });
+  context.after(host.close);
+  return host;
+}
+
+void test("member post reaches the director and inbox operations use the lane wire", { timeout }, async context => {
+  const sender = { kind: "session", node: "member-orch", value: "sender-session" } as const;
+  const director = { kind: "session", node: "member-director", value: "director-session" } as const;
+  let entry: Entry | undefined;
+  let snapshot: typeof status | undefined;
+  const calls: Array<{ action: string; paneId: string; protocols: string | undefined }> = [];
+  const host = await plane(context, ({ requestId, paneId, operation }, protocols) => {
+    calls.push({ action: operation.action, paneId, protocols: protocols?.split(/,\s*/u).join(",") });
+    let result: Result;
+    switch (operation.action) {
+      case "post":
+        entry = { id: operation.id, body: operation.body, sender, director, postedAt: timestamp, acknowledgedAt: null, askId: null };
+        result = { kind: "entry", entry };
+        break;
+      case "read":
+        result = { kind: "unread", entries: entry?.acknowledgedAt === null ? [entry] : [], hasMore: false };
+        break;
+      case "escalate":
+      case "ack":
+        if (entry?.id !== operation.id || entry === undefined) return [];
+        entry = operation.action === "ack" ? { ...entry, acknowledgedAt: timestamp } : { ...entry, askId: randomUUID() };
+        result = { kind: "entry", entry };
+        break;
+      case "status-put":
+        snapshot = operation.body;
+        result = { kind: "status-saved" };
+        break;
+      case "status-read":
+        result = { kind: "status", snapshots: snapshot === undefined ? [] : [{ sender, body: snapshot }] };
+        break;
+    }
+    return [{ type: "director.inbox.result", requestId, result }];
+  });
+  const orch = await member(context, sender.node, host.endpoint.url);
+  const reader = await member(context, director.node, host.endpoint.url);
+  const postedBody = await jsonFile(orch.environment, body);
+  const post = await run(context, orch.environment, "post", "--kind", "decision", "--body-file", postedBody);
+  assert.equal(post.code, 0, post.stderr);
+  assert.ok(entry);
+  assert.deepEqual(JSON.parse(post.stdout), { ok: true, result: { kind: "entry", entry } });
+  assert.deepEqual(entry.body, { ...body, kind: "decision" });
+  const id = entry.id;
+
+  const read = await run(context, reader.environment, "read");
+  assert.equal(read.code, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), { ok: true, result: { kind: "unread", entries: [entry], hasMore: false } });
+  for (const action of ["escalate", "ack"]) {
+    const changed = await run(context, reader.environment, action, id);
+    assert.equal(changed.code, 0, changed.stderr);
+    assert.deepEqual(JSON.parse(changed.stdout), { ok: true, result: { kind: "entry", entry } });
+  }
+  const empty = await run(context, reader.environment, "read");
+  assert.equal(empty.code, 0, empty.stderr);
+  assert.deepEqual(JSON.parse(empty.stdout), { ok: true, result: { kind: "unread", entries: [], hasMore: false } });
+
+  const statusBody = await jsonFile(orch.environment, status);
+  const saved = await run(context, orch.environment, "status", "--body-file", statusBody);
+  assert.equal(saved.code, 0, saved.stderr);
+  assert.deepEqual(JSON.parse(saved.stdout), { ok: true, result: { kind: "status-saved" } });
+  const listed = await run(context, reader.environment, "status", "--read");
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), { ok: true, result: { kind: "status", snapshots: [{ sender, body: status }] } });
+  const expected = [
+    ["post", orch], ["read", reader], ["escalate", reader], ["ack", reader],
+    ["read", reader], ["status-put", orch], ["status-read", reader],
+  ] as const;
+  assert.deepEqual(calls, expected.map(([action, caller]) => ({
+    action, paneId: caller.environment.HERDR_PANE_ID, protocols: caller.protocols.join(","),
+  })));
+});
+
+void test("unknown entry exits separately from other refusals", { timeout }, async context => {
+  const host = await plane(context, ({ requestId, operation }) => [{
+    type: "director.inbox.result", requestId,
+    result: { kind: "error", code: operation.action === "ack" ? "not-found" : "unauthorized" },
+  }]);
+  const { environment } = await member(context, "member-director", host.endpoint.url);
+  const missing = await run(context, environment, "ack", randomUUID());
+  assert.equal(missing.code, 6, missing.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(missing.stdout), { code: "not-found" });
+  const forbidden = await run(context, environment, "escalate", randomUUID());
+  assert.equal(forbidden.code, 5, forbidden.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(forbidden.stdout), { code: "refused" });
+});
+
+void test("invalid bodies fail before opening the plane connection", { timeout }, async context => {
+  const host = await plane(context, () => []);
+  const { environment } = await member(context, "member-orch", host.endpoint.url);
+  const path = join(environment.HOME, "body.json");
+  for (const contents of ["", "{", "null", JSON.stringify({ ...body, evidence: "/private" }), JSON.stringify(body)]) {
+    await writeFile(path, contents);
+    const args = contents === JSON.stringify(body) ? ["status"] : ["post", "--kind", "decision"];
+    const refused = await run(context, environment, ...args, "--body-file", path);
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(refused.stdout), { code: "invalid" });
+  }
+  const missing = await run(context, environment, "status", "--body-file", path + ".missing");
+  assert.equal(missing.code, 2, missing.stderr);
+  assert.deepEqual(host.received, []);
+});
+
+void test("missing config and a closed host have different exit codes", { timeout }, async context => {
+  const missing = await member(context, "member-director");
+  const closed = await startFakePlane({ statuses: [], path: "/lane" });
+  await closed.close();
+  const unreachable = await member(context, "member-director", closed.endpoint.url);
+  for (const [caller, code, reason] of [[missing, 3, "not-configured"], [unreachable, 4, "host-unreachable"]] as const) {
+    const result = await run(context, caller.environment, "read");
+    assert.equal(result.code, code, result.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(result.stdout), { code: reason });
+  }
+});
+
+void test("an unconfirmed post prints the UUID reused by the retry", { timeout }, async context => {
+  const deadline = new AbortController();
+  const requests: Array<{ id: string; requestId: string }> = [];
+  let stored: Entry | undefined;
+  const host = await plane(context, ({ requestId, operation }) => {
+    if (operation.action !== "post") return [];
+    requests.push({ id: operation.id, requestId });
+    if (stored === undefined) {
+      const party = { kind: "session", node: "member-orch", value: "session" } as const;
+      stored = { id: operation.id, body: operation.body, sender: party, director: party, postedAt: timestamp, acknowledgedAt: null, askId: null };
+      deadline.abort();
+      return [];
+    }
+    return [{ type: "director.inbox.result", requestId, result: { kind: "entry", entry: stored } }];
+  });
+  const { environment } = await member(context, "member-orch", host.endpoint.url);
+  const path = await jsonFile(environment, body);
+  const args = ["post", "--kind", "decision", "--body-file", path];
+  let stdout = "";
+  const code = await runDirectorCommand(args, {
+    environment, deadline: () => deadline.signal, warn: () => undefined,
+    print: line => { stdout += line; return Promise.resolve(); },
+  });
+  assert.equal(code, 4);
+  const { id } = JSON.parse(stdout) as { id: string };
+  assert.equal(id, requests[0]?.id);
+  assert.equal(requests.length, 1);
+  const retry = await run(context, environment, ...args, "--id", id);
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.deepEqual(JSON.parse(retry.stdout), { ok: true, result: { kind: "entry", entry: stored } });
+  assert.equal(requests[1]?.id, id);
+  assert.notEqual(requests[1]?.requestId, requests[0]?.requestId);
+});

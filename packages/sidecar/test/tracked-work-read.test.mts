@@ -1,0 +1,978 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { performance } from "node:perf_hooks";
+import type { ServerMessage as Reply } from "@cairn/contract";
+import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
+import { readKeel } from "@cairn/contract/keel";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import {
+  decodeTrackedWorkPage,
+  decodeTrackedWorkSlice,
+  decodeTrackedWorkSummary,
+  TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
+  TRACKED_WORK_SLICE_MAX_BYTES,
+  TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  TRACKED_WORK_SUMMARY_MAX_BYTES,
+  type FreeLanes,
+  type TrackedWorkSlice,
+  type TrackedWorkSliceRequest,
+  type TrackedWorkSummary,
+} from "@cairn/contract/tracked-work-page";
+import { realSizePullRequestTitle, realSizeWebV1 } from "@cairn/contract/tracked-work-page/testing";
+import type { TicketAsk } from "../src/operator-asks.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
+import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
+import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
+import { agent } from "./tracked-work-fleet-fixture.mts";
+
+const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
+const operator = { operatorAuthenticated: true };
+const automation = { inputOrigin: "automation", automationExpiresAt: Date.now() + 3_600_000 };
+/** A lane socket as compose admits it: a current credential check and a live revocation signal, and no automation expiry. */
+const laneConnection = (current: () => boolean = () => true, revoked: AbortSignal = new AbortController().signal) =>
+  ({ laneNodeId: "member-a", inputOrigin: "automation", laneCredentialCurrent: current, revoked });
+type SteppedClock = { at: number; cost: number; reads: number };
+const registration = (overrides: Record<string, unknown> = {}) =>
+  JSON.stringify({ projectRef: { connectionId: "linear", externalId: "project-1" }, words: "Ship the tracker", tier: "now", doneCheck: { kind: "merged-prs" }, ...overrides });
+
+/** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
+ * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
+const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
+  const path = join(directory, "state.tracked-work");
+  const opened = TrackedWorkStore.open(path, options);
+  assert.equal(opened.kind, "opened");
+  const store = opened.store;
+  let open = true;
+  const refreshed: string[] = [];
+  const refreshedInitiatives: string[] = [];
+  const cancelled: string[] = [];
+  const connections = options.connections ?? new Set(["linear"]);
+  const diagnostics: unknown[] = [];
+  const access: TrackedWorkAccess = {
+    store: () => (open ? store : undefined), policyFor: () => policy, refreshItem: (itemId) => refreshed.push(itemId), refreshInitiative: (initiativeId) => refreshedInitiatives.push(initiativeId), cancelItem: (itemId) => cancelled.push(itemId), ...(options.mergeReader === true ? { mergeReader: true } : {}),
+    get connections() {
+      return [...connections].map((connectionId) => ({ connectionId, ...(options.workspaces?.has(connectionId) ? { workspace: options.workspaces.get(connectionId)! } : {}) }));
+    },
+  };
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const { clock } = options;
+  const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
+  // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
+  const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }) });
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove";
+  const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
+    const sent: Reply[] = [];
+    const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
+    const route = routes[type];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    const message = type === "tracked-work.register"
+      ? { type, requestId, version: "1", registration: body } as const
+      : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
+      : { type, requestId, version: "1", request: body } as const;
+    void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
+    assert.equal(sent.length, 1);
+    return sent[0]!;
+  };
+  return {
+    path, store, refreshed, refreshedInitiatives, cancelled, diagnostics, close: () => { open = false; },
+    register: (body: string, connection?: object) => call("tracked-work.register", body, connection),
+    remove: (itemId: string, connection?: object) => call("tracked-work.remove", itemId, connection),
+    read: (connection?: object) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: null }), connection),
+    call,
+  };
+}
+const code = (reply: Reply) => (reply.type === "error" ? `${reply.code} ${reply.fieldPath ?? ""}`.trim() : reply.type);
+const railOf = (reply: Reply) => {
+  assert.equal(reply.type, "tracked-work.page.snapshot");
+  const decoded = decodeTrackedWorkPage(reply.page);
+  return decoded.ok ? decoded.value.rail : assert.fail(decoded.detail);
+};
+
+void test("CAI-5279: register, read back and register again with changed words: one item, unchanged, refreshed once", (t) => {
+  const { register, read, refreshed, store } = harness(t);
+  assert.deepEqual(railOf(read()), []);
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered" && first.created);
+  const again = register(registration({ words: "Something else", tier: "later" }));
+  assert.deepEqual(again, { ...first, created: false });
+  assert.deepEqual(refreshed, [first.itemId]);
+  assert.deepEqual(railOf(read()).map(({ itemId, words, tier, status }) => [itemId, words, tier, status.word]), [[first.itemId, "Ship the tracker", "now", "not-read-yet"]]);
+  assert.equal(store.listItems().length, 1);
+});
+
+const source = { repository: "trig-point/cairn", changeId: "tracked-work-items" };
+
+void test("CAI-5625: a repeat registration with a keel source sets it, by either project ref", (t) => {
+  const { register, store, refreshed } = harness(t);
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered" && first.created);
+  assert.deepEqual(register(registration({ keelSource: source })), { ...first, created: false });
+  assert.deepEqual(store.listItems().map((item) => [item.keelSource, item.version]), [[source, 2]]);
+  const other = { ...source, changeId: "keel-source" };
+  assert.deepEqual(register(registration({ projectRef: { externalId: "project-1" }, keelSource: other })), { ...first, created: false });
+  assert.deepEqual(store.listItems().map((item) => item.keelSource), [other]);
+  assert.deepEqual(refreshed, [first.itemId], "a repeat starts no read");
+});
+
+void test("CAI-5625: a repeat registration without a keel source changes nothing, and null clears it", (t) => {
+  const { register, store } = harness(t);
+  register(registration({ keelSource: source }));
+  register(registration({ words: "Other", tier: "later" }));
+  assert.deepEqual(store.listItems().map((item) => [item.keelSource, item.version, item.words]), [[source, 1, "Ship the tracker"]]);
+  register(registration({ keelSource: null }));
+  assert.deepEqual(store.listItems().map((item) => [item.keelSource, item.version]), [[null, 2]]);
+});
+
+void test("CAI-5625: a malformed keel source is refused on its field, new or repeated, and nothing is stored", (t) => {
+  const { register, store } = harness(t);
+  const bad = { repository: "trig-point/cairn", changeId: "../secrets" };
+  assert.equal(code(register(registration({ keelSource: bad }))), "validation-failed registration.keelSource.changeId");
+  assert.equal(store.listItems().length, 0);
+  register(registration({ keelSource: source }));
+  assert.equal(code(register(registration({ keelSource: bad }))), "validation-failed registration.keelSource.changeId");
+  assert.deepEqual(store.listItems().map((item) => [item.keelSource, item.version]), [[source, 1]]);
+});
+
+void test("CAI-5279: a refused registration names its field and stores nothing", (t) => {
+  const { register, store } = harness(t);
+  const cases: readonly [string, string][] = [
+    [registration({ tier: "soon" }), "validation-failed registration.tier"],
+    [registration({ projectRef: { connectionId: "jira", externalId: "p" } }), "validation-failed registration.projectRef.connectionId"],
+    [registration({ state: "done" }), "validation-failed registration"],
+    [registration({ doneCheck: { kind: "deployed" } }), "validation-failed registration.doneCheck.kind"],
+    ["{", "validation-failed registration"],
+  ];
+  for (const [body, expected] of cases) assert.equal(code(register(body)), expected, body);
+  assert.equal(store.listItems().length, 0);
+});
+
+const withoutConnection = registration({ projectRef: { externalId: "project-1" } });
+
+void test("CAI-5482: a registration without a connection is stored on the only configured one", (t) => {
+  const { register, store } = harness(t);
+  const created = register(withoutConnection);
+  assert.ok(created.type === "tracked-work.registered" && created.created);
+  assert.deepEqual(store.listItems().map((item) => item.projectRef), [{ connectionId: "linear", externalId: "project-1" }]);
+  assert.deepEqual(register(registration()), { ...created, created: false }, "the same project named with its connection");
+});
+
+void test("CAI-5482: the form's repeat after the connection changed returns its stored item, and a project on two connections is refused", (t) => {
+  const connections = new Set(["linear"]);
+  const { register, refreshed, store } = harness(t, { connections });
+  const first = register(withoutConnection);
+  assert.ok(first.type === "tracked-work.registered" && first.created);
+  connections.clear();
+  connections.add("linear-renamed");
+  assert.deepEqual(register(withoutConnection), { ...first, created: false });
+  assert.deepEqual(refreshed, [first.itemId], "a repeat starts no read");
+  connections.add("linear");
+  assert.equal(code(register(registration({ projectRef: { connectionId: "linear-renamed", externalId: "project-1" } }))), "tracked-work.registered");
+  assert.equal(code(register(withoutConnection)), "validation-failed registration.projectRef.connectionId");
+  assert.equal(store.listItems().length, 2);
+});
+
+void test("CAI-5500: each pasted URL's project is stored on its workspace's connection, and another workspace or a bare slug is refused, with one connection or two", (t) => {
+  const { register, store } = harness(t, {
+    connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]),
+  });
+  const fromUrl = (workspace: string, externalId: string) => registration({ projectRef: { externalId }, workspace });
+  register(fromUrl("home", "8a3f2c1b9d0e"));
+  register(fromUrl("acme", "0123456789ab"));
+  assert.deepEqual(store.listItems().map((item) => item.projectRef).sort((left, right) => left.connectionId.localeCompare(right.connectionId)), [
+    { connectionId: "linear", externalId: "8a3f2c1b9d0e" }, { connectionId: "work", externalId: "0123456789ab" },
+  ]);
+  const refused = { type: "error", requestId: "r1", code: "validation-failed", fieldPath: "registration.workspace", message: "Paste the project URL from acme or home" };
+  for (const body of [registration({ projectRef: { externalId: "fedcba987654" } }), fromUrl("elsewhere", "fedcba987654")]) assert.deepEqual(register(body), refused);
+  assert.equal(store.listItems().length, 2);
+  const single = harness(t, { workspaces: new Map([["linear", "home"]]) });
+  assert.deepEqual(single.register(fromUrl("acme", "0123456789ab")), { ...refused, message: "Paste the project URL from home" });
+  assert.deepEqual([single.store.listItems().length, single.refreshed.length], [0, 0]);
+});
+
+void test("CAI-5500: a pasted URL repeats only on the connection its configured workspace picks, and a bare slug or an unlabelled connection still repeats by project ID", (t) => {
+  const connections = new Set<string>();
+  const workspaces = new Map<string, string>();
+  const { register, store, refreshed } = harness(t, { connections, workspaces });
+  const url = (workspace: string) => registration({ projectRef: { externalId: "0123456789ab" }, workspace });
+  const outcome = (reply: Reply) => ("created" in reply ? (reply.created ? "new" : "repeat") : reply.type === "error" ? reply.message : reply.type);
+  const legacy = { linear: null }, renamed = { "linear-renamed": null }, mapped = { linear: "home", work: "acme" };
+  const steps: readonly [string, Record<string, string | null>, string, string, string[], number][] = [
+    ["a fresh URL on the one unlabelled connection", legacy, url("acme"), "new", ["linear"], 1],
+    ["the same URL after that connection is renamed", renamed, url("acme"), "repeat", ["linear"], 1],
+    ["the same URL once its workspace maps to another connection", mapped, url("acme"), "new", ["linear", "work"], 2],
+    ["the same URL again on that connection", mapped, url("acme"), "repeat", ["linear", "work"], 2],
+    ["a workspace no connection has, with the project stored", mapped, url("elsewhere"), "Paste the project URL from acme or home", ["linear", "work"], 2],
+    ["a bare slug stored on two connections", mapped, withoutConnection.replace("project-1", "0123456789ab"), "projectRef.connectionId: tracked on more than one connection", ["linear", "work"], 2],
+    ["a named connection over the workspace", mapped, registration({ projectRef: { connectionId: "linear", externalId: "0123456789ab" }, workspace: "acme" }), "repeat", ["linear", "work"], 2],
+  ];
+  for (const [step, configured, body, expected, rows, reads] of steps) {
+    connections.clear();
+    workspaces.clear();
+    for (const [connectionId, workspace] of Object.entries(configured)) {
+      connections.add(connectionId);
+      if (workspace !== null) workspaces.set(connectionId, workspace);
+    }
+    assert.equal(outcome(register(body)), expected, step);
+    assert.deepEqual([store.listItems().map((item) => item.projectRef.connectionId).sort(), refreshed.length], [rows, reads], step);
+  }
+});
+
+void test("CAI-5821: reads answer not-configured only with no connection and no stored item, and list retained items once connections go", (context) => {
+  const connections = new Set<string>();
+  const { read, register: add } = harness(context, { connections });
+  assert.equal(code(read()), "not-configured");
+  connections.add("linear");
+  assert.equal(code(add(registration())), "tracked-work.registered");
+  connections.clear();
+  assert.equal(code(read()), "tracked-work.page.snapshot");
+});
+
+void test("CAI-5482: an omitted connection is refused with no connection, on an invalid ref, and before the operator check", (t) => {
+  const none = harness(t, { connections: new Set() });
+  assert.equal(code(none.register(withoutConnection)), "validation-failed registration.projectRef.connectionId");
+  assert.equal(none.store.listItems().length, 0);
+  const two = harness(t, { connections: new Set(["linear", "work"]) });
+  assert.equal(code(two.register(registration({ projectRef: { connectionId: "work", externalId: "project-1" } }))), "tracked-work.registered");
+  assert.deepEqual(two.store.listItems().map((item) => item.projectRef.connectionId), ["work"], "an explicit configured connection is kept");
+  assert.equal(code(two.register(registration({ projectRef: { externalId: " " } }))), "validation-failed registration.projectRef.externalId");
+  const { register, store } = harness(t);
+  assert.equal(code(register(withoutConnection, automation)), "unauthorized");
+  assert.equal(store.listItems().length, 0);
+});
+
+void test("CAI-5279: access, setup and capacity each give their own refusal before anything is written", (t) => {
+  const { register, read, store, path, close } = harness(t, { busyTimeoutMs: 0 });
+  assert.equal(code(register(registration(), automation)), "unauthorized");
+  assert.equal(code(register(registration(), {})), "unauthorized");
+  assert.equal(code(read({})), "unauthorized");
+  assert.equal(code(read(automation)), "tracked-work.page.snapshot");
+  const lock = new DatabaseSync(path);
+  lock.exec("BEGIN IMMEDIATE");
+  assert.equal(code(register(registration())), "operation-capacity-exhausted");
+  lock.exec("ROLLBACK");
+  lock.close();
+  assert.equal(store.listItems().length, 0);
+  close();
+  assert.equal(code(read()), "internal");
+  assert.equal(code(register(registration())), "internal");
+  const routes = createTrackedWorkDispositions(undefined);
+  const sent: Reply[] = [];
+  const route = routes["tracked-work.page.get"];
+  if (route.kind === "handler") void route.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext);
+  assert.deepEqual(sent.map(code), ["not-configured"]);
+  assert.equal(sent[0]?.type === "error" && sent[0].configKey, LINEAR_CONFIG_KEY);
+});
+
+void test("CAI-5279: a page whose rail alone is over the size limit is refused as reply-over-cap", (t) => {
+  const { store, read } = harness(t, SEEDED);
+  for (let index = 0; index < 470; index += 1) store.register(JSON.parse(registration({ projectRef: { connectionId: "linear", externalId: `p-${index}` }, words: "w".repeat(4000) })));
+  assert.equal(code(read()), "reply-over-cap");
+});
+
+void test("CAI-5519: a selected project over the size limit is sent without its body, with the rail, and the drop is logged with its size", (t) => {
+  const { register, read, store, diagnostics, call } = harness(t);
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const projectRef = { connectionId: "linear", externalId: "project-1" };
+  const at = "2026-12-06T09:00:00.000Z";
+  const members = Array.from({ length: 1500 }, (_, index) => ({
+    issueRef: { connectionId: "linear", externalId: `issue-${index}` }, presence: "present", identifier: `CAI-${index}`, title: "t".repeat(1000),
+    url: `https://linear.app/cai/issue/CAI-${index}`, teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
+    priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at, completedAt: null,
+  }) as const);
+  for (const [role, snapshot] of [["project", { name: "Web V1", url: "https://linear.app/cai/project/web-v1" }], ["membership", { members }]] as const) {
+    const begun = store.beginRefresh(projectRef, { role }, at);
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", snapshot, readAt: at, sourceChangedAt: null } as never).kind, "accepted");
+  }
+  const reply = read();
+  assert.equal(reply.type, "tracked-work.page.snapshot");
+  const page = decodeTrackedWorkPage(reply.page);
+  assert.ok(page.ok);
+  assert.deepEqual([page.value.selection, page.value.rail.map((entry) => entry.itemId)], [{ kind: "too-large", itemId: registered.itemId }, [registered.itemId]]);
+  assert.match(String(diagnostics.at(-1)), new RegExp(`item ${registered.itemId} was too large \\(\\d{7} bytes, limit 1835008\\)`, "u"));
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: null })));
+  assert.deepEqual([summary.selection, summary.rail.map((entry) => entry.itemId)], [{ kind: "too-large", itemId: registered.itemId }, [registered.itemId]]);
+  assert.match(String(diagnostics.at(-1)), new RegExp(`summary for item ${registered.itemId} was too large \\(\\d{7} bytes, limit 393216\\)`, "u"));
+});
+
+void test("CAI-5279: a repeat of a stored registration returns its item after its connection is removed, and a new one is still refused", (t) => {
+  const connections = new Set(["linear"]);
+  const { register, refreshed, store } = harness(t, { connections });
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered" && first.created);
+  connections.delete("linear");
+  assert.deepEqual(register(registration()), { ...first, created: false });
+  assert.deepEqual(refreshed, [first.itemId]);
+  assert.equal(code(register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }))), "validation-failed registration.projectRef.connectionId");
+  assert.equal(store.listItems().length, 1);
+});
+
+void test("CAI-5279: a project read back after it was gone, with its membership read failing, still reads Project not found", (t) => {
+  const { register, read, store } = harness(t, SEEDED);
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered");
+  const projectRef = { connectionId: "linear", externalId: "project-1" };
+  const commit = (role: "project" | "membership", result: Parameters<TrackedWorkStore["commitRefresh"]>[1]) => {
+    const begun = store.beginRefresh(projectRef, { role }, "2026-12-06T09:00:00.000Z");
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, result).kind, "accepted");
+  };
+  const at = "2026-12-06T09:00:00.000Z";
+  commit("project", { outcome: "absent", readAt: at, sourceChangedAt: null });
+  commit("membership", { outcome: "absent", readAt: at, sourceChangedAt: null });
+  commit("project", { outcome: "read", snapshot: { name: "Tracker", url: "https://linear.app/cai/project/tracker" }, readAt: at, sourceChangedAt: null });
+  commit("membership", { outcome: "failed", failure: "source-changed", readAt: at });
+  assert.deepEqual(railOf(read())[0]?.status, { word: "missing", reason: "Project not found" });
+});
+
+const MAX_REQUEST_ID = "r".repeat(64);
+const at = (minute: number) => new Date(Date.parse("2026-12-01T00:00:00.000Z") + minute * 60_000).toISOString();
+const bytes = (text: string) => Buffer.byteLength(text);
+type SeedMember = Readonly<{ id: string; title: string; open: boolean; minute: number; teamId?: string; blockedBy?: readonly string[]; classHistory?: object }>;
+
+/** Commits one read per scope through the store, as the refresh loop would, and returns each completed member's PR links. */
+function seed(store: TrackedWorkStore, members: readonly SeedMember[], links: ReadonlyMap<string, readonly string[]> = new Map(), merges: ReadonlyMap<string, "open" | "merged" | "absent"> = new Map(),
+  options: Readonly<{ projectId?: string; membershipOnly?: boolean; titleOf?: (prRef: string) => string }> = {}) {
+  const projectRef = { connectionId: "linear", externalId: options.projectId ?? "project-1" };
+  const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
+    const begun = store.beginRefresh(subject, scope, at(0));
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: at(2000), sourceChangedAt: null, ...result } as never).kind, "accepted");
+  };
+  const issueRef = (id: string) => ({ connectionId: "linear", externalId: id });
+  const snapshot: SourceSnapshot<"membership"> = { members: members.map((member) => ({
+    issueRef: issueRef(member.id), presence: "present", identifier: member.id, title: member.title, url: `https://linear.app/cai/issue/${member.id}`,
+    teamId: member.teamId ?? "team-web", workflowStateId: member.open ? "todo" : "done", workflowStateName: member.open ? "Todo" : "Done",
+    category: member.open ? "unstarted" : "completed", priorityRank: null, transitions: [],
+    blockedBy: (member.blockedBy ?? []).map((id) => ({ issueRef: issueRef(id), identifier: id, category: "unstarted", stateName: "Todo" })),
+    sourceChangedAt: at(member.minute), completedAt: member.open ? null : at(member.minute), ...member.classHistory,
+  })) };
+  commit(projectRef, { role: "project" }, { outcome: "read", snapshot: { name: "Web V1", url: "https://linear.app/cai/project/web-v1" } });
+  commit(projectRef, { role: "membership" }, { outcome: "read", snapshot });
+  if (options.membershipOnly === true) return snapshot;
+  const stored = store.listObservations("membership", projectRef).find((row) => row.confirmed?.outcome === "read")!.confirmed!.snapshot!.members;
+  for (const member of stored) {
+    const prs = member.presence === "present" && member.completion !== null ? links.get(member.identifier) : undefined;
+    if (prs === undefined || member.presence !== "present" || member.completion === null) continue;
+    const { completion } = member;
+    commit(member.issueRef, { role: "links", completion }, { outcome: "read", snapshot: { links: prs.map((pr) => ({ prRef: { connectionId: "github", externalId: pr } })) } });
+    for (const { prRef, linkGeneration } of store.listObservations("links", member.issueRef)[0]!.confirmed!.snapshot!.links) {
+      const state = merges.get(prRef.externalId) ?? "merged";
+      const title = options.titleOf === undefined ? {} : { title: options.titleOf(prRef.externalId) };
+      commit(prRef, { role: "merge", memberRef: member.issueRef, completion, linkGeneration }, state === "absent" ? { outcome: "absent" }
+        : { outcome: "read", snapshot: state === "merged" ? { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state, deliveredRevision: "abc123", ...title }
+          : { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state, ...title } });
+    }
+  }
+  return snapshot;
+}
+
+function summaryOf(reply: Reply): TrackedWorkSummary {
+  assert.equal(reply.type, "tracked-work.summary.snapshot", JSON.stringify(reply));
+  const decoded = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummary(reply.summary) : assert.fail();
+  return decoded.ok ? decoded.value : assert.fail(decoded.detail);
+}
+function sliceOf(reply: Reply): TrackedWorkSlice["result"] {
+  assert.equal(reply.type, "tracked-work.slice.snapshot", JSON.stringify(reply).slice(0, 300));
+  const decoded = reply.type === "tracked-work.slice.snapshot" ? decodeTrackedWorkSlice(reply.slice) : assert.fail();
+  return decoded.ok ? decoded.value.result : assert.fail(decoded.detail);
+}
+const innerOf = (reply: Reply) => bytes(reply.type === "tracked-work.slice.snapshot" ? reply.slice : reply.type === "tracked-work.summary.snapshot" ? reply.summary : "");
+
+/** Reads every slice of one list from the first, checking each against the caps, and returns the rows and sizes. */
+function pageThrough(call: ReturnType<typeof harness>["call"], request: Omit<TrackedWorkSliceRequest, "cursor">) {
+  const rows: string[] = [];
+  const sizes: { inner: number; frame: number; rows: number; ms: number }[] = [];
+  for (let cursor: string | undefined, guard = 0; guard < 100; guard += 1) {
+    const started = performance.now();
+    const reply = call("tracked-work.slice.get", JSON.stringify({ ...request, ...(cursor === undefined ? {} : { cursor }) }), operator, MAX_REQUEST_ID);
+    const ms = performance.now() - started;
+    const result = sliceOf(reply);
+    assert.ok(result.kind === request.list, result.kind);
+    sizes.push({ inner: innerOf(reply), frame: bytes(JSON.stringify(reply)), rows: result.rows.length, ms });
+    rows.push(...result.rows.map((row) => ("prRef" in row ? `${row.identifier} ${row.prRef.externalId}` : row.identifier)));
+    if (result.nextCursor === null) return { rows, sizes };
+    cursor = result.nextCursor;
+  }
+  return assert.fail("paging did not end");
+}
+const spread = (values: readonly number[]) => `${Math.min(...values)} to ${Math.max(...values)}`;
+
+void test("CAI-5584: the real-size Web V1 project keeps its full v1 page under the old cap, and its summary and every slice stay under their caps and page each row once, in order", (context) => {
+  const { register, call, read, store } = harness(context, { ...SEEDED, mergeReader: true });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const members: readonly SeedMember[] = realSizeWebV1;
+  const completed = realSizeWebV1.filter((member) => !member.open);
+  const links = new Map(completed.map((member) => [member.id, member.pullRequests]));
+  const merges = new Map<string, "open" | "absent">([["trig-point/cairn#7", "absent"], ["trig-point/cairn#8", "open"]]);
+  seed(store, members, links, merges, { titleOf: realSizePullRequestTitle });
+  const expectedAssociations = completed.flatMap((member) => links.get(member.id)!.map((pr) => `${member.id} ${pr}`));
+  assert.equal(expectedAssociations.length, 1196);
+
+  const v1 = read();
+  const legacy = v1.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(v1.page) : assert.fail(code(v1));
+  assert.ok(legacy.ok && legacy.value.selection.kind === "project", "an older page still gets the whole project, not Too large to show");
+  assert.deepEqual([legacy.value.selection.detail.members?.length, legacy.value.selection.detail.pullRequests.length], [1190, 1196]);
+  let started = performance.now();
+  const summaryReply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
+  const summaryMs = performance.now() - started;
+  const summary = summaryOf(summaryReply);
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail(summary.selection.kind);
+  assert.ok(innerOf(summaryReply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(summaryReply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES);
+  assert.deepEqual(detail.members?.map((member) => member.identifier), members.filter((member) => member.open).map((member) => member.id));
+  assert.deepEqual(detail.completed && { ...detail.completed, list: detail.completed.list.rows },
+    { count: 1162, list: 1162, latest: { issueRef: { connectionId: "linear", externalId: "CAI-2188" }, identifier: "CAI-2188", completedAt: at(594) } });
+  assert.deepEqual(detail.pullRequests && [detail.pullRequests.distinct, detail.pullRequests.list.rows], [1179, 1196]);
+  assert.deepEqual(detail.notes, [
+    { code: "linked-pr-missing", subject: { connectionId: "github", externalId: "trig-point/cairn#7" } },
+  ]);
+  assert.equal(detail.keelNotes.notInKeel, 0);
+
+  const request = { directors: { scope: "all" }, project: registered.itemId } as const;
+  started = performance.now();
+  const completedPages = pageThrough(call, { ...request, list: "completed", revision: detail.completed!.list.revision });
+  const completedMs = performance.now() - started;
+  assert.deepEqual(completedPages.rows, completed.map((member) => member.id));
+  started = performance.now();
+  const prPages = pageThrough(call, { ...request, list: "pull-requests", revision: detail.pullRequests!.list.revision });
+  const prMs = performance.now() - started;
+  assert.deepEqual(prPages.rows, expectedAssociations);
+  for (const size of [...completedPages.sizes, ...prPages.sizes]) {
+    assert.ok(size.rows <= 50 && size.inner <= TRACKED_WORK_SLICE_MAX_BYTES && size.frame <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES, JSON.stringify(size));
+  }
+  context.diagnostic(`v1 page: ${bytes(v1.type === "tracked-work.page.snapshot" ? v1.page : "")} inner bytes, ${bytes(JSON.stringify(v1))} frame bytes`);
+  context.diagnostic(`summary: ${innerOf(summaryReply)} inner bytes, ${bytes(JSON.stringify(summaryReply))} frame bytes, ${summaryMs.toFixed(0)} ms`);
+  for (const [name, pages, ms] of [["completed", completedPages, completedMs], ["pull requests", prPages, prMs]] as const) {
+    context.diagnostic(`${name}: ${pages.sizes.length} slices of ${spread(pages.sizes.map((size) => size.rows))} rows, ${spread(pages.sizes.map((size) => size.inner))} inner bytes, `
+      + `${spread(pages.sizes.map((size) => size.frame))} frame bytes, ${spread(pages.sizes.map((size) => Math.round(size.ms)))} ms each, ${ms.toFixed(0)} ms in all`);
+  }
+});
+
+void test("CAI-5521: a cursor survives an unchanged refresh, and a reopened ticket, another list or another view is answered stale or missing", (t) => {
+  const { register, call, store } = harness(t, SEEDED);
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const members: SeedMember[] = Array.from({ length: 120 }, (_, index) => ({ id: `CAI-${index}`, open: false, minute: index, title: `Ticket ${index}` }));
+  const links = new Map(members.map((member) => [member.id, [`trig-point/cairn#${member.id}`]]));
+  seed(store, members, links);
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail();
+  const base = { directors: { scope: "all" }, project: registered.itemId, list: "completed", revision: detail.completed!.list.revision } as const;
+  const slice = (request: object) => sliceOf(call("tracked-work.slice.get", JSON.stringify({ ...base, ...request })));
+  const first = slice({});
+  assert.ok(first.kind === "completed" && first.nextCursor !== null);
+  const cursor = first.nextCursor;
+  seed(store, members, links);
+  const after = slice({ cursor });
+  assert.deepEqual(after.kind === "completed" && after.rows[0]?.identifier, "CAI-50", "an unchanged refresh keeps the cursor");
+  const prRevision = detail.pullRequests!.list.revision;
+  const cases: readonly [string, object, string][] = [
+    ["another list's cursor", { list: "pull-requests", revision: prRevision, cursor }, "stale"],
+    ["a cursor for another scope", { directors: { scope: "unassigned" }, cursor }, "stale"],
+    ["a cursor that is not ours", { cursor: "t1_bm90LWEtY3Vyc29y" }, "stale"],
+    ["a named director", { directors: { scope: "director", director: { name: "Ada", node: "m5" } } }, "missing"],
+    ["an unknown project", { project: "no-such-item" }, "missing"],
+  ];
+  for (const [name, request, kind] of cases) assert.equal(slice(request).kind, kind, name);
+  seed(store, members.map((member, index) => (index === 10 ? { ...member, open: true } : member)), links);
+  assert.deepEqual([slice({ cursor }).kind, slice({}).kind, slice({ list: "pull-requests", revision: prRevision }).kind], ["stale", "stale", "stale"], "a reopened ticket");
+  const revisions = () => {
+    const read = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+    const lists = read.selection.kind === "project" ? read.selection.detail : assert.fail();
+    return { completed: lists.completed!.list.revision, "pull-requests": lists.pullRequests!.list.revision };
+  };
+  const cursorOf = (list: "completed" | "pull-requests", revision: string) => {
+    const opened = slice({ list, revision });
+    return opened.kind === list && opened.nextCursor !== null ? opened.nextCursor : assert.fail(opened.kind);
+  };
+  seed(store, members, links);
+  const settled = revisions();
+  const pullRequestCursor = cursorOf("pull-requests", settled["pull-requests"]);
+  seed(store, members, links);
+  assert.deepEqual(revisions(), settled, "an unchanged refresh keeps both revisions");
+  assert.equal(slice({ list: "pull-requests", revision: settled["pull-requests"], cursor: pullRequestCursor }).kind, "pull-requests", "and the PR cursor still pages");
+  const edits: readonly [string, SeedMember[], "completed" | "pull-requests"][] = [
+    ["a title edit on a completed row", members.map((member, index) => (index === 60 ? { ...member, title: "Renamed" } : member)), "completed"],
+    ["a PR recompletion", members.map((member, index) => (index === 60 ? { ...member, minute: 1500 } : member)), "pull-requests"],
+  ];
+  for (const [name, edited, list] of edits) {
+    seed(store, members, links);
+    const before = revisions()[list];
+    const held = cursorOf(list, before);
+    seed(store, edited, links);
+    assert.notEqual(revisions()[list], before, `${name} moves the revision`);
+    assert.equal(slice({ list, revision: before, cursor: held }).kind, "stale", `${name} makes the old cursor stale`);
+  }
+});
+
+void test("CAI-5521: quote-heavy rows shrink a slice to fit its frame, and a row too large alone is refused without a cursor that asks for it again", (t) => {
+  const { register, call, store } = harness(t, SEEDED);
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const blockers: SeedMember[] = Array.from({ length: 60 }, (_, index) => ({ id: `OPEN-${index}`, open: true, minute: 0, title: `界${"界".repeat(999)}` }));
+  const quoted: SeedMember[] = Array.from({ length: 60 }, (_, index) => ({ id: `CAI-${index}`, open: false, minute: index, title: `q${'"'.repeat(999)}` }));
+  seed(store, [...blockers, ...quoted, { id: "CAI-HUGE", open: false, minute: 99, title: "Huge", blockedBy: blockers.map((blocker) => blocker.id) }]);
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+  const revision = summary.selection.kind === "project" ? summary.selection.detail.completed!.list.revision : assert.fail();
+  const replies: Reply[] = [];
+  for (let cursor: string | undefined; replies.length < 5;) {
+    const reply = call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "completed", revision, ...(cursor ? { cursor } : {}) }), operator, MAX_REQUEST_ID);
+    replies.push(reply);
+    if (reply.type !== "tracked-work.slice.snapshot") break;
+    const result = sliceOf(reply);
+    cursor = result.kind === "completed" && result.nextCursor !== null ? result.nextCursor : assert.fail("the oversized row was skipped or sent");
+  }
+  const counts = replies.map((reply) => (reply.type === "tracked-work.slice.snapshot" ? sliceOf(reply).kind === "completed" && (sliceOf(reply) as { rows: unknown[] }).rows.length : code(reply)));
+  assert.deepEqual(counts, [counts[0], 60 - Number(counts[0]), "reply-over-cap"]);
+  assert.ok(Number(counts[0]) < 50, `the first slice took ${String(counts[0])} rows`);
+  assert.ok(bytes(JSON.stringify(replies[0])) <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES);
+});
+
+const stalenessAfter = (t: test.TestContext, tier: string, minute: number) => {
+  const { register, read, store } = harness(t, SEEDED);
+  assert.ok(register(registration({ tier })).type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "Done", open: false, minute }]);
+  return railOf(read())[0]!.staleness;
+};
+
+void test("CAI-5635: a project whose newest progress is older than its tier's window reads stale with that anchor date", (t) => {
+  assert.deepEqual(stalenessAfter(t, "now", 0), { status: "stale", anchor: "progress", anchorAt: at(0) });
+});
+
+void test("CAI-5635: newer progress, or a longer tier window, reads fresh", (t) => {
+  assert.equal(stalenessAfter(t, "now", 7000).status, "fresh");
+  assert.equal(stalenessAfter(t, "next", 0).status, "fresh");
+  assert.equal(stalenessAfter(t, "later", 0).status, "fresh");
+});
+
+void test("CAI-5522: removing a project clears its item and reads, a refresh in flight writes nothing after, and tracking it again starts fresh", (t) => {
+  const { register, remove, read, store, cancelled } = harness(t, SEEDED);
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "One", open: false, minute: 1 }], new Map([["CAI-1", ["trig-point/cairn#1"]]]));
+  const projectRef = { connectionId: "linear", externalId: "project-1" };
+  const inFlight = store.beginRefresh(projectRef, { role: "membership" }, at(0), first.itemId);
+  assert.ok(inFlight.kind === "begun");
+
+  assert.equal(code(remove(first.itemId, automation)), "unauthorized", "only an operator removes");
+  assert.deepEqual(remove(first.itemId), { type: "tracked-work.removed", requestId: "r1", removed: true });
+  assert.equal(store.commitRefresh(inFlight.ticket, { outcome: "failed", failure: "late", readAt: at(3) }).kind, "removed");
+  assert.deepEqual(railOf(read()), []);
+  assert.equal(store.readObservation(projectRef, { role: "membership" }).outcome, "unread");
+  assert.equal(store.listObservations("project", projectRef).length + store.listObservations("membership", projectRef).length, 0);
+  assert.deepEqual(cancelled, [first.itemId], "the read in flight is cancelled once the store removed it");
+  assert.equal(remove(first.itemId).type === "tracked-work.removed" && remove(first.itemId).removed, false, "removing it again finds nothing");
+
+  const again = register(registration());
+  assert.ok(again.type === "tracked-work.registered" && again.created && again.itemId !== first.itemId);
+  assert.deepEqual(railOf(read()).map(({ itemId, status }) => [itemId, status.word]), [[again.itemId, "not-read-yet"]]);
+});
+
+const pullRequestsOf = (reply: Reply) => {
+  assert.equal(reply.type, "tracked-work.page.snapshot");
+  const decoded = decodeTrackedWorkPage(reply.page);
+  if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no project selected");
+  return decoded.value.selection.detail.pullRequests.map((row) => [row.prRef.externalId, row.merge?.state ?? null]);
+};
+const projectPage = (call: ReturnType<typeof harness>["call"], itemId: string) => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: itemId }));
+
+void test("CAI-5522: removing the project an issue moved out of leaves its merged PR on the destination project's page", (t) => {
+  const { register, remove, call, store } = harness(t, SEEDED);
+  const source = register(registration());
+  const destination = register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }));
+  assert.ok(source.type === "tracked-work.registered" && destination.type === "tracked-work.registered");
+  const moved: SeedMember = { id: "CAI-1", title: "One", open: false, minute: 1 };
+  const links = new Map([["CAI-1", ["trig-point/cairn#1"]]]);
+  seed(store, [moved], links, new Map(), { projectId: "project-1" });
+  seed(store, [moved], links, new Map(), { projectId: "project-2" });
+  assert.deepEqual(pullRequestsOf(projectPage(call, destination.itemId)), [["trig-point/cairn#1", "merged"]]);
+  assert.equal(remove(source.itemId).type, "tracked-work.removed");
+  assert.deepEqual(pullRequestsOf(projectPage(call, destination.itemId)), [["trig-point/cairn#1", "merged"]]);
+});
+
+void test("CAI-5522: a disappeared project leaves no project or membership read, and tracking it again shows nothing of the old reads", (t) => {
+  const { register, remove, read, call, store } = harness(t, { ...SEEDED, mergeReader: true });
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered");
+  const projectRef = { connectionId: "linear", externalId: "project-1" };
+  seed(store, [{ id: "CAI-1", title: "One", open: false, minute: 900 }], new Map([["CAI-1", ["trig-point/cairn#1"]]]));
+  for (const role of ["project", "membership"] as const) {
+    const gone = store.beginRefresh(projectRef, { role }, at(1000));
+    assert.ok(gone.kind === "begun");
+    store.commitRefresh(gone.ticket, { outcome: "absent", readAt: at(1000), sourceChangedAt: null });
+  }
+  assert.equal(remove(first.itemId).type, "tracked-work.removed");
+  assert.deepEqual(["project", "membership"].map((role) => store.listObservations(role as "project", projectRef).length), [0, 0]);
+  assert.deepEqual(railOf(read()), []);
+
+  const again = register(registration());
+  assert.ok(again.type === "tracked-work.registered" && again.created);
+  const fresh = railOf(read());
+  assert.deepEqual(fresh.map(({ status, staleness }) => [status.word, staleness.anchor]), [["not-read-yet", "registration"]]);
+  assert.deepEqual(pullRequestsOf(projectPage(call, again.itemId)), []);
+
+  // The first read of the tracked-again project finds the issue completed at an earlier time than the old rows record.
+  seed(store, [{ id: "CAI-1", title: "One", open: false, minute: 5 }], new Map(), new Map(), { membershipOnly: true });
+  const reread = projectPage(call, again.itemId);
+  assert.deepEqual(pullRequestsOf(reread), [], "no PR from the old links read");
+  const decoded = decodeTrackedWorkPage((reread as { page: string }).page);
+  assert.ok(decoded.ok);
+  assert.equal(decoded.value.notSetUp.includes("merge"), true, "Merge stays not set up until a merge read under the new scope");
+  assert.equal(decoded.value.rail[0]?.staleness.anchorAt, at(5), "progress time comes from the new read alone");
+  const member = store.listObservations("membership", projectRef)[0]?.confirmed?.snapshot?.members[0];
+  assert.ok(member?.presence === "present" && member.completion !== null);
+  assert.equal(store.readObservation(member.issueRef, { role: "links", completion: member.completion }).outcome, "unread", "links are read again under the new scope");
+});
+
+const selectedDetail = (reply: Reply) => {
+  assert.equal(reply.type, "tracked-work.page.snapshot");
+  const decoded = decodeTrackedWorkPage(reply.page);
+  if (!decoded.ok || decoded.value.selection.kind !== "project") return assert.fail("no project selected");
+  return { page: decoded.value, detail: decoded.value.selection.detail };
+};
+
+void test("CAI-5426: the real 304-task Web V1 keel on a 147-member project fits the summary cap, and a row over 1,000 characters keeps its full text", (t) => {
+  const source = { repository: "trig-point/cairn", changeId: "cross-machine-control-plane" };
+  let reading: () => FreeLanes = () => ({ kind: "unknown" });
+  let reads = 0;
+  const { register, call, store, diagnostics } = harness(t, { ...SEEDED, freeLanes: () => { reads += 1; return reading(); } });
+  const registered = register(registration({ keelSource: source }));
+  assert.ok(registered.type === "tracked-work.registered");
+  const members: SeedMember[] = Array.from({ length: 147 }, (_, index) => ({ id: `CAI-${1000 + index}`, open: true, minute: index, title: `Ship ${index} ${"x".repeat(120)}` }));
+  seed(store, members, new Map(), new Map(), { membershipOnly: true });
+  const file = readFileSync(new URL(`../../../openspec/changes/${source.changeId}/tasks.md`, import.meta.url), "utf8");
+  const parsed = readKeel(file, null);
+  assert.ok(parsed.status === "read");
+  const longest = Math.max(...parsed.tasks.map((task) => task.text.length));
+  assert.ok(parsed.tasks.length === 304 && longest > 1000, `${parsed.tasks.length} tasks, longest row ${longest}`);
+  const begun = store.beginRefresh({ connectionId: "linear", externalId: "project-1" }, { role: "keel", ...source }, at(0));
+  assert.ok(begun.kind === "begun");
+  const snapshot = { sections: parsed.sections, tasks: parsed.tasks.map(({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity }) => ({ task, section, title, text, checked, ticket, noPr, dependsOn, complexity })) };
+  assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: at(2000), sourceChangedAt: null, snapshot }).kind, "accepted");
+
+  const reply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
+  const summary = summaryOf(reply);
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail(summary.selection.kind);
+  assert.ok(innerOf(reply) <= TRACKED_WORK_SUMMARY_MAX_BYTES, `${innerOf(reply)} bytes, cap ${TRACKED_WORK_SUMMARY_MAX_BYTES}`);
+  assert.equal(detail.keel?.tasks.length, 304);
+  assert.deepEqual(detail.keel?.tasks.map((task) => task.line), parsed.tasks.map((task) => task.text));
+  assert.deepEqual([summary.freeLanes, detail.keel?.tasks.filter((task) => task.part !== undefined)], [{ kind: "unknown" }, []]);
+
+  // CAI-5779: one free-lanes reading per reply; the page and the summary carry the same parts, and multi-letter parts still fit both caps.
+  const partsOf = (tasks: readonly { task: string; part?: string }[] | undefined) => (tasks ?? []).flatMap(({ task, part }) => (part === undefined ? [] : [`${task}:${part}`]));
+  const reopened = store.beginRefresh({ connectionId: "linear", externalId: "project-1" }, { role: "keel", ...source }, at(3000));
+  assert.ok(reopened.kind === "begun");
+  const unchecked = { ...snapshot, tasks: snapshot.tasks.map((task) => ({ ...task, checked: false })) };
+  assert.equal(store.commitRefresh(reopened.ticket, { outcome: "read", readAt: at(4000), sourceChangedAt: null, snapshot: unchecked }).kind, "accepted");
+  reading = () => ({ kind: "known", count: 1 });
+  reads = 0;
+  const splitReply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
+  const split = summaryOf(splitReply);
+  const splitParts = partsOf(split.selection.kind === "project" ? split.selection.detail.keel?.tasks : assert.fail(split.selection.kind));
+  assert.ok(innerOf(splitReply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(splitReply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, `${innerOf(splitReply)} inner bytes`);
+  assert.ok(splitParts.some((entry) => /:[A-Z]{2,}$/u.test(entry)), "count 1 gives multi-letter parts");
+  assert.deepEqual(partsOf(selectedDetail(projectPage(call, registered.itemId)).detail.keel?.tasks), splitParts, "the page and the summary agree");
+  assert.equal(reads, 2, "one reading per reply");
+  reading = () => { throw new Error("ledger closed"); };
+  const failed = selectedDetail(projectPage(call, registered.itemId));
+  assert.deepEqual([failed.page.freeLanes, partsOf(failed.detail.keel?.tasks), diagnostics.length], [{ kind: "unknown" }, [], 1]);
+});
+
+void test("CAI-5691: a read lost to a busy store is not counted over a stored failure or under a replaced scope, and the detail keeps the stored rows", (context) => {
+  const { store, path, register, call } = harness(context, { busyTimeoutMs: 0, mergeReader: true });
+  const registered = register(registration({ keelSource: source }));
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "Read the board", open: false, minute: 10 }], new Map([["CAI-1", ["trig-point/cairn#7"]]]), new Map([["trig-point/cairn#7", "open"]]));
+  const projectRef = { connectionId: "linear", externalId: "project-1" };
+  const prRef = { connectionId: "github", externalId: "trig-point/cairn#7" };
+  const [merge] = store.listObservations("merge", prRef);
+  const fail = (subject: ExternalRef, scope: RefreshScope, failure: string) => {
+    const begun = store.beginRefresh(subject, scope, at(2000));
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "failed", failure, readAt: at(2001) }).kind, "accepted");
+  };
+  fail(prRef, merge!.scope, "no-access");
+  fail(projectRef, { role: "keel", ...source }, KEEL_NOT_FOUND);
+  const page = () => call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }));
+  const before = page();
+  assert.deepEqual([selectedDetail(before).detail.noAccess, selectedDetail(before).page.sources.github.failedOrUnread], [["trig-point"], 1]);
+  const holder = new DatabaseSync(path);
+  holder.exec("BEGIN IMMEDIATE");
+  const earlierCompletion = { sourceChangedAt: at(5), sequence: 1, startedAt: at(0) };
+  for (const [subject, scope] of [[prRef, merge!.scope], [projectRef, { role: "keel", ...source }], [{ connectionId: "linear", externalId: "CAI-1" }, { role: "links", completion: earlierCompletion }]] as const) {
+    assert.equal(store.beginRefresh(subject, scope, at(2002)).kind, "busy");
+  }
+  holder.exec("ROLLBACK");
+  holder.close();
+  assert.equal(store.lostAttempts().size, 3);
+  assert.deepEqual(page(), before);
+});
+
+const lanesOf = (reply: Reply) => {
+  const { page, detail } = selectedDetail(reply);
+  const [entry] = page.rail;
+  return { orchestrator: entry?.orchestrator?.agentId ?? null, inUse: entry?.lanes.inUse, assigned: detail.assignments.map(({ issueRef, lane, rowState }) => [issueRef?.externalId, lane.agentId, rowState]), notSetUp: page.notSetUp };
+};
+
+void test("CAI-5641: a live ticketed lane shows as owner and its orchestrator and lane on the rail, and the next read after it leaves shows none", (t) => {
+  let roster = [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })];
+  const { register, call, store } = harness(t, { ...SEEDED, fleet: () => ({ roster, stamping: new Set(["m5"]), notReporting: new Map() }) });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "One", open: true, minute: 1 }]);
+  const live = lanesOf(projectPage(call, registered.itemId));
+  assert.deepEqual([live.orchestrator, live.inUse, live.assigned], ["boss", 1, [["CAI-1", "builder", "working"]]]);
+  assert.deepEqual(live.notSetUp.filter((section) => section === "lanes" || section === "assignments"), []);
+  roster = [agent({ id: "boss", role: "orchestrator" })];
+  const gone = lanesOf(projectPage(call, registered.itemId));
+  assert.deepEqual([gone.orchestrator, gone.inUse, gone.assigned], [null, 0, []]);
+});
+
+void test("CAI-5641: while no machine reports or the fleet is unreadable, Lanes and Assignments stay not set up, and a machine with an empty roster sets them up", (t) => {
+  let fleet: () => FleetReading = () => ({ roster: [], stamping: new Set<string>(), notReporting: new Map() });
+  const { register, call, store, diagnostics } = harness(t, { ...SEEDED, fleet: () => fleet() });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "One", open: true, minute: 1 }]);
+  const stayed = (reply: Reply) => ["lanes", "assignments"].filter((section) => lanesOf(reply).notSetUp.includes(section as "lanes"));
+  assert.deepEqual(stayed(projectPage(call, registered.itemId)), ["lanes", "assignments"]);
+  fleet = () => { throw new Error("feed closed"); };
+  assert.deepEqual(stayed(projectPage(call, registered.itemId)), ["lanes", "assignments"]);
+  assert.equal(diagnostics.length, 1, "a failed fleet read is reported, and the page still answers");
+  fleet = () => ({ roster: [], stamping: new Set(["m5"]), notReporting: new Map() });
+  assert.deepEqual(stayed(projectPage(call, registered.itemId)), []);
+  assert.equal(selectedDetail(projectPage(call, registered.itemId)).page.notReporting, undefined, "a machine with zero agents gets no line");
+});
+
+void test("CAI-5693: with one machine silent, the other machine's lane and owner still show, Lanes and Assignments are set up, and the silent machine has its line", (t) => {
+  const roster = [agent({ id: "boss", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })];
+  const silent = new Map([["a1", { machine: "linux-host", reason: "offline" as const }], ["b2", { machine: "old", reason: "roster-not-sent" as const }]]);
+  const { register, call, store } = harness(t, { ...SEEDED, fleet: () => ({ roster, stamping: new Set(["m5"]), notReporting: silent }) });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "One", open: true, minute: 1 }]);
+  const reply = projectPage(call, registered.itemId);
+  const shown = lanesOf(reply);
+  assert.deepEqual([shown.orchestrator, shown.assigned], ["boss", [["CAI-1", "builder", "working"]]]);
+  assert.deepEqual(shown.notSetUp.filter((section) => section === "lanes" || section === "assignments"), []);
+  assert.deepEqual(selectedDetail(reply).page.notReporting, [{ machine: "linux-host", reason: "offline" }, { machine: "old", reason: "roster-not-sent" }]);
+});
+
+void test("CAI-5641: a completed ticket with a live lane enters the summary's members and still appears in the completed slice", (t) => {
+  const { register, call, store } = harness(t, { ...SEEDED, fleet: () => ({ roster: [agent({ id: "closer", ticket: "CAI-2" })], stamping: new Set(["m5"]), notReporting: new Map() }) });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const done = (id: string): SeedMember => ({ id, title: id, open: false, minute: 1 });
+  seed(store, [done("CAI-2"), done("CAI-3")], new Map([["CAI-2", ["trig-point/cairn#2"]], ["CAI-3", ["trig-point/cairn#3"]]]));
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail();
+  assert.deepEqual([detail.members?.map(({ identifier }) => identifier), detail.assignments.map(({ lane }) => lane.agentId)], [["CAI-2"], ["closer"]]);
+  const slice = sliceOf(call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "completed", revision: detail.completed!.list.revision })));
+  assert.ok(slice.kind === "completed");
+  assert.deepEqual(slice.rows.map(({ identifier }) => identifier), ["CAI-2", "CAI-3"]);
+});
+
+void test("CAI-5732: an initiative registers once on its workspace's connection and starts its read, a repeat starts none, the page groups its projects, and removing it cancels each project's read", (context) => {
+  const { register, remove, read, store, refreshedInitiatives, cancelled } = harness(context, { connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]) });
+  const body = (overrides: Record<string, unknown> = {}) => JSON.stringify({ initiativeRef: { externalId: "a1b2c3d4e5f6" }, tier: "now", workspace: "acme", ...overrides });
+  const created = register(body());
+  const [initiative] = store.listInitiatives();
+  assert.deepEqual([created, initiative?.ref.connectionId, refreshedInitiatives], [{ type: "tracked-work.registered", requestId: "r1", itemId: initiative?.initiativeId, created: true }, "work", [initiative?.initiativeId]]);
+  assert.deepEqual([register(body()), refreshedInitiatives.length], [{ ...created, created: false }, 1]);
+  const elsewhere = register(body({ workspace: "elsewhere" }));
+  assert.equal(elsewhere.type === "error" && elsewhere.fieldPath, "registration.workspace");
+
+  const initiativeId = initiative?.initiativeId ?? assert.fail("not stored");
+  assert.equal(store.syncInitiative(initiativeId, { name: "Tare 1.0", projectIds: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] }).kind, "synced");
+  const page = read();
+  const rail = page.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(page.page) : assert.fail("no page");
+  assert.deepEqual(rail.ok && rail.value.rail.map((entry) => entry.initiative), [{ id: initiativeId, name: "Tare 1.0" }, { id: initiativeId, name: "Tare 1.0" }]);
+
+  // A bare slug repeats through the route's shortcut; pasting the project keeps it when the initiative goes.
+  const kept = register(JSON.stringify({ projectRef: { externalId: "aaaaaaaaaaaa" }, words: "Tare core", tier: "now", doneCheck: { kind: "merged-prs" } }));
+  const keptId = kept.type === "tracked-work.registered" && !kept.created ? kept.itemId : assert.fail(JSON.stringify(kept));
+  const owned = store.listItems().filter((item) => item.itemId !== keptId).map((item) => item.itemId);
+  assert.deepEqual(remove(initiativeId), { type: "tracked-work.removed", requestId: "r1", removed: true });
+  assert.deepEqual([cancelled, store.listItems().map((item) => item.itemId)], [owned, [keptId]]);
+});
+
+void test("CAI-5714: an open ask reads Needs you on its ticket in every project, over a working lane, only for the operator, and drops once answered", (t) => {
+  const roster = [agent({ id: "builder", ticket: "CAI-1" }), agent({ id: "asker", ticket: "CAI-2", state: "question" }), agent({ id: "closer", ticket: "CAI-3" })];
+  const ask = (id: string, ticket: string, minute: number): TicketAsk => ({ id, title: `About ${ticket}`, ticket, createdAt: at(minute) });
+  let asks: () => readonly TicketAsk[] | undefined = () => [ask("b", "CAI-1", 5), ask("a", "CAI-3", 5), ask("c", "CAI-77", 1), ask("d", "CAI-1", 1)];
+  let reads = 0;
+  const { register, call, store, diagnostics } = harness(t, { ...SEEDED, fleet: () => ({ roster, stamping: new Set(["m5"]), notReporting: new Map() }), asks: () => { reads += 1; return asks(); } });
+  const first = register(registration());
+  const second = register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }));
+  assert.ok(first.type === "tracked-work.registered" && second.type === "tracked-work.registered");
+  const member = (id: string, open = true): SeedMember => ({ id, title: id, open, minute: 1 });
+  seed(store, [member("CAI-1"), member("CAI-2"), member("CAI-3", false), member("CAI-4")]);
+  seed(store, [member("CAI-1")], new Map(), new Map(), { projectId: "project-2" });
+  const view = (connection: object, summary: boolean) => {
+    const body = JSON.stringify({ directors: { scope: "all" }, project: first.itemId });
+    const page = summary ? summaryOf(call("tracked-work.summary.get", body, connection)) : selectedDetail(call("tracked-work.page.get", body, connection)).page;
+    const detail = page.selection.kind === "project" ? page.selection.detail : assert.fail("the first project is selected");
+    return {
+      // Two projects registered in one millisecond sort by random item ID, so read each by its own ID.
+      needYou: [first.itemId, second.itemId].map((itemId) => {
+        const { status } = page.rail.find((entry) => entry.itemId === itemId) ?? assert.fail(`${itemId} is on the rail`);
+        return status.word === "in-progress" || status.word === "not-started" ? `${status.word} ${status.needYou ?? 0}` : status.word;
+      }),
+      rows: detail.assignments.map(({ issueRef, rowState }) => `${issueRef?.externalId} ${rowState}`),
+      asks: detail.asks.map(({ askId, issueRef }) => `${askId} ${issueRef?.externalId}`), asksSetUp: page.notSetUp?.includes("asks") === false,
+    };
+  };
+  const questionOnly = { needYou: ["in-progress 1", "not-started 0"], rows: ["CAI-1 working", "CAI-2 needs-you", "CAI-3 working"], asks: [] };
+  const cases: readonly [string, () => void, object, object][] = [
+    ["oldest ask first, unknown key dropped, a closed ticket counted but not overridden, the same issue counted on both projects", () => undefined, operator,
+      { needYou: ["in-progress 3", "not-started 1"], rows: ["CAI-1 needs-you", "CAI-2 needs-you", "CAI-3 working"], asks: ["d CAI-1", "a CAI-3", "b CAI-1"], asksSetUp: true }],
+    ["signed-in automation never reads asks; the question lane still needs you", () => undefined, automation, { ...questionOnly, asksSetUp: false }],
+    ["answered or withdrawn: an empty list sets Asks up and restores the lane's state", () => { asks = () => []; }, operator, { ...questionOnly, asksSetUp: true }],
+    ["no ask store leaves Asks not set up", () => { asks = () => undefined; }, operator, { ...questionOnly, asksSetUp: false }],
+    ["a reader that throws leaves Asks not set up and is logged", () => { asks = () => { throw new Error("database is locked"); }; }, operator, { ...questionOnly, asksSetUp: false }],
+  ];
+  for (const [name, arrange, connection, expected] of cases) {
+    arrange();
+    const before = reads;
+    assert.deepEqual([view(connection, false), view(connection, true)], [expected, expected], name);
+    assert.equal(reads - before, connection === automation ? 0 : 2, `${name}: the ask store is read once per operator read`);
+  }
+  assert.deepEqual(diagnostics, ["Tracked work ask read failed: database is locked", "Tracked work ask read failed: database is locked"]);
+});
+
+/** The page, summary and completed-slice reads of one project, with the slice at the summary's revision. */
+function projectReads(call: ReturnType<typeof harness>["call"], project: string) {
+  const request = { directors: { scope: "all" }, project } as const;
+  const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify(request)));
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail(summary.selection.kind);
+  return [["tracked-work.page.get", JSON.stringify(request)], ["tracked-work.summary.get", JSON.stringify(request)],
+    ["tracked-work.slice.get", JSON.stringify({ ...request, list: "completed", revision: detail.completed!.list.revision })]] as const;
+}
+
+/** A registered project with one open and two completed members, each completed one with a merged PR. */
+function trackedProject(t: test.TestContext, clock?: SteppedClock) {
+  const tracked = harness(t, { ...SEEDED, ...(clock === undefined ? {} : { clock }) });
+  const registered = tracked.register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(tracked.store, [{ id: "CAI-1", open: false, minute: 1, title: "First" }, { id: "CAI-2", open: false, minute: 2, title: "Second" }, { id: "CAI-3", open: true, minute: 3, title: "Open" }],
+    new Map([["CAI-1", ["trig-point/cairn#1"]], ["CAI-2", ["trig-point/cairn#2"]]]));
+  return { ...tracked, reads: projectReads(tracked.call, registered.itemId), itemId: registered.itemId };
+}
+const snapshotOf = (type: string) => type.replace(/\.get$/u, ".snapshot");
+
+void test("CAI-5803: a current lane reads the page, summary and slices, and a stale, revoked or uncredentialed lane is refused on each", (t) => {
+  const { call, reads } = trackedProject(t);
+  const revocation = new AbortController();
+  revocation.abort();
+  const uncredentialed = { laneNodeId: "member-a", inputOrigin: "automation", revoked: new AbortController().signal };
+  for (const [type, body] of reads) {
+    assert.equal(code(call(type, body, laneConnection())), snapshotOf(type), type);
+    for (const [refusedAs, connection] of [["stale", laneConnection(() => false)], ["revoked", laneConnection(() => true, revocation.signal)], ["uncredentialed", uncredentialed]] as const) {
+      assert.deepEqual(call(type, body, connection), { type: "error", requestId: "r1", code: "unauthorized", message: "Tracked work access denied" }, `${type} ${refusedAs}`);
+    }
+  }
+  let current = true;
+  const flipped = laneConnection(() => current);
+  assert.deepEqual(reads.map(([type, body]) => code(call(type, body, flipped))), reads.map(([type]) => snapshotOf(type)));
+  current = false;
+  assert.deepEqual(reads.map(([type, body]) => code(call(type, body, flipped))), ["unauthorized", "unauthorized", "unauthorized"]);
+});
+
+void test("CAI-5803: a lane that would pass the operator check is refused registration and removal, and nothing changes", (t) => {
+  const { register, remove, store, refreshed, cancelled } = harness(t);
+  const first = register(registration());
+  assert.ok(first.type === "tracked-work.registered");
+  const disguised = { ...laneConnection(), operatorAuthenticated: true, inputOrigin: "operator" };
+  const denied = (message: string) => ({ type: "error", requestId: "r1", code: "unauthorized", message });
+  assert.deepEqual(register(registration({ words: "Lane words", keelSource: source }), disguised), denied("Tracked work registration denied"));
+  assert.deepEqual(register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }), disguised), denied("Tracked work registration denied"));
+  assert.deepEqual(remove(first.itemId, disguised), denied("Tracked work removal denied"));
+  assert.deepEqual(store.listItems().map((item) => [item.itemId, item.words, item.keelSource]), [[first.itemId, "Ship the tracker", null]]);
+  assert.deepEqual([refreshed, cancelled], [[first.itemId], []]);
+});
+
+void test("CAI-5803: an operator, signed-in automation and a lane get byte-equal page, summary and populated slice replies", (t) => {
+  const { call, reads } = trackedProject(t);
+  const replies = reads.map(([type, body]) => {
+    const each = [operator, automation, laneConnection()].map((connection) => call(type, body, connection));
+    assert.equal(new Set(each.map((reply) => JSON.stringify(reply))).size, 1, type);
+    return each[0]!;
+  });
+  const [page, summary, slice] = replies;
+  assert.deepEqual(railOf(page!).map((row) => row.words), ["Ship the tracker"]);
+  assert.equal(summaryOf(summary!).selection.kind, "project");
+  const rows = sliceOf(slice!);
+  assert.deepEqual(rows.kind === "completed" && rows.rows.map((row) => row.identifier), ["CAI-1", "CAI-2"]);
+});
+
+void test("CAI-5803: lane reads share a host-time budget: a summary and its slices pass, a tight loop is refused unread, and reads resume as the window moves", (t) => {
+  const clock: SteppedClock = { at: 0, cost: 0, reads: 0 };
+  const { call, reads } = trackedProject(t, clock);
+  const [page, summary, slice] = reads;
+  const laneRead = ([type, body]: typeof page) => code(call(type, body, laneConnection()));
+  clock.cost = 300;
+  assert.deepEqual([summary, slice, slice, slice, slice].map(laneRead), [snapshotOf(summary[0]), ...Array.from({ length: 4 }, () => snapshotOf(slice[0]))]);
+  clock.cost = 500;
+  assert.deepEqual([laneRead(page), laneRead(page)], [snapshotOf(page[0]), snapshotOf(page[0])]);
+  assert.equal(clock.at, LANE_READ_BUDGET_MS);
+  const storeReads = clock.reads;
+  assert.deepEqual(call(...page, laneConnection()), { type: "error", requestId: "r1", code: "too-soon", message: "Too many tracked work reads. Try again shortly." });
+  assert.equal(clock.reads, storeReads, "a refused read never reaches the store");
+  clock.at = 300 + LANE_READ_WINDOW_MS - 1;
+  assert.equal(laneRead(page), "too-soon", "the first read's 300 ms is still inside the window");
+  clock.at += 1;
+  assert.equal(laneRead(page), snapshotOf(page[0]));
+});
+
+void test("CAI-5803: refused lanes spend no budget, and operator and automation reads are neither charged nor refused while it is spent", (t) => {
+  const clock: SteppedClock = { at: 0, cost: 0, reads: 0 };
+  const { call, reads } = trackedProject(t, clock);
+  const [page] = reads;
+  clock.cost = 500;
+  const revocation = new AbortController();
+  revocation.abort();
+  for (const refused of [laneConnection(() => false), laneConnection(() => true, revocation.signal), {}]) {
+    for (let attempt = 0; attempt < 10; attempt += 1) assert.equal(code(call(...page, refused)), "unauthorized");
+  }
+  for (let attempt = 0; attempt < 10; attempt += 1) assert.equal(code(call(...page, operator)), snapshotOf(page[0]));
+  assert.deepEqual(Array.from({ length: 6 }, () => code(call(...page, laneConnection()))), [...Array.from({ length: 5 }, () => snapshotOf(page[0])), "too-soon"]);
+  assert.deepEqual([operator, automation].map((connection) => code(call(...page, connection))), [snapshotOf(page[0]), snapshotOf(page[0])]);
+  assert.equal(code(call(...page, laneConnection())), "too-soon");
+});
+
+void test("CAI-5462: with every real-size member at the class history caps, the summary stays under its cap, a completed slice shrinks by bytes, and the full page falls back to too large", (context) => {
+  const { register, call, read, store } = harness(context, { ...SEEDED, mergeReader: true });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  const records = Array.from({ length: CLASS_CHANGES_SHOWN + 1 }, (_, index) => ({ record: "matched", historyId: `h${index}`, changedAt: at(index),
+    from: index % 2 === 0 ? "standard" : "judgment", to: index % 2 === 0 ? "judgment" : "standard", commentId: `c${index}`,
+    actor: "a".repeat(CLASS_CHANGE_ACTOR_MAX), reason: "r".repeat(CLASS_CHANGE_REASON_MAX) }));
+  const classHistory = { classLabels: ["judgment"], classChanges: records, classCommentsUnreadable: 3 };
+  seed(store, realSizeWebV1.map((member) => ({ ...member, classHistory })), new Map(), new Map(), { membershipOnly: true });
+  const full = read();
+  assert.ok(full.type === "tracked-work.page.snapshot" && decodeTrackedWorkPage(full.page).ok);
+  assert.equal(full.type === "tracked-work.page.snapshot" && (JSON.parse(full.page) as { selection: { kind: string } }).selection.kind, "too-large");
+  const summaryReply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }), operator, MAX_REQUEST_ID);
+  const summary = summaryOf(summaryReply);
+  const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail(summary.selection.kind);
+  assert.ok(innerOf(summaryReply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(summaryReply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES);
+  const shown = detail.members?.[0]?.classChanges;
+  assert.deepEqual([shown?.records.length, shown?.earlier, shown?.unreadableComments, shown?.records[0]], [CLASS_CHANGES_SHOWN, 1, 3,
+    { record: "matched", changedAt: at(1), from: "judgment", to: "standard", actor: records[1]!.actor, reason: records[1]!.reason }]);
+  const sliceReply = call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "completed", revision: detail.completed!.list.revision }), operator, MAX_REQUEST_ID);
+  const slice = sliceOf(sliceReply);
+  assert.ok(slice.kind === "completed" && slice.rows.length > 0 && slice.rows.length < 50 && slice.rows.every((row) => row.classChanges?.earlier === 1));
+  assert.ok(innerOf(sliceReply) <= TRACKED_WORK_SLICE_MAX_BYTES && bytes(JSON.stringify(sliceReply)) <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES);
+  context.diagnostic(`summary ${innerOf(summaryReply)} inner bytes; first completed slice ${slice.rows.length} rows, ${innerOf(sliceReply)} inner bytes`);
+});

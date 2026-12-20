@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { configSchema } from "@cairn/contract/config";
+import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
+import { withSharedPowerShell } from "@cairn/host-service";
+import { LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName } from "../src/managed-lane-start.ts";
+import { runLaneStartCommand } from "../src/lane-start.ts";
+// scripts/ci-nightly-selection.mts picks this file for a source change only through direct ../src imports.
+import "../src/lane-placement.ts";
+import "../src/lane-start-journal.ts";
+import { startFakePlane } from "./support/setup-plane.mts";
+import { assertRecordedGrouping, identity, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
+
+const fixture = laneStartFixtureHooks();
+const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
+
+void test("managed grouping matches a late leader and rejects cycles and namesakes", async () => {
+  const credential = { nodeId: "host", secret: "grouping-test-secret" };
+  const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
+    uplinkUrl: "ws://127.0.0.1:1234/connector", environment: process.env })).connector!;
+  const row = { type: "agent.state", state: "waiting", questionId: null, parentAgentId: null, sessionId: "session" } as const;
+  const leaderRef = { kind: "name", node: "third", value: "director" } as const;
+  const laneRef = { kind: "name", node: "host", value: "lane" } as const;
+  const lane = { ...row, nodeId: laneRef.node, name: laneRef.value, occurrenceId: "lane-occurrence", paneId: "lane-pane", agentId: "lane-terminal", parentRef: leaderRef };
+  const leader = { ...row, nodeId: leaderRef.node, name: leaderRef.value, occurrenceId: "leader-occurrence", paneId: "leader-pane", agentId: "leader-terminal" };
+  const reply = { relay: 1, outcome: "started", nodeId: "target", agentId: "child-cairn", occurrenceId: "child-occurrence", paneId: "child-pane" } as const;
+  const child = { ...row, nodeId: reply.nodeId, name: "child", occurrenceId: reply.occurrenceId, paneId: reply.paneId,
+    agentId: "child-terminal", cairnAgentIdStatus: "bound", cairnAgentId: reply.agentId, parentRef: leaderRef } as const;
+  const receipt = { ...reply, agentId: child.agentId, name: child.name, sessionId: null, cairnAgentId: reply.agentId,
+    parentAgentId: leader.agentId, parentRef: leaderRef, groupingStatus: "grouped" } as const;
+  for (const mode of ["leader-late", "legacy-replay", "cycle", "namesake", "third-machine-named-parent"] as const) {
+    const agentsByMode = { "third-machine-named-parent": [{ ...lane, nodeId: "another" }],
+      cycle: [lane, { ...leader, parentRef: laneRef }], "leader-late": [{ ...lane, parentLinksUnavailable: true }, leader],
+      "legacy-replay": [lane, leader], namesake: [lane, leader] };
+    const agents = agentsByMode[mode];
+    const statuses = ["host", "target", "another", "missing"].map(nodeId => ({ type: "agent.feed.status", nodeId, status: "feed-available" }) as const);
+    const plane = await startFakePlane({ statuses, agents, path: LANE_UPLINK_PATH, protocols: machineSubprotocols(credential.secret) });
+    const observe = (node?: string) => observeManagedGrouping({ ...uplink, url: plane.endpoint.url }, credential, { name: lane.name, node }, reply.nodeId, undefined);
+    try {
+      if (mode === "third-machine-named-parent") {
+        await assert.rejects(observe(), /Searched machines host and target/u);
+        const qualified = await observe("another");
+        qualified.close();
+        assert.equal(qualified.namedParentNode, "another");
+        await assert.rejects(observe("missing"), /Searched machine missing/u);
+        continue;
+      }
+      const grouping = await observe();
+      try {
+        if (mode === "leader-late" || mode === "legacy-replay") {
+          const confirmed = grouping.confirm(reply, false, mode === "leader-late" ? receipt : undefined);
+          plane.broadcast({ type: "agent.feed.status", nodeId: leader.nodeId, status: "feed-unavailable" });
+          plane.broadcast(child);
+          plane.broadcast(leader);
+          plane.closePeers();
+          assert.deepEqual(await confirmed, { name: leader.name, nodeId: leader.nodeId });
+        } else {
+          const rejected = assert.rejects(grouping.confirm(reply, false));
+          if (mode === "namesake") {
+            plane.broadcast({ ...leader, type: "agent.gone", reason: "snapshot-absent" });
+            plane.broadcast({ ...leader, occurrenceId: "new-leader-occurrence" });
+          }
+          plane.broadcast(child);
+          plane.closePeers();
+          await rejected;
+        }
+      } finally { grouping.close(); }
+    } finally { await plane.close(); }
+  }
+});
+
+void test("managed grouping refuses while a searched machine's feed is down instead of picking a namesake", async () => {
+  const credential = { nodeId: "host", secret: "grouping-test-secret" };
+  const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
+    uplinkUrl: "ws://127.0.0.1:1234/connector", environment: process.env })).connector!;
+  const row = { type: "agent.state", state: "waiting", questionId: null, parentAgentId: null, sessionId: "session" } as const;
+  const hostOrchestrator = { ...row, nodeId: "host", name: "crew-orch", occurrenceId: "host-occurrence", paneId: "host-pane", agentId: "host-terminal" };
+  const namesake = { ...hostOrchestrator, nodeId: "target", occurrenceId: "target-occurrence", paneId: "target-pane", agentId: "target-terminal" };
+  // With the host feed down, its orchestrator's rows are gone, so only the target's namesake is visible.
+  for (const [localFeedStatus, agents, expected] of [["feed-unavailable", [namesake], "refused: host feed unavailable; retry"],
+    ["feed-available", [namesake], "grouped under target"], ["feed-available", [hostOrchestrator, namesake], "grouped under host"]] as const) {
+    const statuses = [{ type: "agent.feed.status", nodeId: "host", status: localFeedStatus }, { type: "agent.feed.status", nodeId: "target", status: "feed-available" }] as const;
+    const plane = await startFakePlane({ statuses, agents, path: LANE_UPLINK_PATH, protocols: machineSubprotocols(credential.secret) });
+    try {
+      const outcome = await observeManagedGrouping({ ...uplink, url: plane.endpoint.url }, credential, { name: hostOrchestrator.name }, namesake.nodeId, undefined)
+        .then(grouping => { grouping.close(); return `grouped under ${grouping.namedParentNode}`; },
+          (error: unknown) => error instanceof LaneParentFeedUnavailable ? `refused: ${error.message}` : String(error));
+      assert.equal(outcome, expected, localFeedStatus);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("managed grouping names a searched machine the plane does not hold as unknown, and keeps a down or silent feed closed", async () => {
+  const credential = { nodeId: "host", secret: "grouping-test-secret" };
+  const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
+    uplinkUrl: "ws://127.0.0.1:1234/connector", environment: process.env })).connector!;
+  const localUp = { type: "agent.feed.status", nodeId: credential.nodeId, status: "feed-available" } as const;
+  const cases = [
+    { label: "target unknown", statuses: [localUp], savedNode: undefined, expected: "parent-not-found: unknown machine target" },
+    { label: "saved machine unknown", statuses: [localUp], savedNode: "retired", expected: "parent-not-found: unknown machine retired" },
+    { label: "target down", statuses: [localUp, { ...localUp, nodeId: "target", status: "feed-unavailable" }], savedNode: undefined, expected: "feed-unavailable: target feed unavailable; retry" },
+    { label: "no statuses", statuses: [], savedNode: undefined, expected: "feed-unavailable: host feed unavailable; retry" },
+    { label: "no statuses, saved machine", statuses: [], savedNode: "retired", expected: "feed-unavailable: retired feed unavailable; retry" },
+  ] as const;
+  for (const { label, statuses, savedNode, expected } of cases) {
+    const plane = await startFakePlane({ statuses, agents: [], path: LANE_UPLINK_PATH, protocols: machineSubprotocols(credential.secret) });
+    try {
+      const outcome = await observeManagedGrouping({ ...uplink, url: plane.endpoint.url }, credential, { name: "crew-orch", node: savedNode }, "target", undefined)
+        .then(grouping => { grouping.close(); return `grouped under ${grouping.namedParentNode}`; }, (error: unknown) => {
+          if (error instanceof LaneParentNotFound) return `parent-not-found: ${error.message}`;
+          return error instanceof LaneParentFeedUnavailable ? `feed-unavailable: ${error.message}` : String(error);
+        });
+      assert.equal(outcome, expected, label);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("a ticketed lane name keeps the ticket number after the first dash for any prefix, and adds the key otherwise", () => {
+  const readings = [["AB-12", "worker-12"], ["FIRE-12", "worker-12"], ["WAR-205", "worker"], [`ABCDEFGHIJK-${"1".repeat(20)}`, `w-${"1".repeat(20)}`]]
+    .map(([ticket, name]) => ticketedManagedLaneName(ticket ?? "", name ?? ""));
+  assert.deepEqual(readings, ["worker-12", "worker-12", "worker-war-205", `w-${"1".repeat(20)}`]);
+  assert.throws(() => ticketedManagedLaneName(`ABCDEFGHIJK-${"1".repeat(20)}`, "worker"), /invalid-ticketed-lane-name/u);
+});
+
+void test("managed approval refuses before feed or relay", () => withSharedPowerShell(async () => {
+  const { environment, plane, requests, root, runCli, tooling, args, options, warnings } = fixture();
+  const before = requests.length;
+  assert.equal((await runCli(managed.slice(0, -2))).exit, 2);
+  assert.equal((await runCli([...managed.slice(0, -1), "invalid"])).exit, 2);
+  for (const refused of [[...managed.slice(0, -1), "WAR-1"], ["--managed", "--ticket", "WAR-1"]]) {
+    warnings.length = 0;
+    assert.equal(await runLaneStartCommand([...args, ...refused], options), 2);
+    assert.deepEqual(warnings, [`cairn: ${MANAGED_TICKET_REFUSAL}`]);
+  }
+  assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
+  assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
+  assert.match((await runCli(managed)).stderr, /ticket-approval-refused/u);
+  await mkdir(tooling, { recursive: true });
+  const approvalArgv = join(root, "managed-approval-argv.json");
+  await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
+    + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
+    + 'if (process.env.CAIRN_TEST_APPROVAL === undefined) process.exitCode = 1; else process.stdout.write(process.env.CAIRN_TEST_APPROVAL);\n');
+  for (const flags of [managed, managed.slice(1)]) {
+    const missing = await runCli(flags);
+    assert.notEqual(missing.exit, 0);
+    assert.deepEqual(missing.stderr.match(/^cairn: ticket-approval-refused: .*$/gmu),
+      ["cairn: ticket-approval-refused: Update agent-config to install lane-ticket-check.mts"]);
+  }
+  await writeFile(join(tooling, "lane-ticket-check.mts"), "");
+  assert.match((await runCli(managed)).stderr, /lane-approval-check-failed/u);
+  assert.deepEqual(JSON.parse(await readFile(approvalArgv, "utf8")), ["lane-ticket-check.mts", "--ticket", "CAI-4200"]);
+  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\nextra\n";
+  assert.match((await runCli(managed)).stderr, /lane-approval-unconfirmed/u);
+  assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
+}));
+
+void test("managed starts report only observed grouping and brief delivery", () => withSharedPowerShell(async () => {
+  const { environment, root, cache, publishProfile, plane, requests, hooks, agents, parent, alternate, state, facts, clock, args, brief, runCli, placementOffer } = fixture();
+  const before = requests.length;
+  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
+  assert.match((await runCli(managed)).stderr, /profile-missing/u);
+  assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
+  await mkdir(join(cache, "current.json"), { recursive: true });
+  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  await rm(join(cache, "current.json"), { recursive: true });
+  await publishProfile(identity.revision, []);
+  assert.match((await runCli(managed)).stderr, /profile-unverified/u);
+  assert.deepEqual([plane.handshakeHeaders.length, requests.length], [0, before]);
+  await publishProfile(identity.revision);
+  environment.HOME = join(root, "other-home");
+  hooks.refuseFeed = true;
+  assert.match((await runCli(managed)).stderr, /managed-feed-refused/u);
+  hooks.refuseFeed = false;
+  agents.push({ ...alternate, name: parent.name });
+  assert.match((await runCli(managed)).stderr, /parent-unconfirmed/u);
+  agents.pop();
+  assert.equal(requests.length, before);
+  const targetParent = { ...parent, nodeId: facts.nodeId, agentId: "target-parent", occurrenceId: "target-parent-occurrence" };
+  for (const [mode, expected] of [["target-parent", 0], ["grouped", 0], ["source-gone", 1], ["late-target-parent", 1], ["wrong-child", 1], ["wrong-parent", 1], ["offline-parent", 1], ["delivery-unconfirmed", 1]] as const) {
+    if (mode !== "late-target-parent") agents.push(targetParent);
+    if (mode === "target-parent") agents.shift();
+    const groupingUnconfirmed = mode === "wrong-child" || mode === "wrong-parent" || mode === "offline-parent"
+      || mode === "late-target-parent" || mode === "source-gone";
+    const sentBefore = requests.length;
+    hooks.onRelay = () => {
+      const request = requests.at(-1);
+      assert.ok(request && "placement" in request);
+      if (requests.length === sentBefore + 1) {
+        hooks.reply = { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(request.placement.startId) };
+        return;
+      }
+      if (request.placement.confirmation === undefined) {
+        hooks.reply = { relay: 1, outcome: "placement", status: "replay" };
+        return;
+      }
+      hooks.reply = { ...facts, outcome: mode === "delivery-unconfirmed" ? mode : "started" };
+      if (mode === "offline-parent") plane.broadcast({ type: "agent.feed.status", nodeId: parent.nodeId, status: "feed-unavailable" });
+      if (mode === "source-gone") plane.broadcast({ ...parent, type: "agent.gone", reason: "snapshot-absent" });
+      if (mode === "late-target-parent") {
+        clock.schedule(() => plane.broadcast(targetParent), 1);
+        clock.step(1);
+      }
+      plane.broadcast({ ...state, ...facts, name: "worker-cai-4200", cairnAgentIdStatus: "bound",
+        cairnAgentId: mode === "wrong-child" ? "wrong-id" : facts.agentId,
+        parentRef: { kind: "name", node: mode === "target-parent" || mode === "source-gone" || mode === "late-target-parent" ? targetParent.nodeId : parent.nodeId,
+          value: mode === "wrong-parent" ? alternate.name : parent.name } });
+      if (groupingUnconfirmed) plane.closePeers();
+    };
+    const result = await runCli(managed, mode === "delivery-unconfirmed" ? args.map(value => value === "worker" ? "unconfirmed" : value) : args);
+    if (mode === "target-parent") agents.unshift(parent);
+    if (mode !== "late-target-parent") agents.pop();
+    assert.equal(result.exit, expected, mode);
+    assert.match(result.stdout, /w1:p1.*\nCairn agent ID cairn-agent/u);
+    assert.equal(result.stdout.includes("under crew-orch"), !groupingUnconfirmed);
+    assert.equal(result.stdout.includes("brief submitted"), mode !== "delivery-unconfirmed");
+    if (groupingUnconfirmed) assert.match(result.stderr, /grouping unconfirmed/u);
+  }
+  assert.match((await runCli(managed.map(value => value === parent.name ? "missing-orch" : value))).stderr,
+    /parent-not-found: Searched machines host and member/u);
+  assert.equal(requests.length, before + 24);
+  const request = requests.at(-1);
+  assert.ok(request && "placement" in request);
+  assert.deepEqual(request, { relay: 1, name: "unconfirmed-cai-4200", placement: { version: "1", mode: "explicit", nodeId: "member", startId: request.placement.startId }, kind: "codex", workingDirectory: "C:\\work",
+    // Test contract corrected because: CAI-5425 carries the managed ticket on the relay request.
+    parentName: "crew-orch", firstPrompt: brief, ...pins, keepOpen: false, profile: { identity }, ticket: "CAI-4200" });
+}));
+
+void test("managed start prints a down feed as one retry line and relays nothing", () => withSharedPowerShell(async () => {
+  const { agents, parent, facts, statuses, requests, runCli, environment, tooling, cache, publishProfile } = fixture();
+  await mkdir(tooling, { recursive: true });
+  await writeFile(join(tooling, "lane-ticket-check.mts"), "");
+  await writeFile(join(tooling, "run.mts"), "process.stdout.write(process.env.CAIRN_TEST_APPROVAL ?? \"\");\n");
+  environment.CAIRN_TEST_APPROVAL = "CAI-4200 approved\n";
+  await mkdir(cache, { recursive: true });
+  await publishProfile(identity.revision);
+  const before = requests.length;
+  const savedAgents = agents.splice(0);
+  const savedStatuses = statuses.splice(0);
+  statuses.push({ type: "agent.feed.status", nodeId: "host", status: "feed-unavailable" }, { type: "agent.feed.status", nodeId: "member", status: "feed-available" });
+  agents.push({ ...parent, nodeId: facts.nodeId, agentId: "member-namesake", occurrenceId: "member-namesake-occurrence" });
+  try {
+    const result = await runCli(managed);
+    assert.equal(result.exit, 1);
+    const cairnLines = result.stderr.split("\n").filter(line => line.startsWith("cairn:") && !line.startsWith("cairn: starting lane ("));
+    assert.deepEqual(cairnLines, ["cairn: host feed unavailable; retry"]);
+    assert.equal(requests.length, before);
+  } finally {
+    agents.splice(0, agents.length, ...savedAgents);
+    statuses.splice(0, statuses.length, ...savedStatuses);
+  }
+}));
+
+void test("managed CLI confirms the recorded third-machine leader and prints its name", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "grouped")));
+void test("managed CLI confirms the recorded leader outside the preflight chain", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "unpinned")));
+void test("managed CLI refuses grouping after two rejected rereads", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-rejected")));
+void test("managed CLI refuses grouping after two replay messages", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "read-message")));
+void test("managed CLI confirms grouping when the second read returns the receipt", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "retry-receipt")));
+void test("managed CLI drops the first read error after a result-less replay", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "retry-legacy")));
+void test("managed CLI accepts a flagged child with the recorded leader", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "child-flag-receipt")));
+void test("managed CLI refuses a flagged child after a result-less replay", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "child-flag-legacy")));
+void test("managed CLI reports an ungrouped start without waiting on its feed", () => withSharedPowerShell(() => assertRecordedGrouping(managedStarts(), "ungrouped")));

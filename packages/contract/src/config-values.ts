@@ -1,0 +1,62 @@
+export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
+export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
+export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
+// Run 44674916462 spent about 21 ms per file reading 5,595 files. Allow 32 in flight to overlap those waits.
+export const RELEASE_IO_CONCURRENCY = 32;
+export const HERDR_SIGNING_IDENTITY_NAME = "herdr local code signing";
+export const HERDR_SIGNING_IDENTIFIER = "herdr";
+export const HERDR_SIGNING_DIRECTORY_NAME = "herdr-signing";
+export const HERDR_SIGNING_LOCK_NAME = "sign.lock";
+export const HERDR_SIGNING_CREATION_MARKER_NAME = "creation-pending.json";
+export const HERDR_SIGNING_SWAP_MARKER_NAME = "swap-pending.json";
+export const HERDR_SIGNING_ROLLBACK_SUFFIX = ".pre-sign";
+export const HERDR_SIGNING_ROLLBACK_RECORD_PREFIX = "rollback-";
+export const HERDR_SIGNING_TOOL_CEILING_MS = 60_000;
+export const HERDR_SIGNING_KEYCHAIN_DUMP_CEILING_MS = 300_000;
+export const HERDR_SIGNING_KEYCHAIN_DUMP_OUTPUT_LIMIT_BYTES = 16_777_216;
+export const HERDR_SIGNING_SECURITY_PROGRAM = "/usr/bin/security";
+export const HERDR_SIGNING_CODESIGN_PROGRAM = "/usr/bin/codesign";
+export const HERDR_SIGNING_OPENSSL_PROGRAM = "/usr/bin/openssl";
+export const HERDR_SIGNING_OSASCRIPT_PROGRAM = "/usr/bin/osascript";
+export const HERDR_SIGNING_PLUTIL_PROGRAM = "/usr/bin/plutil";
+export const HERDR_SIGNING_TOOL_PATH = "/usr/bin:/bin";
+export const SOURCE_REVISION_FILE_NAME = "source-sha.txt";
+export const SOURCE_REVISION_URL_PATH = "/" + SOURCE_REVISION_FILE_NAME;
+export const CONNECTOR_RESTART_COMMAND = "cairn-connector restart";
+export const CONNECTOR_UPLINK_PATH = "/connector";
+/** The config key a host sets to connect Linear; `not-configured` refusals name it in `configKey`. */
+export const LINEAR_CONFIG_KEY = "sidecar.linear";
+/** Days without progress before a project of each importance tier reads as stale; the one place to change them. */
+export const DEFAULT_NEGLECT_DAYS: Readonly<Record<string, number>> = { now: 3, next: 7, later: 14 };
+export const SPAWN_ACTION_CAPABILITIES = [
+  "workspace.create",
+  "agent.start",
+  "pane.occupancy",
+  "pane.readiness",
+  "pane.close",
+] as const;
+export const DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS = 15_000;
+/** Used when a config has no `connector.supervisor`; each is the name install gives the connector job. */
+export const DEFAULT_CONNECTOR_SUPERVISOR_TARGETS = {
+  darwin: { kind: "launchd", label: "cairn.connector" },
+  win32: { kind: "windows-task", taskName: "cairn-connector" },
+} as const;
+/** Legacy recognition only: before CAI-2830 the Mac connector job was `<reverse domain>.cairn-connector`; the current label never matches. */
+export const LEGACY_CONNECTOR_LAUNCHD_LABEL = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.cairn-connector$/u;
+export const CONNECTOR_SUPERVISOR_EXECUTABLES = {
+  launchd: "launchctl",
+  windowsTask: "powershell.exe",
+  systemdUser: "systemctl",
+} as const;
+/** A systemd user unit's name as config and install records hold it: no `.service`, which the supervisor adds. */
+export const SYSTEMD_USER_UNIT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
+export const SYSTEMD_UNIT_TYPE_SUFFIX_PATTERN = /\.(?:service|socket|device|mount|automount|swap|target|path|timer|slice|scope)$/iu;
+// systemd's UNIT_NAME_MAX is 256 bytes including the terminator, and ".service" is appended.
+export const SYSTEMD_USER_UNIT_NAME_MAX_LENGTH = 255 - ".service".length;
+export const SETUP_GITHUB_ED25519_PIN = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+/** Bounds shared by every loopback webhook listener; each listener sets its own body limit. */
+export const WEBHOOK_LISTENER_LIMITS = Object.freeze({
+  headerBytes: 8192,
+  connections: 16,
+  requestMilliseconds: 5_000,
+});

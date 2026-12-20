@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import test, { before } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+import type { FleetAgent, IssuesView as IssuesViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
+import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+let IssuesView: typeof IssuesViewComponent;
+before(async () => {
+  const [feature] = await loadWebSsrModules(["/src/features/tracked-work/index.ts"]);
+  ({ IssuesView } = feature as { IssuesView: typeof IssuesViewComponent });
+});
+
+const selected = (page: TrackedWorkPage): ProjectDetail => {
+  assert.equal(page.selection.kind, "project");
+  return page.selection.detail;
+};
+const fleet: readonly FleetAgent[] = [
+  { machine: "m5", id: "sample-lane-a", sessionId: "session-lane-a", occurrenceId: "occurrence-lane-a" },
+  { machine: "mini-host", id: "sample-lane-d", sessionId: null, occurrenceId: "occurrence-lane-d" },
+];
+
+function render(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null = fleet, onOpenTask: (request: TaskOpenRequest) => void = () => undefined): string {
+  return renderToStaticMarkup(createElement(IssuesView, { detail, fleetAgents, onOpenTask }));
+}
+
+const row = (html: string, key: string): string => {
+  const match = new RegExp(`<li class="tracked-issues__row" data-row="${key}">(.*?)</li>`, "u").exec(html);
+  assert.ok(match?.[1], `row ${key} renders`);
+  return match[1];
+};
+const chip = (rowHtml: string) => /<span class="tracked-issues__state">(?:<a[^>]*href="([^"]*)"[^>]*>)?<span[^>]*data-row-state="([^"]+)"/u.exec(rowHtml);
+const lanes = (html: string) => [...html.matchAll(/<section aria-label="([^"]+)" class="group-box tracked-issues__lane">/gu)].map((match) => match[1]);
+const rowKeys = (html: string) => [...html.matchAll(/data-row="([^"]+)"/gu)].map((match) => match[1]);
+
+void test("the worst case lists its in-flight tickets under their five lanes, outside tickets included", () => {
+  const html = render(selected(webV1WorstCasePage));
+  assert.deepEqual(lanes(html), ["lane-a", "lane-b", "lane-c", "lane-d", "lane-e"]);
+  assert.equal(rowKeys(html).length, 16);
+  assert.match(row(html, "CAI-3931"), /<span class="tracked-issues__muted">Unkeeled<\/span>/u);
+  assert.match(row(html, "CAI-2024"), /Unkeeled<\/span>.*href="https:\/\/[^/"]+\/cairn-tracked-work-sample\/issue\/CAI-2024"/u);
+  assert.match(row(html, "10.1"), /<code>10\.1<\/code>.*>Unknown<\/span>.*Windows service module/u);
+});
+
+void test("each chip opens its verified target and stays plain without one", () => {
+  const html = render(selected(webV1WorstCasePage));
+  // External targets are compared by path, after checking they leave the app over https.
+  const expected: [string, string, string | undefined][] = [
+    ["CAI-2029", "needs-you", "/operator-asks/ask_W1A"],
+    ["CAI-2026", "in-review", "https:/trig-point/cairn/pull/1912"],
+    ["CAI-1925", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"],
+    ["CAI-2024", "working", "/agents/session-lane-a?node=m5&amp;occurrence=occurrence-lane-a"],
+    ["CAI-2042", "blocked", "https:/cairn-tracked-work-sample/issue/CAI-2024"],
+    ["10.1", "working", "/agents/on/mini-host/sample-lane-d?occurrence=occurrence-lane-d"],
+    ["CAI-2047", "working", undefined],
+  ];
+  for (const [ticket, state, href] of expected) {
+    const found = chip(row(html, ticket));
+    assert.deepEqual([found?.[2], found?.[1]?.replace(/^https:\/\/[^/]+/u, "https:")], [state, href], ticket);
+  }
+  const noReview = render({ ...selected(webV1WorstCasePage), pullRequests: [] });
+  assert.equal(chip(row(noReview, "CAI-2026"))?.[1], undefined);
+});
+
+void test("a task title opens its keel task and an outside ticket opens itself", () => {
+  const requests: TaskOpenRequest[] = [];
+  // No fleet and no asks, so no router-aware link sits in the tree this walk calls into. CAI-2024 gets a proven task.
+  const sample = selected(webV1WorstCasePage);
+  const headless = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const detail = {
+    ...sample,
+    asks: [],
+    taskMapping: [...sample.taskMapping, { task: "9.1", issueRef: headless }],
+    keelNotes: { notInKeel: sample.keelNotes.notInKeel.filter((ref) => ref.externalId !== headless.externalId) },
+  };
+  const buttons: { onClick: () => void; title: string }[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (node === null || typeof node !== "object" || !("props" in node)) return;
+    const { props, type } = node as { props: { onClick?: () => void; title?: string; children?: unknown }; type: unknown };
+    if (typeof type === "function") return walk((type as (input: unknown) => unknown)(props));
+    if (type === "button" && props.onClick && props.title) buttons.push({ onClick: props.onClick, title: props.title });
+    walk(props.children);
+  };
+  walk(IssuesView({ detail, fleetAgents: null, onOpenTask: (request) => requests.push(request) }));
+  buttons.find((button) => button.title === "Headless session in config")?.onClick();
+  buttons.find((button) => button.title.startsWith("Flake: Windows backup"))?.onClick();
+  buttons.find((button) => button.title === "Windows service module")?.onClick();
+  assert.deepEqual(requests, [
+    { kind: "task", task: "9.1" },
+    { kind: "ticket", issueRef: { connectionId: "linear-personal", externalId: "CAI-3931" } },
+    { kind: "task", task: "10.1" },
+  ]);
+});
+
+void test("the keel line counts tickets not in the keel, or is absent when none are", () => {
+  const detail = selected(webV1WorstCasePage);
+  const keelLine = (html: string) => /data-keel-line="">([^<]*)</u.exec(html)?.[1] ?? null;
+  assert.equal(keelLine(render(detail)), "130 tickets not in the keel");
+  assert.equal(keelLine(render({ ...detail, keelNotes: { notInKeel: [] } })), null);
+});
+
+void test("started tickets no lane claims stay listed, and a project without a keel leaves the keel cell empty", () => {
+  const detail = selected(webV1WorstCasePage);
+  const html = render({ ...detail, assignments: [], keel: null, taskMapping: [] }, null);
+  assert.deepEqual(lanes(html), ["No lane"]);
+  // The 14 started tickets stay; a backlog ticket such as CAI-2856 is left to the sections below.
+  assert.equal(rowKeys(html).length, 14);
+  assert.ok(rowKeys(html).includes("CAI-3931") && !rowKeys(html).includes("CAI-2856"));
+  assert.match(row(html, "CAI-2024"), /^<span class="tracked-issues__keel-cell"><\/span>.*<span class="tracked-issues__state">In Progress<\/span>$/u);
+  // Before membership is read, lanes keep their rows unjoined and an empty section claims no tickets.
+  const noMembers = { ...detail, members: null, nextStep: null, pullRequests: [] };
+  const unjoined = render(noMembers);
+  assert.deepEqual(lanes(unjoined), ["lane-a", "lane-b", "lane-c", "lane-d", "lane-e"]);
+  assert.match(row(unjoined, "CAI-2024"), /<span class="tracked-issues__ticket tracked-issues__muted">Unknown<\/span>/u);
+  assert.doesNotMatch(render({ ...noMembers, assignments: [] }), /No open tickets/u);
+});
+
+void test("No open tickets shows only when the lanes and Other open issues are both empty", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const backlogOnly = { ...tracker, assignments: [], members: (tracker.members ?? []).filter((member) => member.category === "backlog") };
+  assert.doesNotMatch(render(backlogOnly), /No open tickets/u, "a backlog ticket is listed under Other open issues");
+  assert.match(render(selected(trackedWorkSamplePage("installer"))), /No open tickets/u);
+});
+
+void test("a started ticket keeps its blocker chip and link after its lane exits", () => {
+  const detail = selected(webV1WorstCasePage);
+  const html = render({ ...detail, assignments: detail.assignments.filter((assignment) => assignment.issueRef?.externalId !== "CAI-1925") });
+  const found = chip(row(html, "CAI-1925"));
+  assert.deepEqual([found?.[2], found?.[1]?.replace(/^https:\/\/[^/]+/u, "https:")], ["blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"]);
+});
+
+void test("the next step shows its task, ticket and lane, or no step", () => {
+  const detail = selected(webV1WorstCasePage);
+  const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
+  assert.match(next(render(detail)), /Unkeeled<\/span>.*<code>CAI-2856<\/code>.*`cairn setup` core.*No lane/u);
+  assert.match(next(render(selected(trackedWorkSamplePage()))), /CAI-5412.*No lane/u);
+  assert.match(next(render({ ...detail, nextStep: null })), /No next step/u);
+});
+
+void test("the next step reads not read yet until membership is read, and no next step only once it is", () => {
+  const detail = selected(webV1WorstCasePage);
+  const next = (html: string) => /<section aria-label="Next step"[^>]*>(.*?)<\/section>/u.exec(html)?.[1] ?? "";
+  assert.equal(next(render({ ...detail, members: null, nextStep: null })), "<strong>Next step</strong><span>Not read yet</span>");
+  assert.equal(next(render({ ...detail, nextStep: null })), "<strong>Next step</strong><span>No next step</span>");
+});
+
+void test("the side column opens only for a slot that renders something", () => {
+  const detail = selected(webV1WorstCasePage);
+  const columns = (slots: object) => renderToStaticMarkup(createElement(IssuesView, { detail, fleetAgents: null, onOpenTask: () => undefined, ...slots }));
+  assert.doesNotMatch(columns({ blockedBy: null, pullRequests: false }), /data-side=""/u);
+  assert.match(columns({ blockedBy: createElement("section", null, "Blocked by") }), /data-side="".*<section>Blocked by<\/section>/u);
+});
+
+void test("CAI-5714: an ask on a started ticket opens the oldest ask over its blocker, the blocker returns once the ask is gone, and a question-only lane opens its lane", () => {
+  const detail = selected(webV1WorstCasePage);
+  const unclaimed = { ...detail, assignments: detail.assignments.filter((assignment) => assignment.issueRef?.externalId !== "CAI-1925") };
+  const issueRef = unclaimed.members?.find((member) => member.identifier === "CAI-1925")?.issueRef ?? assert.fail("the worst case has CAI-1925");
+  const ask = (askId: string) => ({ askId, title: "Which blocker first?", issueRef, createdAt: "2026-12-06T14:00:00.000Z" });
+  const question = unclaimed.assignments.map((assignment) => (assignment.issueRef?.externalId === "CAI-2024" ? { ...assignment, rowState: "needs-you" as const } : assignment));
+  const inReviewState = (blocked: boolean) => (unclaimed.members ?? []).map((member) => (member.identifier === "CAI-1925"
+    ? { ...member, workflowStateName: "In Review", ...(blocked ? {} : { blockedBy: [] }) } : member));
+  const cases: readonly [string, ProjectDetail, string, readonly [string | undefined, string | undefined]][] = [
+    ["asked", { ...unclaimed, asks: [ask("ask_OLD"), ask("ask_NEW")] }, "CAI-1925", ["needs-you", "/operator-asks/ask_OLD"]],
+    ["In Review and asked: Needs you outranks In review", { ...unclaimed, members: inReviewState(false), asks: [ask("ask_OLD")] }, "CAI-1925", ["needs-you", "/operator-asks/ask_OLD"]],
+    ["In Review, answered: In review", { ...unclaimed, members: inReviewState(false), asks: [] }, "CAI-1925", ["in-review", undefined]],
+    ["In Review with an open blocker: Blocked outranks In review", { ...unclaimed, members: inReviewState(true), asks: [] }, "CAI-1925", ["blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"]],
+    ["answered", { ...unclaimed, asks: [] }, "CAI-1925", ["blocked", "https:/cairn-tracked-work-sample/issue/CAI-5126"]],
+    ["question lane", { ...unclaimed, assignments: question, asks: [] }, "CAI-2024", ["needs-you", "/agents/session-lane-a?node=m5&amp;occurrence=occurrence-lane-a"]],
+  ];
+  for (const [name, input, ticket, expected] of cases) {
+    const found = chip(row(render(input), ticket));
+    assert.deepEqual([found?.[2], found?.[1]?.replace(/^https:\/\/[^/]+/u, "https:")], expected, name);
+  }
+  const member = unclaimed.members?.find((entry) => entry.identifier === "CAI-1925") ?? assert.fail("the worst case has CAI-1925");
+  const eligible = (["started", "unstarted", "backlog", "triage", "completed", "canceled"] as const).map((category) => askOn([ask("ask_OLD")], { ...member, category })?.askId ?? null);
+  assert.deepEqual(eligible, ["ask_OLD", "ask_OLD", "ask_OLD", "ask_OLD", null, null], "a closed ticket's ask gives no chip, as the sidecar's rule");
+});
+
+void test("CAI-6173: a stalled keel task shows Stalled beside its task with the reason as a tooltip", () => {
+  const detail = selected(webV1WorstCasePage);
+  // CAI-2024 is a started ticket outside the keel; mapping it to the first task gives it a keel cell.
+  const issueRef = { connectionId: "linear-personal", externalId: "CAI-2024" };
+  const task = detail.keel!.tasks[0]!.task;
+  const keel = { ...detail.keel!, tasks: detail.keel!.tasks.map((entry) => (entry.task === task ? { ...entry, state: "in-flight", warning: { reason: "no-lane-or-pr" } } as const : entry)) };
+  const html = render({ ...detail, keel, taskMapping: [...detail.taskMapping, { task, issueRef }] });
+  assert.match(row(html, "CAI-2024"), /<span class="tracked-issues__stalled" title="No lane or PR">Stalled<\/span>/u);
+  assert.doesNotMatch(render(detail), /tracked-issues__stalled/u);
+});

@@ -1,0 +1,105 @@
+/* Colors come from the --diagram-* tokens in src/styles.css; sizes come from the preset. */
+.diagram {
+  height: 100%;
+  outline: none;
+  --xy-background-color: var(--diagram-canvas);
+  --xy-background-pattern-color: var(--diagram-dots);
+  --xy-edge-stroke: var(--diagram-edge);
+  --xy-attribution-background-color: var(--diagram-canvas);
+  --xy-controls-button-background-color: var(--diagram-card);
+  --xy-controls-button-background-color-hover: var(--diagram-canvas);
+  --xy-controls-button-color: var(--diagram-ink);
+  --xy-controls-button-color-hover: var(--diagram-ink);
+  --xy-controls-button-border-color: var(--diagram-card-border);
+}
+
+.diagram:focus-visible,
+.diagram .react-flow__node:focus-visible {
+  outline: 3px solid var(--diagram-focus);
+  outline-offset: 2px;
+}
+
+/* React Flow's styles sit in a cascade layer, so the app's unlayered button rule would override its controls. */
+.diagram .react-flow__controls-button {
+  all: revert-layer;
+}
+
+.diagram .react-flow__handle {
+  visibility: hidden;
+}
+
+.diagram-card {
+  height: 100%;
+  overflow: hidden;
+  padding: 5px 7px;
+  border: 1px solid var(--diagram-card-border);
+  border-radius: 6px;
+  background: var(--diagram-card);
+  color: var(--diagram-ink);
+  font-size: var(--step-0);
+  line-height: 1.3;
+}
+
+.diagram-card[data-kind="group"] {
+  border: 2px dashed var(--diagram-card-border);
+}
+
+.diagram-card[data-muted] {
+  opacity: 0.6;
+}
+
+.diagram-card-title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.diagram-chip {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  color: var(--diagram-chip-neutral);
+  font-size: var(--step--1);
+}
+
+.diagram-chip[data-tone="info"] { color: var(--diagram-chip-info); }
+.diagram-chip[data-tone="success"] { color: var(--diagram-chip-success); }
+.diagram-chip[data-tone="warning"] { color: var(--diagram-chip-warning); }
+.diagram-chip[data-tone="critical"] { color: var(--diagram-chip-critical); }
+
+.diagram .diagram-edge-critical .react-flow__edge-path {
+  stroke: var(--diagram-critical);
+  stroke-width: 3;
+}
+
+/* Sits directly above React Flow's attribution, which has no margin. */
+.diagram .diagram-notices {
+  margin: 0 0 18px;
+  padding: 2px 3px;
+  background: var(--diagram-canvas);
+  font-size: 10px;
+}
+
+.diagram .diagram-notices a {
+  color: var(--diagram-ink);
+}
+
+/* Inline links ignore min-height, so these take inline-block for the coarse-pointer touch floor. */
+.diagram .diagram-notices a,
+.diagram .react-flow__attribution a {
+  display: inline-block;
+}
+
+@media (pointer: coarse) {
+  .diagram .diagram-notices {
+    margin-bottom: 50px;
+  }
+}

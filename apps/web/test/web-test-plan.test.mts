@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { parse } from "yaml";
+
+import {
+  isBrowserTestFile,
+  needsStorybookBuild,
+  readWebTestPlan,
+  recordEmptyPlan,
+  splitWebTestFiles,
+  WEB_TEST_PLAN_ENV,
+  WEB_TEST_SHARD_ENV,
+} from "./support/web-test-plan.mts";
+
+const webRoot = resolve(import.meta.dirname, "..");
+
+void test("explicit test files build Storybook only when one is a story test", () => {
+  const cases: ReadonlyArray<readonly [readonly string[], boolean]> = [
+    [["test/web-test-plan.test.mts"], false],
+    [["test/web-test-plan.test.mts", "test/spawn-form-copy.test.mts"], true],
+    [["./test/touch-targets-stories.test.mts"], true],
+  ];
+  for (const [requestedTestFiles, expected] of cases) {
+    assert.equal(needsStorybookBuild(webRoot, requestedTestFiles, undefined), expected, requestedTestFiles.join(" "));
+  }
+});
+
+void test("the shards together hold every planned file once, with browser files spread evenly", () => {
+  const isBrowserFile = (testFile: string): boolean => testFile.includes("browser");
+  const plans: ReadonlyArray<readonly string[]> = [
+    [],
+    ["test/browser-a.test.mts"],
+    ["test/browser-a.test.mts", "test/browser-b.test.mts", "test/browser-c.test.mts", "test/model-a.test.mts", "test/model-b.test.mts"],
+    ["test/model-a.test.mts", "test/model-b.test.mts", "test/browser-a.test.mts", "test/model-c.test.mts"],
+  ];
+  for (const testFiles of plans) {
+    const shards = splitWebTestFiles(testFiles, isBrowserFile, 2);
+    assert.equal(shards.length, 2, testFiles.join(" "));
+    assert.deepEqual(shards.flat().toSorted(), testFiles.toSorted(), testFiles.join(" "));
+    assert.equal(new Set(shards.flat()).size, shards.flat().length, testFiles.join(" "));
+    const sizes = shards.map((shard) => shard.length);
+    const browserSizes = shards.map((shard) => shard.filter(isBrowserFile).length);
+    assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `${testFiles.join(" ")}: sizes ${sizes.join(",")}`);
+    assert.ok(browserSizes[0]! >= browserSizes[1]! && browserSizes[0]! - browserSizes[1]! <= 1, `${testFiles.join(" ")}: browser ${browserSizes.join(",")}`);
+    for (const shard of shards) assert.deepEqual(shard, testFiles.filter((testFile) => shard.includes(testFile)), "shard keeps plan order");
+  }
+});
+
+void test("a shard setting picks its part of the plan, and a bad setting or a missing plan is refused", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-web-test-shard-"));
+  try {
+    mkdirSync(join(directory, "test", "support"), { recursive: true });
+    writeFileSync(join(directory, "test", "support", "page.mts"), 'import { chromium } from "playwright";\nexport const browser = chromium;\n');
+    writeFileSync(join(directory, "test", "page.test.mts"), 'import { browser } from "./support/page.mts";\nvoid browser;\n');
+    writeFileSync(join(directory, "test", "model-a.test.mts"), 'import assert from "node:assert/strict";\nvoid assert;\n');
+    writeFileSync(join(directory, "test", "model-b.test.mts"), 'import test from "node:test";\nvoid test;\n');
+    writeFileSync(join(directory, "test", "support", "page-types.mts"), 'import type { Page } from "playwright";\nexport type { Browser } from "playwright";\nexport const pageLabel = (page: Page | undefined): string => String(page);\n');
+    writeFileSync(join(directory, "test", "typed.test.mts"), 'import { pageLabel } from "./support/page-types.mts";\nvoid pageLabel;\n');
+    writeFileSync(join(directory, "test", "support", "cycle-a.mts"), 'import { cycleB } from "./cycle-b.mts";\nimport { browser } from "./page.mts";\nexport const cycleA = (): unknown[] => [cycleB, browser];\n');
+    writeFileSync(join(directory, "test", "support", "cycle-b.mts"), 'import { cycleA } from "./cycle-a.mts";\nexport const cycleB = (): unknown => cycleA;\n');
+    writeFileSync(join(directory, "test", "cycle-a.test.mts"), 'import { cycleA } from "./support/cycle-a.mts";\nvoid cycleA;\n');
+    writeFileSync(join(directory, "test", "cycle-b.test.mts"), 'import { cycleB } from "./support/cycle-b.mts";\nvoid cycleB;\n');
+    const isBrowserFile = isBrowserTestFile(directory);
+    assert.deepEqual([isBrowserFile("test/page.test.mts"), isBrowserFile("test/typed.test.mts")], [true, false], "a type-only Playwright import loads nothing at run time");
+    assert.deepEqual([isBrowserFile("test/cycle-a.test.mts"), isBrowserFile("test/cycle-b.test.mts")], [true, true], "a module in an import cycle keeps its path to Playwright");
+    const planFile = join(directory, "plan.json");
+    writeFileSync(planFile, JSON.stringify({ suite: "package", testFiles: ["test/model-a.test.mts", "test/model-b.test.mts", "test/page.test.mts"], storybookStoryFiles: [], lines: ["Web package tests: 3 files."] }));
+    const first = readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile, [WEB_TEST_SHARD_ENV]: "1/2" }, directory);
+    const second = readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile, [WEB_TEST_SHARD_ENV]: "2/2" }, directory);
+    assert.deepEqual([first?.testFiles, second?.testFiles], [["test/model-b.test.mts", "test/page.test.mts"], ["test/model-a.test.mts"]]);
+    assert.deepEqual(first?.storybookStoryFiles, [], "story selection stays whole");
+    assert.equal(first?.lines.at(-1), "Web test shard 1 of 2: 2 of 3 test files, 1 of 1 browser test files.");
+    assert.equal(readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile }, directory)?.testFiles.length, 3, "no shard setting runs the whole plan");
+    for (const setting of ["0/2", "3/2", "1", "a/2"]) {
+      assert.throws(() => readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile, [WEB_TEST_SHARD_ENV]: setting }, directory), /must look like 1\/2/u, setting);
+    }
+    assert.throws(() => readWebTestPlan({ [WEB_TEST_SHARD_ENV]: "1/2" }, directory), /no web test plan was found/u);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+void test("an empty plan leaves a progress line that is not the never-started line", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-web-test-empty-"));
+  try {
+    const workflow = parse(readFileSync(resolve(webRoot, "../../.github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> };
+    const report = workflow.jobs["web-tests"]?.steps.find((step) => step.name === "Report unfinished web test files")?.run ?? "";
+    const accepted = /grep -Fxq '(?<line>[^']*)' "\$\{RUNNER_TEMP\}\/(?<file>[^"]+)"; then\n\s*echo 'No web test files are planned for this shard\.'/u.exec(report)?.groups;
+    assert.ok(accepted, "ci.yml's report step has an empty-plan branch");
+    recordEmptyPlan(directory);
+    assert.equal(readFileSync(join(directory, accepted.file!), "utf8"), `${accepted.line!}\n`, "the runner writes the line ci.yml accepts, to the file it reads");
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});

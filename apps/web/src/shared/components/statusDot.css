@@ -1,0 +1,59 @@
+/* Status dots, shared by Fleet and the tracked work page. */
+.overview-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.overview-dot--working {
+  background: var(--color-ok);
+}
+
+.overview-dot--idle {
+  border: 1.5px solid var(--color-ink-2);
+}
+
+.overview-dot--unknown {
+  background: var(--color-needs-human);
+}
+
+.overview-dot--question,
+.overview-dot--blocked,
+.overview-dot--needs-you {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-caution);
+}
+
+.overview-dot--blocked {
+  border-color: var(--color-needs-human);
+}
+
+/* A row's dot takes its status word's tone, so the dot and the word never disagree. */
+.overview-dot--tone-ok {
+  background: var(--color-ok);
+}
+
+.overview-dot--tone-caution {
+  background: var(--color-caution);
+}
+
+.overview-dot--tone-needs-human {
+  background: var(--color-needs-human);
+}
+
+.overview-dot--tone-ink-2 {
+  border: 1.5px solid var(--color-ink-2);
+}
+
+.overview-dot--tone-ink-3 {
+  border: 1.5px solid var(--color-ink-3);
+}
+
+/* "Needs you" counts both, so its ring is half yellow and half red. */
+.overview-dot--needs-you {
+  border-color: var(--color-caution) var(--color-needs-human) var(--color-needs-human) var(--color-caution);
+  transform: rotate(-45deg);
+}

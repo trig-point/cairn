@@ -1,0 +1,35 @@
+{
+  "numStartups": 3269,
+  "installMethod": "native",
+  "autoUpdates": false,
+  "hasCompletedOnboarding": true,
+  "tipsHistory": {
+    "new-user-warmup": 1,
+    "shift-tab": 42
+  },
+  "projects": {
+    "/srv/example/Developer/alpha": {
+      "allowedTools": [],
+      "mcpServers": {},
+      "enabledMcpjsonServers": [],
+      "disabledMcpjsonServers": [],
+      "hasTrustDialogAccepted": true,
+      "hasClaudeMdExternalIncludesApproved": false,
+      "hasClaudeMdExternalIncludesWarningShown": false,
+      "exampleFiles": [],
+      "lastCost": 0.42,
+      "lastDuration": 18234,
+      "lastLinesAdded": 61
+    },
+    "/srv/example/Developer/beta": {
+      "allowedTools": [],
+      "mcpServers": {},
+      "hasTrustDialogAccepted": true,
+      "exampleFiles": ["src/index.ts"]
+    },
+    "/srv/example/scratch/gamma": {
+      "allowedTools": [],
+      "hasTrustDialogAccepted": false
+    }
+  }
+}

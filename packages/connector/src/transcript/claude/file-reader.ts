@@ -1,0 +1,141 @@
+/**
+ * The reader serves regular files it finds directly under a project directory when it lists them,
+ * refusing a symlinked session file or project directory. It does not defend against a process
+ * running as the same user that swaps a project directory for a symlink between listing and open:
+ * such a process can already read every file the reader can, and Node has no openat to pin the directory.
+ */
+import type { Dirent } from "node:fs";
+import { join } from "node:path";
+import {
+  isMissingFileError,
+  JsonlFileReaderError,
+  missingJsonlFileError,
+  openRegularJsonlFile,
+  readJsonlAfter,
+  readJsonlBackwards,
+  type JsonlBackwardCursor,
+  type JsonlFileReaderErrorCode,
+  type JsonlFileSystem,
+  type JsonlFollowCursor,
+  type JsonlRawRecord,
+  type OpenedJsonlSessionFile,
+  type ReadJsonlAfterResult,
+  type ReadJsonlBackwardsResult,
+} from "../jsonl-file-reader.ts";
+
+export type ClaudeFileReaderErrorCode = JsonlFileReaderErrorCode;
+
+export class ClaudeFileReaderError extends JsonlFileReaderError {
+  public constructor(code: ClaudeFileReaderErrorCode, message: string) {
+    super(code, message);
+    this.name = "ClaudeFileReaderError";
+  }
+}
+
+export type ClaudeFileSystem = JsonlFileSystem;
+export type ClaudeRawRecord = JsonlRawRecord;
+export type ReadClaudeSessionBackwardsResult = ReadJsonlBackwardsResult;
+export type ReadClaudeSessionAfterResult = ReadJsonlAfterResult;
+
+type ReadClaudeSessionBackwardsOptions = Readonly<{
+  claudeHome: string;
+  sessionId: string;
+  cursor?: JsonlBackwardCursor;
+  limit?: number;
+  blockSize?: number;
+  fileSystem?: ClaudeFileSystem;
+}>;
+
+type ReadClaudeSessionAfterOptions = Readonly<{
+  claudeHome: string;
+  sessionId: string;
+  cursor: JsonlFollowCursor;
+  blockSize?: number;
+  fileSystem?: ClaudeFileSystem;
+}>;
+
+export const CLAUDE_VENDOR_LABEL = "Claude";
+const makeError = (code: ClaudeFileReaderErrorCode, message: string): ClaudeFileReaderError =>
+  new ClaudeFileReaderError(code, message);
+
+export async function readClaudeSessionBackwards(
+  options: ReadClaudeSessionBackwardsOptions,
+): Promise<ReadClaudeSessionBackwardsResult> {
+  return await readJsonlBackwards({
+    label: CLAUDE_VENDOR_LABEL,
+    homePath: options.claudeHome,
+    sessionId: options.sessionId,
+    ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    ...(options.limit === undefined ? {} : { limit: options.limit }),
+    ...(options.blockSize === undefined ? {} : { blockSize: options.blockSize }),
+    ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
+    openSessionFile: (fileSystem, missingCode) =>
+      openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode),
+    makeError,
+  });
+}
+
+export async function readClaudeSessionAfter(
+  options: ReadClaudeSessionAfterOptions,
+): Promise<ReadClaudeSessionAfterResult> {
+  return await readJsonlAfter({
+    label: CLAUDE_VENDOR_LABEL,
+    homePath: options.claudeHome,
+    sessionId: options.sessionId,
+    cursor: options.cursor,
+    ...(options.blockSize === undefined ? {} : { blockSize: options.blockSize }),
+    ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
+    openSessionFile: (fileSystem, missingCode) =>
+      openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode),
+    makeError,
+  });
+}
+
+async function openSessionFile(
+  claudeHome: string,
+  sessionId: string,
+  fileSystem: ClaudeFileSystem,
+  missingCode: "not-found" | "cursor-stale",
+): Promise<OpenedJsonlSessionFile> {
+  const projectsDirectory = join(claudeHome, "projects");
+  let projectDirectories: string[];
+  try {
+    const projectEntries = await fileSystem.readdir(projectsDirectory, { withFileTypes: true });
+    projectDirectories = projectEntries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch (error: unknown) {
+    if (isMissingFileError(error)) {
+      throw missingJsonlFileError(missingCode, CLAUDE_VENDOR_LABEL, makeError);
+    }
+    throw makeError("reader-unavailable", "Claude session files could not be listed");
+  }
+
+  let foundNonRegularEntry = false;
+  const sessionFilename = `${sessionId}.jsonl`;
+  for (const projectDirectory of projectDirectories) {
+    const projectPath = join(projectsDirectory, projectDirectory);
+    let sessionEntries: Dirent[];
+    try {
+      sessionEntries = await fileSystem.readdir(projectPath, { withFileTypes: true });
+    } catch (error: unknown) {
+      if (isMissingFileError(error)) continue;
+      throw makeError("reader-unavailable", "Claude session directory could not be listed");
+    }
+
+    const sessionEntry = sessionEntries.find((entry) => entry.name === sessionFilename);
+    if (sessionEntry === undefined) continue;
+    if (!sessionEntry.isFile()) {
+      foundNonRegularEntry = true;
+      continue;
+    }
+
+    return await openRegularJsonlFile(join(projectPath, sessionFilename), fileSystem, CLAUDE_VENDOR_LABEL, makeError);
+  }
+
+  if (foundNonRegularEntry) {
+    throw missingJsonlFileError("not-found", CLAUDE_VENDOR_LABEL, makeError);
+  }
+  throw missingJsonlFileError(missingCode, CLAUDE_VENDOR_LABEL, makeError);
+}

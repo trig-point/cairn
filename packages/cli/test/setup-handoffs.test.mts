@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { PassThrough } from "node:stream";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SteppedClock } from "./support/setup-clock.mts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired, readPastedValue, runTerminalProgram } from "../src/setup-handoffs.ts";
+import { readHiddenPassword } from "../src/herdr-signing/password.ts";
+import type { SetupCheck } from "../src/setup-runner.ts";
+import { SetupStepFailed } from "../src/setup-types.ts";
+import type { DashboardBrowser } from "../src/dashboard-browser.ts";
+
+function recordingBrowser(opened: boolean, opens: string[]): DashboardBrowser {
+  return { open: (url) => { opens.push(url); return Promise.resolve(opened); }, highlight: (text) => `[[${text}]]` };
+}
+
+function fixture() {
+  const clock = new SteppedClock();
+  const controller = new AbortController();
+  const lines: string[] = [];
+  return {
+    clock,
+    step: () => { clock.step(); },
+    signal: controller.signal, controller, print: (line: string) => lines.push(line), lines,
+    mode: "interactive" as const, isTTY: true,
+  };
+}
+await test("CAI-3134 GUI opens the exact page through the shared opener and waits for verified completion", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const runtime = fixture();
+  const checked = Promise.withResolvers<void>();
+  let completed = false;
+  let ready = false;
+  const opens: string[] = [];
+  const handoffs = createSetupHandoffs({ ...runtime, browser: recordingBrowser(true, opens), runProgram: () => assert.fail("a page must not launch a terminal program") });
+  const pending = handoffs.human("Approve access.", (): Promise<SetupCheck> => { checked.resolve(); return Promise.resolve(ready ? { state: "done-and-ours" } : { state: "absent" }); }, "https://127.0.0.1/approve").then(() => { completed = true; });
+  await checked.promise;
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  assert.equal(runtime.clock.callbacks.size, 1);
+  assert.equal(completed, false);
+  ready = true;
+  runtime.step();
+  await pending;
+  assert.equal(completed, true);
+  assert.deepEqual(opens, ["https://127.0.0.1/approve"]);
+  assert.deepEqual(runtime.lines, ["Approve access.", "Opened in your browser: https://127.0.0.1/approve"]);
+});
+await test("CAI-3134 a page that does not open, or has no opener, prints its address alone and the step still waits", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const browser of [recordingBrowser(false, []), undefined]) {
+    const runtime = fixture();
+    const handoffs = createSetupHandoffs({ ...runtime, ...(browser === undefined ? {} : { browser }) });
+    await handoffs.human("Add your domain to Cloudflare.", () => Promise.resolve({ state: "done-and-ours" }), "https://127.0.0.1/add");
+    const address = browser === undefined ? "https://127.0.0.1/add" : "[[https://127.0.0.1/add]]";
+    assert.deepEqual(runtime.lines, ["Add your domain to Cloudflare.", "Open in a browser:", address]);
+  }
+});
+await test("GUI cancellation and failed observations stop polling", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const state of ["unknown", "conflicting", "cancel"] as const) {
+    const runtime = fixture();
+    const probed = Promise.withResolvers<void>();
+    const handoffs = createSetupHandoffs(runtime);
+    const pending = handoffs.human("Approve access.", (): Promise<SetupCheck> => { probed.resolve(); return Promise.resolve(state === "cancel" ? { state: "absent" } : { state, reason: "Cannot continue." }); });
+    await probed.promise;
+    if (state === "cancel") runtime.controller.abort();
+    await assert.rejects(pending);
+  }
+});
+await test("answers mode and missing TTY reject each human method before side effects", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const settings of [{ mode: "answers" as const }, { isTTY: false }]) {
+    const runtime = fixture();
+    const handoffs = createSetupHandoffs({ ...runtime, ...settings, runProgram: () => assert.fail("must not launch"), readSecret: () => assert.fail("must not prompt") });
+    await assert.rejects(handoffs.human("Approve access.", () => assert.fail("must not poll"), "https://127.0.0.1"), (error: Error) => error instanceof HumanStepRequired && error.message === "Approve access." && error.page === "https://127.0.0.1/");
+    await assert.rejects(handoffs.terminal("Sign in.", "never-start", []), HumanStepRequired);
+    await assert.rejects(handoffs.secret("Token", () => assert.fail("must not consume")), HumanStepRequired);
+    assert.deepEqual(runtime.lines, []);
+  }
+});
+function assertNoSecret(output: string, environment: NodeJS.ProcessEnv): void {
+  assert.equal(output.includes("dummy-private-token"), false, "Secret reached output.");
+  assert.equal(Object.values(environment).includes("dummy-private-token"), false, "Secret reached environment.");
+}
+await test("secret memory is wiped on success and failure without reaching output or child arguments", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const fail of [false, true]) {
+    const runtime = fixture();
+    const buffer = Buffer.from("dummy-private-token");
+    const handoffs = createSetupHandoffs({ ...runtime, readSecret: () => Promise.resolve(buffer), runProgram: () => assert.fail("secret must not launch a child") });
+    const pending = handoffs.secret("Token", (value) => { assert.equal(value.toString(), "dummy-private-token"); if (fail) throw new Error("consumer failed"); return Promise.resolve(); });
+    if (fail) await assert.rejects(pending); else await pending;
+    assert.ok(buffer.every((byte) => byte === 0));
+    assertNoSecret(runtime.lines.join("\n"), process.env);
+  }
+});
+await test("terminal delegates argv unchanged and checks real child exit without a shell", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const runtime = fixture();
+  const calls: unknown[] = [];
+  const handoffs = createSetupHandoffs({ ...runtime, runProgram: (...request) => { calls.push(request.slice(0, 2)); return Promise.resolve(); } });
+  await handoffs.terminal("Sign in.", "vendor", ["a b", "$(never-execute)"]);
+  assert.deepEqual(calls, [["vendor", ["a b", "$(never-execute)"]]]);
+  await runTerminalProgram(process.execPath, ["-e", "process.exit(0)"], runtime.signal);
+  await assert.rejects(runTerminalProgram(process.execPath, ["-e", "process.exit(9)"], runtime.signal));
+  await assert.rejects(runTerminalProgram("missing-cairn-test-program", [], runtime.signal));
+  await assert.rejects(runTerminalProgram(process.execPath, [], AbortSignal.abort()));
+});
+await test("GUI refuses non-web URLs and embedded credentials before opening", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const page of ["file:///tmp/example", "javascript:alert(1)", "https://user:password@127.0.0.1", "malformed"]) {
+    const handoffs = createSetupHandoffs({ ...fixture(), runProgram: () => assert.fail("must not open") });
+    await assert.rejects(handoffs.human("Approve access.", () => Promise.resolve({ state: "done-and-ours" }), page));
+  }
+});
+await test("human check resolving after abort cannot advance", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const runtime = fixture();
+  const entered = Promise.withResolvers<void>();
+  const checked = Promise.withResolvers<SetupCheck>();
+  const pending = createSetupHandoffs(runtime).human("Approve access.", () => { entered.resolve(); return checked.promise; });
+  await entered.promise;
+  runtime.controller.abort();
+  checked.resolve({ state: "done-and-ours" });
+  await assert.rejects(pending);
+});
+await test("CAI-3195 setup hidden prompt waits for the person while sign-herdr keeps 60 seconds", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const runtime = fixture();
+  const raw = Promise.withResolvers<void>();
+  const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(mode: boolean) { this.isRaw = mode; if (mode) raw.resolve(); return this; } });
+  const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  Object.defineProperty(process, "stdin", { configurable: true, value: input });
+  context.after(() => { Object.defineProperty(process, "stdin", original); input.destroy(); });
+  let pasted = "";
+  const setup = createSetupHandoffs(runtime).secret("Token", (secret) => { pasted = secret.toString(); return Promise.resolve(); });
+  await raw.promise;
+  runtime.clock.advance(3_600_000);
+  assert.equal(input.isRaw, true);
+  input.write("cfut_token\n");
+  await setup;
+  assert.equal(pasted, "cfut_token");
+  assert.equal(input.isRaw, false);
+  const signing = readHiddenPassword(input as unknown as import("node:tty").ReadStream, runtime.print, runtime.clock).catch((error: unknown) => error);
+  runtime.clock.advance(59_999);
+  assert.equal(input.isRaw, true);
+  runtime.clock.advance(1);
+  assert.ok(await signing instanceof Error);
+  assert.equal(input.isRaw, false);
+});
+await test("terminal abort sends SIGTERM then kills an uncooperative real child after the stepped grace", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS, skip: process.platform === "win32" }, async (context) => {
+  const runtime = fixture();
+  const root = await mkdtemp(join(tmpdir(), "setup-terminal-"));
+  const path = join(root, "ready.sock");
+  const connected = Promise.withResolvers<import("node:net").Socket>();
+  const server = createServer((socket) => { connected.resolve(socket); });
+  server.listen(path);
+  await once(server, "listening");
+  context.after(async () => { server.close(); await rm(root, { recursive: true, force: true }); });
+  let child: ChildProcess | undefined;
+  const start = ((program: string, argumentsList: string[]) => { child = spawn(program, argumentsList, { stdio: "ignore" }); return child; }) as typeof spawn;
+  const pending = runTerminalProgram(process.execPath, ["-e", "const socket = require('node:net').connect(process.argv[1]); process.on('SIGTERM', () => socket.write('terminated')); socket.on('connect', () => socket.write('ready'));", path], runtime.signal, { clock: runtime.clock, start }).then(() => "resolved", () => "rejected");
+  context.after(() => { child?.kill("SIGKILL"); runtime.controller.abort(); });
+  const socket = await connected.promise;
+  context.after(() => { socket.destroy(); });
+  assert.equal(String((await once(socket, "data"))[0]), "ready");
+  const terminated = Promise.race([once(socket, "data").then(([bytes]) => String(bytes)), pending.then(() => "closed")]);
+  runtime.controller.abort();
+  assert.equal(await terminated, "terminated");
+  assert.equal(child!.exitCode, null);
+  runtime.clock.advance(999);
+  assert.equal(child!.signalCode, null);
+  const closed = once(child!, "close");
+  runtime.clock.advance(1);
+  assert.equal(await pending, "rejected");
+  assert.deepEqual(await closed, [null, "SIGKILL"]);
+  assert.equal(runtime.clock.callbacks.size, 0);
+});
+await test("CAI-3195 confirmation needs an explicit yes or no, re-asks anything else and restores questions after refusal or cancellation", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const answers of [["yes"], ["Y"], ["no"], ["N"], ["", "anything", "yes"], ["", "no"], ["abort"]]) {
+    const runtime = fixture();
+    const events: string[] = [];
+    const queue = [...answers];
+    const handoffs = createSetupHandoffs({ ...runtime,
+      suspendQuestions: () => { events.push("suspend"); return () => { events.push("restore"); }; },
+      readConfirmation: () => { const answer = queue.shift() ?? assert.fail("Asked too often"); if (answer === "abort") runtime.controller.abort(); return Promise.resolve(answer); } });
+    const pending = handoffs.confirm!("Did you verify all browser checks?");
+    const confirmed = ["yes", "Y"].includes(answers.at(-1)!);
+    if (answers.at(-1) === "abort") await assert.rejects(pending);
+    else assert.equal(await pending, confirmed);
+    assert.deepEqual(queue, []);
+    assert.deepEqual(events, ["suspend", "restore"]);
+    assert.equal(runtime.lines.includes("Confirmed by person"), confirmed);
+  }
+  for (const options of [{ isTTY: false }, { mode: "answers" as const }]) {
+    const handoffs = createSetupHandoffs({ ...fixture(), ...options, readConfirmation: () => assert.fail("No question") });
+    await assert.rejects(handoffs.confirm!("Enable Screen Recording?"), HumanStepRequired);
+  }
+});
+
+function typedAheadTerminal(context: import("node:test").TestContext, typed: string) {
+  const raw = Promise.withResolvers<void>();
+  const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(mode: boolean) { this.isRaw = mode; if (mode) raw.resolve(); return this; } });
+  input.write(typed);
+  const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  Object.defineProperty(process, "stdin", { configurable: true, value: input });
+  const asked = Promise.withResolvers<void>();
+  context.mock.method(process.stdout, "write", (text: string | Uint8Array) => { if (String(text).includes("[y/n]")) asked.resolve(); return true; });
+  context.after(() => { Object.defineProperty(process, "stdin", original); input.destroy(); });
+  return { input, raw: raw.promise, asked: asked.promise };
+}
+await test("CAI-3195 an Enter typed before the confirmation appears does not answer it", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const terminal = typedAheadTerminal(context, "\n\n");
+  const pending = createSetupHandoffs(fixture()).confirm!("Did you verify all browser checks?");
+  await Promise.race([terminal.asked, pending]);
+  terminal.input.write("yes\n");
+  assert.equal(await pending, true);
+});
+
+async function pasteFixture() {
+  const folder = join(await mkdtemp(join(tmpdir(), "cairn-paste-")), "paste");
+  const runtime = fixture();
+  const opens: string[] = [];
+  const files = { folder, platform: "linux" as const, clock: runtime.clock, openEditor: (path: string) => { opens.push(path); return Promise.resolve(true); } };
+  let settled = false;
+  const read = (use: (value: Buffer) => Promise<void>): Promise<boolean> => readPastedValue({ ...files, label: "token", file: "token.txt", signal: runtime.signal, print: runtime.print }, use)
+    .finally(() => { settled = true; });
+  // A read that has already ended ignores further saves, so a wrong result fails at its assertion instead of hanging.
+  const waiting = async (): Promise<void> => { while (runtime.clock.callbacks.size === 0 && !settled) await new Promise((resolve) => setImmediate(resolve)); };
+  let saves = 0;
+  const save = async (text: string): Promise<void> => {
+    await waiting();
+    if (settled) return;
+    await writeFile(join(folder, "token.txt"), text);
+    saves += 1;
+    // Each save gets its own timestamp so a same-size save still reads as new.
+    await utimes(join(folder, "token.txt"), 2_000_000_000 + saves, 2_000_000_000 + saves);
+    runtime.step();
+  };
+  return { folder, runtime, opens, files, read, save, waiting };
+}
+await test("CAI-4034 a saved value is read trimmed, confirmed by length only, and its file deleted", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const paste = await pasteFixture();
+  const used: string[] = [];
+  const pending = paste.read((value) => { used.push(value.toString()); return Promise.resolve(); });
+  await paste.save("  abc123  \r\n");
+  assert.equal(await pending, true);
+  assert.deepEqual(used, ["abc123"]);
+  assert.deepEqual(paste.runtime.lines, [`Paste the token into ${join(paste.folder, "token.txt")}, then save.`, "Read the token (6 characters)."]);
+  await assert.rejects(readdir(paste.folder), { code: "ENOENT" });
+});
+await test("CAI-4034 an empty save or a rejected value reopens the file", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const paste = await pasteFixture();
+  const used: string[] = [];
+  const pending = paste.read((value) => {
+    used.push(value.toString());
+    return value.toString() === "wrong" ? Promise.reject(new SetupStepFailed("Cloudflare rejected the token.")) : Promise.resolve();
+  });
+  await paste.save("\n");
+  await paste.save("wrong");
+  await paste.save("right");
+  assert.equal(await pending, true);
+  assert.deepEqual(used, ["wrong", "right"]);
+  assert.equal(paste.opens.length, 3);
+  assert.ok(paste.runtime.lines.includes("The file is empty."));
+  assert.ok(paste.runtime.lines.includes("Cloudflare rejected the token."));
+});
+await test("CAI-4034 stopping while waiting deletes the file", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const paste = await pasteFixture();
+  const pending = paste.read(() => assert.fail("nothing was saved"));
+  await paste.waiting();
+  paste.runtime.controller.abort();
+  await assert.rejects(pending);
+  await assert.rejects(readdir(paste.folder), { code: "ENOENT" });
+});
+await test("CAI-4034 an editor that will not reopen ends the wait instead of hanging", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const paste = await pasteFixture();
+  let opens = 0;
+  const pending = readPastedValue({ ...paste.files, openEditor: () => Promise.resolve(++opens === 1), label: "token", file: "token.txt",
+    signal: paste.runtime.signal, print: paste.runtime.print }, () => assert.fail("nothing usable was saved"));
+  await paste.save("\n");
+  assert.equal(await pending, false);
+  assert.ok(paste.runtime.lines.includes("The file is empty."));
+  await assert.rejects(readdir(paste.folder), { code: "ENOENT" });
+});
+await test("CAI-4034 with no desktop editor the token is read at the terminal prompt", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  assert.equal(desktopPasteFiles({ HOME: tmpdir(), SSH_CONNECTION: "127.0.0.1 50000 127.0.0.1 22" }, "darwin"), undefined);
+  assert.equal(desktopPasteFiles({ HOME: tmpdir() }, "linux"), undefined);
+  const paste = await pasteFixture();
+  const used: string[] = [];
+  const handoffs = createSetupHandoffs({ ...paste.runtime, pasteFiles: { ...paste.files, openEditor: () => Promise.resolve(false) },
+    readSecret: () => Promise.resolve(Buffer.from("typed-token")) });
+  await handoffs.secret("Paste the token.", (value) => { used.push(value.toString()); return Promise.resolve(); }, undefined, { label: "token", file: "token.txt" });
+  assert.deepEqual(used, ["typed-token"]);
+  assert.deepEqual(paste.runtime.lines, ["Paste the token."]);
+  await assert.rejects(readdir(paste.folder), { code: "ENOENT" });
+});

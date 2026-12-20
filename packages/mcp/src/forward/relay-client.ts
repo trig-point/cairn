@@ -1,0 +1,137 @@
+/*
+ * One corpus write over this machine's connector relay socket: connect, send one request line,
+ * read one reply line. The connector carries it up its own uplink, so the host never dials another
+ * machine and needs no token.
+ */
+import {connect, type Socket} from "node:net";
+
+import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
+import {MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
+
+import type {RelayTarget} from "./route.ts";
+
+/** A failed exchange says whether the request left, because a request that left may have been written. */
+export type ExchangeResult =
+	| {readonly ok: true; readonly reply: Record<string, unknown>}
+	| {readonly ok: false; readonly sent: boolean; readonly message: string; readonly code?: string};
+
+export type RelayTimer = (callback: () => void, milliseconds: number) => () => void;
+
+const realTimer: RelayTimer = (callback, milliseconds) => {
+	const handle = setTimeout(callback, milliseconds);
+	return () => clearTimeout(handle);
+};
+
+const RELAY_DOWN_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
+
+/** The local reply in the shape the browser route's reply had, so one mapping serves both. */
+function replyRecord(reply: CorpusRelayLocalReply): Record<string, unknown> {
+	if (reply.result.outcome === "written") return {type: "corpus.written", ...reply.result.written};
+	const {code, message, corpusWriteRefusal} = reply.result;
+	return {type: "error", code, message, ...(corpusWriteRefusal === undefined ? {} : {corpusWriteRefusal})};
+}
+
+export async function exchangeCorpusRelay(
+	target: RelayTarget,
+	request: CorpusRelayLocalRequest,
+	timer: RelayTimer = realTimer,
+	connectTo: (socketPath: string) => Socket = connect,
+): Promise<ExchangeResult> {
+	const first = await exchangeRelay(target, request, timer, connectTo);
+	if (!first.ok && first.code === "legacy-corpus-relay" && request.directWriteReceipts === true) {
+		const legacyRequest = {...request};
+		delete legacyRequest.directWriteReceipts;
+		return exchangeRelay(target, legacyRequest, timer, connectTo);
+	}
+	return first;
+}
+
+/** Repeats a read the connector never accepted for about 15 s, so a restarting connector does not fail it. */
+export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
+	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {
+	return retryConnect(() => exchangeRelay(target, request, timer, connectTo),
+		(result) => !result.ok && !result.sent && result.code === "connector-relay-down" ? result.code : undefined,
+		{clock});
+}
+
+function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket): Promise<ExchangeResult> {
+	return new Promise((settle) => {
+		let written = false;
+		let settled = false;
+		let received = Buffer.alloc(0);
+		const socket = connectTo(target.socketPath);
+		// Armed before connecting, so a connect that never completes still ends the call, as unsent.
+		const cancelTimer = timer(() => finish(written
+			? {ok: false, sent: true, message: `no reply from this machine's connector within ${String(target.replyTimeoutMilliseconds)} ms`}
+			: {ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector did not accept the connection. Nothing was sent."}),
+		target.replyTimeoutMilliseconds);
+
+		function finish(result: ExchangeResult): void {
+			if (settled) return;
+			settled = true;
+			cancelTimer();
+			socket.removeAllListeners();
+			socket.on("error", () => undefined);
+			socket.destroy();
+			settle(result);
+		}
+
+		socket.on("connect", () => {
+			// Counted as sent from here: the connector may relay a request whose write callback never ran.
+			written = true;
+			socket.write(`${JSON.stringify(request)}\n`);
+		});
+		socket.on("data", (chunk: Buffer) => {
+			if ("type" in request && received.length + chunk.length > MAX_CORPUS_READ_REPLY_BYTES + 1) {
+				finish({ok: false, sent: true, code: "reply-too-large", message: "The connector reply exceeds the corpus read cap"});
+				return;
+			}
+			received = Buffer.concat([received, chunk]);
+		});
+		socket.on("end", () => {
+			const line = received.toString("utf8").split("\n", 1)[0] ?? "";
+			if ("type" in request && Buffer.byteLength(line, "utf8") > MAX_CORPUS_READ_REPLY_BYTES) {
+				finish({ok: false, sent: true, code: "reply-too-large", message: "The connector reply exceeds the corpus read cap"});
+				return;
+			}
+			let reply: CorpusRelayLocalReply;
+			try {
+				if ("type" in request && !("type" in JSON.parse(line))) {
+					const localReply = parseCorpusRelayLocalReply(line);
+					if (localReply.sent || localReply.operationId !== undefined || localReply.result.outcome !== "error") throw new Error("Unexpected write reply to a corpus read");
+					finish({ok: false, sent: false, code: localReply.result.code, message: localReply.result.message});
+					return;
+				}
+				if ("type" in request) {
+					const readReply = parseCorpusReadLocalReply(line);
+					if (readReply.requestId !== request.requestId) throw new Error("Unmatched corpus read reply");
+					finish({ok: true, reply: {...readReply.result}});
+					return;
+				}
+				reply = parseCorpusRelayLocalReply(line);
+			} catch {
+				finish({ok: false, sent: true, message: "this machine's connector closed the relay without a readable reply"});
+				return;
+			}
+			if (!("type" in request) && request.directWriteReceipts === true && !reply.sent && reply.operationId === undefined
+				&& reply.result.outcome === "error" && reply.result.code === "validation-failed"
+				&& reply.result.message === "Corpus relay request field directWriteReceipts is not allowed. Nothing was sent.") {
+				finish({ok: false, sent: false, code: "legacy-corpus-relay", message: reply.result.message});
+				return;
+			}
+			if (reply.operationId !== undefined && reply.operationId !== request.operationId) {
+				finish({ok: false, sent: true, message: "the connector replied for a different corpus operation"});
+				return;
+			}
+			finish({ok: true, reply: replyRecord(reply)});
+		});
+		socket.on("error", (error: NodeJS.ErrnoException) => {
+			if (!written && RELAY_DOWN_CODES.has(error.code ?? "")) {
+				finish({ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector is not running. Nothing was sent."});
+				return;
+			}
+			finish({ok: false, sent: written, message: error.message});
+		});
+		socket.on("close", () => finish({ok: false, sent: written, message: "this machine's connector closed the relay before replying"}));
+	});
+}

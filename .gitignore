@@ -1,0 +1,12 @@
+node_modules/
+dist/
+storybook-static/
+.turbo/
+*.log
+.DS_Store
+.env
+.env.*
+coverage/
+.stryker-tmp/
+mutation-results.json
+reports/

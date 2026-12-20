@@ -1,0 +1,651 @@
+import { win32 } from "node:path";
+import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
+import type { SavedLaunchSettings } from "./agent-identities.ts";
+import {
+  DROPPED_FLAGS_MAX,
+  OTHER_ARGUMENTS_ENTRY,
+  agentKindAcceptsEffort,
+  isResumeSessionId,
+  type AgentEffortLevel,
+  supportedAgentKindFor,
+  type SupportedAgentKind,
+} from "@cairn/contract";
+import {
+  type RawAgentSnapshot,
+  type RawFeedEvent,
+  type RawObservedLaunch,
+} from "@cairn/contract/fleet";
+
+import {
+  plausibleModel,
+  settingsEffort,
+  settingsModel,
+  type ClaudeSettingsTarget,
+  type SettingsLaunch,
+} from "./claude-settings-launch.ts";
+import {
+  geminiSettingsLaunch,
+  parseGeminiModelAndEffort,
+  type GeminiSessionLaunchTarget,
+  type GeminiSettingsTarget,
+} from "./gemini-session-launch.ts";
+import type { PaneProcessInfo } from "./process-capture.ts";
+
+/** A Gemini process's mode is the bypass flag on its own command line; undefined while its argv is unread. */
+export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: number): "bypass" | "default" | undefined {
+  const argv = processInfo.foreground.find(process => process.pid === pid)?.argv;
+  if (!argv?.[0]) return undefined;
+  return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
+}
+
+export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
+
+type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true }>;
+
+const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}\/plugin$/u;
+
+/** Which Claude session file to read: the session's id and the harness's working directory. */
+export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: string }>;
+
+/**
+ * The harness is the foreground group leader. A name match cannot find it: the Mac Claude binary
+ * is installed as `claude/versions/2.1.282`, so its name and argv0 are both "2.1.282", and the
+ * same group also holds caffeinate and every MCP server the harness started.
+ */
+export function harnessArgv(processInfo: unknown): readonly string[] | undefined {
+  const argv = groupLeader(processInfo)?.argv;
+  if (!Array.isArray(argv) || !argv.every((token): token is string => typeof token === "string")) {
+    return undefined;
+  }
+  return argv;
+}
+
+/** The harness's pid; undefined while the shell itself leads the foreground group. */
+export function agentProcessId(processInfo: unknown): number | undefined {
+  const pid = groupLeader(processInfo)?.pid;
+  const shellPid = (processInfo as Record<string, unknown> | undefined)?.shell_pid;
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && pid !== shellPid ? pid : undefined;
+}
+
+export function foregroundProcessSummary(processInfo: unknown) {
+  const leader = groupLeader(processInfo);
+  const argv = harnessArgv(processInfo);
+  const pid = typeof leader?.pid === "number" && Number.isSafeInteger(leader.pid) && leader.pid > 0 ? leader.pid : null;
+  const safeLabel = (value: unknown) => {
+    const name = typeof value === "string" ? win32.basename(value) : "";
+    return /^[A-Za-z0-9_.+-]{1,32}$/u.test(name) ? name : null;
+  };
+  return {
+    foregroundPid: pid,
+    comm: safeLabel(leader?.name),
+    argv0Basename: safeLabel(argv?.[0]),
+    argvCount: argv?.length ?? null,
+    foreground: pid === null ? "no-leader" : agentProcessId(processInfo) === undefined ? "shell" : "non-shell",
+  };
+}
+
+/** The harness's own working directory, which names its Claude project directory. */
+function harnessCwd(processInfo: unknown): string | undefined {
+  const cwd = groupLeader(processInfo)?.cwd;
+  return typeof cwd === "string" && cwd.length > 0 ? cwd : undefined;
+}
+
+function groupLeader(processInfo: unknown): Record<string, unknown> | undefined {
+  if (typeof processInfo !== "object" || processInfo === null) {
+    return undefined;
+  }
+  const info = processInfo as Record<string, unknown>;
+  const leaderPid = info.foreground_process_group_id;
+  const processes = info.foreground_processes;
+  if (typeof leaderPid !== "number" || !Array.isArray(processes)) {
+    return undefined;
+  }
+  const leader: unknown = processes.find((candidate: unknown) =>
+    typeof candidate === "object" && candidate !== null
+    && (candidate as Record<string, unknown>).pid === leaderPid);
+  return typeof leader === "object" && leader !== null ? leader as Record<string, unknown> : undefined;
+}
+
+/** The value after `flag`, whether spelled `flag value` or `flag=value`. */
+function flagValues(argv: readonly string[], flags: readonly string[]): string[] {
+  const values: string[] = [];
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    for (const flag of flags) {
+      if (token === flag && index + 1 < argv.length) {
+        values.push(argv[index + 1] ?? "");
+      } else if (token.startsWith(`${flag}=`)) {
+        values.push(token.slice(flag.length + 1));
+      }
+    }
+  }
+  return values;
+}
+
+export function agyPaneConversation(info: unknown, paneId: string): string | undefined {
+  const argv = harnessArgv(info);
+  if (argv === undefined) return undefined;
+  const sessions = flagValues(argv, ["--conversation"]);
+  const sessionId = sessions[0];
+  return sessions.length === 1 && isResumeSessionId(sessionId)
+    && readLegacyLaunchSettings("gemini", info, { paneId, sessionId }) !== undefined ? sessionId : undefined;
+}
+
+function isInlineSettings(value: string): boolean {
+  return value.trimStart().startsWith("{");
+}
+
+// `--settings` takes an inline object or a file path; the file is read with the agent's other settings files.
+function inlineSettings(argv: readonly string[]): unknown {
+  const raw = flagValues(argv, ["--settings"]).at(-1);
+  if (raw === undefined || !isInlineSettings(raw)) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function settingsFilePath(argv: readonly string[]): string | undefined {
+  const raw = flagValues(argv, ["--settings"]).at(-1);
+  return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
+}
+
+function claudeArgvModel(argv: readonly string[]): string | undefined {
+  return plausibleModel(flagValues(argv, ["--model"]).at(-1)) ?? settingsModel(inlineSettings(argv));
+}
+
+function claudeFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined {
+  const effort = flagValues(argv, ["--effort"]).at(-1);
+  return effort !== undefined && agentKindAcceptsEffort("claude", effort) ? effort as AgentEffortLevel : undefined;
+}
+
+function claudeLaunch(argv: readonly string[]): Readonly<{ model?: string; effort?: string }> {
+  const model = claudeArgvModel(argv);
+  const effort = flagValues(argv, ["--effort"]).at(-1) ?? settingsEffort(inlineSettings(argv), model);
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+function tomlScalar(value: string): string {
+  const quoted = /^(["'])(.*)\1$/u.exec(value);
+  return quoted === null ? value : (quoted[2] ?? "");
+}
+
+function codexLaunch(argv: readonly string[]): Readonly<{ model?: string; effort?: string }> {
+  const overrides = new Map<string, string>();
+  for (const override of flagValues(argv, ["-c", "--config"])) {
+    const separator = override.indexOf("=");
+    if (separator > 0) {
+      overrides.set(override.slice(0, separator).trim(), tomlScalar(override.slice(separator + 1).trim()));
+    }
+  }
+  const model = plausibleModel(flagValues(argv, ["-m", "--model"]).at(-1))
+    ?? plausibleModel(overrides.get("model"));
+  const effort = overrides.get("model_reasoning_effort");
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined || effort.length === 0 ? {} : { effort }),
+  };
+}
+
+function geminiFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined {
+  const effort = flagValues(argv, ["--effort"]).at(-1)?.toLowerCase();
+  return effort !== undefined && agentKindAcceptsEffort("gemini", effort) ? effort as AgentEffortLevel : undefined;
+}
+
+function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
+  const fromModelFlag = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1));
+  const fromInline = geminiSettingsLaunch(inlineSettings(argv));
+  const model = fromModelFlag.model ?? fromInline.model;
+  const effort = geminiFlagEffort(argv) ?? fromModelFlag.effort ?? fromInline.effort;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+/** The spellings `buildLaunchFlags` writes, read back; an effort the harness would refuse is dropped. */
+export function parseLaunchArgv(
+  agentKind: SupportedAgentKind,
+  argv: readonly string[],
+): ObservedLaunchValues {
+  // Unrecognized launch spellings must not be interpreted as Codex flags.
+  if (agentKind === "muse") return {};
+  if (agentKind === "gemini") return geminiLaunch(argv);
+  const launch = agentKind === "claude" ? claudeLaunch(argv) : codexLaunch(argv);
+  return {
+    ...(launch.model === undefined ? {} : { model: launch.model }),
+    ...(launch.effort !== undefined && agentKindAcceptsEffort(agentKind, launch.effort)
+      ? { effort: launch.effort as AgentEffortLevel }
+      : {}),
+  };
+}
+
+/** How a Claude flag takes its value: none, exactly one, one unless a flag follows, or every token up to the next flag. */
+type FlagValue = "none" | "one" | "optional" | "many";
+
+/**
+ * Claude Code's own flags, from `claude --help` on 2.1.296. Only a name on this list is ever
+ * reported, so a value can never pass for a flag; any other token becomes one fixed entry.
+ */
+const CLAUDE_FLAGS: ReadonlyMap<string, FlagValue> = new Map<string, FlagValue>([
+  ["--add-dir", "many"], ["--agent", "one"], ["--agents", "one"], ["--allow-dangerously-skip-permissions", "none"],
+  ["--allowedTools", "many"], ["--allowed-tools", "many"], ["--append-system-prompt", "one"],
+  ["--append-system-prompt-file", "one"], ["--autocompact", "one"], ["--ax-screen-reader", "none"],
+  ["--bg", "none"], ["--background", "none"], ["--bare", "none"], ["--betas", "many"], ["--brief", "none"],
+  ["--chrome", "none"], ["--cloud", "optional"], ["-c", "none"], ["--continue", "none"],
+  ["--dangerously-skip-permissions", "none"], ["-d", "optional"], ["--debug", "optional"], ["--debug-file", "one"],
+  ["--desktop", "none"], ["--disable-slash-commands", "none"], ["--disallowedTools", "many"],
+  ["--disallowed-tools", "many"], ["--effort", "one"], ["--environment", "one"],
+  ["--exclude-dynamic-system-prompt-sections", "none"], ["--fallback-model", "one"], ["--file", "many"],
+  ["--fork-session", "none"], ["--forward-subagent-text", "none"], ["--from-pr", "optional"], ["--ide", "none"],
+  ["--include-hook-events", "none"], ["--include-partial-messages", "none"], ["--input-format", "one"],
+  ["--json-schema", "one"], ["--max-budget-usd", "one"], ["--mcp-config", "many"], ["--model", "one"],
+  ["-n", "one"], ["--name", "one"], ["--no-chrome", "none"], ["--no-session-persistence", "none"],
+  ["--output-format", "one"], ["--permission-mode", "one"], ["--permission-prompts", "one"],
+  ["--plugin-dir", "one"], ["--plugin-url", "one"], ["-p", "none"], ["--print", "none"],
+  ["--prompt-suggestions", "optional"], ["--remote-control", "optional"],
+  ["--remote-control-session-name-prefix", "one"], ["--replay-user-messages", "none"], ["--restricted", "none"],
+  ["-r", "optional"], ["--resume", "optional"], ["--safe-mode", "none"], ["--session-id", "one"],
+  ["--setting-sources", "one"], ["--settings", "one"], ["--strict-mcp-config", "none"], ["--system-prompt", "one"],
+  ["--system-prompt-snapshot", "one"], ["--teleport", "optional"], ["--tmux", "none"], ["--tools", "many"],
+  ["--verbose", "none"], ["-w", "optional"], ["--worktree", "optional"],
+]);
+
+/** Flags a relaunch writes itself: model, effort, mode and session. */
+const CLAUDE_REBUILT_FLAGS: ReadonlySet<string> = new Set([
+  "--model", "--effort", "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session",
+  "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--permission-mode",
+]);
+
+// A harness launched through its node wrapper names the script second.
+function harnessArgsStart(argv: readonly string[]): number {
+  const launcher = (argv[0] ?? "").split(/[\\/]/u).at(-1) ?? "";
+  return /^node(?:\.exe)?$/iu.test(launcher) ? 2 : 1;
+}
+
+/** The index after a flag's value tokens, starting at the token after the flag. */
+function afterValue(argv: readonly string[], start: number, takes: FlagValue): number {
+  const isValue = (index: number): boolean => index < argv.length && !(argv[index] ?? "").startsWith("-");
+  if (takes === "one") {
+    return Math.min(start + 1, argv.length);
+  }
+  let index = start;
+  while (((takes === "optional" && index === start) || takes === "many") && isValue(index)) {
+    index += 1;
+  }
+  return index;
+}
+
+type LegacyKind = "claude" | "codex" | "gemini";
+// Codex names its session positionally (`resume <id>`), not with a flag.
+const LEGACY_SESSION_FLAGS: Readonly<Record<LegacyKind, readonly string[]>> = {
+  claude: ["--session-id", "--resume", "-r"], codex: [], gemini: ["--conversation"],
+};
+
+// Gemini's model and effort come from the identity record, so its argv is read for the session and bypass only.
+function legacyOption(kind: LegacyKind, token: string, next: string | undefined) {
+  const [flag = "", inline] = token.split(/=(.*)/su, 2);
+  const allowed = kind === "claude" ? ["--model", "--effort"] : kind === "codex" ? ["-m", "--model", "-c", "--config"] : [];
+  const selected = allowed.includes(flag);
+  const takes = kind === "claude" ? CLAUDE_FLAGS.get(flag)
+    : kind === "gemini" ? (["--model", "--effort", "--conversation", "--settings"].includes(flag) ? "one" : undefined)
+      : selected || ["-s", "--sandbox", "-a", "--ask-for-approval"].includes(flag) ? "one" : undefined;
+  return { flag, value: inline ?? next, selected, takes: inline === undefined ? takes : undefined };
+}
+
+function legacyArgv(kind: LegacyKind, argv: readonly string[], start: number, sessionId: string) {
+  const selected: string[] = [kind];
+  const bypass = bypassLaunchFlags(kind)?.[0];
+  let session: string | undefined;
+  let permissionMode: SavedLaunchSettings["permissionMode"] = "default";
+  for (let index = start; index < argv.length;) {
+    const token = argv[index] ?? "";
+    if (kind === "codex" && token === "resume" && isResumeSessionId(argv[index + 1])) {
+      session = argv[index + 1];
+      index += 2;
+      continue;
+    }
+    if (token === "--" || !token.startsWith("-")) break;
+    if (token === bypass) permissionMode = "bypass";
+    const option = legacyOption(kind, token, argv[index + 1]);
+    if (LEGACY_SESSION_FLAGS[kind].includes(option.flag)) session = option.value;
+    if (option.selected) {
+      if (option.value === undefined || option.value.startsWith("-")) return undefined;
+      selected.push(option.flag, option.value);
+    }
+    index = option.takes === undefined ? index + 1 : afterValue(argv, index + 1, option.takes);
+  }
+  return session === sessionId ? { selected, permissionMode } : undefined;
+}
+
+export function readLegacyLaunchSettings(kind: LegacyKind, processInfo: unknown, target: { paneId: string; sessionId: string }): SavedLaunchSettings | undefined {
+  if (typeof processInfo !== "object" || processInfo === null || !("pane_id" in processInfo) || processInfo.pane_id !== target.paneId) return undefined;
+  const argv = harnessArgv(processInfo);
+  if (agentProcessId(processInfo) === undefined || argv === undefined || !argv[0]) return undefined;
+  const start = harnessArgsStart(argv);
+  const executable = argv[start - 1] ?? "";
+  const binary = kind === "gemini" ? "agy" : kind;
+  const expected = start === 2
+    ? kind === "codex" && /[\\/](?:@openai[\\/]codex[\\/]bin[\\/]codex\.js|\.bun[\\/]bin[\\/]codex)$/u.test(executable)
+    : [binary, `${binary}.exe`].includes(win32.basename(executable))
+      || (kind === "claude" && /\/claude\/versions\/\d+\.\d+\.\d+$/u.test(executable));
+  const fields = expected ? legacyArgv(kind, argv, start, target.sessionId) : undefined;
+  if (fields === undefined) return undefined;
+  const { selected, permissionMode } = fields;
+  if (kind === "gemini") return { permissionMode };
+  const { effort } = kind === "claude" ? claudeLaunch(selected) : codexLaunch(selected);
+  const modelFlag = flagValues(selected, kind === "claude" ? ["--model"] : ["-m", "--model"]).at(-1);
+  if ((modelFlag !== undefined && plausibleModel(modelFlag) === undefined)
+    || (effort !== undefined && !agentKindAcceptsEffort(kind, effort))) return undefined;
+  return { ...parseLaunchArgv(kind, selected), permissionMode };
+}
+
+/**
+ * The names of the Claude flags a permission-mode switch would not pass on (CAI-2354): the relaunch
+ * writes model, effort, mode, session and a launch route's settings file itself. Values are never
+ * reported, since one can hold a key; anything off the flag list is one OTHER_ARGUMENTS_ENTRY.
+ * Undefined for another harness, or when the names would pass the wire's cap.
+ */
+export function relaunchOtherFlags(agentKind: SupportedAgentKind, argv: readonly string[]): readonly string[] | undefined {
+  if (agentKind !== "claude") {
+    return undefined;
+  }
+  const dropped: string[] = [];
+  let unlisted = false;
+  let index = harnessArgsStart(argv);
+  while (index < argv.length) {
+    const token = argv[index] ?? "";
+    const equalsAt = token.startsWith("--") ? token.indexOf("=") : -1;
+    const flag = equalsAt > 0 ? token.slice(0, equalsAt) : token;
+    const takes = CLAUDE_FLAGS.get(flag);
+    if (takes === undefined) {
+      unlisted = true;
+      index += 1;
+      continue;
+    }
+    const value = equalsAt > 0 ? token.slice(equalsAt + 1) : argv[index + 1];
+    // A settings file is a launch route's and is written again; an inline object is the operator's.
+    const routeSettings = flag === "--settings" && value !== undefined && !value.trimStart().startsWith("{");
+    if (!CLAUDE_REBUILT_FLAGS.has(flag) && !routeSettings && !dropped.includes(flag)) {
+      dropped.push(flag);
+    }
+    index = equalsAt > 0 ? index + 1 : afterValue(argv, index + 1, takes);
+  }
+  if (unlisted) {
+    dropped.push(OTHER_ARGUMENTS_ENTRY);
+  }
+  return dropped.length <= DROPPED_FLAGS_MAX ? dropped : undefined;
+}
+
+export type LaunchReadbackOptions = Readonly<{
+  /** The daemon's `pane.process_info` result for one pane. */
+  readProcessInfo: (paneId: string) => Promise<unknown>;
+  readProfilePin?: (sessionId: string) => Promise<boolean>;
+  /**
+   * The model and effort a Claude session's transcript last answered with: the model an alias such
+   * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
+   */
+  readSessionLaunch?: (target: ClaudeSessionLaunchTarget) => Promise<ObservedLaunchValues>;
+  /**
+   * A value that changes whenever the session file does. While a Claude agent is unsettled, an
+   * unchanged value skips the whole re-read; without this option every list re-reads.
+   */
+  readSessionVersion?: (target: ClaudeSessionLaunchTarget) => Promise<string | undefined>;
+  /** The model and effort a Claude agent's settings files name; consulted only for what argv and the transcript leave open. */
+  readSettingsLaunch?: (target: ClaudeSettingsTarget) => Promise<SettingsLaunch>;
+  /** The model and effort a Gemini (agy) session's transcript last answered with. */
+  readGeminiSessionLaunch?: (target: GeminiSessionLaunchTarget) => Promise<ObservedLaunchValues>;
+  /** A cheap file-version token for a Gemini session file; unchanged values skip re-reads. */
+  readGeminiSessionVersion?: (target: GeminiSessionLaunchTarget) => Promise<string | undefined>;
+  /** The model and effort a Gemini agent's settings files name. */
+  readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
+  onDiagnostic?: (message: string, error?: unknown) => void;
+}>;
+
+/** The session file an unsettled entry waits on, and its version when last read. */
+type SessionRecheck =
+  | Readonly<{ kind: "claude"; session: ClaudeSessionLaunchTarget; version: string }>
+  | Readonly<{ kind: "gemini"; session: GeminiSessionLaunchTarget; version: string }>;
+
+/** `shown` keeps the earlier reading on the row while a re-read is in flight. */
+type CacheEntry =
+  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined }>
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; recheck?: SessionRecheck }>;
+
+type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
+
+type ReadTarget = Readonly<{
+  paneId: string;
+  agentKind: SupportedAgentKind;
+  sessionId: string | undefined;
+  cwd: string | undefined;
+}>;
+
+function supportedKind(agent: string | undefined): SupportedAgentKind | undefined {
+  // Only parse process arguments for harnesses with a launch spelling.
+  const kind = supportedAgentKindFor(agent);
+  return kind === "muse" ? undefined : kind;
+}
+
+// A pane outlives its occupant, so the session is part of the key and a later agent is re-read.
+function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind): string {
+  return [snapshot.pane_id, agentKind, snapshot.agent_session?.value ?? ""].join("\u0000");
+}
+
+/**
+ * Reads each agent's launch argv once per occupant and stamps what it found on every later
+ * `agent.list`. A miss starts the read and forwards the list undecorated; the next heartbeat
+ * list carries the value.
+ */
+export class LaunchReadback {
+  readonly #options: LaunchReadbackOptions;
+  readonly #cache = new Map<string, CacheEntry>();
+
+  public constructor(options: LaunchReadbackOptions) {
+    this.#options = options;
+  }
+
+  public apply(event: RawFeedEvent): RawFeedEvent {
+    if (event.event !== "agent.list") {
+      return event;
+    }
+    const liveKeys = new Set<string>();
+    const agents = event.agents.map((snapshot) => {
+      const agentKind = supportedKind(snapshot.agent);
+      if (agentKind === undefined) {
+        return snapshot;
+      }
+      const key = occupantKey(snapshot, agentKind);
+      liveKeys.add(key);
+      const entry = this.#cache.get(key);
+      const target: ReadTarget = {
+        paneId: snapshot.pane_id,
+        agentKind,
+        sessionId: sessionIdOf(snapshot),
+        cwd: snapshot.cwd ?? undefined,
+      };
+      if (entry === undefined) {
+        this.#read(key, target, undefined);
+        return snapshot;
+      }
+      if (entry.kind === "pending") {
+        return entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
+      }
+      if (!entry.settled) {
+        this.#read(key, target, entry.launch, entry);
+      }
+      return withObservedLaunch(snapshot, entry.launch);
+    });
+    for (const key of [...this.#cache.keys()]) {
+      if (!liveKeys.has(key)) {
+        this.#cache.delete(key);
+      }
+    }
+    return { event: "agent.list", agents };
+  }
+
+  #read(key: string, target: ReadTarget, shown: ReadLaunch | undefined, previous?: ReadEntry): void {
+    // Settles only its own entry: an occupant that left and returned has a newer read in flight.
+    const pending: CacheEntry = { kind: "pending", shown };
+    this.#cache.set(key, pending);
+    this.#readUnlessUnchanged(target, previous).then(
+      (entry) => {
+        if (this.#cache.get(key) === pending) {
+          this.#cache.set(key, entry);
+        }
+      },
+      (error: unknown) => {
+        // Uncached, so the next list retries; the diagnostic keeps a daemon that never answers visible.
+        if (this.#cache.get(key) === pending) {
+          this.#cache.delete(key);
+        }
+        this.#options.onDiagnostic?.(`pane.process_info ${target.paneId} failed; launch stays unknown`, error);
+      },
+    );
+  }
+
+  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
+    if (previous?.recheck !== undefined) {
+      const version = previous.recheck.kind === "claude"
+        ? await this.#options.readSessionVersion?.(previous.recheck.session)
+        : await this.#options.readGeminiSessionVersion?.(previous.recheck.session);
+      if (version !== undefined && version === previous.recheck.version) {
+        return previous;
+      }
+    }
+    return this.#readLaunch(target);
+  }
+
+  async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
+    const processInfo = await this.#options.readProcessInfo(target.paneId);
+    const argv = harnessArgv(processInfo);
+    const otherFlags = argv === undefined ? undefined : relaunchOtherFlags(target.agentKind, argv);
+    if (target.agentKind === "claude") {
+      return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo) ?? target.cwd, otherFlags);
+    }
+    if (target.agentKind === "gemini") {
+      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo) ?? target.cwd);
+    }
+    const launch: ReadLaunch = {
+      ...(argv === undefined ? {} : parseLaunchArgv(target.agentKind, argv)),
+      ...(otherFlags === undefined ? {} : { otherFlags }),
+    };
+    return { kind: "read", launch, settled: true };
+  }
+
+  async #readGeminiLaunch(
+    target: ReadTarget,
+    argv: readonly string[],
+    cwd: string | undefined,
+  ): Promise<CacheEntry> {
+    const readSessionLaunch = this.#options.readGeminiSessionLaunch;
+    const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
+    let recorded: ObservedLaunchValues = {};
+    let recheck: SessionRecheck | undefined;
+    if (transcriptReadable) {
+      const session = { sessionId: target.sessionId };
+      const version = await this.#options.readGeminiSessionVersion?.(session);
+      recheck = version === undefined ? undefined : { kind: "gemini", session, version };
+      try {
+        recorded = await readSessionLaunch(session);
+      } catch (error: unknown) {
+        this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; model stays unknown`, error);
+      }
+    }
+    const fromArgv = geminiLaunch(argv);
+    let model = recorded.model ?? fromArgv.model;
+    let effort = recorded.effort ?? fromArgv.effort;
+    const readSettingsLaunch = this.#options.readGeminiSettingsLaunch;
+    if (readSettingsLaunch !== undefined && (model === undefined || effort === undefined)) {
+      try {
+        const fromFiles = await readSettingsLaunch({ cwd, settingsFile: settingsFilePath(argv) });
+        model ??= fromFiles.model;
+        effort ??= fromFiles.effort;
+      } catch (error: unknown) {
+        this.#options.onDiagnostic?.(`pane ${target.paneId} settings unreadable; skipped`, error);
+      }
+    }
+    const launch: ReadLaunch = {
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+    };
+    // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
+    const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
+    return { kind: "read", launch, settled, ...(recheck === undefined ? {} : { recheck }) };
+  }
+
+  /**
+   * Model: the transcript, then argv, then settings. Effort: `--effort`, the transcript, inline
+   * `--settings`, then the settings files.
+   */
+  async #readClaudeLaunch(
+    target: ReadTarget,
+    argv: readonly string[],
+    cwd: string | undefined,
+    otherFlags: readonly string[] | undefined,
+  ): Promise<CacheEntry> {
+    const readSessionLaunch = this.#options.readSessionLaunch;
+    const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined && cwd !== undefined;
+    let recorded: ObservedLaunchValues = {};
+    let recheck: SessionRecheck | undefined;
+    if (transcriptReadable) {
+      const session = { sessionId: target.sessionId, cwd };
+      // Taken before the read, so a write that lands during it changes the version and is read next time.
+      const version = await this.#options.readSessionVersion?.(session);
+      recheck = version === undefined ? undefined : { kind: "claude", session, version };
+      try {
+        recorded = await readSessionLaunch(session);
+      } catch (error: unknown) {
+        this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; model stays unknown`, error);
+      }
+    }
+    let model = recorded.model ?? claudeArgvModel(argv);
+    let effort = claudeFlagEffort(argv) ?? recorded.effort ?? settingsEffort(inlineSettings(argv), model);
+    const readSettingsLaunch = this.#options.readSettingsLaunch;
+    if (readSettingsLaunch !== undefined && (model === undefined || effort === undefined)) {
+      try {
+        const fromFiles = await readSettingsLaunch({ cwd, settingsFile: settingsFilePath(argv), model });
+        model ??= fromFiles.model;
+        effort ??= fromFiles.effort;
+      } catch (error: unknown) {
+        this.#options.onDiagnostic?.(`pane ${target.paneId} settings unreadable; skipped`, error);
+      }
+    }
+    const profilePinned = flagValues(argv, ["--plugin-dir"]).some(path => PROFILE_PLUGIN_PATH.test(path)) ||
+      target.sessionId !== undefined && await this.#options.readProfilePin?.(target.sessionId) === true;
+    const launch: ReadLaunch = {
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(otherFlags === undefined ? {} : { otherFlags }),
+      ...(profilePinned ? { profilePinned: true } : {}),
+    };
+    // Until the session answers, argv and settings are guesses, so a list after the file changes looks again.
+    const settled = !transcriptReadable || recorded.model !== undefined;
+    return { kind: "read", launch, settled, ...(settled || recheck === undefined ? {} : { recheck }) };
+  }
+}
+
+function sessionIdOf(snapshot: RawAgentSnapshot): string | undefined {
+  const session = snapshot.agent_session;
+  return session?.kind === "id" && session.value.length > 0 ? session.value : undefined;
+}
+
+function withObservedLaunch(
+  snapshot: RawAgentSnapshot,
+  launch: ReadLaunch,
+): RawAgentSnapshot {
+  const observed: RawObservedLaunch = {
+    source: "observed",
+    ...(launch.model === undefined ? {} : { model: launch.model }),
+    ...(launch.effort === undefined ? {} : { effort: launch.effort }),
+    ...(launch.otherFlags === undefined ? {} : { otherFlags: launch.otherFlags }),
+    ...(launch.profilePinned === undefined ? {} : { profilePinned: launch.profilePinned }),
+  };
+  return { ...snapshot, observed_launch: observed };
+}

@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.289
+▝▜██████▀  Sonnet 5.5 with high effort · Claude Max
+ ▝▝   ▝▝   /…/project
+
+⚠ Your login expires in 2 days · run /login to renew
+
+❯ Use AskUserQuestion once with one question "Which label?", header
+  "Label", and exactly two options: "Type something." (description "an
+  ordinary option") and "Blue" (description "a colour"). Do nothing else.
+───────────────────────────────────────────────────────────────────────────
+ ☐ Label
+
+Which label?
+
+❯ 1. Type something.
+     an ordinary option
+  2. Blue
+     a colour
+  3. Type something.
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

@@ -1,0 +1,4 @@
+  First line of an answer still being written.
+
+  - a list item the agent is still writing
+  Why it feels messy right now: tickets drifted across both buckets, and nobody

@@ -1,0 +1,39 @@
+# Back up and restore
+
+[Install overview](../onboarding.md)
+
+Back up the corpus folder on the host with your usual backup tool. Cairn does not automatically back it up. The `cairn backup` command is for older GitHub-backed corpora.
+
+## What to back up
+
+On Windows, `~` means the home folder of the user who installed Cairn. Read corpus paths from the saved config, which names them.
+
+| Back up | Where |
+| --- | --- |
+| The whole corpus folder, on the host | `corpus.authoringRoot` in the machine config. A fresh install saves it at `${XDG_STATE_HOME:-~/.local/state}/cairn/authoring`. |
+| Machine config, which includes your saved setup answers | The `cairn` folder in `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if you set it. |
+| Corpus config, on the host | The `aidb-corpus` folder in `.config` under `~`, even if you set `XDG_CONFIG_HOME`. |
+| Machine credentials and other Cairn state | The `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set. |
+| Corpus write-lock database | `~/.local/state/cairn/corpus-write-lock.db`, even if you set `XDG_STATE_HOME`. |
+| Cloudflare tunnel credentials | The file named by `tunnel.credentialsFile` in the machine config. |
+| herdr sessions and history you want to keep | `~/.config/herdr/`, or `XDG_CONFIG_HOME/herdr` if set. |
+
+Also keep any files you changed outside these folders. Gateway sign-ins can be done again too, but to keep them, save the Docker volumes `teamclaude-data` and `codex-lb-data`. If you attached a SQLite enrichment database, back up the file named by `corpus.databasePath` in the machine config.
+
+These backups hold secrets, so keep them private. Stop Cairn and anything writing through the MCP server before copying files. Otherwise, use a backup tool that takes a consistent snapshot of files and SQLite databases.
+
+## Check the backup
+
+Restore a copy somewhere separate and make sure you can read it: the corpus, a document you wrote recently, and the config and state files above. Also read your backup tool's integrity result, because opening one document doesn't tell you the rest is good.
+
+Keep the original until you've checked that you can recover from the backup.
+
+## Restore
+
+Cairn can only restore around a corpus folder that's still in place, on the machine that had it. Setup checks that the corpus folder is the one it made, so it refuses a folder copied back from a backup, even at the same path.
+
+Put the configs, state and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
+
+If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, but it removes the configs and state, and its preview says which. Put those back before you run setup.
+
+If the corpus folder itself is gone, keep your backup and stop there. Your documents are still in the copy, but Cairn can't set up from it. Don't create an empty corpus in its place.

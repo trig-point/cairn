@@ -1,0 +1,11 @@
+• Working (29m 43s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+  ? 1 question
+    shift+← to answer
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol high fast · ~\Developer\cairn
+  ? for shortcuts                                                                                                                                       ⚠ 2 warnings · f2 to view

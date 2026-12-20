@@ -1,0 +1,1876 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { after } from "node:test";
+import { format, inspect } from "node:util";
+import type { CairnConfig } from "@cairn/contract/config";
+import type { DerivePolicy, EvidenceRole, ExternalRef, KeelSource, Observation, RefreshResult } from "@cairn/contract/tracked-work";
+import type { CredentialVault } from "../src/credential-vault.ts";
+import type { OwnerAccess } from "../src/github-access.ts";
+import { deriveAttention } from "../src/tracked-work-attention.ts";
+import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
+import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
+import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
+import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
+import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
+import { deriveTrackedWork } from "../src/tracked-work-state.ts";
+import { startTrackedWork, TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { busyStoreSetup, holdReadTransaction } from "./support/tracked-work-busy-store.mts";
+import { blob, KEEL_EXPRESSION, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply } from "./support/tracked-work-keel-sample.mts";
+import { PROJECT_UUID, fakeLinear, issue, move, type Call, type Source } from "./tracked-work-linear-fake.mts";
+
+const directory = mkdtempSync(join(tmpdir(), "tracked-work-refresh-"));
+const openedStores: TrackedWorkStore[] = [];
+const openedHolders: DatabaseSync[] = [];
+// Windows cannot delete an open SQLite file, so every store closes before the directory goes.
+after(() => {
+  for (const store of openedStores) store.close();
+  for (const holder of openedHolders) holder.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+const tokenPath = join(directory, "linear.key");
+writeFileSync(tokenPath, "lin_api_fixture", { mode: 0o600 });
+const NOW = new Date("2026-12-05T12:00:00.000Z");
+const NO_COST = { requests: 0, points: 0 };
+const NO_POLICIES = new Map<string, { derive: DerivePolicy; staleAfterMs: null }>();
+const linkReads = (reads: Iterable<readonly [string, RefreshResult<"links">]> = []): LinkReads => Object.assign(new Map(reads), { cost: NO_COST });
+const projectRef = (connectionId = "linear-work", externalId = "project-1") => ({ connectionId, externalId });
+let stores = 0;
+const storePath = () => join(directory, `store-${stores += 1}.sqlite`);
+const OPENED = { stores: openedStores, holders: openedHolders };
+const BUSY_READ = { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" }, readAt: NOW.toISOString() };
+
+function openStore(): TrackedWorkStore {
+  const opened = TrackedWorkStore.open(storePath());
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return assert.fail();
+  openedStores.push(opened.store);
+  return opened.store;
+}
+
+function register(store: TrackedWorkStore, ref = projectRef()): string {
+  const result = store.register({ projectRef: ref, words: "Ship the tracker", tier: "standard", doneCheck: { kind: "merged-prs" } });
+  return result.kind === "registered" ? result.itemId : assert.fail(result.kind);
+}
+
+/** A stepped scheduler: each armed callback waits in `pending` until the test fires it. */
+function steppedSchedule() {
+  const pending: { delayMs: number; callback: () => void }[] = [];
+  return { pending, schedule: (delayMs: number, callback: () => void) => {
+    const entry = { delayMs, callback };
+    pending.push(entry);
+    return () => void pending.splice(0, pending.length, ...pending.filter((other) => other !== entry));
+  } };
+}
+
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
+  const current = typeof source === "function" ? source : () => source;
+  const calls: Call[] = [];
+  const diagnostics: unknown[] = [];
+  const driver = new LinearDriver({
+    connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: keyFileSource(tokenPath),
+    fetchRequest: (url, init) => { const fake = fakeLinear(current()); return fake.fetchRequest(url, init).finally(() => calls.push(...fake.calls)); },
+    now,
+    pageSize: 2,
+    attachmentPageSize: 2,
+    quota: quota ?? new LinearQuota(now),
+  });
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule,
+    diagnostics: (message) => diagnostics.push(message) });
+  return { refresher, calls, diagnostics };
+}
+
+const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
+
+function stored<Role extends EvidenceRole>(observation: Observation<Role>) {
+  return "latest" in observation ? observation : assert.fail("observation is unread");
+}
+const memberIds = (snapshot: { members: readonly { issueRef: { externalId: string } }[] } | undefined) => snapshot?.members.map((member) => member.issueRef.externalId);
+
+const askedIds = (calls: readonly Call[], name: string) => calls.filter((call) => call.name === name)
+  .flatMap((call) => Object.entries(call.variables).filter(([key]) => /^id\d+$/u.test(key)).map(([, id]) => String(id)));
+
+/** The issue IDs one poll asked Linear to read in detail. */
+async function detailsAfterPoll(refresher: TrackedWorkRefresher, calls: readonly Call[], itemId: string): Promise<string[]> {
+  const sent = calls.length;
+  await refresher.refreshItem(itemId);
+  return askedIds(calls.slice(sent), "IssueDetails");
+}
+
+void test("a poll that fails mid-read keeps the complete last good membership, the next poll reads every member in detail, and the one after reads none", async (context) => {
+  const rows = [
+    { name: "an interrupted page", failure: "source-error", reply: () => ({ errors: [{ message: "boom" }], data: null }) },
+    { name: "a rate limit", failure: "rate-limited", reply: () => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
+      { status: 429, headers: { "retry-after": "60" } }) },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let failing = false;
+      let clock = NOW;
+      const { refresher, calls } = linearRefresher(store, () => ({ issues: [issue("a"), issue("b"), issue("c")],
+        respond: (call) => failing && call.variables.after === "2" ? row.reply() : undefined }), undefined, () => clock);
+      const poll = () => detailsAfterPoll(refresher, calls, itemId);
+      assert.deepEqual(await poll(), ["a", "b", "c"]);
+      failing = true;
+      assert.deepEqual(await poll(), []);
+      const membership = stored(membershipOf(store));
+      assert.deepEqual([membership.latest.outcome, membership.latest.failure], ["failed", row.failure]);
+      assert.deepEqual([memberIds(membership.lastGood?.snapshot), memberIds(membership.confirmed?.snapshot ?? undefined)], [["a", "b", "c"], ["a", "b", "c"]]);
+      assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.outcome, "read");
+      failing = false;
+      clock = new Date(NOW.getTime() + 15 * 60_000);
+      assert.deepEqual([await poll(), await poll()], [["a", "b", "c"], []]);
+    });
+  }
+});
+
+void test("a snapshot the store rejects after a good read lands as failed on its own ticket", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let completedWithoutTime = false;
+  const { refresher } = linearRefresher(store, () => ({ issues: [completedWithoutTime ? issue("a", "completed", { completedAt: null }) : issue("a")] }));
+  await refresher.refreshItem(itemId);
+  completedWithoutTime = true;
+  await refresher.refreshItem(itemId);
+  const membership = stored(membershipOf(store));
+  assert.deepEqual([membership.latest.outcome, membership.latest.failure, membership.latest.sequence], ["failed", "snapshot-rejected", 4]);
+  assert.deepEqual(memberIds(membership.lastGood?.snapshot), ["a"]);
+});
+
+void test("each item is read by its own connection's driver and an unknown connection fails, and each read is logged with its outcome", async () => {
+  const store = openStore();
+  const read = (project: RefreshResult<"project">["readAt"]): MembershipRead => ({
+    project: { outcome: "read", snapshot: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" }, readAt: project, sourceChangedAt: null },
+    membership: { outcome: "read", snapshot: { members: [] }, readAt: project, sourceChangedAt: null },
+    cost: NO_COST,
+  });
+  const asked: string[] = [];
+  const driver = (name: string): TrackerDriver => ({ refreshIntervalMs: 60_000, readMembership: (projectId) => { asked.push(`${name}:${projectId}`); return Promise.resolve(read(NOW.toISOString())); }, readLinks: () => Promise.resolve(linkReads()) });
+  const registry = new TrackerDriverRegistry(new Map([["linear-a", driver("a")], ["linear-b", driver("b")]]));
+  for (const ref of [projectRef("linear-a", "pa"), projectRef("linear-b", "pb"), projectRef("linear-c", "pc")]) register(store, ref);
+  const diagnostics: unknown[] = [];
+  await new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry, now: () => NOW, schedule: steppedSchedule().schedule, diagnostics: (message) => diagnostics.push(message) }).start();
+  assert.deepEqual(asked.sort(), ["a:pa", "b:pb"]);
+  assert.deepEqual(diagnostics.map(String).sort(), ["linear-a/pa: read, 0 requests, 0 points.", "linear-b/pb: read, 0 requests, 0 points.", "linear-c/pc: connection-unknown, 0 requests, 0 points."].map((line) => `Tracked work: read ${line}`));
+  assert.equal(stored(membershipOf(store, projectRef("linear-c", "pc"))).latest.failure, "connection-unknown");
+});
+
+void test("a reopen seen only in history fails the read with no commit and no link read, a re-completion keeps the later time, and a failed next attempt keeps what was stored", async (context) => {
+  const toCompleted = move("h1", "2026-12-04T00:00:00.000Z", "started", "completed");
+  const reopen = move("h2", "2026-12-05T00:00:00.000Z", "completed", "started");
+  const completion = (sourceChangedAt: string, sequence: number) => ({ sourceChangedAt, sequence, startedAt: NOW.toISOString() });
+  const sibling = issue("b", "completed", { completedAt: "2026-12-03T00:00:00.000Z" });
+  const siblingHistory = [move("b1", "2026-12-03T00:00:00.000Z", "started", "completed")];
+  const rows = [
+    { name: "complete then reopen during the read: the read fails as unresolved, keeping the stored members, and reads no links",
+      page: issue("a", "completed", { completedAt: "2026-12-04T00:00:00.000Z" }),
+      history: [toCompleted, reopen, move("h3", "2026-12-05T01:00:00.000Z", "started", "unstarted"), move("h4", "2026-12-05T02:00:00.000Z", "unstarted", "started"),
+        move("h5", "2026-12-05T03:00:00.000Z", null, null)],
+      outcome: ["failed", "completion-unresolved"], completion: null, links: [] },
+    { name: "reopen then re-complete: the later completion is kept", page: issue("a", "completed", { completedAt: "2026-12-04T00:00:00.000Z" }),
+      history: [toCompleted, reopen, move("h3", "2026-12-06T00:00:00.000Z", "started", "completed")], outcome: ["read", null],
+      completion: completion("2026-12-06T00:00:00.000Z", 5), links: ["a"] },
+    { name: "reopen only: the page says started, the read succeeds with no completion", page: issue("a", "started", { completedAt: "2026-12-04T00:00:00.000Z" }),
+      history: [toCompleted, reopen], outcome: ["read", null], completion: null, links: [] },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let attempt: "started" | "row" | "failed" = "started";
+      const { refresher, calls } = linearRefresher(store, () => ({
+        issues: [attempt === "row" ? row.page : issue("a", "started"), sibling],
+        details: { a: { history: attempt === "started" ? [] : row.history }, b: { history: siblingHistory } },
+        respond: () => attempt === "failed" ? { errors: [{ message: "boom" }], data: null } : undefined,
+      }));
+      const completions = () => {
+        const membership = stored(membershipOf(store));
+        const confirmed = membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot : undefined;
+        return [membership.lastGood?.snapshot, confirmed].map((snapshot) => snapshot?.members.map((member) => member.presence === "present" && member.completion));
+      };
+      await refresher.refreshItem(itemId);
+      attempt = "row";
+      const sent = calls.length;
+      await refresher.refreshItem(itemId);
+      assert.deepEqual(askedIds(calls.slice(sent), "IssueLinks"), row.links);
+      const membership = stored(membershipOf(store));
+      assert.deepEqual([membership.latest.outcome, membership.latest.failure], row.outcome);
+      const expected = [row.completion, completion("2026-12-03T00:00:00.000Z", 2)];
+      assert.deepEqual(completions(), [expected, expected]);
+      const project = stored(store.readObservation(projectRef(), { role: "project" }));
+      assert.deepEqual([project.latest.outcome, project.confirmed?.sequence], ["read", project.latest.sequence]);
+      attempt = "failed";
+      await refresher.refreshItem(itemId);
+      assert.equal(stored(membershipOf(store)).latest.outcome, "failed");
+      assert.deepEqual(completions(), [expected, expected]);
+    });
+  }
+});
+
+void test("an item registered after start is read on its connection's next tick", async () => {
+  const store = openStore();
+  const { pending, schedule } = steppedSchedule();
+  const { refresher } = linearRefresher(store, { issues: [issue("a")] }, schedule);
+  await refresher.start();
+  assert.deepEqual(pending.map((entry) => entry.delayMs), [900_000, 225_000]);
+  const itemId = register(store);
+  assert.deepEqual(membershipOf(store), { outcome: "unread" });
+  pending.shift()?.callback();
+  // The tick begins its project and membership tickets at once, so the shared counter's next value is 3, not 1.
+  const probe = store.beginRefresh(projectRef("probe"), { role: "project" }, NOW.toISOString());
+  assert.equal(probe.kind === "begun" && probe.ticket.sequence, 3);
+  await refresher.refreshItem(itemId);
+  assert.equal(stored(membershipOf(store)).latest.outcome, "read");
+  assert.deepEqual(pending.map((entry) => entry.delayMs), [225_000, 900_000]);
+});
+
+void test("a reply delivered after shutdown commits nothing", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let deliver: (response: Response) => void = () => {};
+  let asked: () => void = () => {};
+  const requested = new Promise<void>((resolve) => { asked = resolve; });
+  const driver = new LinearDriver({
+    connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: keyFileSource(tokenPath),
+    fetchRequest: () => new Promise<Response>((resolve) => { deliver = resolve; asked(); }),
+    now: () => NOW,
+    quota: new LinearQuota(() => NOW),
+  });
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW, schedule: steppedSchedule().schedule });
+  const reading = refresher.refreshItem(itemId);
+  await requested;
+  const stopped = refresher.stop();
+  deliver(Response.json({ data: { project: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", updatedAt: NOW.toISOString(), externalLinks: { nodes: [] }, issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+  await Promise.all([reading, stopped]);
+  assert.deepEqual(membershipOf(store), { outcome: "unread" });
+  assert.deepEqual(store.readObservation(projectRef(), { role: "project" }), { outcome: "unread" });
+});
+
+const pr = (number: number) => `https://github.com/trig-point/cairn/pull/${number}`;
+const done = (id: string, completedAt: string, attachments: readonly string[] = [pr(1)]) =>
+  [issue(id, "completed", { completedAt }), { attachments }] as const;
+const X = "2026-12-01T00:00:00.000Z";
+const Y = "2026-12-03T00:00:00.000Z";
+
+function completedSource(entries: readonly (readonly [Record<string, unknown>, { attachments: readonly string[] }])[], extra: Partial<Source> = {}): Source {
+  return { issues: entries.map(([node]) => node), details: Object.fromEntries(entries.map(([node, detail]) => [String(node.id), detail])), ...extra };
+}
+
+const linkRows = (store: TrackedWorkStore, id: string) => store.listObservations("links", { connectionId: "linear-work", externalId: id });
+
+void test("a completed member's links are read under the completion its membership read stamped", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const source = completedSource([done("c", X, [pr(2641)])]);
+  const { refresher, calls } = linearRefresher(store, { ...source, issues: [issue("a", "started"), issue("b", "canceled"), ...source.issues] });
+  await refresher.refreshItem(itemId);
+  const member = stored(membershipOf(store)).lastGood?.snapshot.members.find((entry) => entry.issueRef.externalId === "c");
+  assert.ok(member?.presence === "present" && member.completion !== null);
+  assert.deepEqual(member.completion, { sourceChangedAt: X, sequence: 2, startedAt: NOW.toISOString() });
+  const links = stored(store.readObservation(member.issueRef, { role: "links", completion: member.completion }));
+  assert.deepEqual([links.latest.outcome, links.lastGood?.snapshot], ["read", { links: [{ prRef: { connectionId: "github-work", externalId: "trig-point/cairn#2641" }, linkGeneration: 3 }] }]);
+  assert.deepEqual([linkRows(store, "a"), linkRows(store, "b")], [[], []]);
+  assert.deepEqual(calls.filter((call) => call.name === "IssueLinks").map((call) => call.variables.id0), ["c"]);
+});
+
+void test("the read log line carries the requests a read sent and their summed points, with points unknown once a request gets no reply or a reply has no cost", async () => {
+  const source = completedSource([done("c", X, [pr(2641)])]);
+  const issues = [issue("a", "started"), ...source.issues];
+  const store = openStore();
+  const itemId = register(store);
+  const priced = linearRefresher(store, { ...source, issues, complexity: () => 7 });
+  const expected: string[] = [];
+  // The first read sends the list, detail and link batches; the second is a no-change poll.
+  for (const poll of [0, 1]) {
+    const sent = priced.calls.length;
+    await priced.refresher.refreshItem(itemId);
+    const requests = priced.calls.length - sent;
+    expected.push(`Tracked work: read linear-work/project-1: read, ${requests} requests, ${requests * 7} points.`);
+    if (poll === 0) assert.ok(priced.calls.some((call) => call.name === "IssueLinks"));
+  }
+  const readLines = (lines: readonly unknown[]) => lines.filter((line) => String(line).startsWith("Tracked work: read "));
+  assert.deepEqual(readLines(priced.diagnostics), expected);
+  const second = openStore();
+  const unpriced = linearRefresher(second, { ...source, issues, complexity: (call) => call.name === "ProjectIssues" ? undefined : 7 });
+  await unpriced.refresher.refreshItem(register(second));
+  assert.deepEqual(readLines(unpriced.diagnostics), [`Tracked work: read linear-work/project-1: read, ${unpriced.calls.length} requests, points unknown.`]);
+  const third = openStore();
+  const lost = linearRefresher(third, { ...source, issues, complexity: () => 7, respond: (call) => { if (call.name === "IssueDetails") throw new Error("socket closed"); return undefined; } });
+  await lost.refresher.refreshItem(register(third));
+  assert.deepEqual(readLines(lost.diagnostics), ["Tracked work: read linear-work/project-1: unreachable, 3 requests, points unknown."]);
+});
+
+void test("a member whose links fail keeps its last good links while its sibling and the membership stay read", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let failB = false;
+  const source = completedSource([done("a", X), done("b", X, [pr(2), pr(3), pr(4)])], {
+    respond: (call) => failB && call.name === "IssueAttachments" && call.variables.id === "b" ? { errors: [{ message: "boom" }], data: null } : undefined,
+  });
+  let clock = NOW;
+  const { refresher } = linearRefresher(store, () => source, undefined, () => clock);
+  await refresher.refreshItem(itemId);
+  failB = true;
+  clock = new Date(NOW.getTime() + 60 * 60_000);
+  await refresher.refreshItem(itemId);
+  const [rowA] = linkRows(store, "a");
+  const [rowB] = linkRows(store, "b");
+  assert.deepEqual([rowA?.latest.outcome, rowA?.latest.sequence], ["read", 7]);
+  assert.deepEqual([rowB?.latest.outcome, rowB?.latest.failure], ["failed", "source-error"]);
+  assert.deepEqual(rowB?.lastGood?.snapshot.links.map((link) => link.prRef.externalId), ["trig-point/cairn#2", "trig-point/cairn#3", "trig-point/cairn#4"]);
+  assert.equal(stored(membershipOf(store)).latest.outcome, "read");
+});
+
+void test("each member's link scope comes from a membership read taken just before its ticket begins", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const ids = Array.from({ length: 11 }, (_, index) => `m${String(index + 1).padStart(2, "0")}`);
+  let recompleted = false;
+  const respond = (call: Call) => {
+    if (call.name !== "IssueLinks" || recompleted) return undefined;
+    recompleted = true;
+    // Another reader commits a membership read in which m11 was completed again, while the first batch is in flight.
+    const confirmed = stored(membershipOf(store)).confirmed;
+    const members = (confirmed?.outcome === "read" ? confirmed.snapshot.members : []).map((member) => {
+      if (member.presence !== "present") return member;
+      const { completion, retainedHistory, ...rest } = member;
+      void completion;
+      void retainedHistory;
+      return rest.issueRef.externalId === "m11" ? { ...rest, completedAt: Y } : rest;
+    });
+    const begun = store.beginRefresh(projectRef(), { role: "membership" }, NOW.toISOString());
+    assert.ok(begun.kind === "begun");
+    store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { members }, readAt: NOW.toISOString(), sourceChangedAt: null });
+    return undefined;
+  };
+  const { refresher } = linearRefresher(store, completedSource(ids.map((id) => done(id, X)), { respond }));
+  await refresher.refreshItem(itemId);
+  assert.deepEqual(linkRows(store, "m11").map((row) => row.scope.completion.sourceChangedAt), [Y]);
+  assert.deepEqual(linkRows(store, "m01").map((row) => row.scope.completion.sourceChangedAt), [X]);
+});
+
+void test("a membership read the store rejects starts no link read in that attempt", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let rejected = false;
+  const { refresher, calls } = linearRefresher(store, () => completedSource([[issue("a", "completed", { completedAt: rejected ? null : X }), { attachments: [pr(1)] }]]));
+  await refresher.refreshItem(itemId);
+  rejected = true;
+  await refresher.refreshItem(itemId);
+  assert.equal(stored(membershipOf(store)).latest.failure, "snapshot-rejected");
+  assert.deepEqual(linkRows(store, "a").map((row) => row.latest.sequence), [3]);
+  assert.equal(calls.filter((call) => call.name === "IssueLinks").length, 1);
+});
+
+void test("a completion that returns after a recompletion gets a new link scope and a new generation for the same PR", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let completedAt = X;
+  const { refresher } = linearRefresher(store, () => completedSource([done("a", completedAt)]));
+  for (const time of [X, Y, X]) {
+    completedAt = time;
+    await refresher.refreshItem(itemId);
+  }
+  const rows = linkRows(store, "a").map((row) => [row.scope.completion.sourceChangedAt, row.scope.completion.sequence, row.latest.sequence,
+    row.lastGood?.snapshot.links.map((link) => link.linkGeneration)]);
+  assert.deepEqual(rows, [[X, 8, 9, [9]], [Y, 5, 6, [6]], [X, 2, 3, [3]]]);
+});
+
+void test("a full read after a failure still keeps a stored member the list left out while Linear places it in the project", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let step: "first" | "failed" | "omitted" = "first";
+  const { refresher } = linearRefresher(store, () => ({
+    issues: step === "omitted" ? [issue("a"), issue("c")] : [issue("a"), issue("b"), issue("c")],
+    placements: { b: { trashed: false, project: { id: PROJECT_UUID } } },
+    respond: (call) => step === "failed" && call.variables.after === "2" ? { errors: [{ message: "boom" }], data: null } : undefined,
+  }));
+  for (const next of ["first", "failed", "omitted"] as const) {
+    step = next;
+    await refresher.refreshItem(itemId);
+  }
+  const membership = stored(membershipOf(store));
+  assert.deepEqual([membership.latest.outcome, membership.latest.failure, memberIds(membership.lastGood?.snapshot)], ["failed", "membership-incomplete", ["a", "b", "c"]]);
+});
+
+void test("links are read for a new completion and retried after a failure on the next poll, every other scope only on the hourly sweep, and a completed member's stored blockers with its sweep", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let clock = NOW;
+  const blockedC = [issue("c", "completed", { completedAt: X }), { attachments: [pr(1)], relations: [{ type: "blocks", issue: { id: "outside", identifier: "CAI-9", state: { type: "started", name: "Started" } } }] }] as const;
+  let entries: readonly (readonly [Record<string, unknown>, { attachments: readonly string[] }])[] = [blockedC];
+  let failD = true;
+  const respond = (call: Call) => failD && call.name === "IssueLinks" && call.variables.id0 === "d" ? { errors: [{ message: "boom" }], data: null } : undefined;
+  const { refresher, calls } = linearRefresher(store, () => completedSource(entries, { respond }), undefined, () => clock);
+  const poll = async (minutes: number) => {
+    clock = new Date(NOW.getTime() + minutes * 60_000);
+    const sent = calls.length;
+    await refresher.refreshItem(itemId);
+    return [askedIds(calls.slice(sent), "IssueLinks"), askedIds(calls.slice(sent), "IssueBlockerPages")];
+  };
+  assert.deepEqual(await poll(0), [["c"], []]);
+  entries = [blockedC, done("d", Y)];
+  assert.deepEqual(await poll(15), [["d"], []]);
+  failD = false;
+  assert.deepEqual([await poll(30), await poll(45), await poll(60)], [[["d"], []], [[], []], [["c"], ["c"]]]);
+  assert.deepEqual(linkRows(store, "d").map((row) => [row.latest.outcome, row.lastGood?.snapshot.links.length]), [["read", 1]]);
+});
+
+void test("a store closed during the startup sweep is not read again and the sweep ends without throwing", async () => {
+  const store = openStore();
+  for (let index = 0; index < 10; index += 1) register(store, projectRef("linear-work", `project-${index}`));
+  let closed = false;
+  const readsAfterClose: string[] = [];
+  const item = store.item.bind(store);
+  store.item = (itemId) => { if (closed) readsAfterClose.push(itemId); return item(itemId); };
+  let deliver: () => void = () => {};
+  let asked: () => void = () => {};
+  const requested = new Promise<void>((resolve) => { asked = resolve; });
+  const failed = { outcome: "failed", failure: "aborted", readAt: NOW.toISOString() } as const;
+  const driver: TrackerDriver = { refreshIntervalMs: 60_000, readMembership: () => new Promise((resolve) => { deliver = () => resolve({ project: failed, membership: failed, cost: NO_COST }); asked(); }), readLinks: () => Promise.resolve(linkReads()) };
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW, schedule: steppedSchedule().schedule });
+  const sweep = refresher.start();
+  await requested;
+  const stopped = refresher.stop();
+  deliver();
+  await stopped;
+  store.close();
+  closed = true;
+  openedStores.splice(openedStores.indexOf(store), 1);
+  await sweep;
+  assert.deepEqual(readsAfterClose, []);
+});
+
+type PrState = "open" | "merged" | "closed" | "missing";
+const MINUTE = 60_000;
+const READY: OwnerAccess = { kind: "ready", token: "fixture-credential", generation: "g1" };
+
+/** One PR as GitHub's GraphQL answers it for each state; a missing PR is a null `pullRequest`. */
+function pullRequestOf(number: number, state: PrState) {
+  const merged = state === "merged";
+  return state === "missing" ? null : { number, title: `PR ${number}`, state: merged ? "MERGED" : state === "open" ? "OPEN" : "CLOSED", merged,
+    mergedAt: merged ? "2026-12-04T00:00:00Z" : null, closedAt: state === "closed" ? "2026-12-04T00:00:00Z" : null, mergeCommit: merged ? { oid: "a".repeat(40) } : null };
+}
+
+/** GitHub's reply for the aliases asked: each PR as `states` says, open when unlisted, with a missing PR's NOT_FOUND error. */
+function githubReply(variables: Record<string, unknown>, aliases: readonly string[], states: ReadonlyMap<string, PrState>): Response {
+  const entries: [string, unknown][] = [["rateLimit", { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-05T13:00:00Z" }]];
+  const errors: unknown[] = [];
+  for (const alias of aliases) {
+    const [number, repository, owner] = [Number(variables[`number${alias}`]), String(variables[`name${alias}`]), String(variables.owner)];
+    const pullRequest = pullRequestOf(number, states.get(`${owner}/${repository}#${number}`) ?? "open");
+    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, pullRequest }]);
+    if (pullRequest === null) errors.push({ type: "NOT_FOUND", path: [`pr${alias}`, "pullRequest"], message: "Could not resolve to a PullRequest" });
+  }
+  return Response.json({ data: Object.fromEntries(entries), ...errors.length === 0 ? {} : { errors } });
+}
+
+/** The GitHub transport: records each call's owner and PR numbers, then fails the owner or answers from `states`. */
+function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; states: ReadonlyMap<string, PrState>; failing: ReadonlySet<string>; limited: ReadonlySet<string>; unauthorized: ReadonlySet<string>; onSend: () => void; keel: { asked: string[]; reply: () => Response } }): typeof fetch {
+  return (_url, init) => {
+    const { variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { variables: Record<string, unknown> };
+    if (typeof variables.expression === "string") {
+      fake.keel.asked.push(variables.expression);
+      return Promise.resolve(fake.keel.reply());
+    }
+    const owner = String(variables.owner);
+    const aliases = Object.keys(variables).filter((key) => key.startsWith("name")).map((key) => key.slice(4));
+    fake.calls.push({ owner, numbers: aliases.map((alias) => Number(variables[`number${alias}`])) });
+    fake.onSend();
+    if (fake.unauthorized.has(owner)) return Promise.resolve(new Response("bad credentials", { status: 401 }));
+    if (fake.limited.has(owner)) return Promise.resolve(new Response("slow down", { status: 429, headers: { "retry-after": "2400" } }));
+    return Promise.resolve(fake.failing.has(owner) ? new Response("down", { status: 500 }) : githubReply(variables, aliases, fake.states));
+  };
+}
+
+type Linked = { id: string; completedAt: string; category: "completed" | "canceled"; prs: string[]; project: string };
+const present = ({ id, completedAt, category }: Linked) => ({ issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
+  title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
+  blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
+
+/** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
+function mergeSetup(options: { intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean } = {}) {
+  const intervalMs = options.intervalMs ?? 15 * MINUTE;
+  const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
+  const store = busy?.store ?? openStore();
+  const itemId = register(store);
+  if (options.keelSource !== undefined) assert.equal(store.updateInputs(itemId, 1, { keelSource: options.keelSource }).kind, "updated");
+  const itemIds = [itemId];
+  const keel = { asked: [] as string[], reply: () => Response.json(keelReply(blob())) };
+  const owners = new Map<string, OwnerAccess>();
+  const states = new Map<string, PrState>();
+  const failing = new Set<string>();
+  const limited = new Set<string>();
+  const unauthorized = new Set<string>();
+  const calls: { owner: string; numbers: number[] }[] = [];
+  const members: Linked[] = [];
+  const linkFailure: { reason?: string } = {};
+  const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
+  let clock = NOW;
+  const driver: TrackerDriver = {
+    refreshIntervalMs: intervalMs,
+    readMembership: (projectId) => Promise.resolve({
+      project: { outcome: "read", snapshot: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work", ...linked.current === undefined ? {} : { keelSource: linked.current } }, readAt: clock.toISOString(), sourceChangedAt: null },
+      membership: { outcome: "read", snapshot: { members: members.filter((member) => member.project === projectId).map(present) }, readAt: clock.toISOString(), sourceChangedAt: null },
+      cost: NO_COST,
+    }),
+    readLinks: (ids) => Promise.resolve(linkReads(ids.map((id): [string, RefreshResult<"links">] => [id, linkFailure.reason !== undefined ? { outcome: "failed", failure: linkFailure.reason, readAt: clock.toISOString() }
+      : { outcome: "read", readAt: clock.toISOString(), sourceChangedAt: null,
+        snapshot: { links: members.find((member) => member.id === id)!.prs.map((externalId) => ({ prRef: { connectionId: "github-work", externalId } })) } }]))),
+  };
+  const access = (owner: string) => {
+    options.onAccess?.(store);
+    return Promise.resolve(owners.get(owner) ?? READY);
+  };
+  const reader = new GitHubMergeReader({
+    access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps },
+    fetchRequest: githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) }),
+  });
+  const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
+  const stepped = steppedSchedule();
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader });
+  const link = (id: string, prs: string[], completedAt = X, category: "completed" | "canceled" = "completed", project = "project-1") => { members.push({ id, completedAt, category, prs, project }); };
+  const addProject = (externalId: string) => { itemIds.push(register(store, projectRef("linear-work", externalId))); return itemIds.at(-1)!; };
+  const poll = async (minutes: number) => {
+    clock = new Date(NOW.getTime() + minutes * MINUTE);
+    const sent = calls.length;
+    for (const id of itemIds) await refresher.refreshItem(id);
+    return calls.slice(sent);
+  };
+  const rows = (externalId: string) => store.listObservations("merge", { connectionId: "github-work", externalId });
+  /** Runs the one timer a read left armed, at the time given, and returns the GitHub calls it made. */
+  const wake = async (minutes: number) => {
+    clock = new Date(NOW.getTime() + minutes * MINUTE);
+    const sent = calls.length;
+    stepped.pending.pop()?.callback();
+    await refresher.idle();
+    return calls.slice(sent);
+  };
+  const state = () => deriveTrackedWork({ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!), evaluatedAt: clock.getTime(), policy: derive });
+  const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
+    items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], neglectWindowMs: new Map(), claims: [],
+    policyFor: () => ({ derive, staleAfterMs: null }) });
+  return { store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linked, pending: stepped.pending, holder: busy?.holder };
+}
+const cairnPr = (number: number) => `trig-point/cairn#${number}`;
+
+void test("a completed member's merged PR moves the item to Done, an open one keeps it In review, and PRs all closed unmerged leave it In progress", async () => {
+  for (const [prState, outcome] of [["merged", "done"], ["open", "in-review"], ["closed", "in-progress"]] as const) {
+    const { link, states, poll, state, page } = mergeSetup();
+    states.set(cairnPr(1), prState);
+    link("a", [cairnPr(1)]);
+    link("z", [cairnPr(9)], X, "canceled");
+    assert.deepEqual((await poll(0)).map((call) => call.numbers), [[1]], "the canceled member contributes no PR");
+    assert.equal(state().state, outcome);
+    const detail = page().selection;
+    assert.ok(detail.kind === "project");
+    assert.equal(detail.detail.pullRequests[0]?.title, "PR 1");
+  }
+});
+
+void test("each scope of a shared PR gets its own ticket before the send, so a reply never overwrites a newer read of that scope", async () => {
+  const pullRef: ExternalRef = { connectionId: "github-work", externalId: cairnPr(1) };
+  const open = { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null, snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "open" } } as const;
+  const { link, poll, rows, states } = mergeSetup({ onSend: (store) => {
+    // While the send is in flight, a newer read of member a's scope commits.
+    const members = stored(membershipOf(store)).confirmed?.snapshot?.members ?? [];
+    const member = members.find((entry) => entry.presence === "present" && entry.issueRef.externalId === "a");
+    assert.ok(member?.presence === "present" && member.completion !== null);
+    const links = stored(store.readObservation(member.issueRef, { role: "links", completion: member.completion }));
+    const scope = { role: "merge", memberRef: member.issueRef, completion: member.completion, linkGeneration: links.confirmed?.snapshot?.links[0]?.linkGeneration ?? 0 } as const;
+    const newer = store.beginRefresh(pullRef, scope, NOW.toISOString());
+    assert.ok(newer.kind === "begun");
+    store.commitRefresh(newer.ticket, open);
+  } });
+  states.set(cairnPr(1), "merged");
+  link("a", [cairnPr(1)]);
+  link("b", [cairnPr(1)], Y);
+  assert.deepEqual((await poll(0)).map((call) => call.numbers), [[1]], "one read serves both scopes");
+  assert.deepEqual(rows(cairnPr(1)).map((row) => [row.scope.memberRef.externalId, row.confirmed?.snapshot?.state]).sort(), [["a", "open"], ["b", "merged"]]);
+});
+
+void test("open and absent PRs are read again on the link sweep, a merged or closed one never, and a newly linked PR at once", async () => {
+  const { link, poll, states, rows } = mergeSetup();
+  states.set(cairnPr(1), "open");
+  states.set(cairnPr(2), "merged");
+  states.set(cairnPr(3), "missing");
+  states.set(cairnPr(4), "closed");
+  link("a", [cairnPr(1), cairnPr(2), cairnPr(3), cairnPr(4)]);
+  const asked = async (minutes: number) => (await poll(minutes)).flatMap((call) => call.numbers);
+  assert.deepEqual(await asked(0), [1, 2, 3, 4]);
+  assert.deepEqual([await asked(15), await asked(30), await asked(45)], [[], [], []]);
+  assert.deepEqual(await asked(60), [1, 3]);
+  link("b", [cairnPr(5)], Y);
+  assert.deepEqual([await asked(75), await asked(120)], [[5], [1, 3]]);
+  assert.equal(rows(cairnPr(3))[0]?.confirmed?.outcome, "absent");
+});
+
+void test("a failed read waits longer after each failure, and a group that fails is skipped past", async () => {
+  const { link, poll, states, failing, limited, rows } = mergeSetup();
+  states.set("acme/tool#1", "open");
+  link("a", [cairnPr(1), "acme/tool#1"]);
+  failing.add("trig-point");
+  const asked = async (minutes: number) => (await poll(minutes)).map((call) => `${call.owner}:${call.numbers.join()}`);
+  assert.deepEqual(await asked(0), ["trig-point:1", "acme:1"]);
+  assert.equal(rows(cairnPr(1))[0]?.latest.failure, "http-500");
+  assert.equal(rows("acme/tool#1")[0]?.latest.outcome, "read");
+  assert.deepEqual([await asked(15), await asked(30), await asked(45), await asked(60)], [[], ["trig-point:1"], [], ["acme:1"]]);
+  failing.clear();
+  assert.deepEqual([await asked(75), await asked(120)], [[], ["acme:1", "trig-point:1"]]);
+  assert.equal(rows(cairnPr(1))[0]?.latest.outcome, "read");
+  // A 429 with Retry-After 40 minutes: the retry due during the cooldown is deferred without a write, so it runs once the cooldown ends.
+  limited.add("trig-point");
+  assert.deepEqual(await asked(180), ["trig-point:1", "acme:1"]);
+  limited.clear();
+  assert.deepEqual([await asked(210), await asked(225)], [[], ["trig-point:1"]]);
+});
+
+void test("a missing or denied owner makes no GitHub call and shows one no-access line, and only a change to that owner's row reads it again", async () => {
+  const { link, addProject, poll, owners, rows, page } = mergeSetup();
+  owners.set("contoso", { kind: "no-access", reason: "denied" });
+  link("a", ["contoso/app#3", "contoso/app#4"]);
+  assert.deepEqual(await poll(0), []);
+  assert.equal(rows("contoso/app#3")[0]?.latest.failure, "no-access");
+  const selection = page().selection;
+  assert.ok(selection.kind === "project");
+  assert.deepEqual(selection.detail.noAccess, ["contoso"]);
+  const before = rows("contoso/app#3")[0]?.latest.sequence;
+  owners.set("trig-point", { kind: "no-access", reason: "missing" });
+  assert.deepEqual([await poll(15), await poll(30)], [[], []]);
+  assert.equal(rows("contoso/app#3")[0]?.latest.sequence, before, "no new read began");
+  owners.set("contoso", READY);
+  assert.deepEqual((await poll(45)).map((call) => call.owner), ["contoso"]);
+  assert.equal(rows("contoso/app#3")[0]?.confirmed?.outcome, "read");
+  // A removal reaches every project whose rows the owner covers, not only the first one read.
+  const second = addProject("project-2");
+  link("b", ["contoso/web#5"], X, "completed", "project-2");
+  assert.deepEqual((await poll(46)).map((call) => call.numbers), [[5]]);
+  owners.set("contoso", { kind: "no-access", reason: "missing" });
+  assert.deepEqual(await poll(106), []);
+  assert.deepEqual([page(), page(second)].map(({ selection }) => selection.kind === "project" ? selection.detail.noAccess : null), [["contoso"], ["contoso"]]);
+  // An unchecked row is temporary: no send and no write, so the saved read and its rank hold until the row recovers.
+  link("c", ["acme/tool#7"]);
+  assert.deepEqual((await poll(107)).map((call) => call.numbers), [[7]]);
+  const saved = rows("acme/tool#7")[0]?.latest;
+  owners.set("acme", { kind: "unchecked" });
+  link("d", ["acme/tool#8"], Y);
+  assert.deepEqual(await poll(170), []);
+  assert.deepEqual([rows("acme/tool#7")[0]?.latest, rows("acme/tool#8")], [saved, []]);
+  owners.set("acme", READY);
+  assert.deepEqual((await poll(171)).map((call) => call.numbers), [[7, 8]], "the due open PR goes before the never-read one");
+});
+
+void test("after GitHub rejects a credential, its cached refusal sends nothing and leaves the attempt time and sequence unchanged", async () => {
+  const { link, poll, unauthorized, rows } = mergeSetup();
+  link("a", [cairnPr(1)]);
+  unauthorized.add("trig-point");
+  assert.equal((await poll(0)).length, 1);
+  const refused = rows(cairnPr(1))[0]?.latest;
+  assert.equal(refused?.failure, "no-access");
+  assert.deepEqual([(await poll(15)).length, (await poll(30)).length], [0, 0]);
+  assert.deepEqual(rows(cairnPr(1))[0]?.latest, refused);
+});
+
+void test("a Settings removal reaches a later-due PR of the same owner, not only the first one due", async () => {
+  const { link, poll, owners, rows } = mergeSetup();
+  link("a", [cairnPr(1)]);
+  await poll(0);
+  link("b", [cairnPr(2)], Y);
+  assert.deepEqual((await poll(20)).map((call) => call.numbers), [[2]]);
+  owners.set("trig-point", { kind: "no-access", reason: "missing" });
+  assert.deepEqual(await poll(60), []);
+  assert.deepEqual([cairnPr(1), cairnPr(2)].map((pr) => rows(pr)[0]?.latest.failure), ["no-access", "no-access"]);
+});
+
+void test("open PRs are served first when the reader's sends run out, newest completion first among the rest", async () => {
+  const { link, poll, states } = mergeSetup({ intervalMs: 30_000, caps: { aliasesPerCall: 1 } });
+  for (const number of [1, 2, 3, 4]) states.set(cairnPr(number), "open");
+  link("a", [cairnPr(1)], X);
+  link("b", [cairnPr(2)], Y);
+  const served = async (minutes: number) => (await poll(minutes)).flatMap((call) => call.numbers);
+  assert.deepEqual(await served(0), [2], "unread, newest completion first");
+  assert.deepEqual(await served(1), [1], "the deferred one is read next");
+  link("c", [cairnPr(3)], "2026-12-04T00:00:00.000Z");
+  assert.deepEqual(await served(61), [2], "an open PR that is due goes before the unread one");
+  assert.deepEqual(await served(62), [1], "a due open PR the budget deferred keeps its rank over the unread one");
+});
+
+void test("a first fill reads one call per fifty PRs: two reads at a 600 s interval, one at 3,600 s (scaled to 1 alias per call)", async () => {
+  for (const [intervalMs, reads] of [[600_000, [20, 4]], [3_600_000, [24]]] as const) {
+    const { link, poll } = mergeSetup({ intervalMs, caps: { aliasesPerCall: 1 } });
+    for (let index = 0; index < 24; index += 1) link(`m${index}`, [cairnPr(index + 1)]);
+    const sizes: number[] = [];
+    for (let index = 0; index < reads.length; index += 1) sizes.push((await poll(index * (intervalMs / MINUTE))).length);
+    assert.deepEqual(sizes, reads);
+  }
+});
+
+/** What the route does: the store removes the item, then the item's read in flight is cancelled in the same tick. */
+const removeLikeTheRoute = (store: TrackedWorkStore, refresher: TrackedWorkRefresher, itemId: string) => {
+  store.remove(itemId);
+  refresher.cancelItem(itemId);
+};
+
+void test("CAI-5522: a project removed while the reader awaits the vault sends no GitHub request and leaves a surviving project's retry wait alone", async () => {
+  let lookups = 0;
+  let removeNow = () => {};
+  const { link, poll, failing, calls, addProject, refresher, store, itemId } = mergeSetup({ onAccess: () => { lookups += 1; if (lookups === 2) removeNow(); } });
+  removeNow = () => removeLikeTheRoute(store, refresher, itemId);
+  failing.add("trig-point");
+  addProject("project-2");
+  link("a", [cairnPr(1)]);
+  link("b", [cairnPr(1)], X, "completed", "project-2");
+  assert.deepEqual((await poll(0)).map((call) => call.numbers), [[1]], "only the surviving project sends, once");
+  assert.equal(store.item(itemId), undefined);
+  // One failed read of the shared PR doubles the wait to 30 minutes; a second counted failure would make it 60.
+  assert.deepEqual([(await poll(15)).length, (await poll(30)).length], [0, 1]);
+  assert.equal(calls.length, 2);
+});
+
+void test("CAI-5522: a project removed during a multi-page Linear read asks Linear for nothing more", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let removeNow = () => {};
+  const { refresher, calls } = linearRefresher(store, { issues: [issue("a"), issue("b"), issue("c")], respond: (call) => { if (call.name === "ProjectIssues" && call.variables.after == null) removeNow(); return undefined; } });
+  removeNow = () => removeLikeTheRoute(store, refresher, itemId);
+  await refresher.refreshItem(itemId);
+  assert.equal(calls.filter((call) => call.variables.after === "2" || call.name === "IssueDetails").length, 0, "no second page and no detail read");
+  assert.equal(store.item(itemId), undefined);
+  assert.equal(store.listObservations("membership", projectRef()).length, 0);
+});
+
+void test("CAI-5492: a refresh whose begin finds the store busy logs the subject and role, and keeps the stored row", async () => {
+  const { store, holder, read } = busyStoreSetup(storePath(), BUSY_READ, OPENED);
+  const itemId = register(store);
+  let reads = 0;
+  const driver: TrackerDriver = { refreshIntervalMs: 60_000, readMembership: () => { reads += 1; return Promise.resolve(read()); }, readLinks: () => Promise.resolve(linkReads()) };
+  const diagnostics: unknown[] = [];
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+    schedule: steppedSchedule().schedule, diagnostics: (message) => diagnostics.push(message) });
+  await refresher.refreshItem(itemId);
+  const before = membershipOf(store);
+  diagnostics.length = 0;
+  holder.exec("BEGIN IMMEDIATE");
+  await refresher.refreshItem(itemId);
+  holder.exec("ROLLBACK");
+  assert.deepEqual(diagnostics, [
+    "Tracked work: linear-work/project-1 project: the store was busy at begin, so the read was skipped.",
+    "Tracked work: linear-work/project-1 membership: the store was busy at begin, so the read was skipped.",
+  ]);
+  assert.equal(reads, 1, "no Linear read when the begin was busy");
+  assert.deepEqual(membershipOf(store), before);
+});
+
+void test("CAI-5492: a completed read whose commit finds the store busy logs the subject and role, and the stored row stays unread", async () => {
+  const { store, holder, read } = busyStoreSetup(storePath(), BUSY_READ, OPENED);
+  const itemId = register(store);
+  const driver: TrackerDriver = { refreshIntervalMs: 60_000, readLinks: () => Promise.resolve(linkReads()),
+    readMembership: () => { holder.exec("BEGIN IMMEDIATE"); return Promise.resolve(read()); } };
+  const diagnostics: unknown[] = [];
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+    schedule: steppedSchedule().schedule, diagnostics: (message) => diagnostics.push(message) });
+  await refresher.refreshItem(itemId);
+  holder.exec("ROLLBACK");
+  assert.deepEqual(diagnostics.filter((message) => String(message).includes("busy")), [
+    "Tracked work: linear-work/project-1 project: the store was busy at commit, so the read was dropped.",
+    "Tracked work: linear-work/project-1 membership: the store was busy at commit, so the read was dropped.",
+  ]);
+  assert.deepEqual(membershipOf(store), { outcome: "unread" });
+});
+
+void test("CAI-5527: a read the store supersedes at commit logs superseded, not read, and starts no link read", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let linkCalls = 0;
+  const membership: RefreshResult<"membership"> = { outcome: "read", snapshot: { members: [] }, readAt: NOW.toISOString(), sourceChangedAt: null };
+  const driver: TrackerDriver = { refreshIntervalMs: 60_000, readLinks: () => { linkCalls += 1; return Promise.resolve(linkReads()); },
+    readMembership: () => {
+      // A newer read of the same scope commits while this one is in flight.
+      const newer = store.beginRefresh(projectRef(), { role: "membership" }, NOW.toISOString(), itemId);
+      assert.ok(newer.kind === "begun");
+      assert.equal(store.commitRefresh(newer.ticket, membership).kind, "accepted");
+      return Promise.resolve({
+        project: { outcome: "read", snapshot: { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" }, readAt: NOW.toISOString(), sourceChangedAt: null },
+        membership,
+        cost: NO_COST,
+      });
+    } };
+  const diagnostics: unknown[] = [];
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+    schedule: steppedSchedule().schedule, diagnostics: (message) => diagnostics.push(message) });
+  await refresher.refreshItem(itemId);
+  assert.deepEqual(diagnostics, ["Tracked work: read linear-work/project-1: superseded, 0 requests, 0 points."]);
+  assert.equal(linkCalls, 0);
+});
+
+/** The source statuses the summary route sends for this store, decoded, with the route's clock pinned at `now`. */
+function routeSources(store: TrackedWorkStore, now: Date) {
+  const routes = createTrackedWorkDispositions({ store: () => store, connections: [{ connectionId: "linear-work" }], mergeReader: true,
+    policyFor: () => connectionPolicy({ refreshIntervalSeconds: 900, reviewStates: {} }), refreshItem: () => {}, cancelItem: () => {} }, { now: () => now.getTime() });
+  const route = routes["tracked-work.summary.get"];
+  if (route.kind !== "handler") return assert.fail("no handler");
+  const sent: { type: string; summary?: string }[] = [];
+  const message = { type: "tracked-work.summary.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) };
+  void (route.handle as (message: unknown, context: unknown) => void)(message, { operatorAuthenticated: true, send: (reply: { type: string; summary?: string }) => sent.push(reply) });
+  const decoded = decodeTrackedWorkSummary(sent[0]?.summary ?? assert.fail(JSON.stringify(sent)));
+  return decoded.ok ? decoded.value.sources : assert.fail(decoded.detail);
+}
+
+/** One item on a busy-capable store; `reader.hold` takes a read transaction inside the Linear read, so only its commits are busy. */
+function lostReadSetup() {
+  const { store, holder, read } = busyStoreSetup(storePath(), BUSY_READ, OPENED);
+  const itemId = register(store);
+  const reader = { hold: false };
+  const driver: TrackerDriver = { refreshIntervalMs: 15 * MINUTE, readLinks: () => Promise.resolve(linkReads()),
+    readMembership: () => { if (reader.hold) holdReadTransaction(holder); return Promise.resolve(read()); } };
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+    schedule: steppedSchedule().schedule, diagnostics: () => {} });
+  return { store, holder, reader, refresh: () => refresher.refreshItem(itemId) };
+}
+const CONNECTED = { state: "connected", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 0 } as const;
+const LOST = { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 2 } as const;
+
+void test("CAI-5691: Linear reads lost to a busy begin count as failed attempts on the page, after the lock too, until a read is accepted", async () => {
+  const { store, holder, refresh } = lostReadSetup();
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, CONNECTED);
+  const before = membershipOf(store);
+  holder.exec("BEGIN IMMEDIATE");
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, LOST);
+  assert.deepEqual(routeSources(store, new Date(NOW.getTime() + 1_125_001)).linear, { ...LOST, state: "stale" }, "past the Linear limit the lost reads stay counted");
+  holder.exec("ROLLBACK");
+  assert.deepEqual(routeSources(store, NOW).linear, LOST);
+  assert.deepEqual(membershipOf(store), before, "the stored row is unchanged");
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, CONNECTED);
+});
+
+void test("CAI-5691: Linear reads lost at commit to an open read transaction count as failed attempts, and a later busy begin keeps them counted", async () => {
+  const { store, holder, reader, refresh } = lostReadSetup();
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, CONNECTED);
+  reader.hold = true;
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, LOST, "counted while the reader still holds its transaction");
+  holder.exec("ROLLBACK");
+  reader.hold = false;
+  assert.deepEqual(routeSources(store, NOW).linear, LOST);
+  holder.exec("BEGIN IMMEDIATE");
+  await refresh();
+  holder.exec("ROLLBACK");
+  assert.deepEqual(routeSources(store, NOW).linear, LOST);
+  await refresh();
+  assert.deepEqual(routeSources(store, NOW).linear, CONNECTED);
+});
+
+void test("CAI-5691: a first Linear read lost to a busy store leaves the source not read yet", async () => {
+  const { store, holder, refresh } = lostReadSetup();
+  holder.exec("BEGIN IMMEDIATE");
+  await refresh();
+  holder.exec("ROLLBACK");
+  assert.deepEqual(routeSources(store, NOW).linear, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 2 });
+});
+
+void test("CAI-5691: an open PR's merge read lost at commit counts as a failed GitHub attempt on the page", async () => {
+  const reader = { hold: false };
+  const setup = mergeSetup({ busy: true, onSend: () => { if (reader.hold && setup.holder?.isTransaction === false) holdReadTransaction(setup.holder); } });
+  const { link, poll, store, holder } = setup;
+  link("a", [cairnPr(1)]);
+  await poll(0);
+  assert.deepEqual(routeSources(store, NOW).github, CONNECTED);
+  reader.hold = true;
+  await poll(60);
+  holder?.exec("ROLLBACK");
+  const later = new Date(NOW.getTime() + 60 * MINUTE);
+  assert.deepEqual(routeSources(store, later), { linear: { ...CONNECTED, oldestConfirmedAt: later.toISOString() }, github: { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 } });
+});
+
+const linearSources = (store: TrackedWorkStore, itemId: string, evaluatedAt: Date) => buildTrackedWorkPage({
+  request: { directors: { scope: "all" }, project: null }, evaluatedAt: evaluatedAt.getTime(), mergeReader: true,
+  items: [{ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!) }], neglectWindowMs: new Map(), claims: [],
+  policyFor: () => connectionPolicy({ refreshIntervalSeconds: 900, reviewStates: {} }),
+}).sources.linear;
+
+void test("CAI-5528: membership is stale only once its accepted read is older than the poll interval plus one sweep tick", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  await linearRefresher(store, { issues: [issue("a")] }).refresher.refreshItem(itemId);
+  assert.deepEqual([1_125_000, 1_125_001].map((ms) => linearSources(store, itemId, new Date(NOW.getTime() + ms)).state), ["connected", "stale"]);
+});
+
+void test("a membership read the shared quota refuses records a failed attempt the page counts, and keeps the last good members", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let clock = NOW;
+  const quota = new LinearQuota(() => clock);
+  const { refresher, calls } = linearRefresher(store, { issues: [issue("a"), issue("b")] }, undefined, () => clock, quota);
+  quota.coolDown(120);
+  await refresher.refreshItem(itemId);
+  const unread = stored(membershipOf(store));
+  assert.deepEqual([unread.latest.outcome, unread.latest.failure, calls.length], ["failed", "rate-limited", 0]);
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: null, failedOrUnread: 2 });
+  clock = new Date(NOW.getTime() + 120_000);
+  await refresher.refreshItem(itemId);
+  assert.equal(stored(membershipOf(store)).latest.outcome, "read");
+  quota.coolDown(120);
+  const sent = calls.length;
+  await refresher.refreshItem(itemId);
+  const refused = stored(membershipOf(store));
+  assert.deepEqual([refused.latest.outcome, refused.latest.failure, calls.length - sent], ["failed", "rate-limited", 0]);
+  assert.deepEqual([memberIds(refused.lastGood?.snapshot), memberIds(refused.confirmed?.snapshot ?? undefined)], [["a", "b"], ["a", "b"]]);
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: clock.toISOString(), failedOrUnread: 2 });
+});
+
+void test("a link sweep the shared quota refuses records a failed attempt the page counts, and keeps the last good links", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let clock = NOW;
+  const quota = new LinearQuota(() => clock);
+  const fake = fakeLinear(completedSource([done("c", X, [pr(2641)])]));
+  const real = new LinearDriver({
+    connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: keyFileSource(tokenPath),
+    fetchRequest: fake.fetchRequest,
+    now: () => clock,
+    quota,
+  });
+  let coolBeforeLinks = false;
+  const driver: TrackerDriver = { refreshIntervalMs: real.refreshIntervalMs, readMembership: (...args) => real.readMembership(...args),
+    readLinks: (...args) => {
+      if (coolBeforeLinks) quota.coolDown(120);
+      return real.readLinks(...args);
+    } };
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: steppedSchedule().schedule });
+  await refresher.refreshItem(itemId);
+  const [first] = linkRows(store, "c");
+  assert.equal(first?.latest.outcome, "read");
+  clock = new Date(NOW.getTime() + 65 * 60_000);
+  coolBeforeLinks = true;
+  const sent = fake.calls.length;
+  await refresher.refreshItem(itemId);
+  const [refused] = linkRows(store, "c");
+  assert.deepEqual([refused?.latest.outcome, refused?.latest.failure], ["failed", "rate-limited"]);
+  assert.deepEqual(fake.calls.slice(sent).map((call) => call.name).includes("IssueLinks"), false);
+  assert.deepEqual(refused?.lastGood?.snapshot?.links.map((link) => link.prRef.externalId), ["trig-point/cairn#2641"]);
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 });
+  const at = (ms: number) => linearSources(store, itemId, new Date(NOW.getTime() + ms));
+  assert.deepEqual([at(4_725_000).state, at(4_725_001)], ["partial", { state: "stale", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 }]);
+});
+
+void test("CAI-5426: a keel source is read on each membership interval, a failed read keeps the accepted keel, and a keel 404 leaves the merge reads running", async () => {
+  const { link, poll, keel, store, itemId, page, addProject } = mergeSetup({ keelSource: KEEL_SOURCE });
+  link("a", [cairnPr(1)]);
+  addProject("project-2");
+  const stored = () => store.readObservation(projectRef(), { role: "keel", ...KEEL_SOURCE });
+  assert.deepEqual((await poll(0)).map((call) => call.numbers), [[1]]);
+  assert.deepEqual(keel.asked, [KEEL_EXPRESSION], "only the item with a keel source asks");
+  const accepted = stored();
+  assert.ok("confirmed" in accepted);
+  assert.deepEqual(accepted.confirmed?.snapshot, KEEL_SNAPSHOT);
+  const shown = () => { const { selection } = page(itemId); return selection.kind === "project" ? selection.detail.keel?.tasks.length : undefined; };
+  assert.equal(shown(), KEEL_SNAPSHOT.tasks.length);
+  keel.reply = () => new Response("gone", { status: 404 });
+  assert.deepEqual((await poll(60)).map((call) => call.numbers), [[1]], "the open PR is read again beside the failing keel");
+  keel.reply = () => Response.json(keelReply(blob("# Tasks", true)));
+  await poll(75);
+  assert.equal(keel.asked.length, 3);
+  const failedKeel = stored();
+  assert.ok("latest" in failedKeel);
+  assert.deepEqual([failedKeel.latest.failure, failedKeel.confirmed?.snapshot, shown()], ["keel-truncated", KEEL_SNAPSHOT, KEEL_SNAPSHOT.tasks.length]);
+  assert.equal(page(itemId).sources.github.state, "partial");
+});
+
+const FOLLOW_INTERVAL = 8 * MINUTE;
+/** Lets work already queued on the event loop run, so any action that should not happen has a chance to run. */
+async function drain(): Promise<void> {
+  for (let turns = 0; turns < 20; turns += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Yields to the event loop until the condition holds; a condition that never does fails the test. */
+async function until(condition: () => boolean): Promise<void> {
+  for (let turns = 0; !condition(); turns += 1) {
+    assert.ok(turns < 1_000, "the condition never held");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+/** One item behind a stub driver whose reads the test steers, a stepped scheduler and a clock; no read waits on real time. */
+function followSetup(options: { quota?: boolean; busy?: boolean; members?: number } = {}) {
+  const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
+  const store = busy?.store ?? openStore();
+  const itemId = register(store);
+  const { pending, schedule } = steppedSchedule();
+  const steer = { clock: NOW, failure: undefined as string | undefined, asked: 0, hold: undefined as Promise<void> | undefined };
+  const members = Array.from({ length: options.members ?? 0 }, (_, index) => present({ id: `member-${index}`, completedAt: X, category: "completed", prs: [], project: "project-1" }));
+  const driver: TrackerDriver = {
+    refreshIntervalMs: FOLLOW_INTERVAL,
+    readMembership: async () => {
+      steer.asked += 1;
+      await steer.hold;
+      const readAt = steer.clock.toISOString();
+      const failed = { outcome: "failed", failure: steer.failure ?? "", readAt } as const;
+      return steer.failure !== undefined ? { project: failed, membership: failed, cost: NO_COST } : {
+        project: { outcome: "read", snapshot: { name: "Board", url: "https://linear.app/cairn/project/board" }, readAt, sourceChangedAt: null },
+        membership: { outcome: "read", snapshot: { members }, readAt, sourceChangedAt: null }, cost: NO_COST };
+    },
+    readLinks: () => Promise.resolve(linkReads()),
+  };
+  const derive = { refreshIntervalMs: { project: FOLLOW_INTERVAL, membership: FOLLOW_INTERVAL }, reviewStates: new Map() };
+  const quota = options.quota === true ? new LinearQuota(() => steer.clock) : undefined;
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])),
+    now: () => steer.clock, schedule, ...quota === undefined ? {} : { quota } });
+  /** Moves the clock, fires the timer armed for this delay, and waits for the work it started. */
+  const fire = async (minutes: number, delayMs: number) => {
+    steer.clock = new Date(NOW.getTime() + minutes * MINUTE);
+    const index = pending.findLastIndex((entry) => entry.delayMs === delayMs);
+    assert.notEqual(index, -1, `no timer is armed for ${delayMs} ms`);
+    pending.splice(index, 1)[0]?.callback();
+    await refresher.idle();
+  };
+  return { store, itemId, refresher, steer, quota, holder: busy?.holder, fire, delays: () => pending.map((entry) => entry.delayMs).sort((left, right) => left - right) };
+}
+const POLL = FOLLOW_INTERVAL;
+const SWEEP = FOLLOW_INTERVAL / 4;
+
+void test("a transient project failure is read again an eighth of an interval later, before the poll, and the poll then reads once more", async () => {
+  const { refresher, store, steer, fire, delays } = followSetup();
+  steer.failure = "unreachable";
+  await refresher.start();
+  assert.deepEqual(delays(), [60_000, SWEEP, POLL]);
+  steer.failure = undefined;
+  await fire(1, 60_000);
+  assert.deepEqual([steer.asked, stored(membershipOf(store)).latest.outcome, stored(store.readObservation(projectRef(), { role: "project" })).latest.outcome], [2, "read", "read"]);
+  assert.deepEqual(delays(), [SWEEP, POLL]);
+  await fire(8, POLL);
+  assert.equal(steer.asked, 3);
+  await refresher.stop();
+});
+
+void test("a membership read skipped at begin leaves its row older than the interval, and the sweep alone finds it stale and reads it again", async () => {
+  const { refresher, store, steer, holder, fire, delays } = followSetup({ busy: true });
+  assert.ok(holder !== undefined);
+  await refresher.start();
+  holder.exec("BEGIN IMMEDIATE");
+  await fire(7, POLL);
+  holder.exec("ROLLBACK");
+  assert.deepEqual([steer.asked, delays()], [1, [SWEEP, POLL]], "the skipped poll read nothing, and the row is not yet stale when it evaluates");
+  await fire(9, SWEEP);
+  assert.deepEqual([steer.asked, stored(membershipOf(store)).latest.readAt, delays()], [2, new Date(NOW.getTime() + 9 * MINUTE).toISOString(), [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+void test("CAI-5691: after a poll lost to a busy store, the sweep reads again once the lock is gone and the page count clears", async () => {
+  const { refresher, store, steer, holder, fire } = followSetup({ busy: true });
+  assert.ok(holder !== undefined);
+  await refresher.start();
+  holder.exec("BEGIN IMMEDIATE");
+  await fire(7, POLL);
+  holder.exec("ROLLBACK");
+  const counted = (minutes: number) => routeSources(store, new Date(NOW.getTime() + minutes * MINUTE)).linear.failedOrUnread;
+  assert.equal(counted(7), 2);
+  await fire(9, SWEEP);
+  assert.deepEqual([steer.asked, counted(9)], [2, 0]);
+  await refresher.stop();
+});
+
+void test("a sweep that fires mid-pass starts no follow-up for an item the pass has not reached, and the pass reads that item once", async () => {
+  const { refresher, store, steer, fire, delays } = followSetup();
+  register(store, projectRef("linear-work", "project-2"));
+  steer.failure = "unreachable";
+  await refresher.start();
+  steer.failure = undefined;
+  let release = () => {};
+  steer.hold = new Promise<void>((resolve) => { release = resolve; });
+  const polling = fire(8, POLL);
+  await until(() => steer.asked === 3);
+  const sweeping = fire(8, SWEEP);
+  await until(() => delays().includes(SWEEP));
+  await drain();
+  assert.equal(steer.asked, 3, "the sweep started nothing");
+  release();
+  await Promise.all([polling, sweeping]);
+  assert.deepEqual([steer.asked, delays()], [4, [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+void test("a sweep that finds the poll overdue starts the poll once, which reads even a failure no follow-up would repeat", async () => {
+  const { refresher, steer, fire, delays } = followSetup();
+  steer.failure = "rate-limited";
+  await refresher.start();
+  await fire(9, SWEEP);
+  assert.deepEqual([steer.asked, delays()], [2, [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+void test("a failure the allowlist does not name waits for the poll", async () => {
+  for (const failure of ["rate-limited", "hourly-request-budget", "hourly-points-budget", "request-budget", "points-budget-2000000", "http-401", "http-429", "credential-unreadable", "connection-unknown", "aborted", "a failure nobody listed"]) {
+    const { refresher, steer, delays } = followSetup();
+    steer.failure = failure;
+    await refresher.start();
+    assert.deepEqual([failure, steer.asked, delays()], [failure, 1, [SWEEP, POLL]]);
+    await refresher.stop();
+  }
+});
+
+void test("an item gets three follow-ups between polls at an eighth, a quarter and a half of the interval, and only a poll resets the count", async () => {
+  const { refresher, steer, fire, delays } = followSetup();
+  steer.failure = "http-503";
+  await refresher.start();
+  await fire(1, 60_000);
+  assert.deepEqual(delays(), [120_000, 120_000, POLL], "the sweep and the second follow-up");
+  await fire(3, 120_000);
+  assert.deepEqual(delays(), [SWEEP, 240_000, POLL]);
+  await fire(7, 240_000);
+  assert.deepEqual([steer.asked, delays()], [4, [SWEEP, POLL]]);
+  await fire(8, POLL);
+  assert.deepEqual([steer.asked, delays().includes(240_000)], [5, true]);
+  await refresher.stop();
+});
+
+void test("a follow-up read in flight makes the poll wait for it, then the poll reads", async () => {
+  const { refresher, steer, fire, delays } = followSetup();
+  steer.failure = "unreachable";
+  await refresher.start();
+  steer.failure = undefined;
+  let release = () => {};
+  steer.hold = new Promise<void>((resolve) => { release = resolve; });
+  const following = fire(1, 60_000);
+  await until(() => steer.asked === 2);
+  const polling = fire(8, POLL);
+  await until(() => delays().includes(POLL));
+  assert.equal(steer.asked, 2, "the follow-up is reading and the poll has not read yet");
+  release();
+  await Promise.all([following, polling]);
+  assert.equal(steer.asked, 3);
+  await refresher.stop();
+});
+
+void test("an item removed during a follow-up read gets no write and leaves no timer", async () => {
+  const { refresher, store, itemId, steer, fire, delays } = followSetup();
+  steer.failure = "unreachable";
+  await refresher.start();
+  steer.failure = undefined;
+  let release = () => {};
+  steer.hold = new Promise<void>((resolve) => { release = resolve; });
+  const following = fire(1, 60_000);
+  await until(() => steer.asked === 2);
+  removeLikeTheRoute(store, refresher, itemId);
+  release();
+  await following;
+  assert.deepEqual([store.item(itemId), store.listObservations("membership", projectRef()).length, delays()], [undefined, 0, [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+/** Spends the shared hour down to where a follow-up's reserve no longer fits. */
+function exhaustHour(quota: LinearQuota | undefined): void {
+  assert.ok(quota !== undefined);
+  for (let sent = 0; sent < 751; sent += 1) {
+    const admission = quota.admit();
+    if ("spend" in admission) quota.settle(admission.spend, 1);
+  }
+}
+
+void test("a follow-up the shared Linear hour has no room for is written failed with that limit on both rows and sends nothing", async () => {
+  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true });
+  exhaustHour(quota);
+  steer.failure = "unreachable";
+  await refresher.start();
+  await fire(1, 60_000);
+  const rows = [store.readObservation(projectRef(), { role: "project" }), membershipOf(store)].map((row) => stored(row).latest.failure);
+  assert.deepEqual([steer.asked, rows, delays()], [1, ["hourly-request-budget", "hourly-request-budget"], [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+void test("an open PR refused for the send budget is written failed, keeps its confirmed read, and still ranks before a never-read PR", async () => {
+  const { link, poll, rows, calls, refresher } = mergeSetup({ intervalMs: 30_000, caps: { aliasesPerCall: 1 } });
+  link("a", [cairnPr(1)], "2026-12-03T00:00:00.000Z");
+  link("b", [cairnPr(2)]);
+  assert.deepEqual((await poll(0)).map((call) => call.numbers), [[1]]);
+  assert.deepEqual([rows(cairnPr(2))[0]?.latest.failure, rows(cairnPr(2))[0]?.confirmed], ["request-budget", null]);
+  assert.deepEqual((await poll(1)).map((call) => call.numbers), [[2]]);
+  assert.deepEqual((await poll(61)).map((call) => call.numbers), [[1]]);
+  const [refused] = rows(cairnPr(2));
+  assert.deepEqual([refused?.latest.failure, refused?.confirmed?.outcome, refused?.lastGood === null], ["request-budget", "read", false]);
+  link("c", [cairnPr(3)]);
+  assert.deepEqual((await poll(62)).map((call) => call.numbers), [[2]], "the refused open PR still ranks before the never-read one");
+  assert.equal(calls.length, 4);
+  await refresher.stop();
+});
+
+/** Two members share a merged PR, then one member's scope is read as closed, so the evaluator asks for the PR again; `failedAfter` adds a failed attempt on that scope. */
+async function disagreeingScopes(failedAfter = false) {
+  const setup = mergeSetup();
+  setup.link("a", [cairnPr(1)]);
+  setup.link("b", [cairnPr(1)]);
+  setup.states.set(cairnPr(1), "merged");
+  await setup.poll(0);
+  const second = setup.rows(cairnPr(1)).find((row) => row.scope.memberRef.externalId === "b");
+  assert.ok(second !== undefined);
+  const prRef = { connectionId: "github-work", externalId: cairnPr(1) };
+  const begun = setup.store.beginRefresh(prRef, second.scope, NOW.toISOString());
+  assert.equal(begun.kind, "begun");
+  if (begun.kind === "begun") setup.store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "closed-unmerged" } });
+  const failedAttempt = failedAfter ? setup.store.beginRefresh(prRef, second.scope, NOW.toISOString()) : undefined;
+  if (failedAttempt?.kind === "begun") setup.store.commitRefresh(failedAttempt.ticket, { outcome: "failed", failure: "http-500", readAt: NOW.toISOString() });
+  await setup.refresher.refreshItem(setup.itemId);
+  return setup;
+}
+
+void test("scopes that read a PR as merged and as closed are read again with one send for the PR, and the board settles", async () => {
+  const { wake, state, pending, refresher } = await disagreeingScopes();
+  assert.equal(state().state, "in-review");
+  assert.deepEqual((await wake(2)).map((call) => call.numbers), [[1]]);
+  assert.deepEqual([state().state, pending.length], ["done", 0]);
+  await refresher.stop();
+});
+
+void test("a PR is never read again before the poll once its owner's points window has reset, since that send would be the probe", async () => {
+  const { wake, state, pending, refresher } = await disagreeingScopes();
+  assert.deepEqual((await wake(65)).map((call) => call.numbers), []);
+  assert.deepEqual([state().state, pending.length], ["in-review", 0]);
+  await refresher.stop();
+});
+
+void test("a healthy poll arms no follow-up, so it costs no request beyond its own from Linear or GitHub, even with a sweep mid-pass", async () => {
+  const { refresher, store, steer, fire, delays } = followSetup();
+  register(store, projectRef("linear-work", "project-2"));
+  let release = () => {};
+  steer.hold = new Promise<void>((resolve) => { release = resolve; });
+  const passing = refresher.start();
+  await until(() => steer.asked === 1);
+  const sweeping = fire(1, SWEEP);
+  await until(() => delays().includes(SWEEP));
+  await drain();
+  release();
+  await Promise.all([passing, sweeping]);
+  assert.deepEqual([steer.asked, delays()], [2, [SWEEP, POLL]]);
+  await refresher.stop();
+  const github = mergeSetup();
+  github.states.set(cairnPr(1), "merged");
+  github.link("a", [cairnPr(1)]);
+  github.link("b", [cairnPr(2)]);
+  assert.deepEqual([(await github.poll(0)).map((call) => call.numbers.toSorted()), github.pending.length], [[[1, 2]], 0]);
+  await github.refresher.stop();
+});
+
+void test("a failed links read is read again before the poll, and the PR it names waits for the poll while no points window is known", async () => {
+  const { link, poll, wake, linkFailure, store, calls, pending, refresher } = mergeSetup();
+  link("a", [cairnPr(1)]);
+  linkFailure.reason = "unreachable";
+  await poll(0);
+  assert.deepEqual([stored(linkRows(store, "a")[0]!).latest.outcome, pending.length], ["failed", 1]);
+  linkFailure.reason = undefined;
+  assert.deepEqual([(await wake(2)).length, linkRows(store, "a")[0]?.latest.outcome, pending.length], [0, "read", 1]);
+  assert.deepEqual([(await wake(3)).length, pending.length, calls.length], [0, 0, 0]);
+  assert.deepEqual((await poll(15)).map((call) => call.numbers), [[1]]);
+  await refresher.stop();
+});
+
+void test("a links follow-up reads at most one batch of members, so it stays one budgeted read", async () => {
+  const { link, poll, wake, linkFailure, store, refresher } = mergeSetup();
+  const ids = Array.from({ length: 12 }, (_, index) => `member-${index}`);
+  for (const id of ids) link(id, []);
+  linkFailure.reason = "unreachable";
+  await poll(0);
+  linkFailure.reason = undefined;
+  await wake(2);
+  const outcomes = ids.map((id) => linkRows(store, id)[0]?.latest.outcome);
+  assert.deepEqual([outcomes.filter((outcome) => outcome === "read").length, outcomes.filter((outcome) => outcome === "failed").length], [10, 2]);
+  await refresher.stop();
+});
+
+void test("a refused links follow-up charges and writes ten members at a time, so twelve members are refused across two steps", async () => {
+  const { refresher, store, steer, quota, fire, delays } = followSetup({ quota: true, members: 12 });
+  exhaustHour(quota);
+  await refresher.start();
+  await fire(1, 60_000);
+  await fire(1, 0);
+  const failures = Array.from({ length: 12 }, (_, index) => stored(linkRows(store, `member-${index}`)[0]!).latest.failure);
+  assert.deepEqual([steer.asked, failures, delays()], [1, Array.from({ length: 12 }, () => "hourly-request-budget"), [SWEEP, POLL]]);
+  await refresher.stop();
+});
+
+void test("a PR refused for the send budget keeps its failed send as the last attempt", async () => {
+  const { link, poll, failing, rows, refresher } = mergeSetup({ intervalMs: 30_000, caps: { aliasesPerCall: 1 } });
+  link("a", [cairnPr(1)], "2026-12-03T00:00:00.000Z");
+  link("b", [cairnPr(2)]);
+  await poll(0);
+  failing.add("trig-point");
+  await poll(1);
+  failing.delete("trig-point");
+  assert.equal(rows(cairnPr(2))[0]?.latest.failure, "http-500");
+  assert.deepEqual((await poll(61)).map((call) => call.numbers), [[1]]);
+  assert.equal(rows(cairnPr(2))[0]?.latest.failure, "http-500", "the refusal did not replace the failed send");
+  await refresher.stop();
+});
+
+void test("a sent rate limit stays a PR's last attempt through a cooldown refusal, so the PR does not outrank a newly linked one", async () => {
+  const { link, poll, limited, rows, refresher } = mergeSetup({ intervalMs: 30_000, caps: { aliasesPerCall: 1 } });
+  link("a", [cairnPr(1)], "2026-12-04T00:00:00.000Z");
+  limited.add("trig-point");
+  await poll(0);
+  limited.delete("trig-point");
+  link("b", [cairnPr(2)]);
+  await poll(1);
+  assert.equal(rows(cairnPr(1))[0]?.latest.failure, "rate-limited-sent");
+  assert.deepEqual((await poll(41)).map((call) => call.numbers), [[2]]);
+  await refresher.stop();
+});
+
+/** Two PRs of one owner and one send each: the newer is sent first, so the older is the one refused. */
+async function refusedPr(options: Parameters<typeof mergeSetup>[0], rateLimited = false) {
+  const { link, poll, limited, rows, refresher } = mergeSetup(options);
+  link("a", [cairnPr(1)], "2026-12-04T00:00:00.000Z");
+  link("b", [cairnPr(2)]);
+  if (rateLimited) limited.add("trig-point");
+  await poll(0);
+  await refresher.stop();
+  return rows(cairnPr(2))[0]?.latest.failure;
+}
+
+const mergeRetryCases: readonly (readonly [string, () => Promise<unknown>, unknown])[] = [
+  ["a stored failure the list does not name arms no follow-up for a merge request", async () => {
+    const { link, poll, failing, pending, refresher } = mergeSetup();
+    link("a", [cairnPr(1)]);
+    await poll(0);
+    failing.add("trig-point");
+    await poll(53);
+    const armed = pending.length;
+    await refresher.stop();
+    return armed;
+  }, 0],
+  ["a failed scope of a PR the evaluator names is read with the PR", async () => {
+    const { wake, state, refresher } = await disagreeingScopes(true);
+    const sends = (await wake(2)).map((call) => call.numbers);
+    await refresher.stop();
+    return [sends, state().state];
+  }, [[[1]], "done"]],
+  ["a send refused for the request budget is written failed", () => refusedPr({ intervalMs: 30_000, caps: { aliasesPerCall: 1 } }), "request-budget"],
+  ["a send refused for the points budget is written failed", () => refusedPr({ caps: { aliasesPerCall: 1, pointsSharePercent: 0.0001 } }), "points-budget"],
+  ["a send refused for the cooldown is written failed", () => refusedPr({ caps: { aliasesPerCall: 1 } }, true), "rate-limited"],
+];
+
+void test("a merge request follows the retry list, a failed scope is read with its PR, and each refusal reason is written failed", async () => {
+  for (const [name, run, expected] of mergeRetryCases) assert.deepEqual(await run(), expected, name);
+});
+
+void test("CAI-5729: the Keel link on the project read sets the keel source, a stored source overrides it, and no link reads no keel", async () => {
+  const linked = mergeSetup({ linkedKeel: KEEL_SOURCE });
+  linked.link("a", [cairnPr(1)]);
+  await linked.poll(0);
+  assert.deepEqual(linked.keel.asked, [KEEL_EXPRESSION], "the linked change is read with no stored source");
+  const shown = (setup: typeof linked) => { const { selection } = setup.page(setup.itemId); return selection.kind === "project" ? selection.detail.keel?.tasks.length : undefined; };
+  assert.equal(shown(linked), KEEL_SNAPSHOT.tasks.length);
+
+  const overridden = mergeSetup({ linkedKeel: KEEL_SOURCE, keelSource: { repository: KEEL_SOURCE.repository, changeId: "another-change" } });
+  overridden.link("a", [cairnPr(1)]);
+  await overridden.poll(0);
+  assert.deepEqual(overridden.keel.asked, ["HEAD:openspec/changes/another-change/tasks.md"], "the stored source wins over the link");
+
+  const unlinked = mergeSetup();
+  unlinked.link("a", [cairnPr(1)]);
+  await unlinked.poll(0);
+  assert.deepEqual([unlinked.keel.asked, shown(unlinked)], [[], undefined], "no link and no stored source reads no keel");
+});
+
+void test("CAI-5729: a project read that omits its links keeps the last confirmed Keel link, and a read that finds none clears it", async () => {
+  const setup = mergeSetup({ linkedKeel: KEEL_SOURCE });
+  setup.link("a", [cairnPr(1)]);
+  await setup.poll(0);
+  const linkedSource = () => { const observation = setup.store.readObservation(projectRef(), { role: "project" }); return "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.keelSource : "unread"; };
+  assert.deepEqual(linkedSource(), KEEL_SOURCE);
+  setup.linked.current = undefined;
+  await setup.poll(60);
+  assert.deepEqual([linkedSource(), setup.keel.asked.length], [KEEL_SOURCE, 2], "the omitted links keep the link and its keel read");
+  setup.linked.current = null;
+  await setup.poll(120);
+  assert.deepEqual([linkedSource(), setup.keel.asked.length], [null, 2], "a read that finds no link clears it");
+});
+
+void test("CAI-5732: a project added to a tracked initiative is tracked and read on the next tick, one removed from it is dropped with its reads, and a failed initiative read changes nothing", async () => {
+  const store = openStore();
+  const registered = store.registerInitiative({ initiativeRef: projectRef("linear-work", "a1b2c3d4e5f6"), tier: "now" });
+  const initiativeId = registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
+  let source: Source = { issues: [issue("a")], initiative: { name: "Tare 1.0", projects: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] } };
+  const { pending, schedule } = steppedSchedule();
+  const { refresher, diagnostics } = linearRefresher(store, () => source, schedule);
+  const tracked = () => store.listItems().map((item) => item.projectRef.externalId).sort();
+  const outcomeOf = (externalId: string) => stored(membershipOf(store, projectRef("linear-work", externalId))).latest.outcome;
+  const tick = () => pending.find((entry) => entry.delayMs === 900_000)?.callback();
+
+  refresher.refreshInitiative(initiativeId);
+  await refresher.idle();
+  assert.deepEqual([tracked(), outcomeOf("bbbbbbbbbbbb")], [["aaaaaaaaaaaa", "bbbbbbbbbbbb"], "read"], "registering reads the initiative at once");
+  assert.deepEqual(store.listItems().map((item) => item.canonicalProjectId), [PROJECT_UUID, PROJECT_UUID], "CAI-5558: an initiative's projects get the same fill");
+  await refresher.start();
+
+  source = { ...source, initiative: { name: "Tare 1.0", projects: ["bbbbbbbbbbbb", "cccccccccccc"] } };
+  tick();
+  await refresher.idle();
+  assert.deepEqual([tracked(), outcomeOf("cccccccccccc"), store.listObservations("project", projectRef("linear-work", "aaaaaaaaaaaa")).length], [["bbbbbbbbbbbb", "cccccccccccc"], "read", 0]);
+
+  source = { ...source, initiative: { name: "Tare 1.0", projects: [] }, respond: (call) => (call.name === "InitiativeProjects" ? { errors: [{ message: "boom" }], data: null } : undefined) };
+  tick();
+  await refresher.idle();
+  assert.deepEqual(tracked(), ["bbbbbbbbbbbb", "cccccccccccc"], "a failed initiative read drops nothing");
+  assert.ok(diagnostics.some((message) => /read failed: source-error/u.test(String(message))), "the failure is logged");
+  await refresher.stop();
+});
+
+const KEY = "lin_api_K+y/=9";
+const KEY_FORMS = [KEY, Buffer.from(KEY).toString("base64"), encodeURIComponent(KEY)];
+/** What the sidecar's console sink prints for a diagnostic, plus every cause and own property. */
+const printedAs = (message: unknown) => format(message) + inspect(message, { showHidden: true, depth: null });
+const leaked = (text: string) => KEY_FORMS.filter((form) => text.includes(form));
+const vaultOf = (read: () => Promise<string | undefined>): CredentialVault => ({ label: "Linear", read, takeWriteLock: () => Promise.resolve(undefined), write: () => Promise.resolve() });
+const settingsRows = [{ name: "settings-work", workspace: "settings-ws", organizationId: randomUUID(), key: KEY, generation: randomUUID(), checkedAt: NOW.toISOString() }];
+const failureOf = (observation: Observation<EvidenceRole>) => ("latest" in observation ? observation.latest.failure : undefined);
+
+void test("a Settings connection's key reaches no diagnostic or store row when Linear's reply body or failure embeds it", async () => {
+  const embedded = KEY_FORMS.join(" ");
+  const replies = [
+    ["http-500", () => Promise.resolve(new Response(`rejected ${embedded}`, { status: 500 }))],
+    ["http-401", () => Promise.resolve(Response.json({ errors: [{ message: `bad key ${embedded}`, extensions: { code: "AUTHENTICATION_ERROR" } }] }, { status: 401 }))],
+    ["unreachable", () => Promise.reject(new Error(`connect failed ${embedded}`, { cause: { key: KEY } }))],
+  ] as const;
+  for (const [failure, reply] of replies) {
+    const store = openStore();
+    const ref = projectRef("settings-work");
+    const printed: string[] = [];
+    const sent: (string | null)[] = [];
+    const fetchRequest = (_url: string, init: RequestInit) => { sent.push(new Headers(init.headers).get("authorization")); return reply(); };
+    const { snapshot } = reconcileLinearConnections({ config: {}, settings: { vault: vaultOf(() => Promise.resolve(JSON.stringify(settingsRows))), rows: settingsRows },
+      quota: new LinearQuota(() => NOW), tuning: { now: () => NOW, fetchRequest } });
+    const refresher = new TrackedWorkRefresher({ store, policies: snapshot.policies, registry: snapshot.registry, now: () => NOW, schedule: steppedSchedule().schedule,
+      diagnostics: (message) => printed.push(printedAs(message)) });
+    await refresher.refreshItem(register(store, ref));
+    await refresher.stop();
+    const membership = membershipOf(store, ref);
+    assert.deepEqual(leaked(printed.join("\n") + JSON.stringify([store.readObservation(ref, { role: "project" }), membership])), [], failure);
+    assert.deepEqual([sent, failureOf(membership)], [[KEY], failure]);
+  }
+});
+
+/**
+ * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
+ * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
+ */
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch }> = {}) {
+  const statePath = join(directory, `${name}.json`);
+  const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
+  if (seeded.kind !== "opened") return assert.fail(seeded.kind);
+  register(seeded.store, projectRef("config-work"));
+  register(seeded.store, projectRef("gone-work"));
+  seeded.store.close();
+  const printed: string[] = [];
+  const messages: string[] = [];
+  const waiters: { prefix: string; settle: () => void }[] = [];
+  const logged = (prefix: string) => (messages.some((message) => message.startsWith(prefix)) ? Promise.resolve() : new Promise<void>((settle) => { waiters.push({ prefix, settle }); }));
+  const connection = { tokenPath: join(directory, "absent.key"), reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, workspace: "config-ws" };
+  // Startup reads only sidecar.linear and sidecar.webhooks.
+  const { configWork = true, ...startOptions } = options;
+  const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} } } } as unknown as CairnConfig;
+  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, diagnostics: (message) => {
+    const text = String(message);
+    messages.push(text);
+    printed.push(printedAs(message));
+    for (const waiter of waiters) if (text.startsWith(waiter.prefix)) waiter.settle();
+  } });
+  return { started, access: started.access!, printed, messages, logged };
+}
+
+const CONFIG_ONLY = [{ connectionId: "config-work", workspace: "config-ws" }];
+const readOf = (connectionId: string) => `Tracked work: read ${connectionId}/`;
+
+void test("startup keeps config connections reading when the Settings vault is corrupt or does not answer, asks the vault again on the next refresh, and prints the key nowhere", async () => {
+  assert.throws(() => JSON.parse(KEY), (error: Error) => error.message.includes(KEY));
+  const vaults = [
+    ["corrupt", "Linear credential store unreadable", () => Promise.resolve(KEY)],
+    ["unavailable", "Linear credential store unavailable", () => Promise.reject(new Error(`Keychain refused ${KEY_FORMS.join(" ")}`))],
+  ] as const;
+  for (const [name, reason, read] of vaults) {
+    let reading: () => Promise<string | undefined> = read;
+    const run = await startWith(`startup-${name}`, vaultOf(() => reading()));
+    await Promise.all([run.logged(readOf("config-work")), run.logged("Linear connections from Settings are off")]);
+    const waited = run.messages.filter((message) => message.startsWith(readOf("gone-work")));
+    reading = () => Promise.resolve(undefined);
+    const store = run.access.store()!;
+    run.access.refreshItem(store.listItems().find((item) => item.projectRef.connectionId === "gone-work")!.itemId);
+    await run.logged(readOf("gone-work"));
+    const rows = store.listItems().map((item) => [item.projectRef.connectionId, store.readObservation(item.projectRef, { role: "project" }), store.readObservation(item.projectRef, { role: "membership" })] as const);
+    await run.started.stop();
+    assert.deepEqual(leaked(run.printed.join("\n") + JSON.stringify(rows)), [], name);
+    assert.deepEqual(waited, [], `${name}: an item the vault may own waits until the vault answers`);
+    assert.deepEqual(run.printed.filter((line) => line.includes("from Settings")), [printedAs(`Linear connections from Settings are off: ${reason}.`)], name);
+    assert.deepEqual([run.access.connections, rows.map(([connectionId, , membership]) => [connectionId, failureOf(membership)]).sort()],
+      [CONFIG_ONLY, [["config-work", "credential-unreadable"], ["gone-work", "connection-unknown"]]], name);
+  }
+});
+
+void test("while the Settings vault read is held, the Merge column shows and config connections read, and an item the vault may own waits", async () => {
+  const answer = Promise.withResolvers<string | undefined>();
+  const run = await startWith("startup-merge-held", vaultOf(() => answer.promise), { ownerAccess: () => Promise.resolve({ kind: "no-access", reason: "missing" }) });
+  const mergeColumn = run.access.mergeReader;
+  assert.equal(mergeColumn, true);
+  await run.logged(readOf("config-work"));
+  assert.deepEqual(run.messages.filter((message) => message.startsWith(readOf("gone-work"))), []);
+  answer.resolve(undefined);
+  await run.logged(readOf("gone-work"));
+  await run.started.stop();
+});
+
+void test("stop waits a bounded time for a Settings vault read that never answers, then closes the store", async () => {
+  const stepped = steppedSchedule();
+  const run = await startWith("startup-stop-held", vaultOf(() => new Promise<string | undefined>(() => {})), { schedule: stepped.schedule });
+  const stopping = run.started.stop();
+  // The bound is the Keychain call's own 5 s ceiling.
+  const bound = stepped.pending.find((entry) => entry.delayMs === 5_000);
+  assert.ok(bound, "stop schedules its bounded wait for the vault read");
+  bound.callback();
+  await stopping;
+  assert.equal(run.access.store(), undefined);
+});
+
+void test("a start with only Settings connections builds the merge reader from the owner's GitHub access", async () => {
+  const run = await startWith("startup-vault-only", vaultOf(() => Promise.resolve(JSON.stringify(settingsRows))),
+    { ownerAccess: () => Promise.resolve({ kind: "no-access", reason: "missing" }), configWork: false });
+  await run.logged(readOf("gone-work"));
+  const adopted = [run.access.mergeReader, run.access.connections];
+  await run.started.stop();
+  assert.deepEqual(adopted, [true, [{ connectionId: "settings-work", workspace: "settings-ws" }]]);
+});
+
+void test("startup returns before the Settings vault answers, then adds the vault's connections to the config ones", async () => {
+  const answer = Promise.withResolvers<string | undefined>();
+  const run = await startWith("startup-held", vaultOf(() => answer.promise));
+  const configOnly = run.access.connections;
+  answer.resolve(JSON.stringify(settingsRows));
+  await run.logged(readOf("gone-work"));
+  const loaded = [run.access.connections, run.access.policyFor("settings-work").staleAfterMs];
+  await run.started.stop();
+  assert.deepEqual(configOnly, CONFIG_ONLY);
+  assert.deepEqual(loaded, [[...CONFIG_ONLY, { connectionId: "settings-work", workspace: "settings-ws" }], 4_500_000]);
+});
+
+void test("CAI-5480: a start into a since-deleted state leaves the next read's history and still anchors, and the unchanged read after reuses the member with its retained history", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const team = String((issue("x").team as { id: string }).id);
+  const [startedAt, canceledAt] = ["2026-12-04T09:00:00.000Z", "2026-12-04T10:00:00.000Z"];
+  const start = { ...move("h1", startedAt, "backlog", "started"), toStateId: "state-gone" };
+  const cancel = { ...move("h2", canceledAt, "started", "canceled"), fromStateId: "state-gone", fromState: null };
+  let source: Source = { issues: [issue("a", "started", { state: { id: "state-gone", type: "started", name: "Building" } }), issue("b")],
+    details: { a: { history: [start] } }, teamStates: { [team]: ["state-backlog", "state-gone", "state-canceled"] } };
+  let clock = NOW;
+  const { refresher, calls } = linearRefresher(store, () => source, undefined, () => clock);
+  const poll = (minutes: number) => { clock = new Date(NOW.getTime() + minutes * 60_000); return detailsAfterPoll(refresher, calls, itemId); };
+  const memberA = () => {
+    const found = stored(membershipOf(store)).confirmed?.snapshot?.members.find((member) => member.issueRef.externalId === "a");
+    return found?.presence === "present" ? found : assert.fail("a is not present");
+  };
+  const anchor = () => {
+    const item = store.item(itemId)!;
+    const policy = { refreshIntervalMs: { project: 1, membership: 1 }, reviewStates: new Map() };
+    return deriveAttention({ item, evidence: loadItemEvidence(store, item), evaluatedAt: clock.getTime(), policy, neglectWindowMs: new Map(), claims: [] }).staleness.anchorAt;
+  };
+  assert.deepEqual(await poll(0), ["a", "b"]);
+  source = { ...source, issues: [issue("a", "canceled"), issue("b")], details: { a: { history: [{ ...start, toState: null }, cancel] } },
+    teamStates: { [team]: ["state-backlog", "state-canceled"] } };
+  assert.deepEqual(await poll(15), ["a"]);
+  const dropped = memberA();
+  assert.deepEqual([dropped.transitions.map((entry) => entry.changedAt), dropped.retainedHistory?.transitions.map((entry) => entry.changedAt)], [[canceledAt], [startedAt]]);
+  assert.equal(anchor(), startedAt);
+  assert.deepEqual(await poll(30), [], "the canceled member is unchanged, so it is reused");
+  const reused = stored(membershipOf(store));
+  assert.deepEqual([reused.latest.outcome, reused.confirmed?.sequence], ["read", reused.latest.sequence]);
+  assert.equal(JSON.stringify(memberA().retainedHistory), JSON.stringify(dropped.retainedHistory));
+  assert.equal(anchor(), startedAt);
+});
+
+const offline = (() => Promise.reject(new Error("offline"))) as typeof fetch;
+const busy = () => Promise.reject(new Error("Keychain busy"));
+const nextTick = () => new Promise((resolve) => setImmediate(resolve));
+
+void test("CAI-5821: a host with only Settings connections asks a vault that failed at startup again on its own schedule, with no refresh", async () => {
+  const stepped = steppedSchedule();
+  let reading: () => Promise<string | undefined> = busy;
+  const run = await startWith("startup-retry", vaultOf(() => reading()), { schedule: stepped.schedule, configWork: false, fetchRequest: offline });
+  await run.logged("Linear connections from Settings are off");
+  register(run.access.store()!, projectRef("settings-work"));
+  reading = () => Promise.resolve(JSON.stringify(settingsRows));
+  const retry = stepped.pending.find((entry) => entry.delayMs === 60_000);
+  assert.ok(retry, "a retry is armed while discovery is unresolved");
+  retry.callback();
+  await run.logged(readOf("settings-work"));
+  const connections = run.access.connections;
+  await run.started.stop();
+  assert.deepEqual([connections, stepped.pending.filter((entry) => entry.delayMs === 60_000).length], [[{ connectionId: "settings-work", workspace: "settings-ws" }], 1]);
+});
+
+void test("CAI-5821: a Settings vault write that fails leaves vault discovery on", async () => {
+  let reading: () => Promise<string | undefined> = busy;
+  const run = await startWith("failed-write", vaultOf(() => reading()), { configWork: false, fetchRequest: offline });
+  await run.logged("Linear connections from Settings are off");
+  const itemId = register(run.access.store()!, projectRef("settings-work"));
+  await assert.rejects(run.started.linear!.change([], settingsRows, () => Promise.reject(new Error("write failed"))));
+  reading = () => Promise.resolve(JSON.stringify(settingsRows));
+  run.access.refreshItem(itemId);
+  await run.logged(readOf("settings-work"));
+  await run.started.stop();
+});
+
+const unknownRead = `${readOf("settings-work")}project-1: connection-unknown`;
+
+void test("CAI-5846: a vault write that rejects after erasing the row reads the vault again, the erased connection stops, and the page shows it not connected", async () => {
+  let saved: string | undefined = JSON.stringify(settingsRows);
+  let written = false;
+  const reread = Promise.withResolvers<void>();
+  const vault = vaultOf(() => {
+    if (written) reread.resolve();
+    return Promise.resolve(saved);
+  });
+  const run = await startWith("ambiguous-write", vault, { schedule: steppedSchedule().schedule, configWork: false, fetchRequest: fakeLinear({ issues: [issue("a")] }).fetchRequest });
+  const store = run.access.store()!;
+  const itemId = register(store, projectRef("settings-work"));
+  run.access.refreshItem(itemId);
+  await run.logged(readOf("settings-work"));
+  const before = linearSources(store, itemId, new Date()).state;
+  await assert.rejects(run.started.linear!.change(settingsRows, [], () => {
+    written = true;
+    saved = undefined;
+    return Promise.reject(new Error("Linear Keychain readback failed"));
+  }));
+  await reread.promise;
+  while (run.access.connections.length > 0) await nextTick();
+  await run.logged(unknownRead);
+  const after = linearSources(store, itemId, new Date());
+  await run.started.stop();
+  assert.deepEqual([before, after.state, after.failedOrUnread], ["connected", "partial", 2]);
+});
+
+void test("CAI-5846: a successful remove passes the removed connection exactly once", async () => {
+  let saved: string | undefined = JSON.stringify(settingsRows);
+  const vault = { ...vaultOf(() => Promise.resolve(saved)), write: (value: string) => { saved = value; return Promise.resolve(); } };
+  const run = await startWith("successful-remove", vault, { schedule: steppedSchedule().schedule, configWork: false, fetchRequest: fakeLinear({ issues: [issue("a")] }).fetchRequest });
+  run.access.refreshItem(register(run.access.store()!, projectRef("settings-work")));
+  await run.logged(readOf("settings-work"));
+  await run.started.linear!.change(settingsRows, [], () => vault.write(JSON.stringify([])));
+  await run.started.stop();
+  assert.deepEqual(run.messages.filter((message) => message.startsWith(unknownRead)).length, 1);
+});
+
+void test("CAI-5821: a key replaced while a scheduled poll's read is held never sends the old key after the replace resolves", async () => {
+  const NEW_KEY = "lin_api_N+w/=8";
+  const stepped = steppedSchedule();
+  let saved = JSON.stringify(settingsRows);
+  const vault = { ...vaultOf(() => Promise.resolve(saved)), write: (value: string) => { saved = value; return Promise.resolve(); } };
+  const source = fakeLinear({ issues: [issue("a")] });
+  const sent: { key: string | null; afterReplace: boolean }[] = [];
+  const flags = { hold: false, holding: false, replaced: false };
+  const release = Promise.withResolvers<void>();
+  const newKey = Promise.withResolvers<void>();
+  const fetchRequest = (async (url: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get("authorization");
+    sent.push({ key, afterReplace: flags.replaced });
+    if (key === NEW_KEY) newKey.resolve();
+    if (flags.hold && typeof init.body === "string" && init.body.includes("ProjectIssues")) {
+      flags.hold = false;
+      flags.holding = true;
+      await new Promise<void>((settle, reject) => {
+        void release.promise.then(settle);
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }
+    return source.fetchRequest(url, init);
+  }) as typeof fetch;
+  const run = await startWith("replace-held", vault, { schedule: stepped.schedule, configWork: false, fetchRequest });
+  run.access.refreshItem(register(run.access.store()!, projectRef("settings-work")));
+  await run.logged(readOf("settings-work"));
+  flags.hold = true;
+  while (!flags.holding) {
+    stepped.pending.find((entry) => entry.delayMs === 3_600_000)?.callback();
+    await nextTick();
+  }
+  const next = [{ ...settingsRows[0]!, key: NEW_KEY, generation: randomUUID() }];
+  await run.started.linear!.change(settingsRows, next, () => vault.write(JSON.stringify(next)));
+  flags.replaced = true;
+  release.resolve();
+  await newKey.promise;
+  await run.started.stop();
+  assert.deepEqual(sent.filter((request) => request.afterReplace && request.key === KEY), []);
+});
+
+void test("CAI-5821: a Settings replace or remove holds its connection's initiative syncs, so no initiative read carries the old or removed key", async () => {
+  const NEW_KEY = "lin_api_N+w/=8";
+  const seeded = TrackedWorkStore.open(trackedWorkStorePath(join(directory, "held-initiative.json")));
+  if (seeded.kind !== "opened") return assert.fail(seeded.kind);
+  const registered = seeded.store.registerInitiative({ initiativeRef: projectRef("settings-work", "a1b2c3d4e5f6"), tier: "now" });
+  const initiativeId = registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
+  seeded.store.close();
+  const stepped = steppedSchedule();
+  let saved = JSON.stringify(settingsRows);
+  const writeGate = Promise.withResolvers<void>();
+  const writeStarted = Promise.withResolvers<void>();
+  const source = fakeLinear({ issues: [], initiative: { name: "Tare 1.0", projects: [] } });
+  const sent: { key: string | null; afterChange: boolean }[] = [];
+  const unanswered = new Set<string | null>();
+  const flags = { holdNext: false, changing: false };
+  const answered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const newKey = Promise.withResolvers<void>();
+  const fetchRequest = (async (url: string, init: RequestInit) => {
+    if (typeof init.body !== "string" || !init.body.includes("InitiativeProjects")) return source.fetchRequest(url, init);
+    const key = new Headers(init.headers).get("authorization");
+    sent.push({ key, afterChange: flags.changing });
+    if (key === NEW_KEY) newKey.resolve();
+    unanswered.add(key);
+    if (flags.holdNext) {
+      flags.holdNext = false;
+      held.resolve();
+      await release.promise;
+    }
+    unanswered.delete(key);
+    answered.resolve();
+    return source.fetchRequest(url, init);
+  }) as typeof fetch;
+  const vault = { ...vaultOf(() => Promise.resolve(saved)), write: async (value: string) => {
+    writeStarted.resolve();
+    const inFlight = [...unanswered];
+    await writeGate.promise;
+    saved = value;
+    return inFlight.length === 0 ? undefined : assert.fail(`the vault write began with an initiative read in flight on ${inFlight.join(", ")}`);
+  } };
+  const run = await startWith("held-initiative", vault, { schedule: stepped.schedule, configWork: false, fetchRequest });
+  await answered.promise;
+
+  flags.holdNext = true;
+  run.access.refreshInitiative(initiativeId);
+  await held.promise;
+  const next = [{ ...settingsRows[0]!, key: NEW_KEY, generation: randomUUID() }];
+  flags.changing = true;
+  const replaced = run.started.linear!.change(settingsRows, next, () => vault.write(JSON.stringify(next)));
+  // One turn lets a hold that skips the queued refresh reach the write while the old key's read is still held.
+  await nextTick();
+  release.resolve();
+  await writeStarted.promise;
+  stepped.pending.find((entry) => entry.delayMs === 3_600_000)?.callback();
+  writeGate.resolve();
+  await replaced;
+  await newKey.promise;
+  const afterReplace = sent.filter((request) => request.afterChange).map((request) => request.key);
+
+  sent.length = 0;
+  await run.started.linear!.change(next, [], () => Promise.resolve());
+  const afterRemove = sent.length;
+  await run.started.stop();
+  assert.deepEqual([afterReplace, afterRemove], [[NEW_KEY], 0], "the first initiative read after the replace uses the new key, and none follows the remove");
+});
+
+void test("CAI-5821: a rejected initiative refresh does not stop the connection's next pass, and its error is still logged", async () => {
+  const store = openStore();
+  register(store);
+  const registered = store.registerInitiative({ initiativeRef: projectRef("linear-work", "a1b2c3d4e5f6"), tier: "now" });
+  const initiativeId = registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
+  const { pending, schedule } = steppedSchedule();
+  const { refresher, calls, diagnostics } = linearRefresher(store, { issues: [issue("a")], initiative: { name: "Tare 1.0", projects: [] } }, schedule);
+  const reads = () => calls.filter((call) => call.name === "ProjectIssues").length;
+  const tick = () => pending.find((entry) => entry.delayMs === 900_000)?.callback();
+  await refresher.start();
+  const save = store.syncInitiative.bind(store);
+  let failures = 1;
+  store.syncInitiative = (...input) => (failures-- > 0 ? assert.fail("disk I/O error") : save(...input));
+  const before = reads();
+  refresher.refreshInitiative(initiativeId);
+  tick();
+  await refresher.idle();
+  tick();
+  await refresher.idle();
+  const after = reads();
+  await refresher.stop();
+  assert.ok(diagnostics.some((message) => String(message).includes("disk I/O error")), "the rejected refresh is still logged");
+  assert.ok(after > before, `the next pass reads the project (${before} reads before, ${after} after)`);
+});
+
+void test("CAI-5558: registration returns before the first read, and the project commit stores the read's Linear UUID once, failed membership or rejected snapshot included", async (context) => {
+  const uuid = "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70";
+  const at = NOW.toISOString();
+  const projectRead = (name = "Tracked work board"): RefreshResult<"project"> => ({ outcome: "read", snapshot: { name, url: "https://linear.app/cairn/project/tracked-work" }, readAt: at, sourceChangedAt: null });
+  const membershipRead: RefreshResult<"membership"> = { outcome: "read", snapshot: { members: [] }, readAt: at, sourceChangedAt: null };
+  const failedRead = { outcome: "failed", failure: "source-error", readAt: at } as const;
+  const absentRead = { outcome: "absent", readAt: at, sourceChangedAt: null } as const;
+  const withId = { canonicalProjectId: uuid };
+  const rows: readonly Readonly<{ name: string; reads: readonly MembershipRead[]; stored: readonly (string | null)[] }>[] = [
+    { name: "a full read, then the same read again", reads: [{ project: projectRead(), membership: membershipRead, cost: NO_COST, ...withId }, { project: projectRead(), membership: membershipRead, cost: NO_COST, ...withId }], stored: [uuid, uuid] },
+    { name: "a project read whose membership failed", reads: [{ project: projectRead(), membership: failedRead, cost: NO_COST, ...withId }], stored: [uuid] },
+    { name: "a project snapshot the store rejects", reads: [{ project: projectRead("x".repeat(501)), membership: membershipRead, cost: NO_COST, ...withId }], stored: [uuid] },
+    { name: "an unchanged read from before the ID, then two that carry it", reads: [{ project: projectRead(), membership: membershipRead, cost: NO_COST },
+      { project: projectRead(), membership: membershipRead, cost: NO_COST, ...withId }, { project: projectRead(), membership: membershipRead, cost: NO_COST, ...withId }], stored: [null, uuid, uuid] },
+    { name: "a failed read, then an absent one", reads: [{ project: failedRead, membership: failedRead, cost: NO_COST }, { project: absentRead, membership: absentRead, cost: NO_COST }], stored: [null, null] },
+  ];
+  for (const row of rows) {
+    await context.test(row.name, async () => {
+      const store = openStore();
+      const itemId = register(store);
+      let asked: (answer: (read: MembershipRead) => void) => void = () => {};
+      const driver: TrackerDriver = { refreshIntervalMs: 60_000, readLinks: () => Promise.resolve(linkReads()),
+        readMembership: () => new Promise((resolve) => asked(resolve)) };
+      const diagnostics: unknown[] = [];
+      const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+        schedule: steppedSchedule().schedule, diagnostics: (message) => diagnostics.push(message) });
+      const seen: (string | null | undefined)[] = [];
+      for (const read of row.reads) {
+        const pending = new Promise<(read: MembershipRead) => void>((settle) => { asked = settle; });
+        const poll = refresher.refreshItem(itemId);
+        const answer = await pending;
+        assert.equal(store.item(itemId)?.canonicalProjectId, seen.at(-1) ?? null, "nothing is stored while the read is pending");
+        answer(read);
+        await poll;
+        seen.push(store.item(itemId)?.canonicalProjectId);
+      }
+      assert.deepEqual(seen, row.stored);
+      const fills = diagnostics.map(String).filter((line) => line.includes("Linear project ID"));
+      assert.deepEqual(fills, row.stored.includes(uuid) ? [`Tracked work: linear-work/project-1 stored its Linear project ID ${uuid}.`] : []);
+      assert.equal(store.item(itemId)?.version, 1, "a fill is not an input change");
+    });
+  }
+});
+
+void test("CAI-5558: a Linear read through the driver fills the stored project ID on the first poll and a busy commit leaves it empty for the next", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const { refresher, diagnostics } = linearRefresher(store, { issues: [issue("a")] });
+  await refresher.refreshItem(itemId);
+  await refresher.refreshItem(itemId);
+  assert.equal(store.item(itemId)?.canonicalProjectId, PROJECT_UUID);
+  assert.equal(diagnostics.map(String).filter((line) => line.includes("Linear project ID")).length, 1);
+  const busy = busyStoreSetup(storePath(), BUSY_READ, OPENED);
+  const busyItem = register(busy.store);
+  let hold = true;
+  const driver: TrackerDriver = { refreshIntervalMs: 60_000, readLinks: () => Promise.resolve(linkReads()),
+    readMembership: () => { if (hold) holdReadTransaction(busy.holder); return Promise.resolve({ ...busy.read(), canonicalProjectId: PROJECT_UUID }); } };
+  const busyRefresher = new TrackedWorkRefresher({ store: busy.store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => NOW,
+    schedule: steppedSchedule().schedule, diagnostics: () => {} });
+  await busyRefresher.refreshItem(busyItem);
+  busy.holder.exec("ROLLBACK");
+  assert.equal(busy.store.item(busyItem)?.canonicalProjectId, null, "a busy commit drops the fill without throwing");
+  hold = false;
+  await busyRefresher.refreshItem(busyItem);
+  assert.equal(busy.store.item(busyItem)?.canonicalProjectId, PROJECT_UUID, "the next read fills it");
+});

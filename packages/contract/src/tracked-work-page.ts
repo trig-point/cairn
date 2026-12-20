@@ -1,0 +1,606 @@
+import { z as zod } from "zod";
+import {
+  CLASS_CHANGE_ACTOR_MAX,
+  CLASS_CHANGE_REASON_MAX,
+  CLASS_CHANGES_SHOWN,
+  externalRefSchema,
+  isFinalMergeSnapshot,
+  keelSourceSchema,
+  KEEL_CHECK_UNAVAILABLE_REASONS,
+  KEEL_NOT_FOUND,
+  KEEL_SECTION_TITLE_MAX,
+  KEEL_TASK_NUMBER_MAX,
+  KEEL_TASK_TEXT_MAX,
+  KEEL_TASK_TITLE_MAX,
+  mergeSnapshotSchema,
+  registrationSchema,
+  scopeKey,
+  workflowCategorySchema,
+  type EvidenceRole,
+  type ExternalRef,
+  type Observation,
+  type RefreshScope,
+  type ScopeFor,
+} from "./tracked-work.ts";
+
+const SINGLE_LINE = /^[^\r\n]*$/u;
+const label = (max: number) => zod.string().trim().min(1).max(max).regex(SINGLE_LINE);
+const text = (max: number) => zod.string().trim().min(1).max(max);
+const timestamp = zod.iso.datetime({ offset: true });
+const count = zod.number().int().nonnegative();
+const webLink = zod.url({ protocol: /^https$/u });
+const itemIdSchema = label(200);
+const taskNumber = label(KEEL_TASK_NUMBER_MAX);
+
+/** The longest read failure a keel note or a failed read carries; the host cuts a longer one to this. */
+export const KEEL_NOTE_FAILURE_MAX = 200;
+const subjectNote = <Code extends string>(code: Code) => zod.object({ code: zod.literal(code), subject: externalRefSchema }).strict();
+/** The keel notes, the same on the page and the summary; a subject is a member's issue ref. */
+const keelNoteSchemas = [
+  zod.object({
+    code: zod.literal("keel-check-unavailable"),
+    read: zod.enum(["keel", "membership"]),
+    reason: zod.enum(KEEL_CHECK_UNAVAILABLE_REASONS),
+    failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),
+  }).strict(),
+  subjectNote("ticket-not-in-keel"),
+  zod.object({ code: zod.literal("task-without-ticket"), task: taskNumber }).strict(),
+  zod.object({ code: zod.literal("keel-ticket-not-member"), task: taskNumber, ticket: label(200) }).strict(),
+  zod.object({ code: zod.literal("task-state-disagrees"), task: taskNumber, subject: externalRefSchema, checked: zod.boolean() }).strict(),
+  zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, subject: externalRefSchema, blocker: label(200), edgeIn: zod.enum(["keel", "linear"]) }).strict(),
+] as const;
+
+/** The largest reply the route sends and the browser accepts, in UTF-8 bytes of the JSON text. */
+export const TRACKED_WORK_PAGE_MAX_BYTES = 1.75 * 1024 * 1024;
+/** The largest request JSON, in UTF-8 bytes; every valid request fits, even with each character escaped. */
+export const TRACKED_WORK_REQUEST_MAX_BYTES = 4096;
+/** Caps for the summary and slice replies: the inner JSON and the whole reply frame, both in UTF-8 bytes. */
+export const TRACKED_WORK_SUMMARY_MAX_BYTES = 384 * 1024;
+export const TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES = 480 * 1024;
+export const MAX_RETAINED_CROSS_PROJECT_MEMBERS = 50;
+export const TRACKED_WORK_SLICE_MAX_BYTES = 128 * 1024;
+export const TRACKED_WORK_SLICE_FRAME_MAX_BYTES = 192 * 1024;
+export const TRACKED_WORK_SLICE_MAX_ROWS = 50;
+/** The lists a client reads in slices instead of in the summary. */
+export const TRACKED_WORK_LISTS = ["completed", "pull-requests"] as const;
+
+/**
+ * Page sections that wait on a producer. A section leaves `notSetUp` when its producer's first real read lands.
+ * `directors` is listed only on a page scoped to one director, since no item records a director yet.
+ */
+export const TRACKED_WORK_SECTIONS = ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge", "directors"] as const;
+export type TrackedWorkSection = (typeof TRACKED_WORK_SECTIONS)[number];
+
+/** Why a machine gives the page no lanes. The only owner of these codes; the page's text for each lives in the web app. */
+export const TRACKED_WORK_NOT_REPORTING_REASONS = [
+  "offline", "never-connected", "connector-too-old", "roster-not-sent", "roster-stale", "host-not-set-up",
+] as const;
+export const notReportingReasonSchema = zod.enum(TRACKED_WORK_NOT_REPORTING_REASONS);
+export type NotReportingReason = zod.output<typeof notReportingReasonSchema>;
+
+const freeLanesSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("known"), count: zod.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  zod.object({ kind: zod.literal("unknown") }).strict(),
+]);
+export type FreeLanes = zod.output<typeof freeLanesSchema>;
+
+const notReportingMachineSchema = zod.object({ machine: label(200), reason: notReportingReasonSchema }).strict();
+export type NotReportingMachine = zod.output<typeof notReportingMachineSchema>;
+
+const agentRefSchema = zod.object({ agentId: label(200), name: label(200), node: label(200) }).strict();
+const directorRefSchema = zod.object({ name: label(200), node: label(200) }).strict();
+
+const directorsSchema = zod.discriminatedUnion("scope", [
+  zod.object({ scope: zod.literal("all") }).strict(),
+  zod.object({ scope: zod.literal("director"), director: directorRefSchema }).strict(),
+  zod.object({ scope: zod.literal("unassigned") }).strict(),
+]);
+
+export const trackedWorkPageRequestSchema = zod.object({
+  directors: directorsSchema,
+  /** Null asks for the default selection, the first project in the rail. */
+  project: itemIdSchema.nullable(),
+}).strict();
+export type TrackedWorkPageRequest = zod.output<typeof trackedWorkPageRequestSchema>;
+
+/**
+ * One source's standing across the page's current reads. `oldestConfirmedAt` is the oldest confirmation among the
+ * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
+ * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
+ * its limit. A confirmed absence is a confirmation, never a failure.
+ */
+export const sourceStatusSchema = zod.discriminatedUnion("state", [
+  zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0) }).strict(),
+  zod.object({ state: zod.literal("stale"), oldestConfirmedAt: timestamp, failedOrUnread: count }).strict(),
+  zod.object({ state: zod.literal("partial"), oldestConfirmedAt: timestamp.nullable(), failedOrUnread: zod.number().int().positive() }).strict(),
+  zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count }).strict(),
+]);
+export type SourceStatus = zod.output<typeof sourceStatusSchema>;
+
+/** One status for each source the page relies on. */
+const sourceStatusesSchema = zod.object({ linear: sourceStatusSchema, github: sourceStatusSchema }).strict();
+export type SourceStatuses = zod.output<typeof sourceStatusesSchema>;
+export type PageSource = keyof SourceStatuses;
+
+/** Project status words in precedence order. A project is never in review; review is a row state. */
+const statusReason = text(500);
+export const projectStatusSchema = zod.discriminatedUnion("word", [
+  zod.object({ word: zod.literal("abandoned") }).strict(),
+  zod.object({ word: zod.literal("not-read-yet") }).strict(),
+  zod.object({ word: zod.literal("missing"), reason: statusReason }).strict(),
+  zod.object({ word: zod.literal("done") }).strict(),
+  zod.object({ word: zod.literal("blocked"), reason: statusReason }).strict(),
+  zod.object({ word: zod.literal("in-progress"), blocked: count, needYou: count }).strict(),
+  /** `needYou` is present only when a ticket in the project needs the operator. */
+  zod.object({ word: zod.literal("not-started"), needYou: count.optional() }).strict(),
+]);
+export type ProjectStatus = zod.output<typeof projectStatusSchema>;
+
+/** Ticket row states in precedence order. */
+export const rowStateSchema = zod.enum(["needs-you", "blocked", "unknown", "in-review", "working", "idle"]);
+export type RowState = zod.output<typeof rowStateSchema>;
+
+const stalenessSchema = zod.object({
+  status: zod.enum(["fresh", "stale", "tier-not-configured"]),
+  anchor: zod.enum(["registration", "progress"]),
+  anchorAt: timestamp,
+}).strict();
+
+/** One project in the rail. It carries no tickets or keel; those come only with the selected project. */
+export const railEntrySchema = zod.object({
+  itemId: itemIdSchema,
+  words: registrationSchema.shape.words,
+  tier: registrationSchema.shape.tier,
+  /** Null until a read confirms the project, and once a read confirms it gone. */
+  project: zod.object({ name: label(500), url: webLink }).strict().nullable(),
+  /** Present when the project is tracked through an initiative; the rail groups such projects under its name. */
+  initiative: zod.object({ id: itemIdSchema, name: label(500) }).strict().optional(),
+  status: projectStatusSchema,
+  orchestrator: agentRefSchema.nullable(),
+  lanes: zod.object({ inUse: count, limit: count.nullable(), openSlots: count.nullable() }).strict(),
+  /** Order within the tier; null keeps the server's stable order. */
+  priority: count.nullable(),
+  staleness: stalenessSchema,
+}).strict();
+export type RailEntry = zod.output<typeof railEntrySchema>;
+
+const pageSwap = { changedAt: timestamp, from: label(64), to: label(64) };
+/**
+ * A member's class changes, oldest first: the latest ones up to the cap, how many earlier ones were left out, and how
+ * many reclassification comments could not be read. Class names are plain labels so a new class never breaks a tab.
+ */
+const classChangesSchema = zod.object({
+  records: zod.array(zod.discriminatedUnion("record", [
+    zod.object({ record: zod.literal("matched"), ...pageSwap, actor: label(CLASS_CHANGE_ACTOR_MAX), reason: label(CLASS_CHANGE_REASON_MAX) }).strict(),
+    zod.object({ record: zod.literal("none"), ...pageSwap }).strict(),
+    zod.object({ record: zod.literal("not-read"), ...pageSwap }).strict(),
+    zod.object({ record: zod.literal("truncated"), ...pageSwap }).strict(),
+    zod.object({ record: zod.literal("unreadable"), changedAt: timestamp }).strict(),
+  ])).max(CLASS_CHANGES_SHOWN),
+  earlier: count,
+  unreadableComments: count,
+}).strict();
+export type PageClassChanges = zod.output<typeof classChangesSchema>;
+
+const memberSchema = zod.object({
+  issueRef: externalRefSchema,
+  identifier: label(200),
+  title: label(1000),
+  url: webLink,
+  workflowStateName: label(200),
+  category: workflowCategorySchema,
+  priorityRank: count.nullable(),
+  /** Pending: a read the stage needs has not confirmed yet. Unknown: a confirmed read left it unreadable. */
+  stage: zod.enum(["not-done", "completed-not-merged", "merged", "done-without-pr", "pending", "unknown"]),
+  completedAt: timestamp.nullable(),
+  /** Open blockers in input order. A blocker in another project may lack its title, project and link. */
+  blockedBy: zod.array(zod.object({
+    issueRef: externalRefSchema,
+    identifier: label(200),
+    category: workflowCategorySchema,
+    title: label(1000).nullable(),
+    projectName: label(500).nullable(),
+    url: webLink.nullable(),
+  }).strict()),
+  /** Absent when the issue has no class change and no unreadable reclassification comment. */
+  classChanges: classChangesSchema.optional(),
+  /** Set when a different project's keel names this open member. */
+  inAnotherKeel: zod.literal(true).optional(),
+}).strict();
+export type PageMember = zod.output<typeof memberSchema>;
+
+const keelTicketSchema = zod.discriminatedUnion("where", [
+  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("here") }).strict(),
+  memberSchema.pick({ identifier: true, category: true, workflowStateName: true, url: true }).extend({
+    where: zod.literal("tracked"), itemId: itemIdSchema, projectName: label(500).nullable(),
+  }).strict(),
+  memberSchema.pick({ identifier: true }).extend({ where: zod.literal("external") }).strict(),
+]);
+
+const keelSchema = zod.object({
+  sections: zod.array(zod.object({ section: count, title: label(KEEL_SECTION_TITLE_MAX) }).strict()),
+  tasks: zod.array(zod.object({
+    task: taskNumber,
+    section: count,
+    wave: zod.number().int().positive(),
+    line: label(KEEL_TASK_TEXT_MAX),
+    title: label(KEEL_TASK_TITLE_MAX),
+    flag: zod.enum(["ops", "spike"]).nullable(),
+    complexity: label(64).nullable(),
+    dependsOn: zod.array(taskNumber),
+    state: zod.enum(["done", "in-flight", "ready", "waiting"]),
+    /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
+    ticket: keelTicketSchema.nullable().optional(),
+    /** The part of a wave split by free lanes: A, B, ..., Z, AA. Absent on done, in-flight and unsplit tasks. */
+    part: zod.string().regex(/^[A-Z]{1,6}$/u).optional(),
+    /** Only on an in-flight task: a prerequisite is not done, or no live lane or open PR is on its ticket. */
+    warning: zod.discriminatedUnion("reason", [
+      zod.object({ reason: zod.literal("open-prerequisite"), tasks: zod.array(taskNumber).min(1) }).strict(),
+      zod.object({ reason: zod.literal("no-lane-or-pr") }).strict(),
+    ]).optional(),
+  }).strict()),
+  criticalPath: zod.array(taskNumber),
+}).strict();
+
+/** One PR linked to one member; a shared PR has a row per member. `merge` is null until a merge read confirms anything. */
+const pullRequestSchema = zod.object({
+  prRef: externalRefSchema,
+  issueRef: externalRefSchema,
+  name: label(200),
+  /** The PR's title from its validated merge read. Absent until one is read; an older page skips it. */
+  title: label(1000).optional(),
+  url: webLink.nullable(),
+  merge: zod.union([mergeSnapshotSchema, zod.object({ state: zod.literal("missing") }).strict()]).nullable(),
+  review: zod.object({ round: zod.number().int().positive(), url: webLink }).strict().nullable(),
+}).strict();
+
+/**
+ * The selected project's body, from each read's last confirmed result. Members, lanes, next step, task mapping, PRs,
+ * asks and keel notes join by issueRef. Without a confirmed membership, nothing built from members is shown.
+ */
+export const projectDetailSchema = zod.object({
+  itemId: itemIdSchema,
+  /** Null until a membership read is confirmed, and once a read confirms the project gone. */
+  members: zod.array(memberSchema).nullable(),
+  /** A lane's work: a member ticket, a keel task with no ticket, or both. */
+  assignments: zod.array(zod.object({
+    issueRef: externalRefSchema.nullable(),
+    task: taskNumber.nullable(),
+    lane: agentRefSchema,
+    rowState: rowStateSchema,
+    since: timestamp.nullable(),
+  }).strict()),
+  nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200) }).strict().nullable(),
+  /** Null when the project has no keel the host could read. */
+  keel: keelSchema.nullable(),
+  /** The change whose keel is not on the default branch yet. Absent otherwise; an older open page skips it. */
+  keelNotMerged: zod.object({ changeId: keelSourceSchema.shape.changeId }).strict().optional(),
+  /** Members outside the keel; a member is never both here and in the task mapping. */
+  keelNotes: zod.object({ notInKeel: zod.array(externalRefSchema) }).strict(),
+  /** Only proven mappings, one per task; a keel task without one keeps its task number. */
+  taskMapping: zod.array(zod.object({ task: taskNumber, issueRef: externalRefSchema }).strict()),
+  pullRequests: zod.array(pullRequestSchema),
+  /** GitHub owners of linked PRs without readable access in Settings, sorted. Absent when there are none. */
+  noAccess: zod.array(label(100)).optional(),
+  /** The project has a Keel link that does not name an OpenSpec change. Absent otherwise. */
+  keelLinkUnreadable: zod.literal(true).optional(),
+  asks: zod.array(zod.object({
+    askId: label(200),
+    title: label(1000),
+    issueRef: externalRefSchema.nullable(),
+    createdAt: timestamp,
+  }).strict()),
+  notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
+  /** The project's reads whose latest attempt failed, the ones the source footer counts. Absent when there are none. */
+  failedReads: zod.array(zod.object({
+    read: zod.enum(["project", "membership", "links", "merge", "keel"]),
+    /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
+    subject: label(200).nullable(),
+    /** Null when the reader stored no reason. */
+    failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),
+  }).strict()).optional(),
+  /** Null until the mirror is set up. */
+  mirror: zod.object({ state: zod.enum(["synced", "pending", "stale", "failed"]), at: timestamp }).strict().nullable(),
+}).strict();
+export type ProjectDetail = zod.output<typeof projectDetailSchema>;
+
+const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
+  request: trackedWorkPageRequestSchema,
+  readAt: timestamp,
+  sources: sourceStatusesSchema,
+  /** Tiers in display order; the rail lists projects tier by tier in this order. */
+  tiers: zod.array(zod.object({ tier: registrationSchema.shape.tier, label: label(64) }).strict()),
+  rail: zod.array(railEntrySchema),
+  selection: zod.discriminatedUnion("kind", [
+    zod.object({ kind: zod.literal("project"), detail }).strict(),
+    zod.object({ kind: zod.literal("missing") }).strict(),
+    zod.object({ kind: zod.literal("none") }).strict(),
+    /** The selected project's body would push the reply over the size limit, so it is left out. */
+    zod.object({ kind: zod.literal("too-large"), itemId: itemIdSchema }).strict(),
+  ]),
+  /** Sections with no producer yet. Absent means the server did not say, so no section is marked. */
+  notSetUp: zod.array(zod.enum(TRACKED_WORK_SECTIONS)).optional(),
+  /** Machines that gave no lanes, sorted by name. Absent when every machine reports or the server did not say. */
+  notReporting: zod.array(notReportingMachineSchema).optional(),
+  /** Lane admission headroom for planning across connected machines; each start still goes through placement. Absent reads as unknown. */
+  freeLanes: freeLanesSchema.optional(),
+});
+
+export const trackedWorkPageSchema = zod.object(pageShape(projectDetailSchema)).strict();
+export type TrackedWorkPage = zod.output<typeof trackedWorkPageSchema>;
+
+const revisionSchema = zod.string().regex(/^[A-Za-z0-9_-]{22}$/u);
+const cursorSchema = zod.string().regex(/^t1_[A-Za-z0-9_-]{1,200}$/u);
+/** A list's length and its revision; a slice names the revision it continues, and a slice of a changed list is answered `stale`. */
+const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict();
+
+/**
+ * The selected project without its completed history. Members holds every member that is not completed, plus a
+ * completed one named by a task mapping, lane, ask or next step. Up to MAX_RETAINED_CROSS_PROJECT_MEMBERS more completed
+ * members stay for links from other keels. The web uses the loaded Completed row for class history missing from the summary.
+ * Counts cover all confirmed evidence.
+ */
+export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
+  members: zod.array(memberSchema).nullable(),
+  /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
+  completed: zod.object({
+    count,
+    list: listSchema,
+    /** The latest completion across every completed member; on a tie, the first in membership order. */
+    latest: zod.object({ issueRef: externalRefSchema, identifier: label(200), completedAt: timestamp }).strict().nullable(),
+  }).strict().nullable(),
+  /** Null exactly when members is null. `distinct` counts PR refs; `list.rows` counts issue and PR associations. */
+  pullRequests: zod.object({ distinct: count, list: listSchema }).strict().nullable(),
+  keelNotes: zod.object({ notInKeel: count }).strict(),
+  notes: zod.array(zod.discriminatedUnion("code", [
+    zod.object({ code: zod.literal("review-state-not-set"), teamId: label(200), members: zod.number().int().positive() }).strict(),
+    subjectNote("linked-pr-missing"),
+    ...keelNoteSchemas,
+  ])),
+}).strict();
+export type SummaryDetail = zod.output<typeof summaryDetailSchema>;
+
+export const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
+export type TrackedWorkSummary = zod.output<typeof trackedWorkSummarySchema>;
+
+export const trackedWorkSliceRequestSchema = zod.object({
+  directors: directorsSchema,
+  project: itemIdSchema,
+  list: zod.enum(TRACKED_WORK_LISTS),
+  /** The list's revision from the summary on screen. */
+  revision: revisionSchema,
+  /** Absent for the first slice. */
+  cursor: cursorSchema.optional(),
+}).strict();
+export type TrackedWorkSliceRequest = zod.output<typeof trackedWorkSliceRequestSchema>;
+
+/** One issue and PR association, with the issue's label and task number so the row can be read without the member. */
+const pullRequestSliceRowSchema = pullRequestSchema.extend({ identifier: label(200), task: taskNumber.nullable() }).strict();
+const rowsOf = <Row extends zod.ZodType>(row: Row) => zod.array(row).max(TRACKED_WORK_SLICE_MAX_ROWS);
+
+export const trackedWorkSliceSchema = zod.object({
+  request: trackedWorkSliceRequestSchema,
+  readAt: timestamp,
+  result: zod.discriminatedUnion("kind", [
+    zod.object({ kind: zod.literal("completed"), rows: rowsOf(memberSchema), nextCursor: cursorSchema.nullable() }).strict(),
+    zod.object({ kind: zod.literal("pull-requests"), rows: rowsOf(pullRequestSliceRowSchema), nextCursor: cursorSchema.nullable() }).strict(),
+    /** The list or cursor no longer matches the project; read the summary and start the list again. */
+    zod.object({ kind: zod.literal("stale") }).strict(),
+    zod.object({ kind: zod.literal("missing") }).strict(),
+  ]),
+}).strict();
+export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
+
+const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
+
+type PageRole = Exclude<EvidenceRole, "deploy">;
+type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
+/** One stored scope row and the subject it was read for. */
+export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;
+
+/** The host's stored reads for the page's items. Link and merge rows may include old scopes; only current ones count. */
+export type SourceEvidence = Readonly<{
+  /** `staleAfterMs`, when given, replaces the page-wide limit for that item's reads, so each connection keeps its own interval. */
+  items: readonly Readonly<{
+    project: Observation<"project">;
+    membership: Observation<"membership">;
+    staleAfterMs?: Readonly<{ project: number | null; membership: number | null; links?: number | null; keel?: number | null }>;
+    /** Present only for an item with a keel source: the read of its current source. */
+    keel?: Observation<"keel">;
+  }>[];
+  links: readonly SubjectRow<"links">[];
+  merges: readonly SubjectRow<"merge">[];
+}>;
+
+/** `now` is epoch milliseconds from the caller; a null limit never makes that role's confirmations stale. */
+export type SourceFreshness = Readonly<{ now: number; staleAfterMs: Readonly<Record<PageRole, number | null>> }>;
+
+/** `subject` is set for link and merge reads; an item's own reads are about the item. */
+type CurrentRead = Readonly<{ role: PageRole; observation: Observation<EvidenceRole>; staleAfterMs?: number | null; subject?: ExternalRef }>;
+
+/**
+ * Derives each source's status from the current reads only: each item's project and membership, the links read for
+ * each completed member of the latest confirmed membership at its current completion, and the merge read for each
+ * PR those links confirm. Rows under any other scope, such as a removed member's, are never counted. An item whose
+ * project read confirmed it gone counts only that read.
+ */
+export function deriveSourceStatuses(evidence: SourceEvidence, freshness: SourceFreshness): SourceStatuses {
+  const reads = currentReads(evidence);
+  const statusFor = (source: PageSource) => statusOf(reads.filter((read) => sourceOf(read.role) === source), freshness);
+  return { linear: statusFor("linear"), github: statusFor("github") };
+}
+
+/** Linear answers project, membership and PR link reads; GitHub answers merge and keel reads. */
+const sourceOf = (role: PageRole): PageSource => (role === "merge" || role === "keel" ? "github" : "linear");
+const rowKey = (subject: ExternalRef, scope: RefreshScope) => JSON.stringify([refKey(subject), scopeKey(scope)]);
+const confirmedSnapshot = <Role extends EvidenceRole>(observation: Observation<Role>) =>
+  "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
+
+const limit = (staleAfterMs: number | null | undefined) => (staleAfterMs === undefined ? {} : { staleAfterMs });
+
+function currentReads(evidence: SourceEvidence): CurrentRead[] {
+  const byScope = <Role extends EvidenceRole>(rows: readonly SubjectRow<Role>[]) =>
+    new Map(rows.map((row) => [rowKey(row.subject, row.observation.scope), row.observation]));
+  const linkRows = byScope(evidence.links);
+  const mergeRows = byScope(evidence.merges);
+  const reads = new Map<string, CurrentRead>();
+  const current = <Role extends "links" | "merge">(role: Role, rows: ReadonlyMap<string, StoredRow<Role>>, subject: ExternalRef, scope: ScopeFor<Role>, staleAfterMs?: number | null) => {
+    const key = rowKey(subject, scope);
+    const observation: Observation<Role> = rows.get(key) ?? { outcome: "unread" };
+    reads.set(key, { role, observation, subject, ...limit(staleAfterMs) });
+    return observation;
+  };
+  const itemReads = evidence.items.flatMap((item): CurrentRead[] => {
+    const project: CurrentRead = { role: "project", observation: item.project, ...limit(item.staleAfterMs?.project) };
+    if ("latest" in item.project && item.project.confirmed?.outcome === "absent") return [project];
+    for (const member of confirmedSnapshot(item.membership)?.members ?? []) {
+      if (member.presence !== "present" || member.completion === null) continue;
+      const { issueRef: memberRef, completion } = member;
+      const links = current("links", linkRows, memberRef, { role: "links", completion }, item.staleAfterMs?.links);
+      for (const { prRef, linkGeneration } of confirmedSnapshot(links)?.links ?? []) {
+        current("merge", mergeRows, prRef, { role: "merge", memberRef, completion, linkGeneration });
+      }
+    }
+    const keel: CurrentRead[] = item.keel === undefined ? [] : [{ role: "keel", observation: item.keel, ...limit(item.staleAfterMs?.keel) }];
+    return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
+  });
+  return [...itemReads, ...reads.values()];
+}
+
+/** A read the footer counts as failed; `subject` is null for an item's project, membership and keel reads. */
+export type FailedSourceRead = Readonly<{ role: PageRole; subject: ExternalRef | null; failure: string | null }>;
+
+/** The current reads whose latest attempt failed, the same ones `deriveSourceStatuses` counts. */
+export function failedSourceReads(evidence: SourceEvidence): FailedSourceRead[] {
+  return currentReads(evidence).flatMap((read) => (isFailedRead(read) && "latest" in read.observation && read.observation.latest.outcome === "failed"
+    ? [{ role: read.role, subject: read.subject ?? null, failure: read.observation.latest.failure }]
+    : []));
+}
+
+/** A final merge read is never read again, so its age says nothing about how fresh the source is. */
+function isFinalMerge({ role, observation }: CurrentRead): boolean {
+  const snapshot = role === "merge" ? confirmedSnapshot(observation) : null;
+  return snapshot !== null && "state" in snapshot && isFinalMergeSnapshot(snapshot);
+}
+
+/** A read whose latest attempt failed. A keel never accepted whose change has no tasks.md yet waits for a merge; an archived one is a failure. */
+function isFailedRead({ role, observation }: CurrentRead): boolean {
+  if (!("latest" in observation) || observation.latest.outcome !== "failed") return false;
+  return role !== "keel" || observation.latest.failure !== KEEL_NOT_FOUND || observation.lastGood !== null;
+}
+
+function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness): SourceStatus {
+  let failedOrUnread = 0;
+  let failed = 0;
+  let oldestAgingAt: string | null = null;
+  let oldestConfirmedAt: string | null = null;
+  let stale = false;
+  const older = (candidate: string, current: string | null) => (current === null || Date.parse(candidate) < Date.parse(current) ? candidate : current);
+  for (const read of reads) {
+    const { observation } = read;
+    if (!("latest" in observation)) {
+      failedOrUnread += 1;
+      continue;
+    }
+    if (isFailedRead(read)) {
+      failedOrUnread += 1;
+      failed += 1;
+    }
+    const confirmedAt = observation.confirmed?.readAt;
+    if (confirmedAt === undefined) continue;
+    oldestConfirmedAt = older(confirmedAt, oldestConfirmedAt);
+    const staleAfterMs = read.staleAfterMs === undefined ? freshness.staleAfterMs[read.role] : read.staleAfterMs;
+    if (isFinalMerge(read)) continue;
+    oldestAgingAt = older(confirmedAt, oldestAgingAt);
+    if (staleAfterMs !== null && freshness.now - Date.parse(confirmedAt) > staleAfterMs) stale = true;
+  }
+  if (oldestConfirmedAt === null) {
+    return failed === 0
+      ? { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread }
+      : { state: "partial", oldestConfirmedAt: null, failedOrUnread };
+  }
+  if (stale && oldestAgingAt !== null) return { state: "stale", oldestConfirmedAt: oldestAgingAt, failedOrUnread };
+  // With a failure, no time beats a final read's date; with none, every read is confirmed and the page still needs one.
+  if (failedOrUnread > 0) return { state: "partial", oldestConfirmedAt: oldestAgingAt, failedOrUnread };
+  return { state: "connected", oldestConfirmedAt: oldestAgingAt ?? oldestConfirmedAt, failedOrUnread: 0 };
+}
+
+export type PageCodecResult<Value> =
+  | Readonly<{ ok: true; value: Value }>
+  | Readonly<{ ok: false; failure: "too-large" | "not-json" | "invalid"; detail: string }>;
+
+const byteLength = (json: string) => new TextEncoder().encode(json).byteLength;
+const tooLarge = (size: number, limit: number) => ({ ok: false, failure: "too-large", detail: `${size} bytes, limit ${limit}` }) as const;
+
+function encodeWith(schema: zod.ZodType, limit: number, value: unknown): PageCodecResult<string> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) return { ok: false, failure: "invalid", detail: zod.prettifyError(parsed.error) };
+  const json = JSON.stringify(parsed.data);
+  const size = byteLength(json);
+  return size > limit ? tooLarge(size, limit) : { ok: true, value: json };
+}
+
+/**
+ * Drops what a newer server added: keys the schema does not name and `notSetUp` entries that are not known sections.
+ * Only these are dropped; the schema still validates every value it knows.
+ */
+function withoutUnknown(raw: unknown, issues: readonly zod.core.$ZodIssue[]): unknown {
+  const nodeAt = (path: readonly PropertyKey[]) =>
+    path.reduce<unknown>((node, key) => (typeof node === "object" && node !== null ? Reflect.get(node, key) : undefined), raw);
+  for (const issue of issues) {
+    if (issue.code !== "unrecognized_keys") continue;
+    const node = nodeAt(issue.path);
+    if (typeof node === "object" && node !== null) for (const key of issue.keys) Reflect.deleteProperty(node, key);
+  }
+  if (typeof raw === "object" && raw !== null && "notSetUp" in raw && Array.isArray(raw.notSetUp)) {
+    const known: readonly unknown[] = TRACKED_WORK_SECTIONS;
+    raw.notSetUp = raw.notSetUp.filter((entry: unknown) => typeof entry !== "string" || known.includes(entry));
+  }
+  return raw;
+}
+
+function decodeWith<Value>(schema: zod.ZodType<Value>, limit: number, json: string, tolerant = false): PageCodecResult<Value> {
+  const size = byteLength(json);
+  if (size > limit) return tooLarge(size, limit);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch (error) {
+    return { ok: false, failure: "not-json", detail: error instanceof Error ? error.message : String(error) };
+  }
+  let parsed = schema.safeParse(raw);
+  if (!parsed.success && tolerant) parsed = schema.safeParse(withoutUnknown(raw, parsed.error.issues));
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, failure: "invalid", detail: zod.prettifyError(parsed.error) };
+}
+
+/** The route's side: validate, serialize and refuse a reply over the size limit. */
+export const encodeTrackedWorkPage = (page: unknown) => encodeWith(trackedWorkPageSchema, TRACKED_WORK_PAGE_MAX_BYTES, page);
+
+/** The browser's side: refuse an oversized reply before parsing it, then validate. */
+export const decodeTrackedWorkPage = (json: string) => decodeWith(trackedWorkPageSchema, TRACKED_WORK_PAGE_MAX_BYTES, json);
+
+/**
+ * Browser-side when the server may be newer: like `decodeTrackedWorkPage`, except it skips only unknown keys and unknown `notSetUp` entries.
+ * A new value in an existing enum or a new union variant still fails on an older open page until it reloads, so a PR that adds one says so in its body and deploy notes.
+ */
+export const decodeTrackedWorkPageTolerant = (json: string) => decodeWith(trackedWorkPageSchema, TRACKED_WORK_PAGE_MAX_BYTES, json, true);
+
+/** The request's canonical JSON; the browser sends it and compares the reply's echoed request with it. */
+export const encodeTrackedWorkPageRequest = (request: unknown) =>
+  encodeWith(trackedWorkPageRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
+
+export const decodeTrackedWorkPageRequest = (json: string) =>
+  decodeWith(trackedWorkPageRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, json);
+
+/** The summary takes the page's request; its codecs refuse anything over the summary cap. */
+export const encodeTrackedWorkSummary = (summary: unknown) => encodeWith(trackedWorkSummarySchema, TRACKED_WORK_SUMMARY_MAX_BYTES, summary);
+export const decodeTrackedWorkSummary = (json: string) => decodeWith(trackedWorkSummarySchema, TRACKED_WORK_SUMMARY_MAX_BYTES, json);
+/** The browser's side of the summary and slice, tolerant of a newer server, like `decodeTrackedWorkPageTolerant`. */
+export const decodeTrackedWorkSummaryTolerant = (json: string) => decodeWith(trackedWorkSummarySchema, TRACKED_WORK_SUMMARY_MAX_BYTES, json, true);
+export const decodeTrackedWorkSliceTolerant = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
+export const encodeTrackedWorkSlice = (slice: unknown) => encodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, slice);
+export const decodeTrackedWorkSlice = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json);
+export const encodeTrackedWorkSliceRequest = (request: unknown) =>
+  encodeWith(trackedWorkSliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
+export const decodeTrackedWorkSliceRequest = (json: string) =>
+  decodeWith(trackedWorkSliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, json);

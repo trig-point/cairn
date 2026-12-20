@@ -1,0 +1,416 @@
+import { performance } from "node:perf_hooks";
+import type { ErrorMessage } from "@cairn/contract";
+import { externalRefSchema, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import {
+  decodeTrackedWorkPageRequest,
+  decodeTrackedWorkSliceRequest,
+  encodeTrackedWorkPage,
+  encodeTrackedWorkSlice,
+  encodeTrackedWorkSummary,
+  TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
+  TRACKED_WORK_SLICE_MAX_BYTES,
+  TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  type FreeLanes,
+  type PageCodecResult,
+  type TrackedWorkPageRequest,
+} from "@cairn/contract/tracked-work-page";
+import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
+import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
+import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import type { TicketAsk } from "./operator-asks.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
+import { claimsFromRoster, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { TrackedWorkStore } from "./tracked-work-store.ts";
+
+/** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
+export type TrackedWorkAccess = Readonly<{
+  store: () => TrackedWorkStore | undefined;
+  /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
+  connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
+  policyFor: (connectionId: string) => ConnectionPolicy;
+  refreshItem: (itemId: string) => void;
+  /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
+  refreshInitiative: (initiativeId: string) => void;
+  /** Stops the item's read in flight, if any. */
+  cancelItem: (itemId: string) => void;
+  /** True when a GitHub merge reader runs. */
+  mergeReader?: boolean;
+}>;
+
+/**
+ * The rows one item reads: its project and membership, the link rows at each completed member's current completion in
+ * the newest confirmed membership, and the merge rows at the scope each of those links gives. A row stamped under an
+ * earlier membership read is not this item's evidence.
+ */
+export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): ItemEvidence {
+  const membership = store.listObservations("membership", item.projectRef);
+  const members = newestConfirmed(membership)?.snapshot?.members ?? [];
+  const completed = members.flatMap((member) => (member.presence === "present" && member.completion !== null ? [{ subject: member.issueRef, completion: member.completion }] : []));
+  const links = completed.map(({ subject, completion }) => {
+    const wanted = scopeKey({ role: "links", completion });
+    return { subject, completion, rows: store.listObservations("links", subject).filter((row) => scopeKey(row.scope) === wanted) };
+  });
+  const prScopes = new Map<string, { subject: ExternalRef; scopes: Set<string> }>();
+  for (const { subject, completion, rows } of links) {
+    for (const row of rows) {
+      for (const { prRef, linkGeneration } of row.confirmed?.snapshot?.links ?? []) {
+        const wanted = prScopes.get(refKey(prRef)) ?? { subject: prRef, scopes: new Set<string>() };
+        wanted.scopes.add(scopeKey({ role: "merge", memberRef: subject, completion, linkGeneration }));
+        prScopes.set(refKey(prRef), wanted);
+      }
+    }
+  }
+  return {
+    project: store.listObservations("project", item.projectRef),
+    membership,
+    links: links.map(({ subject, rows }) => ({ subject, rows })),
+    merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
+    keel: store.listObservations("keel", item.projectRef),
+  };
+}
+
+type Reply = Parameters<RouterHandlerContext["send"]>[0];
+const refuse = (requestId: string, code: ErrorMessage["code"], message: string, fieldPath?: string): Reply =>
+  ({ type: "error", requestId, code, message, ...(fieldPath === undefined ? {} : { fieldPath }) });
+
+const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.connections.length === 0 && store.listItems().length === 0;
+
+/**
+ * Not configured while no Linear connection exists, from config or Settings, and no item is stored. Otherwise a missing
+ * store could not open or has closed.
+ */
+const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || access.connections.length === 0
+  ? { type: "error", requestId, code: "not-configured", message: "Linear is not connected", configKey: LINEAR_CONFIG_KEY }
+  : refuse(requestId, "internal", "Tracked work store is unavailable");
+
+type Refusal = Readonly<{ refused: string; message: string }>;
+const noConnection: Refusal = { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: no Linear connection has this name" };
+const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`);
+
+/**
+ * The named connection if it exists. When none is named, the only connection if it has no workspace, or else the one
+ * matching the pasted URL's workspace. The browser never sees connection names, so the form sends none.
+ */
+function chooseConnection(connections: TrackedWorkAccess["connections"], projectRef: Record<string, unknown>, workspace: unknown): Readonly<{ connectionId: string }> | Refusal {
+  const chosen = "connectionId" in projectRef
+    ? connections.find(({ connectionId }) => connectionId === projectRef.connectionId)
+    : connections.length === 1 && connections[0]?.workspace === undefined ? connections[0] : connections.find((connection) => connection.workspace !== undefined && connection.workspace === workspace);
+  if (chosen !== undefined) return { connectionId: chosen.connectionId };
+  if ("connectionId" in projectRef || connections.length === 0) return noConnection;
+  const workspaces = connections.flatMap((connection) => (connection.workspace === undefined ? [] : [connection.workspace]));
+  return { refused: "registration.workspace", message: `Paste the project URL from ${listed(workspaces.sort())}` };
+}
+
+/** The registration with a configured connection on its project ref, or the field to refuse. */
+function withConnection(fields: Record<string, unknown>, workspace: unknown, access: TrackedWorkAccess): Readonly<{ registration: object }> | Refusal {
+  if (typeof fields.projectRef !== "object" || fields.projectRef === null) return noConnection;
+  const projectRef = fields.projectRef as Record<string, unknown>;
+  if (!("connectionId" in projectRef) && !externalRefSchema.shape.externalId.safeParse(projectRef.externalId).success) {
+    return { refused: "registration.projectRef.externalId", message: "projectRef.externalId: not a project ID" };
+  }
+  const chosen = chooseConnection(access.connections, projectRef, workspace);
+  return "refused" in chosen ? chosen : { registration: { ...fields, projectRef: { ...projectRef, connectionId: chosen.connectionId } } };
+}
+
+/**
+ * The stored item a registration repeats, a refusal, or the registration to store. A URL on an install with workspace
+ * labels goes to that workspace's connection, where the store key decides a repeat. Otherwise a name must match exactly,
+ * and an unnamed registration repeats on project ID alone (survives a rename, cannot check the workspace).
+ */
+function resolveRegistration(items: readonly TrackedItem[], fields: Record<string, unknown>, workspace: unknown, access: TrackedWorkAccess):
+  Readonly<{ repeat: string } | { registration: unknown }> | Refusal {
+  const projectRef = typeof fields.projectRef === "object" && fields.projectRef !== null ? fields.projectRef as Record<string, unknown> : {};
+  const named = "connectionId" in projectRef;
+  if (!named && typeof workspace === "string" && access.connections.some((connection) => connection.workspace !== undefined)) {
+    return withConnection(fields, workspace, access);
+  }
+  const stored = items.filter((item) => item.projectRef.externalId === projectRef.externalId && (!named || item.projectRef.connectionId === projectRef.connectionId));
+  if (stored.length > 1) return { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: tracked on more than one connection" };
+  if (stored[0] === undefined) return withConnection(fields, workspace, access);
+  return named ? { registration: fields } : { repeat: stored[0].itemId };
+}
+
+const recordOf = (value: unknown): Record<string, unknown> | undefined => (typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined);
+const namesInitiative = (fields: Record<string, unknown>) => recordOf(fields.initiativeRef) !== undefined;
+
+/** A store message reads `path: reason`; the refusal names the registration field the path points at. */
+function refuseInvalid(requestId: string, storeMessage: string): Reply {
+  const path = storeMessage.includes(": ") ? storeMessage.slice(0, storeMessage.indexOf(": ")) : "";
+  const message = storeMessage.startsWith(": ") ? storeMessage.slice(2) : storeMessage;
+  return refuse(requestId, "validation-failed", message, path === "" ? "registration" : `registration.${path}`);
+}
+
+const BUSY_REGISTER = { kind: "busy" } as const;
+const NO_FLEET: FleetReading = { roster: [], stamping: new Set(), notReporting: new Map() };
+const UNKNOWN_LANES: FreeLanes = { kind: "unknown" };
+
+/** One retry on a version conflict: the source is set outright, so the latest write wins. */
+function setKeelSource(store: TrackedWorkStore, itemId: string, keelSource: unknown): ReturnType<TrackedWorkStore["updateInputs"]> {
+  const first = store.updateInputs(itemId, store.item(itemId)?.version ?? 0, { keelSource });
+  return first.kind === "conflict" ? store.updateInputs(itemId, first.item.version, { keelSource }) : first;
+}
+
+/**
+ * Operators and signed-in automation may read, and a lane through isLiveAutomation's lane branch. No recheck at send is
+ * needed only because check to send is one synchronous pass; an await between them must add fleet.health.get's recheck.
+ */
+const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || isLiveAutomation(context);
+
+/** All lane sockets together may spend this much host time on tracked-work reads in any window; operators are not charged. */
+export const LANE_READ_BUDGET_MS = 2_500;
+export const LANE_READ_WINDOW_MS = 10_000;
+
+export function createTrackedWorkDispositions(
+  access: TrackedWorkAccess | undefined,
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes }> = {},
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove"> {
+  const now = options.now ?? Date.now;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const laneSpends: { finishedAt: number; cost: number }[] = [];
+  const diagnostics = options.diagnostics ?? (() => {});
+  const neglectWindowMs = neglectWindows();
+  return {
+    "tracked-work.page.get": { kind: "handler", handle({ requestId, request }, context) {
+      context.send(readPage(requestId, request, context, false));
+    } },
+    "tracked-work.summary.get": { kind: "handler", handle({ requestId, request }, context) {
+      context.send(readPage(requestId, request, context, true));
+    } },
+    "tracked-work.slice.get": { kind: "handler", handle({ requestId, request }, context) {
+      context.send(readSlice(requestId, request, context));
+    } },
+    "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
+      context.send(register(requestId, registration, context));
+    } },
+    "tracked-work.remove": { kind: "handler", handle({ requestId, itemId }, context) {
+      context.send(remove(requestId, itemId, context));
+    } },
+  };
+
+  /** The checks every read shares, then one synchronous pass over the store: no refresh can commit between two reads. */
+  function read<Request>(requestId: string, decoded: PageCodecResult<Request>, context: RouterHandlerContext, answer: (store: TrackedWorkStore, request: Request) => Reply): Reply {
+    if (!mayRead(context)) return refuse(requestId, "unauthorized", "Tracked work access denied");
+    const lane = context.laneNodeId !== undefined;
+    if (lane && laneTimeSpent() >= LANE_READ_BUDGET_MS) return refuse(requestId, "too-soon", "Too many tracked work reads. Try again shortly.");
+    if (!decoded.ok) return refuse(requestId, "validation-failed", "Invalid tracked work request", "request");
+    const store = access?.store();
+    if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
+    const started = monotonicNow();
+    try {
+      return answer(store, decoded.value);
+    } catch (error) {
+      diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Tracked work read failed");
+    } finally {
+      if (lane) {
+        const finishedAt = monotonicNow();
+        laneSpends.push({ finishedAt, cost: finishedAt - started });
+      }
+    }
+  }
+
+  /** Lane read time that finished inside the window ending now; older spends are dropped. */
+  function laneTimeSpent(): number {
+    const windowStart = monotonicNow() - LANE_READ_WINDOW_MS;
+    while (laneSpends[0] !== undefined && laneSpends[0].finishedAt <= windowStart) laneSpends.shift();
+    return laneSpends.reduce((spent, { cost }) => spent + cost, 0);
+  }
+
+  /** The roster as of this read; a read that throws leaves Lanes and Assignments not set up rather than failing the page. */
+  function readFleet(): FleetReading {
+    try {
+      return options.fleet?.() ?? NO_FLEET;
+    } catch (error) {
+      diagnostics(`Tracked work fleet read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return NO_FLEET;
+    }
+  }
+
+  /** Admission headroom as of this read; a read that throws gives unknown, so no wave splits on a guess. */
+  function readFreeLanes(): FreeLanes {
+    try {
+      return options.freeLanes?.() ?? UNKNOWN_LANES;
+    } catch (error) {
+      diagnostics(`Tracked work free lanes read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return UNKNOWN_LANES;
+    }
+  }
+
+  /**
+   * Open asks whose ticket names one tracked issue. Only a live operator's read opens the ask store; undefined, or a
+   * read that throws, leaves Asks not set up.
+   */
+  function readAsks(context: RouterHandlerContext, issueOf: TicketIndex): PageAsk[] | undefined {
+    if (!isLiveOperator(context)) return undefined;
+    try {
+      return options.asks?.()?.flatMap(({ id, title, ticket, createdAt }) => {
+        const issueRef = issueOf(ticket);
+        return issueRef === undefined ? [] : [{ askId: id, title, issueRef, createdAt }];
+      });
+    } catch (error) {
+      diagnostics(`Tracked work ask read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
+  function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
+    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
+      const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+      const fleet = readFleet();
+      const issueOf = ticketIndex(items);
+      const asks = readAsks(context, issueOf);
+      const input = {
+        request, evaluatedAt: now(), items, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
+        claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
+        lostAttempts: store.lostAttempts(),
+        ...asks === undefined ? {} : { asks },
+      };
+      const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
+      const encode = (value: unknown): PageCodecResult<Reply> => {
+        const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
+        if (!encoded.ok) return encoded;
+        const reply: Reply = summary
+          ? { type: "tracked-work.summary.snapshot", requestId, summary: encoded.value }
+          : { type: "tracked-work.page.snapshot", requestId, page: encoded.value };
+        const frame = Buffer.byteLength(JSON.stringify(reply));
+        return summary && frame > TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES
+          ? { ok: false, failure: "too-large", detail: `${frame} frame bytes, limit ${TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES}` }
+          : { ok: true, value: reply };
+      };
+      let encoded = encode(page);
+      if (!encoded.ok && encoded.failure === "too-large" && page.selection.kind === "project") {
+        const { itemId } = page.selection.detail;
+        diagnostics(`Tracked work ${summary ? "summary" : "page"} for item ${itemId} was too large (${encoded.detail}); trying it without its body.`);
+        encoded = encode({ ...page, selection: { kind: "too-large", itemId } });
+      }
+      if (encoded.ok) return encoded.value;
+      if (encoded.failure === "too-large") return refuse(requestId, "reply-over-cap", "Tracked work reply too large");
+      diagnostics(`Tracked work page failed its schema: ${encoded.detail}`);
+      return refuse(requestId, "internal", "Tracked work read failed");
+    });
+  }
+
+  function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
+    return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
+      const item = store.item(request.project);
+      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) } });
+      return fitSlice(requestId, draft);
+    });
+  }
+
+  /**
+   * As many rows, up to the slice's row limit, as fit both the inner JSON cap and the reply frame cap, with the real next
+   * cursor. One row that cannot fit alone is refused rather than answered with a cursor that would ask for it again.
+   */
+  function fitSlice(requestId: string, draft: SliceDraft): Reply {
+    const measure = (take: number) => {
+      const slice = draft.slice(take);
+      const inner = Buffer.byteLength(JSON.stringify(slice));
+      const frame = Buffer.byteLength(JSON.stringify({ type: "tracked-work.slice.snapshot", requestId, slice: JSON.stringify(slice) }));
+      return { slice, inner, frame, fits: inner <= TRACKED_WORK_SLICE_MAX_BYTES && frame <= TRACKED_WORK_SLICE_FRAME_MAX_BYTES };
+    };
+    const full = measure(draft.available);
+    let fitted = full;
+    // Below the full take, every candidate carries a cursor, so size grows with the take and binary search works.
+    for (let low = 1, high = full.fits ? 0 : draft.available - 1; low <= high;) {
+      const middle = Math.floor((low + high) / 2);
+      const candidate = measure(middle);
+      if (candidate.fits) [fitted, low] = [candidate, middle + 1];
+      else high = middle - 1;
+    }
+    if (!fitted.fits) {
+      diagnostics(`Tracked work slice row was too large (${fitted.inner} bytes, ${fitted.frame} frame bytes)`);
+      return refuse(requestId, "reply-over-cap", "Tracked work row too large");
+    }
+    const encoded = encodeTrackedWorkSlice(fitted.slice);
+    if (encoded.ok) return { type: "tracked-work.slice.snapshot", requestId, slice: encoded.value };
+    diagnostics(`Tracked work slice failed its schema: ${encoded.detail}`);
+    return refuse(requestId, "internal", "Tracked work read failed");
+  }
+
+  /** Operator-only like register. The store decides the item is gone; the read in flight is cancelled in the same tick. */
+  function remove(requestId: string, itemId: string, context: RouterHandlerContext): Reply {
+    if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work removal denied");
+    const store = access?.store();
+    if (access === undefined || store === undefined) return unavailable(requestId, access);
+    try {
+      const result = store.remove(itemId);
+      if (result.kind === "busy") return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing removed. Try again.");
+      for (const removedId of result.itemIds) access.cancelItem(removedId);
+      return { type: "tracked-work.removed", requestId, removed: result.found };
+    } catch (error) {
+      diagnostics(`Tracked work removal failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Removal failed");
+    }
+  }
+
+  /** The initiative registers on the connection its URL's workspace names; its projects arrive with the read that starts now. */
+  function registerInitiative(requestId: string, fields: Record<string, unknown>, workspace: unknown, store: TrackedWorkStore, access: TrackedWorkAccess): Reply {
+    try {
+      return storeInitiative(requestId, fields, workspace, store, access);
+    } catch (error) {
+      diagnostics(`Tracked work initiative registration failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Registration failed");
+    }
+  }
+
+  function storeInitiative(requestId: string, fields: Record<string, unknown>, workspace: unknown, store: TrackedWorkStore, access: TrackedWorkAccess): Reply {
+    const initiativeRef = fields.initiativeRef as Record<string, unknown>;
+    if (!externalRefSchema.shape.externalId.safeParse(initiativeRef.externalId).success) {
+      return refuse(requestId, "validation-failed", "initiativeRef.externalId: not an initiative ID", "registration.initiativeRef.externalId");
+    }
+    const chosen = chooseConnection(access.connections, initiativeRef, workspace);
+    if ("refused" in chosen) return refuse(requestId, "validation-failed", chosen.message, chosen.refused);
+    const result = store.registerInitiative({ initiativeRef: { ...initiativeRef, connectionId: chosen.connectionId }, tier: fields.tier });
+    switch (result.kind) {
+      case "invalid": return refuseInvalid(requestId, result.message);
+      case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing stored. Try again.");
+      case "registered":
+        if (result.created) access.refreshInitiative(result.initiativeId);
+        return { type: "tracked-work.registered", requestId, itemId: result.initiativeId, created: result.created };
+    }
+  }
+
+  function register(requestId: string, registrationJson: string, context: RouterHandlerContext): Reply {
+    if (!isLiveOperator(context)) return refuse(requestId, "unauthorized", "Tracked work registration denied");
+    const store = access?.store();
+    if (access === undefined || store === undefined) return unavailable(requestId, access);
+    let input: unknown;
+    try {
+      input = JSON.parse(registrationJson);
+    } catch {
+      return refuse(requestId, "validation-failed", "registration: not JSON", "registration");
+    }
+    // The workspace only picks the connection; the stored registration never holds it.
+    const { workspace, ...fields } = recordOf(input) ?? {};
+    if (!TRACKED_WORK_TIERS.some(({ tier }) => tier === fields.tier)) {
+      return refuse(requestId, "validation-failed", "tier: must be now, next or later", "registration.tier");
+    }
+    if (namesInitiative(fields)) return registerInitiative(requestId, fields, workspace, store, access);
+    let result: ReturnType<TrackedWorkStore["register"]>;
+    try {
+      const resolved = resolveRegistration(store.listItems(), fields, workspace, access);
+      if ("refused" in resolved) return refuse(requestId, "validation-failed", resolved.message, resolved.refused);
+      result = "repeat" in resolved ? store.keepItem(resolved.repeat) : store.register(resolved.registration);
+      if (result.kind === "registered" && !result.created && fields.keelSource !== undefined) {
+        const updated = setKeelSource(store, result.itemId, fields.keelSource);
+        if (updated.kind === "invalid") return refuseInvalid(requestId, updated.message);
+        if (updated.kind !== "updated") result = BUSY_REGISTER;
+      }
+    } catch (error) {
+      diagnostics(`Tracked work registration failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", "Registration failed");
+    }
+    switch (result.kind) {
+      case "invalid":
+        return refuseInvalid(requestId, result.message);
+      case "busy":
+        return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing stored. Try again.");
+      case "registered":
+        if (result.created) access.refreshItem(result.itemId);
+        return { type: "tracked-work.registered", requestId, itemId: result.itemId, created: result.created };
+    }
+  }
+}

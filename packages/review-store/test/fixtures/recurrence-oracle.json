@@ -1,0 +1,118 @@
+{
+  "oracle": "0.4.0+9d0c45b3",
+  "cases": [
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "repo": " project ",
+        "from": "2026-01-03T00:00:00+01:00",
+        "to": "2026-01-12T00:00Z"
+      },
+      "isError": false,
+      "state": "OK",
+      "sha256": "cf67d1a7e79c9d048b885c67dbfd19bef94aa8c54b7daf4d34d340634f29fd4a"
+    },
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "repo": "OWNER/PROJECT",
+        "to": "2026-03-01T00:00:00Z",
+        "windowDays": 1
+      },
+      "isError": false,
+      "state": "OK",
+      "sha256": "68c04b52535c481f99b42bd07af4362630fb3e2f4c707eab7be5dc8da4457f0f"
+    },
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "repo": "missing",
+        "to": "2026-01-11T00:00:00Z"
+      },
+      "isError": false,
+      "state": "NO_DATA",
+      "sha256": "f97a5243174e17da7e5dde927bb494883e750617b8c50df9eed0ac10bac4cc83"
+    },
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "repo": "shared",
+        "to": "2026-01-11T00:00:00Z"
+      },
+      "isError": true,
+      "state": "AMBIGUOUS_REPO",
+      "sha256": "0a0325a4397662b7f989afcd563094323cef3b7b23cdcafba55ba4de5dc1b168"
+    },
+    {
+      "name": "review_recurrence_report",
+      "args": {
+        "repo": "project",
+        "to": "2026-01-06T00:00:00Z"
+      },
+      "isError": false,
+      "state": "OK",
+      "sha256": "d445838cb59ca46bd84c6011f7da74c06609f6c3e99ed263e0d9b9dc5738fa0d"
+    },
+    {
+      "name": "review_recurrence_report",
+      "args": {
+        "repo": "project",
+        "to": "2026-01-12T00:00:00Z"
+      },
+      "isError": false,
+      "state": "OK",
+      "sha256": "a773ab37f351398df44689f42ca458905e6fe8c9834e42b9034fbcb3a13a3286"
+    },
+    {
+      "name": "review_recurrence_report",
+      "args": {
+        "repo": "project",
+        "to": "2026-01-20T00:00:00Z",
+        "windowDays": 1
+      },
+      "isError": false,
+      "state": "OK",
+      "sha256": "20b65df9b223facc159afee08d933b237b184d86fa79990856d93c890aebcb15"
+    },
+    {
+      "name": "review_recurrence_report",
+      "args": {
+        "repo": "missing",
+        "to": "2026-01-11T00:00:00Z"
+      },
+      "isError": false,
+      "state": "NO_DATA",
+      "sha256": "b1451dd58d3bfb0ce8435ff3d9c06be01bb4f0434377ce55eef76b781583469c"
+    },
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "repo": "project",
+        "from": "9999-01-01T00:00:00Z"
+      },
+      "isError": true,
+      "state": "STORE_ERROR",
+      "sha256": "4a6671f4b1fbeb4af8226cd84b9cf20422dda556fcd953f56b0e60a1f1a3cceb"
+    },
+    {
+      "name": "review_recurrence_query",
+      "args": {
+        "from": "invalid",
+        "to": "2026-01-11T00:00:00Z"
+      },
+      "isError": true,
+      "state": "BAD_INPUT",
+      "sha256": "a15efda6b417d097643e7ca3b4949e53105d3074cfd84547e5d80f24d8ccc237"
+    },
+    {
+      "name": "review_recurrence_report",
+      "args": {
+        "from": "2026-01-14T00:00:00Z",
+        "to": "2026-01-11T00:00:00Z"
+      },
+      "isError": true,
+      "state": "BAD_INPUT",
+      "sha256": "4f27c8f7db7a460a7c7dfc3fa1c54c3e263bc0be5d534c3d6d06d5643160c7e3"
+    }
+  ]
+}

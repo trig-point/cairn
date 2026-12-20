@@ -1,0 +1,237 @@
+import type { ExternalRef } from "@cairn/contract/tracked-work";
+import type { PageMember, ProjectDetail, RowState } from "@cairn/contract/tracked-work-page";
+
+import type { AgentRow } from "../../../shared/fleet/model.ts";
+import type { MapTaskWarning } from "../../../shared/keel-map/mapStyle.ts";
+import { selectionForRow, type AgentSelection } from "../../../shared/fleet/selection.ts";
+
+type Assignment = ProjectDetail["assignments"][number];
+type Lane = Assignment["lane"];
+
+export const refKey = (ref: ExternalRef): string => JSON.stringify([ref.connectionId, ref.externalId]);
+const laneKey = (lane: Lane): string => JSON.stringify([lane.node, lane.agentId]);
+
+/** Where a lane opens in Fleet: its session, or its launch while it has none. */
+export type LaneTarget =
+  | { readonly kind: "session"; readonly selection: AgentSelection }
+  | { readonly kind: "starting"; readonly machine: string; readonly agentId: string; readonly occurrenceId: string };
+
+/** A lane paired with its Fleet target; the target is null unless exactly one live agent matches the lane. */
+export interface LaneView {
+  readonly lane: Lane;
+  readonly target: LaneTarget | null;
+}
+
+export type FleetAgent = Pick<AgentRow, "machine" | "id" | "occurrenceId" | "sessionId">;
+
+function laneView(fleetAgents: readonly FleetAgent[] | null, lane: Lane): LaneView {
+  const matches = fleetAgents?.filter((agent) => agent.machine === lane.node && agent.id === lane.agentId) ?? [];
+  const [agent] = matches;
+  if (matches.length !== 1 || agent === undefined) return { lane, target: null };
+  if (agent.sessionId !== null) return { lane, target: { kind: "session", selection: selectionForRow({ ...agent, sessionId: agent.sessionId }) } };
+  if (agent.occurrenceId === undefined) return { lane, target: null };
+  return { lane, target: { kind: "starting", machine: agent.machine, agentId: agent.id, occurrenceId: agent.occurrenceId } };
+}
+
+/** A row's keel cell; "none" when the project has no keel. */
+export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning } | { readonly kind: "outside" } | { readonly kind: "none" };
+
+export const UNKEELED_LABEL = "Unkeeled";
+
+/** What a task title or keel cell opens: the keel task when the row has one, else the ticket. */
+export type TaskOpenRequest =
+  | { readonly kind: "task"; readonly task: string }
+  | { readonly kind: "ticket"; readonly issueRef: ExternalRef };
+
+export type ChipTarget =
+  | { readonly kind: "ask"; readonly askId: string }
+  | { readonly kind: "lane"; readonly lane: Lane; readonly target: LaneTarget }
+  | { readonly kind: "external"; readonly url: string; readonly label: string }
+  | { readonly kind: "none" };
+
+/** One row: a member ticket, a keel task with no ticket, or a ticket membership cannot name. */
+export interface IssueRow {
+  readonly key: string;
+  readonly member: PageMember | null;
+  readonly keel: KeelCell;
+  readonly title: string | null;
+  readonly request: TaskOpenRequest | null;
+  /** Null for an unblocked ticket no lane claims; the view shows its Linear state instead. */
+  readonly rowState: RowState | null;
+  readonly target: ChipTarget;
+}
+
+/** One lane's rows; a null lane holds open tickets no lane claims. */
+export interface LaneGroup {
+  readonly lane: LaneView | null;
+  readonly rows: readonly IssueRow[];
+}
+
+interface Joins {
+  /** Null until membership is read. */
+  readonly members: ReadonlyMap<string, PageMember> | null;
+  /** Null when the project has no keel. */
+  readonly tasks: ReadonlyMap<string, string> | null;
+  readonly taskTitles: ReadonlyMap<string, string>;
+  readonly taskWarnings: ReadonlyMap<string, MapTaskWarning>;
+  readonly asks: ProjectDetail["asks"];
+  readonly pullRequests: ProjectDetail["pullRequests"];
+  readonly assignments: readonly Assignment[];
+  readonly laneView: (lane: Lane) => LaneView;
+}
+
+function joins(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): Joins {
+  const { members, keel } = detail;
+  return {
+    members: members === null ? null : new Map(members.map((member) => [refKey(member.issueRef), member])),
+    tasks: keel === null ? null : new Map(detail.taskMapping.map((entry) => [refKey(entry.issueRef), entry.task])),
+    taskTitles: new Map((keel?.tasks ?? []).map((task) => [task.task, task.title])),
+    taskWarnings: new Map((keel?.tasks ?? []).flatMap((task) => (task.warning === undefined ? [] : [[task.task, task.warning] as const]))),
+    asks: detail.asks,
+    pullRequests: detail.pullRequests,
+    assignments: detail.assignments,
+    laneView: (lane) => laneView(fleetAgents, lane),
+  };
+}
+
+function keelCell(joined: Joins, task: string | null, issueRef: ExternalRef | null): KeelCell {
+  const taskCell = (number: string): KeelCell => {
+    const warning = joined.taskWarnings.get(number);
+    return warning === undefined ? { kind: "task", task: number } : { kind: "task", task: number, warning };
+  };
+  if (task !== null) return taskCell(task);
+  if (joined.tasks === null) return { kind: "none" };
+  const mapped = issueRef === null ? undefined : joined.tasks.get(refKey(issueRef));
+  return mapped === undefined ? { kind: "outside" } : taskCell(mapped);
+}
+
+function openRequest(keel: KeelCell, issueRef: ExternalRef | null): TaskOpenRequest | null {
+  if (keel.kind === "task") return { kind: "task", task: keel.task };
+  return issueRef === null ? null : { kind: "ticket", issueRef };
+}
+
+/**
+ * The oldest ask naming an open ticket. An ask on a closed ticket shows only under Blocked by. The sidecar applies
+ * the same rule to claimed rows.
+ */
+export function askOn(asks: ProjectDetail["asks"], member: PageMember | null): ProjectDetail["asks"][number] | undefined {
+  if (member === null || member.category === "completed" || member.category === "canceled") return undefined;
+  const key = refKey(member.issueRef);
+  return asks.find((ask) => ask.issueRef !== null && refKey(ask.issueRef) === key);
+}
+
+const laneChip = ({ lane, target }: LaneView): ChipTarget => (target === null ? { kind: "none" } : { kind: "lane", lane, target });
+
+function blockerChip(member: PageMember | null): ChipTarget {
+  const blocker = member?.blockedBy.find((entry) => entry.url !== null);
+  return blocker?.url ? { kind: "external", url: blocker.url, label: `Open ${blocker.identifier} in Linear` } : { kind: "none" };
+}
+
+/** Linear has no review state type: a team's In Review is a started state, so its name is the evidence. */
+const isInReview =(member: PageMember | null): boolean => member?.category === "started" && member.workflowStateName.trim().toLowerCase() === "in review";
+
+function reviewChip(joined: Joins, issueRef: ExternalRef | null): ChipTarget {
+  const key = issueRef === null ? null : refKey(issueRef);
+  const reviewed = joined.pullRequests.find((pull) => refKey(pull.issueRef) === key && pull.review !== null);
+  return reviewed?.review ? { kind: "external", url: reviewed.review.url, label: `Open ${reviewed.name} in PR review` } : { kind: "none" };
+}
+
+/** Where a row's chip leads. Asks, blockers, reviews and lanes link only when the input names a verified target. */
+function chipTarget(rowState: RowState, lane: LaneView, issueRef: ExternalRef | null, member: PageMember | null, joined: Joins): ChipTarget {
+  const key = issueRef === null ? null : refKey(issueRef);
+  switch (rowState) {
+    case "needs-you": {
+      const ask = joined.asks.find((entry) => entry.issueRef !== null && refKey(entry.issueRef) === key);
+      return ask === undefined ? laneChip(lane) : { kind: "ask", askId: ask.askId };
+    }
+    case "blocked":
+      return blockerChip(member);
+    case "in-review":
+      return reviewChip(joined, issueRef);
+    case "working":
+    case "idle":
+    case "unknown":
+      return laneChip(lane);
+  }
+}
+
+function assignedRow(joined: Joins, assignment: Assignment, lane: LaneView): IssueRow {
+  const { issueRef, task } = assignment;
+  const member = issueRef === null ? null : joined.members?.get(refKey(issueRef)) ?? null;
+  // A running lane is still working the ticket; a waiting lane on an In Review ticket is waiting on the review.
+  const rowState = assignment.rowState === "idle" && isInReview(member) ? "in-review" : assignment.rowState;
+  const keel = keelCell(joined, task, issueRef);
+  return {
+    key: member?.identifier ?? (keel.kind === "task" ? keel.task : issueRef?.externalId ?? lane.lane.agentId),
+    member,
+    keel,
+    title: member?.title ?? (keel.kind === "task" ? joined.taskTitles.get(keel.task) ?? null : null),
+    request: openRequest(keel, issueRef),
+    rowState,
+    target: chipTarget(rowState, lane, issueRef, member, joined),
+  };
+}
+
+/**
+ * Rows grouped by lane in input order. A lane's row stays when membership cannot name its ticket. Started tickets no
+ * lane claims follow under no lane: Needs you with an ask, blocked with an open blocker, In review in Linear's In Review, else no row
+ * state. The other
+ * unclaimed open tickets belong to the sections below.
+ */
+export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): readonly LaneGroup[] {
+  const joined = joins(detail, fleetAgents);
+  const groups = new Map<string, { lane: LaneView; rows: IssueRow[] }>();
+  for (const assignment of joined.assignments) {
+    const group = groups.get(laneKey(assignment.lane)) ?? { lane: joined.laneView(assignment.lane), rows: [] };
+    groups.set(laneKey(assignment.lane), group);
+    group.rows.push(assignedRow(joined, assignment, group.lane));
+  }
+  const claimed = new Set(joined.assignments.flatMap((assignment) => (assignment.issueRef === null ? [] : [refKey(assignment.issueRef)])));
+  const loose = [...(joined.members?.values() ?? [])]
+    .filter((member) => member.category === "started" && !claimed.has(refKey(member.issueRef)))
+    .map((member): IssueRow => {
+      const keel = keelCell(joined, null, member.issueRef);
+      const ask = askOn(joined.asks, member);
+      const rowState = ask !== undefined ? "needs-you" : member.blockedBy.length > 0 ? "blocked" : isInReview(member) ? "in-review" : null;
+      const target: ChipTarget = ask !== undefined ? { kind: "ask", askId: ask.askId } : rowState === "in-review" ? reviewChip(joined, member.issueRef) : blockerChip(member);
+      return { key: member.identifier, member, keel, title: member.title, request: openRequest(keel, member.issueRef), rowState, target };
+    });
+  const laneGroups: LaneGroup[] = [...groups.values()];
+  if (loose.length > 0) laneGroups.push({ lane: null, rows: loose });
+  return laneGroups;
+}
+
+export type NextStepView =
+  | { readonly kind: "none" }
+  | {
+    readonly kind: "step";
+    readonly identifier: string;
+    readonly member: PageMember | null;
+    readonly keel: KeelCell;
+    readonly request: TaskOpenRequest | null;
+    /** Null when no lane holds the ticket. */
+    readonly lane: LaneView | null;
+  };
+
+/** The next step, joined to its member, task and lane. */
+export function nextStepView(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): NextStepView {
+  if (detail.nextStep === null) return { kind: "none" };
+  const { issueRef, identifier } = detail.nextStep;
+  const joined = joins(detail, fleetAgents);
+  const keel = keelCell(joined, null, issueRef);
+  const lane = joined.assignments.find((assignment) => assignment.issueRef !== null && refKey(assignment.issueRef) === refKey(issueRef))?.lane;
+  return {
+    kind: "step",
+    identifier,
+    member: joined.members?.get(refKey(issueRef)) ?? null,
+    keel,
+    request: openRequest(keel, issueRef),
+    lane: lane === undefined ? null : joined.laneView(lane),
+  };
+}
+
+/** The keel line: the count of tickets missing from the keel, or nothing when none are. */
+export function keelLine(missing: number): string | null {
+  if (missing === 0) return null;
+  return `${missing} ${missing === 1 ? "ticket" : "tickets"} not in the keel`;
+}

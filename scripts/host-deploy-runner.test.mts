@@ -1,0 +1,1306 @@
+// These two imports come first: the first points home and state variables at scratch, the second fails the file if it did not.
+import { isolatedHome } from "../test-support/isolated-home.mts";
+import "../test-support/require-isolated-home.mts";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep, win32 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
+import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
+import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
+import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
+import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
+import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
+import {
+  agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, selfRollbackProblem, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
+  freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
+  readLiveJudgeRound, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, waitForLiveJudge, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
+} from "./host-deploy-runner.mts";
+
+const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
+const rollback = "a226ca4ad0000000000000000000000000000000";
+const issued = Date.parse("2026-12-09T04:00:00.000Z");
+const goFields = () => ({
+  mode: "dry", nodeId: "host-a", issuedAt: "2026-12-09T04:00:00.000Z", notAfter: "2026-12-09T04:05:00.000Z",
+  target: { sha: target, stage: "cairn-stage-1642a099-20261209", archiveSha256: "a".repeat(64) },
+  rollback: { sha: rollback, stage: "cairn-stage-a226ca4a-20261208", archiveSha256: "b".repeat(64), kit: [{ path: "cairn-stage-1642a099-20261209/kit/launch-host-rollback.ps1", sha256: "c".repeat(64) }] },
+  allow: [{ name: "darkroom", pane: "w01:p1", session_id: "3382181b-7641-431a-8ed9-335679050387" }],
+  expectedTasks: ["cairn.herdr", "cairn.relay", "cairn.sidecar", "cairn.connector", "cairn.tunnel"],
+  runnerSha256: "d".repeat(64), track: "herdr",
+});
+const encode = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
+const scratch = (context: { after: (done: () => void) => void }): string => {
+  const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+
+void test("the runner's task name is outside every prefix the product owns", () => {
+  assert.equal(PRODUCT_TASK_PREFIXES.some((prefix) => TASK_NAME.toLowerCase().startsWith(prefix)), false);
+});
+
+void test("a well-formed go file parses, and every malformed shape refuses", async (context) => {
+  assert.equal(parseGo(encode(goFields()), issued).target.sha, target);
+  const cases: [string, (fields: ReturnType<typeof goFields>) => unknown, number?][] = [
+    ["an unknown key", (fields) => ({ ...fields, extra: true })],
+    ["a missing key", (fields) => Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "runnerSha256"))],
+    ["a mode other than dry or run", (fields) => ({ ...fields, mode: "live" })],
+    ["a short target sha", (fields) => ({ ...fields, target: { ...fields.target, sha: target.slice(0, 12) } })],
+    ["a stage that names another sha", (fields) => ({ ...fields, target: { ...fields.target, stage: "cairn-stage-deadbeef-20261209" } })],
+    ["a stage with a path in it", (fields) => ({ ...fields, target: { ...fields.target, stage: "cairn-stage-1642a099-x\\..\\Windows" } })],
+    ["the rollback stage as the target", (fields) => ({ ...fields, rollback: { ...fields.rollback, sha: target, stage: fields.target.stage } })],
+    ["a kit path that climbs out", (fields) => ({ ...fields, rollback: { ...fields.rollback, kit: [{ path: "../Windows/evil.ps1", sha256: "c".repeat(64) }] } })],
+    ["an allow entry without a session", (fields) => ({ ...fields, allow: [{ name: "darkroom", pane: "w01:p1" }] })],
+    ["a task outside the product's names", (fields) => ({ ...fields, expectedTasks: ["Cairn-deploy-runner", "cairn.herdr"] })],
+    ["a validity window over ten minutes", (fields) => ({ ...fields, notAfter: "2026-12-09T04:30:00.000Z" })],
+    ["an expired go file", (fields) => fields, issued + 6 * 60_000],
+    ["a go file issued in the future", (fields) => fields, issued - 60_000],
+    ["a go file without a track", (fields) => Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "track"))],
+    ["a track other than cairn or herdr", (fields) => ({ ...fields, track: "keep" })],
+    ["the old herdr field beside a track", (fields) => ({ ...fields, herdr: "keep" })],
+    ["the old herdr field in place of a track", (fields) => ({ ...Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "track")), herdr: "restart" })],
+  ];
+  for (const [name, change, now] of cases) {
+    await context.test(name, () => assert.throws(() => parseGo(encode(change(goFields())), now ?? issued), Refused));
+  }
+  assert.throws(() => parseGo(Buffer.alloc(20_000, 32), issued), /too large/u);
+});
+
+void test("a reused go file finds its claim and never replaces the first receipt", (context) => {
+  const claim = join(scratch(context), "claim");
+  assert.equal(writeOnce(claim, "first"), true);
+  assert.equal(writeOnce(claim, "second"), false);
+});
+
+void test("a tampered stage refuses: the archive must hash to the pin", (context) => {
+  const archive = join(scratch(context), "cairn.tar.gz");
+  writeFileSync(archive, "archive bytes");
+  assert.equal(verifiedArchive(archive, sha256(Buffer.from("archive bytes"))).toString(), "archive bytes");
+  writeFileSync(archive, "archive bytes, changed");
+  assert.throws(() => verifiedArchive(archive, sha256(Buffer.from("archive bytes"))), /does not match/u);
+});
+
+void test("a planted bin.js beside an intact archive never runs: an existing release folder refuses", (context) => {
+  const release = join(scratch(context), `cairn-${target}`);
+  assert.equal(freshReleaseFolder(release), release);
+  mkdirSync(join(release, "packages", "cli", "dist"), { recursive: true });
+  writeFileSync(join(release, "packages", "cli", "dist", "bin.js"), "planted");
+  assert.throws(() => freshReleaseFolder(release), /already exists/u);
+});
+
+void test("a release unpacks into a dot-named scratch sibling and is renamed into the releases folder", async (context) => {
+  const releases = join(scratch(context), "releases"), into: string[] = [];
+  const { releaseDir: placed, warning } = await placeRelease(releases, target, "f".repeat(64), (folder) => {
+    into.push(folder);
+    mkdirSync(join(folder, `cairn-${target}`));
+    writeFileSync(join(folder, `cairn-${target}`, "SOURCE_SHA.txt"), target);
+    return Promise.resolve(true);
+  });
+  assert.deepEqual([placed, warning], [join(releases, `cairn-${target}`), undefined]);
+  assert.deepEqual(into, [join(releases, ".u-ffffffffffff")]);
+  assert.deepEqual(readdirSync(releases), [`cairn-${target}`]);
+  assert.equal(readFileSync(join(placed, "SOURCE_SHA.txt"), "utf8"), target);
+  assert.throws(() => releasesFolder(undefined), Refused);
+  assert.throws(() => releasesFolder("AppData"), Refused);
+});
+
+void test("a failed unpack removes only the scratch folder it created and never a folder it did not make", async (context) => {
+  const extracts: [string, (folder: string, releaseDir: string) => Promise<boolean>, RegExp][] = [
+    ["tar fails partway", (folder) => { mkdirSync(join(folder, `cairn-${target}`)); return Promise.resolve(false); }, /archive unpack failed/u],
+    ["the archive unpacks a link, not a folder", (folder) => {
+      mkdirSync(join(folder, "elsewhere")); writeFileSync(join(folder, "elsewhere", "planted"), "");
+      symlinkSync(join(folder, "elsewhere"), join(folder, `cairn-${target}`), process.platform === "win32" ? "junction" : "dir");
+      return Promise.resolve(true);
+    }, /archive unpack failed/u],
+    ["the archive has no release folder", () => Promise.resolve(true), /archive unpack failed/u],
+    ["tar throws", () => Promise.reject(new Error("spawn failed")), /spawn failed/u],
+    ["another writer makes the release folder first", (folder, releaseDir) => {
+      mkdirSync(join(folder, `cairn-${target}`)); mkdirSync(releaseDir); writeFileSync(join(releaseDir, "theirs"), "");
+      return Promise.resolve(true);
+    }, /./u],
+  ];
+  for (const [name, extract, refusal] of extracts) {
+    const releases = join(scratch(context), "releases"), releaseDir = join(releases, `cairn-${target}`);
+    mkdirSync(join(releases, `cairn-${rollback}`), { recursive: true });
+    await assert.rejects(placeRelease(releases, target, "e".repeat(64), (folder) => extract(folder, releaseDir)), refusal, name);
+    const theirs = name.startsWith("another") ? [`cairn-${target}`] : [];
+    assert.deepEqual(readdirSync(releases).sort(), [`cairn-${rollback}`, ...theirs].sort(), name);
+    if (theirs.length > 0) assert.equal(existsSync(join(releaseDir, "theirs")), true);
+  }
+  const releases = join(scratch(context), "releases"), planted = join(releases, ".u-eeeeeeeeeeee");
+  mkdirSync(join(planted, "kept"), { recursive: true });
+  await assert.rejects(placeRelease(releases, target, "e".repeat(64), () => Promise.resolve(true)), /cannot create unpack folder .*EEXIST/u);
+  assert.equal(existsSync(join(planted, "kept")), true);
+  mkdirSync(join(releases, `cairn-${target}`));
+  let extracted = false;
+  await assert.rejects(placeRelease(releases, target, "d".repeat(64), () => { extracted = true; return Promise.resolve(true); }), { message: `target release folder already exists: ${join(releases, `cairn-${target}`)}` });
+  assert.equal(extracted, false);
+});
+
+/** A releases folder holding a stale copy of the target, and the reference check the runner uses on it. */
+function staleTarget(context: { after: (done: () => void) => void }, rollbackSha = rollback) {
+  const root = scratch(context), releases = join(root, "releases"), releaseDir = join(releases, `cairn-${target}`);
+  mkdirSync(releaseDir, { recursive: true });
+  writeFileSync(join(releaseDir, "stale"), "left by an earlier unpack");
+  // Built with this platform's path module: installRecordFile's win32 path is a relative file name on POSIX.
+  const recordPath = join(root, "state", "cairn", "install-record.json");
+  if (process.platform === "win32") assert.equal(recordPath, installRecordFile(join(root, "profile"), join(root, "state")));
+  assert.ok(resolve(recordPath).startsWith(`${resolve(root)}${sep}`), "the record stays in this test's scratch folder");
+  return { root, releases, releaseDir, recordPath, inUse: (folder: string) => releaseInUse(folder, { releases, rollbackSha, recordPath }) };
+}
+
+const unpacked = (folder: string): Promise<boolean> => {
+  mkdirSync(join(folder, `cairn-${target}`));
+  writeFileSync(join(folder, `cairn-${target}`, "SOURCE_SHA.txt"), target);
+  return Promise.resolve(true);
+};
+
+/** An install record as the cli writes it, naming the release only through `field`. */
+function recordNaming(releaseDir: string, field: "startedRelease" | "launcherPin" | "flips"): InstallRecord {
+  const link = { lastGood: null, intended: null, launcherPin: field === "launcherPin" ? releaseDir : null, flips: field === "flips" ? [{ from: releaseDir, to: `${releaseDir}x`, at: "2026-12-12T00:00:00.000Z" }] : [] };
+  const service = { target: { kind: "windows-task" as const, taskName: "cairn.sidecar" }, recorded: null, pending: null, adopted: false, appliedDigest: null,
+    ...field === "startedRelease" ? { startedRelease: releaseDir } : {} };
+  return { version: 1, services: { "cairn.sidecar": service }, pendingRestarts: [], tunnelDigest: null, releaseLink: link };
+}
+
+void test("an existing release folder nothing references is replaced by a fresh unpack", async (context) => {
+  const { releases, releaseDir, recordPath, inUse } = staleTarget(context);
+  mkdirSync(join(recordPath, ".."), { recursive: true });
+  await writeInstallRecord(recordPath, recordNaming(join(releases, `cairn-${rollback}`), "startedRelease"));
+  const placed = await placeRelease(releases, target, "f".repeat(64), unpacked, undefined, { inUse });
+  assert.deepEqual(placed, { releaseDir, warning: undefined });
+  assert.deepEqual(readdirSync(releaseDir), ["SOURCE_SHA.txt"], "nothing from the old folder survives");
+  assert.deepEqual(readdirSync(releases), [`cairn-${target}`], "no scratch or aside folder is left");
+  for (const sibling of [`${releaseDir}-old`, `${releaseDir}x`, `${releaseDir}.bak`]) {
+    await writeInstallRecord(recordPath, recordNaming(sibling, "startedRelease"));
+    assert.equal(inUse(releaseDir), undefined, `a record naming only ${sibling} does not name the release`);
+  }
+  await writeInstallRecord(recordPath, recordNaming(join(releaseDir, "packages", "cli"), "startedRelease"));
+  assert.equal(inUse(releaseDir), "the host install record names it", "a path inside the release names it");
+});
+
+void test("a release folder the host may run or roll back to refuses before anything unpacks", async (context) => {
+  const writes: [string, (setup: ReturnType<typeof staleTarget>) => Promise<void>, string][] = [
+    ["the go file's rollback", () => Promise.resolve(), "it is the rollback release"],
+    ["releases\\current", ({ releases, releaseDir }) => { symlinkSync(releaseDir, join(releases, "current"), "junction"); return Promise.resolve(); }, "releases\\current names it"],
+    ["a real folder at releases\\current", ({ releases }) => { mkdirSync(join(releases, "current")); return Promise.resolve(); }, "releases\\current is not a link"],
+    ...(["startedRelease", "launcherPin", "flips"] as const).map((field): [string, (setup: ReturnType<typeof staleTarget>) => Promise<void>, string] =>
+      [`the record's ${field}`, async ({ releaseDir, recordPath }) => {
+        mkdirSync(join(recordPath, ".."), { recursive: true });
+        await writeInstallRecord(recordPath, recordNaming(releaseDir.toUpperCase().replace(`CAIRN-${target.toUpperCase()}`, `cairn-${target}`), field));
+      }, "the host install record names it"]),
+    ["an unreadable record", ({ recordPath }) => { mkdirSync(join(recordPath, ".."), { recursive: true }); writeFileSync(recordPath, "{"); return Promise.resolve(); }, "the host install record cannot be read"],
+  ];
+  for (const [name, setup, reason] of writes) {
+    const prepared = staleTarget(context, name.startsWith("the go file") ? target : rollback);
+    await setup(prepared);
+    let extracted = false;
+    await assert.rejects(placeRelease(prepared.releases, target, "d".repeat(64), (folder) => { extracted = true; return unpacked(folder); }, undefined, { inUse: prepared.inUse }),
+      { message: reason === "it is the rollback release" ? `target release folder is the rollback release; roll back to it instead: ${prepared.releaseDir}`
+        : `target release folder is still referenced (${reason}), so it is not replaced: ${prepared.releaseDir}` }, name);
+    assert.equal(extracted, false, name);
+    assert.equal(readFileSync(join(prepared.releaseDir, "stale"), "utf8"), "left by an earlier unpack", name);
+  }
+});
+
+void test("a reference names the release by its folder, whatever spelling of the releases path the record uses", async (context) => {
+  const { releaseDir, recordPath, inUse } = staleTarget(context);
+  mkdirSync(join(recordPath, ".."), { recursive: true });
+  await writeInstallRecord(recordPath, recordNaming(win32.join("D:\\elsewhere\\Cairn\\tools\\releases", `cairn-${target}`), "startedRelease"));
+  assert.equal(inUse(releaseDir), "the host install record names it");
+  await writeInstallRecord(recordPath, recordNaming(win32.join("D:\\elsewhere\\Cairn\\tools\\releases", `cairn-${target}x`), "startedRelease"));
+  assert.equal(inUse(releaseDir), undefined, "a longer folder name is another release");
+  await writeInstallRecord(recordPath, recordNaming(win32.join("D:\\elsewhere", `old-cairn-${target}`), "startedRelease"));
+  assert.equal(inUse(releaseDir), undefined, "a folder whose name only ends like the release is another folder");
+});
+
+void test("a missing host install record while releases\\current is a link refuses", (context) => {
+  const { releases, releaseDir, inUse } = staleTarget(context);
+  const other = join(releases, `cairn-${rollback}`);
+  mkdirSync(other);
+  assert.equal(inUse(releaseDir), undefined, "no link and no record: nothing references it");
+  symlinkSync(other, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(inUse(releaseDir), "the host install record is missing");
+});
+
+void test("a same-release retry after a rollback refuses with the reference that holds it, not a rollback hint", async (context) => {
+  const { releases, releaseDir, recordPath, inUse } = staleTarget(context);
+  mkdirSync(join(recordPath, ".."), { recursive: true });
+  // The failed run flipped to the target and the rollback flipped back, so the record still names the target.
+  await writeInstallRecord(recordPath, recordNaming(releaseDir, "flips"));
+  await assert.rejects(placeRelease(releases, target, "d".repeat(64), unpacked, undefined, { inUse }),
+    { message: `target release folder is still referenced (the host install record names it), so it is not replaced: ${releaseDir}` });
+  const stale = staleTarget(context, target);
+  await assert.rejects(placeRelease(stale.releases, target, "d".repeat(64), unpacked, undefined, { inUse: stale.inUse }),
+    { message: `target release folder is the rollback release; roll back to it instead: ${stale.releaseDir}` });
+});
+
+function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", options: {
+  legacy?: boolean; refusal?: "target" | "rollback"; checkOutput?: { usage: string; result: Pick<ChildResult, "code" | "stdout"> };
+} = {}) {
+  const { paths, steps, neighbour } = harness(context, { ...goAt(mode), track: "cairn" });
+  const releases = join(paths.root, "releases"), existing = join(releases, `cairn-${target}`);
+  mkdirSync(existing, { recursive: true });
+  writeFileSync(join(existing, "stale"), "the release this host deployed before");
+  mkdirSync(paths.owned);
+  writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
+  const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check]";
+  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n";
+  const checks: string[] = [];
+  const calls: string[] = [];
+  const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
+  const runChild: RunChild = (_file, args, _timeout, child) => {
+    if (args[0] === "-tf") return Promise.resolve({ code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false });
+    if (args[0] === "-tvf") return Promise.resolve({ code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false });
+    if (args[0] === "-xf") {
+      const release = join(args[3]!, `cairn-${target}`);
+      mkdirSync(release);
+      writeFileSync(join(release, "SOURCE_SHA.txt"), target);
+      writeFileSync(join(release, ".nvmrc"), process.version.slice(1));
+      return Promise.resolve({ code: 0, stdout: "", timedOut: false });
+    }
+    if (args[1] === "--version") return Promise.resolve({ code: 0, stdout: `cairn ${target}\n`, timedOut: false });
+    const release = child?.cwd === neighbour ? "rollback" : "target";
+    if (args[1] === "--help") return Promise.resolve({ code: 0, stdout: options.legacy === true && release === "rollback" ? help : `${help}${checkUsage}\n`, timedOut: false });
+    assert.deepEqual(args.slice(1), ["install", "--role", "host", "--herdr", "herdr", "--overwrite", "--check"]);
+    assert.equal(child?.env?.XDG_CONFIG_HOME, win32.join(paths.profile, ".config"));
+    checks.push(release);
+    return Promise.resolve(options.refusal === release ? { code: 1, stdout: "", stderr: refusalLine, timedOut: false }
+      : { ...(options.checkOutput?.result ?? { code: 0, stdout: "Host install check passed\n" }), timedOut: false });
+  };
+  const recordPath = join(paths.root, "state", "cairn", "install-record.json");
+  steps.unpack = (run, checked) => unpack(run, checked, { runChild }, releases, recordPath);
+  steps.saveStores = () => { calls.push("stop-tasks"); return Promise.resolve({ folder: paths.owned }); };
+  return { paths, steps, releases, existing, checks, calls, refusalLine };
+}
+
+void test("the deploy runner accepts the CLI's host check help and success output", async (context) => {
+  const outcome = installCommandResult({ status: "checked" });
+  const { paths, steps, checks } = stagedRun(context, "dry", {
+    checkOutput: { usage: HOST_INSTALL_CHECK_USAGE, result: { code: outcome.exitCode, stdout: outcome.stdout } },
+  });
+  const exit = await runGo(paths, steps);
+  assert.equal(exit, 0, receiptsIn(paths.receipts.dry)[0]?.reason);
+  assert.deepEqual(checks, ["target", "rollback"]);
+});
+
+void test("a dry run over an existing unreferenced release folder leaves it byte for byte, and removes only its own scratch", async (context) => {
+  const { paths, steps, releases, existing } = stagedRun(context, "dry");
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(receiptsIn(paths.receipts.dry)[0]?.outcome, "DRY", JSON.stringify(receiptsIn(paths.receipts.dry)[0]));
+  assert.deepEqual(readdirSync(existing), ["stale"]);
+  assert.equal(readFileSync(join(existing, "stale"), "utf8"), "the release this host deployed before");
+  assert.deepEqual(readdirSync(releases), [`cairn-${target}`], "the dry run's scratch is gone");
+});
+
+void test("deploy checks both releases and reports the Herdr refusal before any task stops", async (context) => {
+  for (const [mode, refusal] of [["dry", "target"], ["run", "rollback"]] as const) {
+    const { paths, steps, checks, calls, refusalLine } = stagedRun(context, mode, { refusal });
+    assert.equal(await runGo(paths, steps), 2, mode);
+    const [receipt] = receiptsIn(paths.receipts[mode]);
+    assert.deepEqual(checks, ["target", "rollback"], receipt?.reason ?? mode);
+    assert.deepEqual(calls, [], mode);
+    assert.equal(receipt?.outcome, "REFUSED", mode);
+    assert.ok(receipt?.reason?.includes(refusalLine), receipt?.reason);
+  }
+});
+
+void test("a legacy rollback is recorded as unchecked and refuses the unattended run", async (context) => {
+  for (const mode of ["run", "dry"] as const) {
+    const { paths, steps, checks, calls } = stagedRun(context, mode, { legacy: true });
+    assert.equal(await runGo(paths, steps), mode === "run" ? 2 : 0, mode);
+    const [receipt] = receiptsIn(paths.receipts[mode]);
+    assert.deepEqual(checks, ["target"], receipt?.reason ?? mode);
+    assert.deepEqual(calls, [], mode);
+    assert.equal(receipt?.outcome, mode === "run" ? "REFUSED" : "DRY", mode);
+    assert.match(JSON.stringify(receipt), /rollback installer does not take --check/u);
+    assert.match(JSON.stringify(receipt), /"rollback":"unchecked"/u);
+  }
+});
+
+void test("a failed move of the new release puts the old one back", async (context) => {
+  const { releases, releaseDir, inUse } = staleTarget(context);
+  let renames = 0;
+  const rename = (from: string, to: string) => { if (++renames === 2) throw new Error("EPERM: the new release is held open"); renameSync(from, to); };
+  await assert.rejects(placeRelease(releases, target, "c".repeat(64), unpacked, undefined, { inUse, rename }), /EPERM: the new release is held open/u);
+  assert.equal(readFileSync(join(releaseDir, "stale"), "utf8"), "left by an earlier unpack");
+  assert.deepEqual(readdirSync(releases), [`cairn-${target}`]);
+});
+
+void test("an aside left by a crashed run is never reused or removed by a later replace", async (context) => {
+  const { releases, inUse } = staleTarget(context);
+  const leftover = join(releases, `.r-${"b".repeat(12)}-000000000000`);
+  mkdirSync(leftover);
+  writeFileSync(join(leftover, "kept"), "");
+  const asides: string[] = [];
+  const rename = (from: string, to: string) => { if (from.endsWith(`cairn-${target}`) && !from.includes(".u-")) asides.push(to); renameSync(from, to); };
+  for (const attempt of [1, 2]) assert.equal((await placeRelease(releases, target, "b".repeat(64), unpacked, undefined, { inUse, rename })).warning, undefined, String(attempt));
+  assert.equal(asides.length, 2);
+  assert.notEqual(asides[0], asides[1], "each run moves the old release aside under its own name");
+  assert.deepEqual(readdirSync(releases).sort(), [leftover.slice(releases.length + 1), `cairn-${target}`].sort());
+  assert.equal(existsSync(join(leftover, "kept")), true);
+});
+
+void test("a scratch folder that will not go away is a warning and never hides the unpack result", async (context) => {
+  const releases = join(scratch(context), "releases"), stuck = (folder: string) => `could not remove ${folder}: EBUSY`;
+  const placed = await placeRelease(releases, target, "c".repeat(64), (folder) => { mkdirSync(join(folder, `cairn-${target}`)); return Promise.resolve(true); }, stuck);
+  assert.deepEqual(placed, { releaseDir: join(releases, `cairn-${target}`), warning: `could not remove ${join(releases, ".u-cccccccccccc")}: EBUSY` });
+  assert.equal(existsSync(placed.releaseDir), true);
+  await assert.rejects(placeRelease(join(scratch(context), "releases"), target, "b".repeat(64), () => Promise.resolve(false), stuck),
+    (error: unknown) => error instanceof Refused && /^archive unpack failed; could not remove .*\.u-bbbbbbbbbbbb: EBUSY$/u.test(error.message));
+});
+
+void test("the rollback release is read from releases, falling back to its stage folder for the first deploy", (context) => {
+  const root = scratch(context), releases = join(root, "releases"), stage = join(root, "stage");
+  mkdirSync(releases);
+  assert.equal(rollbackRelease(releases, stage, rollback), join(stage, `cairn-${rollback}`));
+  mkdirSync(join(releases, `cairn-${rollback}`));
+  assert.equal(rollbackRelease(releases, stage, rollback), join(releases, `cairn-${rollback}`));
+  rmSync(join(releases, `cairn-${rollback}`), { recursive: true });
+  writeFileSync(join(releases, `cairn-${rollback}`), "");
+  assert.throws(() => rollbackRelease(releases, stage, rollback), /not a real folder/u);
+  rmSync(join(releases, `cairn-${rollback}`));
+  mkdirSync(stage);
+  symlinkSync(stage, join(releases, `cairn-${rollback}`), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => rollbackRelease(releases, stage, rollback), /not a real folder/u);
+});
+
+void test("archive entries outside the release folder, or links, refuse", () => {
+  const names = [`cairn-${target}/`, `cairn-${target}/SOURCE SHA.txt`];
+  const verbose = ["drwxr-xr-x  0 0 0 0 Dec  9 04:00 x", "-rw-r--r--  0 0 0 9 Dec  9 04:00 x"];
+  const check = (extraName: string, extraKind: string): string[] => archiveProblems([...names, extraName].join("\n"), [...verbose, `${extraKind}rw-r--r--  0 0 0 0 Dec  9 04:00 x`].join("\r\n"), target);
+  assert.deepEqual(archiveProblems(names.join("\n"), verbose.join("\n"), target), []);
+  assert.match(check(`cairn-${target}/bin.js`, "l").join(), /link/u);
+  assert.match(check(`cairn-${target}/../evil.js`, "-").join(), /outside/u);
+  assert.match(check("other/bin.js", "-").join(), /outside/u);
+  assert.deepEqual(archiveProblems(names.join("\n"), verbose.slice(0, 1).join("\n"), target), ["archive listings disagree"]);
+});
+
+void test("the archive CI builds passes: a hard link to an earlier file is listed as h and accepted", () => {
+  // Captured from `tar -czf` and `tar -tf`/`tar -tvf` (bsdtar 3.5.3, owner names replaced) over an archive holding a hard link, as build-archive.mts packs packages/mcp/dist/server.mjs.
+  const names = ["cairn-abc/", "cairn-abc/packages/mcp/dist/", "cairn-abc/packages/mcp/dist/server-1.mjs", "cairn-abc/packages/mcp/dist/server.mjs"].join("\n");
+  const verbose = [
+    "drwxr-xr-x  0 runner runner       0 Dec  9 15:13 cairn-abc/",
+    "drwxr-xr-x  0 runner runner       0 Dec  9 15:13 cairn-abc/packages/mcp/dist/",
+    "-rw-r--r--  0 runner runner       1 Dec  9 15:13 cairn-abc/packages/mcp/dist/server-1.mjs",
+    "hrw-r--r--  0 runner runner       0 Dec  9 15:13 cairn-abc/packages/mcp/dist/server.mjs link to cairn-abc/packages/mcp/dist/server-1.mjs",
+  ].join("\n");
+  assert.deepEqual(archiveProblems(names, verbose, "abc"), []);
+});
+
+void test("a hard link refuses unless its target is an earlier regular file inside the release", () => {
+  const root = `cairn-${target}`;
+  const [first, second, third] = [`${root}/a.mjs`, `${root}/b.mjs`, `${root}/c.mjs`];
+  const entry = (kind: string, name: string, linkTo?: string) => ({ name, line: `${kind}rw-r--r--  0 user wheel 0 Dec  9 15:13 ${name}${linkTo === undefined ? "" : ` link to ${linkTo}`}` });
+  const problems = (entries: { name: string; line: string }[]): string[] => archiveProblems(entries.map((item) => item.name).join("\n"), entries.map((item) => item.line).join("\n"), target);
+  assert.deepEqual(problems([entry("-", first), entry("h", second, first)]), []);
+  const refused: [string, { name: string; line: string }[]][] = [
+    ["a target later in the archive", [entry("h", second, first), entry("-", first)]],
+    ["a target outside the release", [entry("-", first), entry("h", second, "other/a.mjs")]],
+    ["a target that climbs out", [entry("-", first), entry("h", second, `${root}/../a.mjs`)]],
+    ["a target that is a folder", [entry("d", `${root}/dir/`), entry("h", second, `${root}/dir/`)]],
+    ["a link to a link", [entry("-", first), entry("h", second, first), entry("h", third, second)]],
+    ["a link placed outside the release", [entry("-", first), entry("h", "other/b.mjs", first)]],
+    ["a link with no target", [entry("-", first), entry("h", second)]],
+  ];
+  for (const [name, entries] of refused) assert.equal(problems(entries).length, 1, name);
+});
+
+const herdrSnapshot = (change: Partial<HerdrSnapshot> = {}): HerdrSnapshot => ({
+  pid: 1234, createdAt: "2026-12-12T09:00:00.0000000Z",
+  agents: [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "working", terminalId: undefined }], ...change,
+});
+const goAt = (mode: "dry" | "run", offsetMs = 0) => ({
+  ...goFields(), mode, issuedAt: new Date(Date.now() + offsetMs).toISOString(), notAfter: new Date(Date.now() + offsetMs + 5 * 60_000).toISOString(),
+});
+const receiptsIn = (folder: string): { outcome: string; reason?: string }[] =>
+  readdirSync(folder).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(folder, name), "utf8")) as { outcome: string });
+
+/** A runner folder, a stage folder and steps that stand in for the Windows-only ones. */
+function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides: Partial<Steps> = {}) {
+  const root = scratch(context);
+  const paths: Paths = {
+    profile: root, root, runner: join(root, "runner.mts"), go: join(root, "go.json"), claims: join(root, "claims"),
+    receipts: { run: join(root, "receipts"), dry: join(root, "receipts-dry") }, owned: join(root, "private"),
+  };
+  writeFileSync(paths.go, typeof go === "string" ? go : JSON.stringify(go));
+  const releaseDir = join(root, "stage", `cairn-${target}`);
+  const neighbour = join(root, "stage", "cairn-rollback-release");
+  mkdirSync(neighbour, { recursive: true });
+  const steps: Steps = {
+    preflight: () => Promise.resolve({ managedHerdr: "herdr", configPath: "", rollbackDir: neighbour, archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]), readHerdr: () => Promise.resolve(herdrSnapshot()) }),
+    unpack: (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = "available"; return Promise.resolve({ releaseDir, bin: "bin.js" }); },
+    saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
+    deploy: () => Promise.resolve(),
+    rollBack: () => Promise.resolve(),
+    ...overrides,
+  };
+  return { paths, steps, releaseDir, neighbour };
+}
+
+void test("review database preflight accepts judge writes on the designated data host", () => {
+  const databasePath = "C:/fixture/review.sqlite";
+  const reviewHistory = { dataHostNodeId: "host-a", serveOnDataHost: true, judgeWrites: true, databasePath };
+  const problems = ["existing preflight problem"];
+  assert.equal(reviewDatabase(reviewHistory, "host-a", problems), databasePath);
+  assert.deepEqual(problems, ["existing preflight problem"]);
+  assert.equal(reviewDatabase(reviewHistory, "another-host", problems), undefined);
+  assert.equal(reviewDatabase({ ...reviewHistory, databasePath: undefined }, "host-a", problems), undefined);
+  assert.deepEqual(problems, ["existing preflight problem", "judge writes require the review data host",
+    "review history database path must be absolute and local"]);
+});
+
+void test("a deploy waits for a live judge claim and refuses by round if it stays live", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "deploy-judge-"));
+  const path = join(root, "review.sqlite");
+  const writer = new DatabaseSync(path);
+  context.after(() => writer.close());
+  writer.exec(`
+    CREATE TABLE review_judge_run (round_key TEXT, judge_run_id TEXT, status TEXT, recorded_at TEXT);
+    CREATE TABLE review_judge_claim_owner (round_key TEXT, judge_run_id TEXT, boot_id TEXT, expires_at_ms INTEGER);
+    INSERT INTO review_judge_run VALUES
+      ('active-round', 'active-run', 'claimed', '2026-12-09T04:00:00.000Z'),
+      ('lease-from-old-boot', 'old-run', 'claimed', '2026-12-09T04:00:00.000Z'),
+      ('expired-lease', 'expired-run', 'claimed', '2026-12-09T04:00:00.000Z'),
+      ('legacy-expired', 'legacy-run', 'claimed', '2026-12-09T02:59:59.000Z');
+    INSERT INTO review_judge_claim_owner VALUES
+      ('active-round', 'active-run', 'boot', 1200),
+      ('lease-from-old-boot', 'old-run', 'old-boot', 6000),
+      ('expired-lease', 'expired-run', 'boot', 999);
+  `);
+  const reader = new DatabaseSync(path, { readOnly: true });
+  context.after(() => reader.close());
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+
+  for (const clears of [false, true]) {
+    let elapsed = 1000;
+    const { paths, steps } = harness(context, goAt("run"));
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => ({
+      ...await preflight(run),
+      waitForJudge: () => waitForLiveJudge(() => readLiveJudgeRound(reader, "boot", elapsed, issued),
+        () => 200, () => elapsed, (milliseconds) => {
+          elapsed += milliseconds;
+          if (clears) writer.exec("UPDATE review_judge_run SET status = 'completed' WHERE round_key = 'active-round'");
+          return Promise.resolve();
+        }),
+    });
+    let installed = false;
+    steps.deploy = () => {
+      installed = true;
+      assert.equal(elapsed, 1200);
+      return Promise.resolve();
+    };
+    assert.equal(await runGo(paths, steps), clears ? 0 : 2);
+    assert.equal(installed, clears);
+    if (!clears) assert.match(receiptsIn(paths.receipts.run)[0]?.reason ?? "", /judge round still in flight: active-round/u);
+  }
+  writer.exec(`INSERT INTO review_judge_run VALUES ('legacy-live', 'legacy-live-run', 'claimed', '2026-12-09T03:30:00.000Z')`);
+  assert.equal(readLiveJudgeRound(reader, "boot", 1200, issued), "legacy-live");
+  writer.exec("DROP TABLE review_judge_claim_owner; DELETE FROM review_judge_run WHERE round_key != 'legacy-live'");
+  assert.equal(readLiveJudgeRound(reader, "boot", 1200, issued), "legacy-live");
+});
+
+void test("a deploy refuses when an agent starts working during the judge wait", async (context) => {
+  const { paths, steps } = harness(context, goAt("run"));
+  const preflight = steps.preflight;
+  let working = false;
+  let installed = false;
+  steps.preflight = async (run) => ({
+    ...await preflight(run),
+    waitForJudge: () => { working = true; return Promise.resolve(); },
+    readAgents: () => Promise.resolve(working ? ["agent darkroom on w01:p1 is working"] : []),
+  });
+  steps.deploy = () => { installed = true; return Promise.resolve(); };
+  assert.equal(await runGo(paths, steps), 2);
+  assert.equal(installed, false);
+  assert.match(receiptsIn(paths.receipts.run)[0]?.reason ?? "", /darkroom.*working/u);
+});
+
+void test("a post-install review history read must return a successful query reply", async (context) => {
+  const toolReply = (value: unknown, isError = false) => JSON.stringify({
+    ...(isError ? { isError: true } : {}),
+    content: [{ type: "text", text: JSON.stringify(value) }],
+  });
+  const roundRow = { roundKey: "fixture-round", seat: "first-seat" };
+  const cases = [
+    { code: 0, stdout: toolReply([]), timedOut: false, expected: 0 },
+    { code: 0, stdout: toolReply([roundRow]), timedOut: false, expected: 0 },
+    { code: 0, stdout: toolReply([roundRow, { ...roundRow, seat: "second-seat" }]), timedOut: false, expected: 0 },
+    { code: 0, stdout: toolReply([roundRow, { ...roundRow, roundKey: "another-round" }]), timedOut: false, expected: 1 },
+    { code: 0, stdout: toolReply({ status: "no-form-matched", rounds: [] }), timedOut: false, expected: 1 },
+    { code: 0, stdout: toolReply({ code: "STORE_ERROR", message: "Fixture store error" }, true), timedOut: false, expected: 1 },
+    { code: 1, stdout: toolReply([]), timedOut: false, stderr: "  fixture CLI error  ", expected: 1, reason: /exit 1\): fixture CLI error$/u },
+    { code: 0, stdout: "", timedOut: false, expected: 1 },
+    { code: null, stdout: toolReply([]), timedOut: true, expected: 1, reason: /timed out/u },
+  ];
+  for (const reply of cases) {
+    const { paths, steps } = harness(context, goAt("run"));
+    const preflight = steps.preflight;
+    const calls: string[] = [];
+    steps.preflight = async (run) => ({
+      ...await preflight(run),
+      readReviewHistory: () => { calls.push("read"); return Promise.resolve(reply); },
+    });
+    steps.deploy = () => { calls.push("install"); return Promise.resolve(); };
+    assert.equal(await runGo(paths, steps), reply.expected);
+    assert.deepEqual(calls, ["install", "read"]);
+    if (reply.expected === 1) {
+      const receipt = receiptsIn(paths.receipts.run)[0];
+      assert.equal(receipt?.outcome, "ROLLED-BACK");
+      assert.match(receipt?.reason ?? "", reply.reason ?? /review history/u);
+    }
+  }
+});
+
+void test("a dry run removes the release it unpacked and nothing else, so the same staging can run next", async (context) => {
+  const { paths, steps, releaseDir, neighbour } = harness(context, goAt("dry"));
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(receiptsIn(paths.receipts.dry)[0]?.outcome, "DRY");
+  assert.equal(existsSync(releaseDir), false);
+  assert.equal(existsSync(neighbour), true);
+  assert.equal(freshReleaseFolder(releaseDir), releaseDir);
+});
+
+void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
+  const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
+  const cases: [string, Partial<Steps>, number, boolean][] = [
+    ["an agent starts working after the unpack", { preflight: () => Promise.resolve(busy) }, 2, false],
+    ["the store backup fails and the tasks come back", { saveStores: () => Promise.reject(new Refused("tracked-work backup exited 1")) }, 2, false],
+    ["the install fails after the crossing", { deploy: () => Promise.reject(new Error("install exited 1")) }, 1, true],
+    ["the deploy finishes", {}, 0, true],
+  ];
+  for (const [name, overrides, code, kept] of cases) {
+    await context.test(name, async (inner) => {
+      const { paths, steps, releaseDir } = harness(inner, goAt("run"), overrides);
+      assert.equal(await runGo(paths, steps), code);
+      assert.equal(existsSync(releaseDir), kept);
+    });
+  }
+});
+
+void test("a go file refused by the parser leaves its receipt in the folder its mode is polled in", async (context) => {
+  const expired = -6 * 60_000;
+  const cases: [string, unknown, string[], string[]][] = [
+    ["a run file past its notAfter", goAt("run", expired), ["run"], ["dry"]],
+    ["a dry file past its notAfter", goAt("dry", expired), ["dry"], ["run"]],
+    ["a run file with an unknown key", { ...goAt("run"), extra: true }, ["run"], ["dry"]],
+    ["a file whose mode cannot be read", "not json", ["run", "dry"], []],
+  ];
+  for (const [name, go, written, empty] of cases) {
+    await context.test(name, async (inner) => {
+      const { paths, steps } = harness(inner, go);
+      assert.equal(await runGo(paths, steps), 2);
+      for (const mode of written) assert.equal(receiptsIn(paths.receipts[mode as "run" | "dry"])[0]?.outcome, "REFUSED", mode);
+      for (const mode of empty) assert.deepEqual(receiptsIn(paths.receipts[mode as "run" | "dry"]), [], mode);
+    });
+  }
+});
+
+void test("host facts refuse each unsafe start, and a clean start has no problems", () => {
+  const go = parseGo(encode(goFields()), issued);
+  const clean: HostFacts = {
+    session: 1, elevated: false, userSid: "S-1-5-21-1", taskUserSid: "S-1-5-21-1", ancestors: ["conhost.exe", "svchost.exe", "services.exe"],
+    tasks: Object.fromEntries(go.expectedTasks.map((name) => [name, "Running"])), installers: 0, privateAcl: { protected: true, sids: ["S-1-5-21-1", "S-1-5-18"] },
+  };
+  assert.deepEqual(hostProblems(go, clean), []);
+  const unsafe: [string, Partial<HostFacts>][] = [
+    ["session 0", { session: 0 }], ["elevated", { elevated: true }], ["another user", { taskUserSid: "S-1-5-21-2" }],
+    ["not Task Scheduler", { ancestors: ["sshd.exe"] }],
+    ["a Herdr pane agent whose chain reaches the task host's svchost", { ancestors: ["claude.exe", "powershell.exe", "herdr.exe", "node.exe", "powershell.exe", "cairn-task-host.exe", "svchost.exe"] }],
+    ["a shell from Windows Terminal", { ancestors: ["claude.exe", "powershell.exe", "WindowsTerminal.exe", "svchost.exe"] }],
+    ["conhost under something other than svchost", { ancestors: ["conhost.exe", "powershell.exe", "svchost.exe"] }], ["an install running", { installers: 1 }],
+    ["Herdr stopped", { tasks: { ...clean.tasks, "cairn.herdr": "Ready" } }],
+    ["a missing task", { tasks: { "cairn.herdr": "Running" } }],
+    ["a shared private folder", { privateAcl: { protected: true, sids: ["S-1-5-21-1", "S-1-1-0"] } }],
+  ];
+  for (const [name, change] of unsafe) assert.notDeepEqual(hostProblems(go, { ...clean, ...change }), [], name);
+});
+
+void test("agents must be allowed by name, pane and session, and idle or done", () => {
+  const allow = [{ name: "darkroom", pane: "w01:p1", session_id: "s-1" }];
+  const listing = { result: { agents: [{ name: "darkroom", pane_id: "w01:p1", agent_status: "done", agent_session: { kind: "id", value: "s-1" } }] } };
+  assert.deepEqual(agentProblems(allow, parseAgents(JSON.stringify(listing))), []);
+  assert.throws(() => parseAgents(JSON.stringify({ error: "no server" })), /unreadable/u);
+  assert.deepEqual(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "idle", terminalId: undefined }]), []);
+  assert.equal(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-2", status: "idle", terminalId: undefined }]).length, 1);
+  assert.equal(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "working", terminalId: undefined }]).length, 1);
+});
+
+void test("Cairn's Herdr and socket come from the launcher the product wrote, in either shape, not from any herdr.exe", () => {
+  const guard = String.raw`$program = 'C:\node\node.exe'` + "\r\n" + String.raw`$programArguments = @('C:\work\x\headless-herdr-start.js', '--repository-root', 'C:\work\x\', '--herdr', 'D:\tools/.local/bin/herdr.exe', '--socket-path', 'D:\tools\.config\herdr\herdr.sock')`;
+  assert.deepEqual(herdrFromLauncher(guard, "herdr"), { herdr: String.raw`D:\tools/.local/bin/herdr.exe`, socket: String.raw`D:\tools\.config\herdr\herdr.sock`, programArguments: undefined });
+  const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\Jane O''Neil Doe\.config\herdr\herdr.sock'`, String.raw`$program = 'D:\Profiles\Jane O''Neil Doe\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe'`, "$programArguments = @('server')"].join("\r\n");
+  assert.deepEqual(herdrFromLauncher(direct, "cairn"), { herdr: String.raw`D:\Profiles\Jane O'Neil Doe\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`, socket: String.raw`D:\Jane O'Neil Doe\.config\herdr\herdr.sock`, programArguments: ["server"] });
+  for (const launcher of ["$programArguments = @()", `${guard}\r\n$env:HERDR_SOCKET_PATH = 'D:\\other.sock'`, `${direct}\r\n$program = 'C:\\other\\herdr.exe'`,
+    direct.replace(/^\$env:HERDR_SOCKET_PATH.*\r\n/u, "$env:HERDR_SOCKET_PATH = $null\r\n"), direct.replace("herdr-0.9.5\\herdr.exe", "node.exe")]) {
+    assert.throws(() => herdrFromLauncher(launcher, "herdr"), Refused, launcher);
+  }
+});
+
+void test("a start-guard cairn.herdr refuses before any change unless the go file is on the herdr track", () => {
+  const guard = String.raw`$programArguments = @('E:\x\headless-herdr-start.js', '--herdr', 'D:\tools\herdr.exe', '--socket-path', 'D:\tools\herdr.sock')`;
+  assert.throws(() => herdrFromLauncher(guard, "cairn"), (error: unknown) => error instanceof Refused && error.message.includes(`"track": "herdr"`));
+  assert.equal(herdrFromLauncher(guard, "herdr").herdr, String.raw`D:\tools\herdr.exe`);
+});
+
+void test("only the herdr track stops, restarts and gates on Herdr, and install gets the product's managed Herdr pin", async () => {
+  const tasks = goFields().expectedTasks;
+  assert.deepEqual(trackPlan({ track: "cairn", expectedTasks: tasks }), { stop: [], installFlags: [], start: tasks.filter((name) => name !== "cairn.herdr"), agentGate: false, driftCheck: true });
+  assert.deepEqual(trackPlan({ track: "herdr", expectedTasks: tasks }), { stop: ["cairn.herdr"], installFlags: ["--restart-herdr"], start: tasks, agentGate: true, driftCheck: false });
+  assert.equal(parseGo(encode({ ...goFields(), track: "cairn" }), issued).track, "cairn");
+  assert.throws(() => parseGo(encode({ ...goFields(), track: "stop" }), issued), /go\.track must be cairn or herdr/u);
+  assert.throws(() => parseGo(encode({ ...goFields(), herdr: "keep" }), issued), /"track": "cairn" or "herdr"/u);
+  assert.equal(MANAGED_HERDR_DIRECTORY, (await import("../packages/host-service/src/windows-path.ts")).MANAGED_HERDR_DIRECTORY);
+});
+
+/** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
+type FakeOptions = {
+  releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; startFails?: Error;
+  child?: (args: string[]) => ChildResult | undefined; left?: () => number;
+};
+function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, options: FakeOptions = {}) {
+  const scripts: { script: string; env: Record<string, string> }[] = [];
+  const children: string[][] = [];
+  const events: string[] = [];
+  const disabled = new Set<string>();
+  const refusedByInstall: string[] = [];
+  let installed = rollback;
+  const io: DeployIo = {
+    powershell: (script, env) => {
+      scripts.push({ script, env });
+      if (env.CAIRN_RUNNER_STOP !== undefined) {
+        events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
+        if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : "Ready"])) });
+      }
+      if (script.includes("Stop-ScheduledTask")) { events.push("herdr-stop"); return Promise.resolve({ state: "Ready", job: false, others: [] }); }
+      if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
+      if (script.includes("CAIRN_RUNNER_START")) {
+        events.push(`start ${env.CAIRN_RUNNER_START!}`);
+        for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
+        if (options.startFails !== undefined) return Promise.reject(options.startFails);
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS!.split(",").map((name) => [name, name === options.notStarted ? "Ready" : "Running"])) });
+      }
+      return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
+    },
+    runChild: (_file, args) => {
+      children.push(args);
+      events.push(args.slice(1, 3).join(" "));
+      const scripted = options.child?.(args);
+      if (scripted !== undefined) return Promise.resolve(scripted);
+      if (args[1] === "tracked-work") return Promise.resolve({ code: 0, stdout: `Backed up tracked-work: version 5, sha256 ${"1".repeat(64)}\n`, timedOut: false, stderr: "" });
+      const foreign = goFields().expectedTasks.filter((name) => !installOwns(name, !disabled.has(name)));
+      if (args[1] === "install" && foreign.length > 0) {
+        refusedByInstall.push(...foreign);
+        return Promise.resolve({ code: 1, stdout: "", timedOut: false, stderr: `service-modified ${foreign[0]!}; Windows tasks with a foreign or changed definition require manual removal\n` });
+      }
+      if (install.code === 0 || install.code === 3 || install.code === 4) installed = args[0]!.includes(`cairn-${target}`) || args[0] === "bin.js" ? target : rollback;
+      return Promise.resolve({ code: install.code, stdout: "", timedOut: false, stderr: install.stderr ?? "" });
+    },
+    loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
+  };
+  return { io, scripts, children, events, refusedByInstall, started: () => scripts.find((entry) => entry.script.includes("CAIRN_RUNNER_START")) };
+}
+/** A task as Task Scheduler's export shows it; the Enabled line is the only part a stop can change. */
+const taskDefinitions = (name: string, enabled: boolean) => {
+  const disabledTask = [{ path: `windows-task:\\${name}`, text: `Task/Actions/Exec/Command=${Buffer.from("cairn-task-host.exe").toString("base64")}\nTask/Settings/Enabled=${Buffer.from("false").toString("base64")}` }];
+  return enabled ? enabledTaskDefinitions(disabledTask) : disabledTask;
+};
+/** Install's own ownership rule, applied to a task it recorded as enabled. */
+function installOwns(name: string, enabled: boolean): boolean {
+  const saved: RecordedService = { target: { kind: "windows-task", taskName: name }, recorded: taskDefinitions(name, true), pending: null, adopted: false, appliedDigest: null };
+  return upgradeOwnsDefinitions(name, saved, taskDefinitions(name, enabled));
+}
+
+/** Runs every Windows step after the unpack for real against `io`. */
+function wire(steps: Steps, releaseDir: string, io: DeployIo): void {
+  steps.saveStores = (run, checked, bin) => saveStores(run, checked, bin, releaseDir, io);
+  steps.deploy = (run, checked, bin) => deploy(run, checked, bin, releaseDir, io);
+  steps.rollBack = (run, checked, bin, _releaseDir, backup) => rollBack(run, checked, bin, releaseDir, backup, io);
+}
+const trackGo = (track: "cairn" | "herdr") => ({ ...goAt("run"), track, allow: track === "cairn" ? [] : goFields().allow });
+const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) => name.endsWith(".steps.jsonl"))
+  .flatMap((name) => readFileSync(join(folder, name), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { step: string }).step));
+type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string }; installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string }; herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[] };
+const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
+const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
+
+void test("on both tracks the runner stops only the non-Herdr tasks and backs up the stores before install; only the herdr track stops Herdr", async (context) => {
+  const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
+  for (const track of ["cairn", "herdr"] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo(track));
+    const fake = fakeIo();
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 0, track);
+    const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
+    assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "tracked-work backup", ...(track === "herdr" ? ["herdr-stop"] : []), "install --role",
+      `start ${track === "herdr" ? goFields().expectedTasks.join(",") : cairnTasks}`], track);
+    assert.deepEqual(fake.children[0], ["bin.js", "tracked-work", "backup", backup], track);
+    assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
+    assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true, "cairn.herdr stays required Running on both tracks");
+    const written = stepsIn(paths.receipts.run);
+    assert.deepEqual(written.slice(written.indexOf("crossing"), written.indexOf("crossing") + 3), ["crossing", "stop-tasks", "store-backup"], track);
+    assert.equal(written.includes("herdr-stop"), track === "herdr", track);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.track, track);
+    assert.equal(receipt.storeBackup?.path, backup, track);
+  }
+});
+
+void test("a failed stop or backup starts the tasks again, and only a host back on the rollback release refuses", async (context) => {
+  const failedBackup = { child: (args: string[]) => (args[1] === "tracked-work" ? { code: 1, stdout: "", timedOut: false, stderr: "A sidecar holds the stores. Stop it first.\n" } : undefined) };
+  const cases: [string, FakeOptions, number, RegExp][] = [
+    ["the backup fails and the tasks come back", failedBackup, 2, /^tracked-work backup exited 1: A sidecar holds the stores\. Stop it first\.$/u],
+    ["a task does not stop and the tasks come back", { notStopped: "cairn.sidecar" }, 2, /^tasks did not stop: cairn\.sidecar$/u],
+    ["the backup fails and a task stays stopped", { ...failedBackup, notStarted: "cairn.connector" }, 1, /^tracked-work backup exited 1: .*; tasks not Running: cairn\.connector$/u],
+    ["the backup fails and the restart itself fails", { ...failedBackup, startFails: new Error("PowerShell read exited 1") }, 1, /^tracked-work backup exited 1: .*; PowerShell read exited 1$/u],
+    ["the backup fails and the rollback is not served healthy", { ...failedBackup, unhealthy: rollback }, 1, /; served stamp or health is wrong$/u],
+  ];
+  for (const [name, options, code, reason] of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, options);
+    wire(steps, releaseDir, fake.io);
+    let rolledBack = false;
+    steps.rollBack = () => { rolledBack = true; return Promise.resolve(); };
+    assert.equal(await runGo(paths, steps), code, name);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, code === 2 ? "REFUSED" : "FAILED", name);
+    assert.match(receipt.reason ?? "", reason, name);
+    assert.equal(fake.children.some((args) => args[1] === "install"), false, `${name}: nothing installs`);
+    assert.equal(fake.started()?.env.CAIRN_RUNNER_START, goFields().expectedTasks.filter((task) => task !== "cairn.herdr").join(","), `${name}: the stopped tasks start again`);
+    assert.equal(rolledBack, false, `${name}: no backup, so no rollback`);
+    assert.equal(existsSync(releaseDir), code === 1, `${name}: a refused target is removed`);
+  }
+});
+
+void test("a failed health check after the switch restores the stores before reinstalling the rollback release, stops Herdr first on the herdr track, and ends ROLLED-BACK", async (context) => {
+  for (const track of ["cairn", "herdr"] as const) {
+    const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(track));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target });
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, track);
+    const receipt = receiptOf(paths);
+    assert.deepEqual([receipt.outcome, receipt.reason], ["ROLLED-BACK", "served stamp or health is wrong"], track);
+    const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
+    const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
+    const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
+    assert.deepEqual(afterInstall, [`stop ${cairnTasks}${track === "herdr" ? ",cairn.herdr" : ""}`, "tracked-work restore", "install --role", `start ${track === "herdr" ? goFields().expectedTasks.join(",") : cairnTasks}`], track);
+    assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup], `${track}: the target's bin restores`);
+    const reinstall = fake.children.at(-1)!;
+    assert.deepEqual(reinstall, [win32.join(neighbour, "packages", "cli", "dist", "bin.js"), "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
+    assert.equal(existsSync(releaseDir), true, `${track}: the target release stays for the record`);
+  }
+});
+
+void test("install never sees a disabled Cairn task, judged by install's own ownership rule", async (context) => {
+  assert.notDeepEqual(taskDefinitions("cairn.connector", true), taskDefinitions("cairn.connector", false), "the Enabled line still reads the way install writes it");
+  assert.deepEqual([installOwns("cairn.connector", true), installOwns("cairn.connector", false)], [true, false]);
+  for (const [name, track, options, outcome] of [["a deploy", "cairn", {}, "DONE"], ["a herdr-track deploy", "herdr", {}, "DONE"],
+    ["a rollback", "cairn", { unhealthy: target }, "ROLLED-BACK"], ["a herdr-track rollback", "herdr", { unhealthy: target }, "ROLLED-BACK"]] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo(track));
+    const fake = fakeIo({ code: 0 }, options);
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual(fake.refusedByInstall, [], name);
+    assert.equal(receiptOf(paths).outcome, outcome, name);
+  }
+});
+
+void test("the runner rolls back itself only when the rollback installer takes the track's flags and wants the runner's Node", (context) => {
+  const folder = scratch(context);
+  writeFileSync(join(folder, ".nvmrc"), `${process.version.slice(1)}\n`);
+  const consenting = { code: 0, stdout: "  cairn install --role host [--restart-herdr] [--check]\n" };
+  const older = { code: 0, stdout: "  cairn install --role host [--check]\n" };
+  const go = (track: "cairn" | "herdr") => parseGo(encode({ ...goFields(), track }), issued);
+  assert.equal(selfRollbackProblem(go("herdr"), folder, consenting), undefined);
+  assert.equal(selfRollbackProblem(go("cairn"), folder, older), undefined, "the cairn track passes no Herdr flag");
+  assert.equal(selfRollbackProblem(go("herdr"), folder, older), "unavailable: the rollback installer does not take --restart-herdr");
+  assert.equal(selfRollbackProblem(go("cairn"), folder, { code: 1, stdout: "" }), "unavailable: the rollback installer --help exited 1");
+  assert.equal(selfRollbackProblem(go("cairn"), join(folder, "missing"), older), "unavailable: the rollback release has no .nvmrc");
+  writeFileSync(join(folder, ".nvmrc"), "20.0.0\n");
+  assert.equal(selfRollbackProblem(go("cairn"), folder, older), `unavailable: the rollback release wants Node v20.0.0, the runner has ${process.version}`);
+});
+
+void test("without a self-rollback a failure after the switch ends FAILED with the backup and leaves the rollback to the watchdog", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
+  const unavailable = "unavailable: the rollback installer does not take --restart-herdr";
+  steps.unpack = (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = unavailable; return Promise.resolve({ releaseDir, bin: "bin.js" }); };
+  const fake = fakeIo({ code: 0 }, { unhealthy: target });
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 1);
+  const receipt = receiptOf(paths) as Receipt & { selfRollback?: string };
+  assert.deepEqual([receipt.outcome, receipt.reason, receipt.selfRollback], ["FAILED", `served stamp or health is wrong; runner rollback ${unavailable}`, unavailable]);
+  assert.equal(receipt.storeBackup?.path, join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`));
+  assert.equal(fake.children.some((args) => args[2] === "restore"), false, "nothing is restored");
+  assert.equal(fake.children.filter((args) => args[1] === "install").length, 1, "only the target installs");
+});
+
+void test("a rollback that fails or runs out of time ends FAILED with its step named and the backup in the receipt, never ROLLED-BACK", async (context) => {
+  const failing = (step: string, result: ChildResult) => (args: string[]) => (args[1] === step || args[2] === step ? result : undefined);
+  const cases: [string, FakeOptions, RegExp][] = [
+    ["the restore exits 1", { unhealthy: target, child: failing("restore", { code: 1, stdout: "", timedOut: false, stderr: "The backup folder has no operator-asks file.\n" }) },
+      /; rollback failed at rollback-restore: tracked-work restore exited 1: The backup folder has no operator-asks file\.$/u],
+    ["the reinstall times out", { unhealthy: target, child: (args) => (args[1] === "install" && args[0] !== "bin.js" ? { code: null, stdout: "", timedOut: true, stderr: "" } : undefined) },
+      /; rollback failed at rollback-install: install timed out$/u],
+    ["the rollback is not served healthy", { unhealthy: target, notStarted: "cairn.tunnel" }, /; rollback failed at rollback-start: tasks not Running: cairn\.tunnel$/u],
+    ["no time is left when the rollback starts", { unhealthy: target, left: () => 0 }, /; rollback failed at rollback-stop: no time left$/u],
+  ];
+  for (const [name, options, reason] of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, options);
+    wire(steps, releaseDir, fake.io);
+    const real = steps.rollBack;
+    if (options.left !== undefined) steps.rollBack = (run, ...rest) => real({ ...run, left: options.left! }, ...rest);
+    assert.equal(await runGo(paths, steps), 1, name);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "FAILED", name);
+    assert.match(receipt.reason ?? "", reason, name);
+    assert.equal(receipt.storeBackup?.path, join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`), name);
+  }
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { unhealthy: target });
+  wire(steps, releaseDir, fake.io);
+  const real = steps.rollBack;
+  let reached = false;
+  steps.rollBack = (run, ...rest) => real({ ...run, step: (name) => { reached ||= name === "rollback-install"; run.step(name); }, left: (ceiling) => (reached ? 0 : ceiling) }, ...rest);
+  assert.equal(await runGo(paths, steps), 1);
+  assert.match(receiptOf(paths).reason ?? "", /; rollback failed at rollback-install: no time left$/u);
+  assert.equal(fake.children.filter((args) => args[1] === "install").length, 1, "the reinstall never starts without time for it");
+});
+
+void test("a working agent passes the cairn track, and its Herdr snapshots before and after go in the receipt", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const preflight = steps.preflight;
+  let gated = false;
+  steps.preflight = async (run) => ({ ...await preflight(run), readAgents: () => { gated = true; return Promise.resolve(["agent darkroom on w01:p1 is working"]); } });
+  steps.deploy = (run, checked, bin) => deploy(run, checked, bin, releaseDir, fakeIo().io);
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(gated, false, "the idle-agent gate never runs on the cairn track");
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "DONE");
+  assert.deepEqual(receipt.herdrBefore, JSON.parse(JSON.stringify(herdrSnapshot())));
+  assert.deepEqual(receipt.herdrAfter, JSON.parse(JSON.stringify(herdrSnapshot())));
+  assert.deepEqual(receipt.herdrChanges, []);
+});
+
+void test("on the cairn track a changed Herdr rolls the run back by name, and an unreadable after-read is a failure too", async (context) => {
+  const cases: [string, () => Promise<HerdrSnapshot>, RegExp][] = [
+    ["a new PID", () => Promise.resolve(herdrSnapshot({ pid: 5678 })), /^Herdr PID changed 1234 -> 5678$/u],
+    ["a new CreationDate under the same PID", () => Promise.resolve(herdrSnapshot({ createdAt: "2026-12-12T09:05:00.0000000Z" })), /^Herdr CreationDate changed/u],
+    ["a pane gone", () => Promise.resolve(herdrSnapshot({ agents: [] })), /^pane w01:p1 \(darkroom\) is gone after the switch$/u],
+    ["no Herdr in the job", () => Promise.reject(new Refused("Herdr identity: 0 job members run the launcher's Herdr (2 members)")), /^Herdr after the switch is unreadable: Herdr identity: 0 job members/u],
+    ["two Herdr processes in the job", () => Promise.reject(new Refused("Herdr identity: 2 job members run the launcher's Herdr (3 members)")), /unreadable: Herdr identity: 2 job members/u],
+    ["the agent list unreadable", () => Promise.reject(new Refused("Herdr agent list is unreadable")), /unreadable: Herdr agent list is unreadable$/u],
+  ];
+  for (const [name, after, reason] of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const preflight = steps.preflight;
+    let reads = 0;
+    steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => (++reads === 1 ? Promise.resolve(herdrSnapshot()) : after()) });
+    steps.deploy = (run, checked, bin) => deploy(run, checked, bin, releaseDir, fakeIo().io);
+    assert.equal(await runGo(paths, steps), 1, name);
+    assert.equal(receiptOf(paths).outcome, "ROLLED-BACK", name);
+    assert.match(receiptOf(paths).reason ?? "", reason, name);
+  }
+});
+
+void test("a cairn-track snapshot that cannot be read before the line refuses with nothing changed", async (context) => {
+  for (const [name, readHerdr] of [["an unreadable snapshot", () => Promise.reject(new Refused("Herdr identity: 0 job members run the launcher's Herdr (0 members)"))],
+    ["no snapshot reader", undefined]] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => {
+      const checked = { ...await preflight(run) };
+      delete checked.readHerdr;
+      return readHerdr === undefined ? checked : { ...checked, readHerdr };
+    };
+    let deployed = false;
+    steps.deploy = () => { deployed = true; return Promise.resolve(); };
+    assert.equal(await runGo(paths, steps), 2, name);
+    assert.equal(deployed, false, name);
+    assert.equal(existsSync(releaseDir), false, name);
+    assert.equal(stepsIn(paths.receipts.run).includes("crossing"), false, name);
+  }
+});
+
+void test("after a failure past the line, the cairn track appends Herdr's drift to the first failure and never replaces it", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const preflight = steps.preflight;
+  let reads = 0;
+  steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => Promise.resolve(herdrSnapshot(++reads === 1 ? {} : { pid: 5678 })) });
+  steps.deploy = () => Promise.reject(new Error("tasks not Running: cairn.sidecar"));
+  assert.equal(await runGo(paths, steps), 1);
+  assert.equal(receiptOf(paths).reason, "tasks not Running: cairn.sidecar; Herdr PID changed 1234 -> 5678");
+  const { paths: quiet, steps: quietSteps } = harness(context, trackGo("cairn"));
+  const quietPreflight = quietSteps.preflight;
+  let quietReads = 0;
+  quietSteps.preflight = async (run) => ({ ...await quietPreflight(run), readHerdr: () => (++quietReads === 1 ? Promise.resolve(herdrSnapshot()) : Promise.reject(new Error("PowerShell read exited null after its timeout"))) });
+  quietSteps.deploy = () => Promise.reject(new Error("install exited 1"));
+  assert.equal(await runGo(quiet, quietSteps), 1);
+  assert.equal(receiptOf(quiet).reason, "install exited 1; Herdr after the switch is unreadable: PowerShell read exited null after its timeout");
+});
+
+void test("a coded refusal restarts directly only when all host fingerprints match", async (context) => {
+  for (const [name, change, health, users, code, outcome, retained] of [
+    ["matching", "", "", 0, 2, "REFUSED", false],
+    ["matching with a process user", "", "", 1, 2, "REFUSED", true],
+    ["wrong served release", "", target, 0, 1, "FAILED", true],
+    ["restart throws", "", "throw", 0, 1, "FAILED", true],
+    ["existing intended release", "pending", "", 0, 1, "ROLLED-BACK", false],
+    ["herdr track", "herdr", "", 0, 1, "ROLLED-BACK", false],
+    ["changed config", "config", "", 0, 1, "ROLLED-BACK", false],
+    ["changed record", "record", "", 0, 1, "ROLLED-BACK", false],
+    ["changed current", "current", "", 0, 1, "ROLLED-BACK", false],
+    ["changed task", "task", "", 0, 1, "ROLLED-BACK", false],
+    ["the install record still references the candidate", "reference", "", 0, 1, "ROLLED-BACK", true],
+    ["unreadable fingerprint", "missing", "", 0, 1, "ROLLED-BACK", false],
+    ["rollback install fails after a coded refusal", "rollback", "", 0, 1, "FAILED", true],
+    ["rollback install fails after an uncoded failure", "uncoded", "", 0, 1, "FAILED", true],
+  ] as const) {
+    const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(change === "herdr" ? "herdr" : "cairn"));
+    const configPath = join(paths.root, "config.json");
+    const recordPath = join(paths.root, "install-record.json");
+    const releases = join(paths.root, "stage");
+    const current = join(releases, "current");
+    const junction = process.platform === "win32" ? "junction" : "dir";
+    writeFileSync(configPath, "{}");
+    writeFileSync(recordPath, JSON.stringify({ releaseLink: { intended: change === "pending" ? "pending" : null } }));
+    symlinkSync(neighbour, current, junction);
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => ({ ...await preflight(run), configPath });
+    let taskXml = "<Task/>";
+    const fake = fakeIo({ code: 0 }, {
+      releaseUsers: users, ...(health === target ? { served: health } : {}),
+      ...(health === "throw" ? { startFails: new Error("task start failed") } : {}),
+      child: (args) => {
+        if (args[1] !== "install") return undefined;
+        if (args[0] !== "bin.js") {
+          return ["rollback", "uncoded"].includes(change) ? { code: 1, stdout: "", timedOut: false } : undefined;
+        }
+        if (change === "config" || change === "rollback") writeFileSync(configPath, '{"changed":true}');
+        if (change === "record") writeFileSync(recordPath, '{"releaseLink":{"intended":"pending"}}');
+        if (change === "reference") writeFileSync(recordPath, JSON.stringify({ releaseLink: { intended: releaseDir } }));
+        if (change === "current") {
+          rmSync(current);
+          mkdirSync(paths.owned, { recursive: true });
+          symlinkSync(paths.owned, current, junction);
+        }
+        if (change === "task") taskXml = "<Task><Description>café</Description></Task>";
+        if (change === "missing") rmSync(configPath);
+        return { code: 1, stdout: "", timedOut: false, stderr: change === "uncoded" ? "" : coded };
+      },
+    });
+    const shell = fake.io.powershell;
+    const io = {
+      ...fake.io, releasePaths: { releases, recordPath },
+      powershell: (script: string, env: Record<string, string>, timeout: number) => {
+        if (env.CAIRN_RUNNER_EXPORT === undefined) return shell(script, env, timeout);
+        fake.events.push("export tasks");
+        return Promise.resolve({ definitions: Object.fromEntries(env.CAIRN_RUNNER_EXPORT.split(",").map((task) => [task, Buffer.from(taskXml).toString("base64")])) });
+      },
+    };
+    wire(steps, releaseDir, io);
+    assert.equal(await runGo(paths, steps), code, name);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, outcome, name);
+    assert.equal(existsSync(releaseDir), retained, name);
+    const ran = stepsIn(paths.receipts.run);
+    assert.equal(ran.includes("refused-restart"), change === "", name);
+    assert.equal(ran.includes("rollback-restore"), change !== "", name);
+    assert.equal(ran.includes("rollback-install"), change !== "", name);
+    assert.equal(fake.started() !== undefined, change === "" || outcome === "ROLLED-BACK", name);
+    assert.notEqual(receipt.hostBeforeInstall, undefined, name);
+    if (change === "") {
+      assert.deepEqual(receipt.hostAfterRefusal, receipt.hostBeforeInstall, name);
+      assert.equal(fake.events[0], "export tasks", name);
+      assert.equal(fake.started()?.env.CAIRN_RUNNER_START, "cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", name);
+    }
+    if (change === "reference") assert.equal(receipt.refusedRelease?.reason, "the host install record names it");
+    const skipReasons = new Map([
+      ["pending", "install record already had an intended release"],
+      ["herdr", "direct refusal restart only applies to cairn track"],
+    ]);
+    if (change !== "" && change !== "uncoded") {
+      assert.ok(receipt.reason?.includes(`refused restart skipped: ${skipReasons.get(change) ?? "host fingerprint"}`), name);
+    }
+    if (outcome === "FAILED") {
+      assert.equal(receipt.refusedRelease, undefined, name);
+      assert.match(receipt.reason ?? "", /refused-restart: (served stamp or health is wrong|task start failed)|rollback failed at rollback-install/u, name);
+    }
+  }
+});
+
+void test("install's coded Herdr refusal rolls back with the coded line first, restores before it frees the target, and a herdr-track rerun can unpack it", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { child: (args) => (args[0] === "bin.js" && args[1] === "install" ? { code: 1, stdout: "", timedOut: false, stderr: `${coded}\n` } : undefined) });
+  steps.unpack = (run) => { mkdirSync(freshReleaseFolder(releaseDir), { recursive: true }); run.receipt.selfRollback = "available"; return Promise.resolve({ releaseDir, bin: "bin.js" }); };
+  wire(steps, releaseDir, fake.io);
+  let restoredWithTarget = false;
+  const restoring = fake.io.runChild;
+  fake.io.runChild = (file, args, ...rest) => { if (args[2] === "restore") restoredWithTarget = existsSync(releaseDir); return restoring(file, args, ...rest); };
+  assert.equal(await runGo(paths, steps), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLED-BACK");
+  assert.equal(receipt.reason?.startsWith(`${coded}; install exited 1; a release that changes Herdr needs --track herdr`), true, receipt.reason);
+  assert.deepEqual(receipt.installRefusal, { code: "herdr-change-needs-herdr-track", cause: "definition-changed" });
+  assert.equal(restoredWithTarget, true, "the restore runs while the target release is still there");
+  assert.deepEqual(fake.events.slice(fake.events.indexOf("install --role") + 1), ["stop cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", "tracked-work restore", "install --role",
+    "start cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel"], "the only start after the refused install is the rollback's");
+  assert.deepEqual(receipt.refusedRelease, { path: releaseDir, removed: true });
+  assert.equal(existsSync(releaseDir), false);
+  writeFileSync(paths.go, JSON.stringify(trackGo("herdr")));
+  const rerun = fakeIo();
+  wire(steps, releaseDir, rerun.io);
+  assert.equal(await runGo(paths, steps), 0, "the herdr-track rerun of the same target unpacks and finishes");
+  assert.equal(rerun.children.find((args) => args[1] === "install")?.includes("--restart-herdr"), true);
+});
+
+void test("a refused target is kept when a process still names it or the process read fails, and an uncoded exit stays plain", async (context) => {
+  const cases: [string, ReturnType<typeof fakeIo>, string | undefined][] = [
+    ["a process names it", fakeIo({ code: 1, stderr: coded }, { releaseUsers: 1 }), "1 processes name it"],
+    ["the process read fails", fakeIo({ code: 1, stderr: coded }, { releaseUsers: new Error("PowerShell read exited 1") }), "process read failed: PowerShell read exited 1"],
+    ["an exit without the coded line", fakeIo({ code: 1, stderr: "cairn: something else\n" }), undefined],
+    ["the code later in a line", fakeIo({ code: 1, stderr: `cairn: ${coded}\n` }), undefined],
+  ];
+  for (const [name, fake, kept] of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const child = fake.io.runChild;
+    fake.io.runChild = (file, args, ...rest) => args[1] === "install" && args[0] !== "bin.js"
+      ? Promise.resolve({ code: 0, stdout: "", timedOut: false }) : child(file, args, ...rest);
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, name);
+    const receipt = receiptOf(paths);
+    assert.equal(existsSync(releaseDir), true, name);
+    if (kept === undefined) {
+      assert.match(receipt.reason ?? "", /^install exited 1/u, name);
+      assert.equal(receipt.installRefusal, undefined, name);
+    } else assert.deepEqual(receipt.refusedRelease, { path: releaseDir, removed: false, reason: kept }, name);
+  }
+});
+
+void test("install exits 3 and 4 wrote the host, so the run rolls back with the exit's meaning and the target starts nothing", async (context) => {
+  const cases: [number, string][] = [
+    [3, "install exited 3 (installed, but notifications are unconfirmed)"],
+    [4, "install exited 4 (installed, but Claude registration failed)"],
+  ];
+  for (const [code, reason] of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code, stderr: "Install written; Claude registration failed.\n" });
+    steps.deploy = (run, checked, bin) => deploy(run, checked, bin, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, `exit ${String(code)}`);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "ROLLED-BACK", `exit ${String(code)}`);
+    assert.equal(receipt.reason?.startsWith(reason), true, receipt.reason);
+    assert.equal(fake.started(), undefined, `exit ${String(code)} starts nothing`);
+  }
+});
+
+void test("the refusal literal and line shape are the product's HERDR_CONSENT_CODE and codedReason", async () => {
+  const { HERDR_CONSENT_CODE } = await import("../packages/cli/src/install-shared-types.ts");
+  const { codedReason } = await import("../packages/cli/src/herdr-consent-text.ts");
+  for (const cause of ["definition-changed", "not-running", "legacy-removal"] as const) {
+    const line = codedReason({ code: HERDR_CONSENT_CODE, cause }, "cairn: Herdr would restart.");
+    assert.deepEqual(installRefusal(`${line}\r\nmore\n`), { code: HERDR_CONSENT_CODE, cause, line });
+  }
+  assert.equal(installRefusal("cairn: plain refusal\n"), undefined);
+});
+
+void test("a target whose installer does not take --restart-herdr refuses before the line", () => {
+  assert.equal(consentProblem({ code: 0, stdout: "usage:\n  cairn install --role host [--overwrite] [--restart-herdr]\n" }), undefined);
+  assert.match(consentProblem({ code: 0, stdout: "usage:\n  cairn install --role host [--overwrite]\n" }) ?? "", /does not take --restart-herdr/u);
+  assert.match(consentProblem({ code: 1, stdout: "--restart-herdr" }) ?? "", /does not take/u);
+  assert.match(consentProblem({ code: 0, stdout: "" }) ?? "", /does not take/u);
+  const usage = readFileSync(new URL("../packages/cli/src/cli-main.ts", import.meta.url), "utf8");
+  assert.match(usage, /" {2}cairn install --role host .*\[--restart-herdr\]",/u, "the current CLI's --help names the flag");
+});
+
+void test("agent rows are validated: a name and pane id each, no repeated pane, and an empty list is a reading", () => {
+  const listing = (agents: unknown) => JSON.stringify({ result: { agents } });
+  assert.deepEqual(parseAgents(listing([])), []);
+  assert.deepEqual(parseAgents(listing([{ name: "a", pane_id: "p1", agent_status: "idle", terminal_id: "t1", agent_session: null }])),
+    [{ name: "a", pane: "p1", status: "idle", sessionId: undefined, terminalId: "t1" }]);
+  for (const [name, output] of [["no name", listing([{ pane_id: "p1" }])], ["a numeric pane", listing([{ name: "a", pane_id: 1 }])], ["a null row", listing([null])],
+    ["a repeated pane", listing([{ name: "a", pane_id: "p1" }, { name: "b", pane_id: "p1" }])], ["not JSON", "herdr: no server"], ["null", "null"], ["no agents", listing(undefined)]]) {
+    assert.throws(() => parseAgents(output!), Refused, name);
+  }
+});
+
+void test("Herdr drift fails on a changed process or a lost pane and records status, name, session and new panes", () => {
+  const before = herdrSnapshot({ agents: [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "working", terminalId: "t-1" }, { name: "ledger", pane: "w01:p2", sessionId: undefined, status: "idle", terminalId: undefined }] });
+  assert.deepEqual(herdrDrift(before, before), { failures: [], changes: [] });
+  assert.deepEqual(herdrDrift(before, { ...before, agents: [
+    { name: "darkroom-2", pane: "w01:p1", sessionId: "s-2", status: "done", terminalId: "t-1" }, { name: "ledger", pane: "w01:p2", sessionId: undefined, status: "idle", terminalId: undefined },
+    { name: "scout", pane: "w02:p1", sessionId: undefined, status: "working", terminalId: undefined }] }), {
+    failures: [], changes: ["pane w01:p1 status working -> done", "pane w01:p1 name darkroom -> darkroom-2", "pane w01:p1 session s-1 -> s-2", "new pane w02:p1 (scout)"],
+  });
+  assert.deepEqual(herdrDrift(before, { ...before, pid: 5678 }).failures, ["Herdr PID changed 1234 -> 5678"]);
+  assert.deepEqual(herdrDrift(before, { ...before, createdAt: "later" }).failures, ["Herdr CreationDate changed 2026-12-12T09:00:00.0000000Z -> later"]);
+  assert.deepEqual(herdrDrift(before, { ...before, agents: before.agents.slice(1) }).failures, ["pane w01:p1 (darkroom) is gone after the switch"]);
+  assert.deepEqual(herdrDrift(before, { ...before, agents: [{ ...before.agents[0]!, terminalId: "t-9" }, before.agents[1]!] }).failures, ["pane w01:p1 (darkroom) is gone after the switch"], "a pane id reused by another terminal is not the same pane");
+  assert.deepEqual(herdrDrift(before, { error: "Herdr agent list timed out" }).failures, ["Herdr after the switch is unreadable: Herdr agent list timed out"]);
+});
+
+const herdrExe = String.raw`D:\Profiles\op\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`;
+const member = (pid: number, change: Record<string, unknown> = {}) => ({ pid, parentPid: 1, executablePath: herdrExe, commandLine: `"${herdrExe}" server`, createdAt: `2026-12-12T09:00:0${String(pid % 10)}.0000000Z`, ...change });
+const launcherShell = String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`;
+
+void test("Cairn's Herdr is the one job member running the launcher's program and arguments, listed in both job reads", () => {
+  const expected = { program: herdrExe, arguments: ["server"] };
+  const shell = member(10, { executablePath: launcherShell, commandLine: `"${launcherShell}" -NoProfile -File C:\\launcher.ps1` });
+  const reading = (processes: unknown[], first = processes.map((entry) => (entry as { pid: number }).pid), second = first) => ({ job: "present", first, second, processes });
+  assert.deepEqual(herdrIdentity(reading([shell, member(21)]), expected), { pid: 21, createdAt: "2026-12-12T09:00:01.0000000Z" });
+  assert.equal(herdrIdentity(reading([member(21, { executablePath: herdrExe.toUpperCase().replaceAll("\\", "/") })]), expected).pid, 21, "case and separators do not matter");
+  assert.equal(herdrIdentity(reading([member(21), member(22)], [21, 22], [21]), expected).pid, 21, "a pid in only one listing joined or left mid-read");
+  const conhost = String.raw`C:\Windows\System32\conhost.exe`;
+  assert.equal(herdrIdentity(reading([member(21), member(23, { executablePath: "", commandLine: `${conhost} 0x4` }), member(24, { executablePath: conhost, commandLine: "" })]), expected).pid, 21,
+    "an unreadable member whose readable half names another program cannot be Herdr");
+  const refused: [string, unknown, RegExp][] = [
+    ["no job", { job: "absent" }, /job does not exist \(0 members\)/u],
+    ["no member runs Herdr", reading([shell]), /^Herdr identity: 0 job members run the launcher's Herdr with its arguments, not 1 \(0 herdr\.exe seen, 1 in the job, 0 with an unreadable path or command line\)$/u],
+    ["two members run Herdr", reading([member(21), member(22)]), /2 job members .* \(2 herdr\.exe seen, 2 in the job, 0 with/u],
+    ["a member with no path or command line", reading([member(21), member(22, { executablePath: "", commandLine: "" })]), /^Herdr identity: a job member that could be the Herdr server is unreadable \(1 herdr\.exe seen, 2 in the job, 1 with an unreadable path or command line\)$/u],
+    ["a member with no path whose command line names Herdr", reading([member(21), member(22, { executablePath: "", commandLine: "herdr server" })]), /could be the Herdr server is unreadable/u],
+    ["the launcher's program with no command line", reading([member(21), member(22, { commandLine: "" })]), /could be the Herdr server is unreadable \(2 herdr\.exe seen, 2 in the job, 1 with/u],
+    ["only unreadable members", reading([member(22, { executablePath: "", commandLine: "" })]), /could be the Herdr server is unreadable \(0 herdr\.exe seen, 1 in the job, 1 with/u],
+    ["other arguments", reading([member(21, { commandLine: `"${herdrExe}" server --debug` })]), /0 job members/u],
+    ["another program", reading([member(21, { executablePath: String.raw`D:\other\herdr.exe` })]), /0 job members/u],
+    ["an undescribed member", reading([member(21)], [21, 22]), /left 1 of its 2 members undescribed/u],
+    ["a member without a CreationDate field", reading([member(21, { createdAt: undefined })]), /description did not parse/u],
+    ["an empty CreationDate", reading([member(21, { createdAt: "" })]), /no CreationDate/u],
+    ["a malformed reading", { job: "present", first: "21" }, /did not parse/u],
+    ["nothing", null, /did not parse/u],
+  ];
+  for (const [name, value, reason] of refused) assert.throws(() => herdrIdentity(value, expected), (error: unknown) => error instanceof Refused && reason.test(error.message), name);
+});
+
+void test("a snapshot reads Herdr's identity around the agent list and refuses when Herdr changes between them", async () => {
+  const expected = { program: herdrExe, arguments: ["server"] };
+  const agents = parseAgents(JSON.stringify({ result: { agents: [{ name: "darkroom", pane_id: "w01:p1", agent_status: "working" }] } }));
+  const readings = (...pids: number[]) => {
+    const calls: number[] = [];
+    const shell: PowerShell = (_script, _env, timeoutMs) => { calls.push(timeoutMs); const pid = pids.shift()!; return Promise.resolve({ job: "present", first: [pid], second: [pid], processes: [member(pid)] }); };
+    return { shell, calls };
+  };
+  const steady = readings(21, 21);
+  assert.deepEqual(await herdrReader(steady.shell, () => Promise.resolve(agents), expected, (ceiling) => ceiling)(), { pid: 21, createdAt: "2026-12-12T09:00:01.0000000Z", agents });
+  assert.deepEqual(steady.calls, [30_000, 30_000], "each job read runs under its own ceiling");
+  await assert.rejects(herdrReader(readings(21, 22).shell, () => Promise.resolve(agents), expected, (ceiling) => ceiling)(), /Herdr changed during the agent read: PID 21 -> 22/u);
+  await assert.rejects(herdrReader(() => Promise.reject(new Error("PowerShell read exited 1")), () => Promise.resolve(agents), expected, (ceiling) => ceiling)(),
+    (error: unknown) => error instanceof Refused && /job read failed: PowerShell read exited 1/u.test(error.message));
+  const listed = (result: ChildResult) => agentLister(() => Promise.resolve(result), "herdr.exe", "sock", (ceiling) => ceiling)();
+  await assert.rejects(listed({ code: null, stdout: "", timedOut: true }), /timed out/u);
+  await assert.rejects(listed({ code: 1, stdout: "", timedOut: false }), /unreadable/u);
+  assert.deepEqual(await listed({ code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false }), []);
+});
+
+void test("the runner's command line split matches the product's CommandLineToArgvW copy", async () => {
+  const { windowsCommandLineArguments } = await import("../packages/host-service/src/windows-job.ts");
+  const samples = ["", "herdr.exe", `"${herdrExe}" server`, String.raw`"C:\a b\x.exe" "one two" three`, String.raw`x.exe a\\"b c" d\"e`, String.raw`x.exe a\\\"b "c\\" d`,
+    "x.exe\t a  \t b", String.raw`x.exe "unterminated arg`, String.raw`"x.exe`, String.raw`x.exe a\b\c \\server\share`, String.raw`x.exe "" ""`, String.raw`x.exe "a""b"`];
+  for (let seed = 0; seed < 200; seed += 1) samples.push(Array.from({ length: 12 }, (_, index) => ` "\\ab\t`[(seed * 7 + index * 13 + seed * index) % 7]).join(""));
+  for (const sample of samples) assert.deepEqual(windowsArguments(sample), windowsCommandLineArguments(sample), JSON.stringify(sample));
+});
+
+void test("the runner's job read is the product's List and list-describe-list read, CreationDate included", () => {
+  const product = readFileSync(new URL("../packages/host-service/src/windows-job.ts", import.meta.url), "utf8");
+  const runner = readFileSync(new URL("./host-deploy-runner.mts", import.meta.url), "utf8");
+  const listMethod = (source: string): string => {
+    const start = source.indexOf("  const int ProcessIdListClass = 3");
+    assert.notEqual(start, -1, "the List method is present");
+    return source.slice(start, source.indexOf("\n  }\n", start));
+  };
+  assert.equal(listMethod(runner), listMethod(product), "the runner's List method is the product's");
+  const describe = (source: string): string => source.split("\n").find((line) => line.trimStart().startsWith("$described = @(Get-CimInstance"))!.trim();
+  assert.equal(describe(runner), describe(product));
+  const order = (source: string): number[] => ["$first = @(", "$described = @()", "$second = @("].map((marker) => {
+    const at = source.indexOf(marker, source.indexOf("$job"));
+    assert.notEqual(at, -1, `${marker} is present`);
+    return at;
+  });
+  for (const source of [product, runner]) assert.deepEqual([...order(source)].sort((left, right) => left - right), order(source), "list, describe, list");
+});
+
+void test("the launcher's arguments are read only from one line exactly as the product's quote() writes it", async () => {
+  // recorded-arguments.ts writes this line as `$programArguments = @(${argumentList.map(quote).join(", ")})`.
+  const { quote } = await import("../packages/host-service/src/windows-powershell.ts");
+  const launcherArgumentsLine = (argumentList: string[]): string => `$programArguments = @(${argumentList.map(quote).join(", ")})`;
+  assert.match(readFileSync(new URL("../packages/host-service/src/recorded-arguments.ts", import.meta.url), "utf8"), /return `\$programArguments = @\(\$\{argumentList\.map\(quote\)\.join\(", "\)\}\)`;/u);
+  const base = String.raw`$program = 'C:\h\herdr.exe'` + "\r\n" + String.raw`$env:HERDR_SOCKET_PATH = 'C:\h\herdr.sock'` + "\r\n";
+  for (const argumentList of [["server"], [], ["server", "--name", "O'Neil"], ["a, b", "c"]]) {
+    assert.deepEqual(herdrFromLauncher(`${base}${launcherArgumentsLine(argumentList)}`, "cairn").programArguments, argumentList);
+  }
+  for (const line of ["$programArguments = @('server'", "$programArguments = @('server','x')", "$programArguments = @(server)", ""]) {
+    assert.equal(herdrFromLauncher(`${base}${line}`, "cairn").programArguments, undefined, line);
+  }
+  assert.equal(herdrFromLauncher(`${base}$programArguments = @('a')\r\n$programArguments = @('b')`, "cairn").programArguments, undefined, "a repeated line");
+});
+
+void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
+  const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n";
+  for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
+    ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
+    ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
+    ["no store backup in --help", "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work restore <backup folder>\n", "target cannot back up and restore the tracked work store"]] as const) {
+    const root = scratch(context), releases = join(root, "releases"), owned = join(root, "private");
+    mkdirSync(owned);
+    const calls: string[][] = [];
+    const runChild: RunChild = (_file, args) => {
+      calls.push(args);
+      if (args[0] === "-tf") return Promise.resolve({ code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false });
+      if (args[0] === "-tvf") return Promise.resolve({ code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false });
+      if (args[0] === "-xf") {
+        const release = join(args[3]!, `cairn-${target}`);
+        mkdirSync(release);
+        writeFileSync(join(release, "SOURCE_SHA.txt"), target);
+        writeFileSync(join(release, ".nvmrc"), process.version.slice(1));
+        return Promise.resolve({ code: 0, stdout: "", timedOut: false });
+      }
+      if (args[1] === "--version") return Promise.resolve({ code: 0, stdout: `cairn ${target}\n`, timedOut: false });
+      if (args[1] === "--help") return Promise.resolve({ code: 0, stdout: help, timedOut: false });
+      if (args.includes("--check")) return Promise.resolve({ code: 0, stdout: "Host install check passed\n", timedOut: false });
+      return Promise.reject(new Error(`unexpected child ${args.join(" ")}`));
+    };
+    const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
+    const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt: {} as Record<string, unknown>, left: (ceiling: number) => ceiling, step: () => {} };
+    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir: join(root, "rollback-release"), managedHerdr: "herdr" }, { runChild }, releases);
+    if (refused !== undefined) await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
+    else {
+      assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
+      assert.deepEqual(run.receipt, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: "passed" } },
+        "the self-rollback status and both checks are recorded before the switch");
+      assert.equal(calls.filter((args) => args[1] === "--help")[1]?.[0], join(root, "rollback-release", "packages", "cli", "dist", "bin.js"));
+    }
+    assert.equal(calls.some((args) => args[1] === "--help"), true, name);
+    assert.equal(existsSync(join(releases, `cairn-${target}`)), refused === undefined, name);
+  }
+});
+
+void test("stderr keeps its last bytes, so a refusal after long progress output is still read", () => {
+  let kept: Buffer = Buffer.alloc(0);
+  for (let line = 0; line < 2_000; line += 1) kept = keepTail(kept, Buffer.from(`progress line ${String(line)}\n`), 1_024);
+  kept = keepTail(kept, Buffer.from(`${coded}\n`), 1_024);
+  assert.equal(kept.length, 1_024);
+  assert.equal(installRefusal(kept.toString("utf8"))?.cause, "definition-changed");
+  assert.deepEqual(keepTail(Buffer.from("ab"), Buffer.from("cd"), 10), Buffer.from("abcd"));
+  assert.deepEqual(keepTail(Buffer.alloc(0), Buffer.from("abcdef"), 4), Buffer.from("cdef"));
+});
+
+void test("every home and state variable of this test process points into its scratch home", () => {
+  for (const name of isolatedHome.variables) assert.ok(isolatedHome.inside(process.env[name] ?? ""), `${name} is ${String(process.env[name])}`);
+});
+
+void test("on Windows, the runner's own record path and releases folder resolve into the scratch home", { skip: process.platform === "win32" ? false : "the runner computes Windows paths" }, () => {
+  assert.ok(isolatedHome.inside(installRecordFile(process.env.USERPROFILE ?? "", process.env.XDG_STATE_HOME)), "the runner's own record path stays in scratch");
+  assert.ok(isolatedHome.inside(releasesFolder(process.env.LOCALAPPDATA)), "the runner's own releases folder stays in scratch");
+});
+
+void test("the runner's record path takes an absolute XDG_STATE_HOME, else the profile's .local\\state", () => {
+  const profile = "D:\\host\\ada", fallback = "D:\\host\\ada\\.local\\state\\cairn\\install-record.json";
+  assert.equal(installRecordFile(profile, "E:\\state"), "E:\\state\\cairn\\install-record.json");
+  assert.equal(installRecordFile(profile, undefined), fallback);
+  assert.equal(installRecordFile(profile, "relative"), fallback);
+  assert.equal(releasesFolder("D:\\host\\local"), "D:\\host\\local\\Cairn\\tools\\releases");
+});

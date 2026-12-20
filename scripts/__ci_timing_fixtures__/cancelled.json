@@ -1,0 +1,286 @@
+{
+  "workflow": "CI",
+  "run_id": 36520304287,
+  "run_attempt": 1,
+  "run_number": 1635,
+  "jobs": [
+    {
+      "name": "lint",
+      "conclusion": "cancelled",
+      "runner_name": "jetliner-cairn-3",
+      "labels": [
+        "self-hosted",
+        "cairn",
+        "Linux"
+      ],
+      "created_at": "2026-09-29T04:09:08Z",
+      "started_at": "2026-09-29T04:09:09Z",
+      "completed_at": "2026-09-29T04:10:12Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build lint dependencies",
+          "conclusion": "success"
+        },
+        {
+          "name": "ESLint error tier",
+          "conclusion": "cancelled"
+        },
+        {
+          "name": "ESLint shrink-only baseline",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Dependency-cruiser shrink-only baseline",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Knip shrink-only baseline",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Cross-package source-import fence",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Install gitleaks 8.30.1",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Gitleaks committed-secret scan",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Strict TypeScript",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "root-scripts",
+      "conclusion": "cancelled",
+      "runner_name": "jetliner-cairn-2",
+      "labels": [
+        "self-hosted",
+        "cairn",
+        "Linux"
+      ],
+      "created_at": "2026-09-29T04:09:09Z",
+      "started_at": "2026-09-29T04:09:09Z",
+      "completed_at": "2026-09-29T04:10:12Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Turbo build outputs",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Playwright browsers",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm --filter @cairn/web exec playwright install --with-deps chromium",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build packages before tests",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check root script test inputs",
+          "conclusion": "success"
+        },
+        {
+          "name": "Root script tests",
+          "conclusion": "cancelled"
+        },
+        {
+          "name": "Root script tests skipped",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Cache Playwright browsers",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Cache Turbo build outputs",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "build-test",
+      "conclusion": "cancelled",
+      "runner_name": "jetliner-cairn",
+      "labels": [
+        "self-hosted",
+        "cairn",
+        "Linux"
+      ],
+      "created_at": "2026-09-29T04:09:09Z",
+      "started_at": "2026-09-29T04:09:09Z",
+      "completed_at": "2026-09-29T04:10:27Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Resolve test package selection",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Turbo build outputs",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Playwright browsers",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install Chromium for affected web tests",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build packages before tests",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test and typecheck",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Test and typecheck full workspace",
+          "conclusion": "cancelled"
+        },
+        {
+          "name": "Contract generated-artifact drift",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Static web build assertion",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Web boundary red proofs",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Config guard and red proof",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Cache Playwright browsers",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Cache Turbo build outputs",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Post Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "pull_requests": []
+}

@@ -1,0 +1,14 @@
+{
+  "checkoutRequiredGate": {
+    "sourceCommit": "2f52e4588581485ee0618b5b59db9295c38c2a99",
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "Run from the review checkout on a branch\n"
+  },
+  "checkoutIndependentGate": {
+    "sourceCommit": "7340ab4820df474d13eb189848f4d286a10a0a1f",
+    "exitCode": 0,
+    "stdout": "{\"round\":4,\"checkpoint\":1796359237659,\"receiptPath\":\"/private/tmp/lane-cai-5315-gate-proof/sandbox/.local/state/cairn/review-round-overrides/c7809ae63bc62e6d7308f1b9e13a23f1dbe71bff56ce6ec998ea8a5e3aa9fe31.json\"}\n",
+    "stderr": ""
+  }
+}

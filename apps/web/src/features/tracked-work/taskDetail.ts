@@ -1,0 +1,123 @@
+import type { ExternalRef } from "@cairn/contract/tracked-work";
+import type { PageMember, ProjectDetail } from "@cairn/contract/tracked-work-page";
+
+import { formatEastern } from "../../shared/easternTime.ts";
+
+import { UNKEELED_LABEL, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { splitTaskText, type TaskTextPart } from "./taskText.ts";
+
+type KeelTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
+
+/** One class change as the panel reads it; `reason` is the reclassification comment's reason, or why there is none. */
+type HistoryLine = Readonly<{ key: string; when: string; change: string; actor: string | null; reason: string | null }>;
+export type TaskHistory = Readonly<{ lines: readonly HistoryLine[]; notes: readonly string[] }>;
+
+/** A ticket without a mapped task shows the Unkeeled label when the project has a keel. */
+export type TaskDetail = Readonly<{
+  key: string;
+  task: string | null;
+  keel: typeof UNKEELED_LABEL | null;
+  title: string;
+  flag: KeelTask["flag"];
+  section: string | null;
+  wave: string | null;
+  state: string;
+  complexity: string | null;
+  lane: string;
+  prerequisites: readonly string[] | null;
+  blocks: readonly string[] | null;
+  ticket: Readonly<{ identifier: string; url: string }> | null;
+  parts: readonly TaskTextPart[];
+  /** Null when the ticket has no class change and no unreadable reclassification comment. */
+  history: TaskHistory | null;
+}>;
+
+const UNKNOWN = "Unknown";
+const sameRef = (left: ExternalRef, right: ExternalRef) => left.connectionId === right.connectionId && left.externalId === right.externalId;
+const spoken = (word: string) => {
+  const spaced = word.replaceAll("-", " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};
+
+/** Lanes on the task itself win over lanes on its ticket; with neither, a task with no proven ticket stays Unknown. */
+function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string {
+  const { assignments } = detail;
+  const onTask = taskNumber === null ? [] : assignments.filter((entry) => entry.task === taskNumber);
+  const matches = onTask.length > 0 || issueRef === null
+    ? onTask
+    : assignments.filter((entry) => entry.issueRef !== null && sameRef(entry.issueRef, issueRef));
+  if (matches.length === 0 && issueRef === null) return UNKNOWN;
+  return matches.length > 0 ? matches.map((entry) => `${entry.lane.name} · ${spoken(entry.rowState)}`).join(", ") : lanesSetUp ? "No lane" : "Lanes not set up";
+}
+
+const WITHOUT_REASON = { none: "no reason recorded", "not-read": "reason not read", truncated: "too many comments to read the reason" } as const;
+const counted = (count: number, one: string, many: string) => count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
+
+function historyOf(ticket: PageMember | undefined): TaskHistory | null {
+  const changes = ticket?.classChanges;
+  if (changes === undefined) return null;
+  const lines = changes.records.map((change, index): HistoryLine => {
+    const when = formatEastern(change.changedAt);
+    const key = `${index}:${change.changedAt}`;
+    if (change.record === "unreadable") return { key, when, change: "Class change unreadable", actor: null, reason: null };
+    const swap = `${change.from} to ${change.to}`;
+    return change.record === "matched" ? { key, when, change: swap, actor: change.actor, reason: change.reason } : { key, when, change: swap, actor: null, reason: WITHOUT_REASON[change.record] };
+  });
+  return { lines, notes: [...counted(changes.earlier, "earlier class change not shown", "earlier class changes not shown"),
+    ...counted(changes.unreadableComments, "reclassification comment unreadable", "reclassification comments unreadable")] };
+}
+
+function member(detail: ProjectDetail, issueRef: ExternalRef | null) {
+  return issueRef ? detail.members?.find((entry) => sameRef(entry.issueRef, issueRef)) : undefined;
+}
+
+function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: boolean): TaskDetail | null {
+  const { keel } = detail;
+  if (keel === null) return null;
+  const task = keel.tasks.find((entry) => entry.task === taskNumber);
+  if (!task) return null;
+  const section = keel.sections.find((entry) => entry.section === task.section);
+  const issueRef = detail.taskMapping.find((entry) => entry.task === taskNumber)?.issueRef ?? null;
+  const ticket = member(detail, issueRef);
+  return {
+    key: `task:${task.task}`,
+    task: task.task,
+    keel: null,
+    title: task.title,
+    flag: task.flag,
+    section: section ? `${section.section}. ${section.title}` : String(task.section),
+    wave: String(task.wave),
+    state: spoken(task.state),
+    complexity: task.complexity,
+    lane: laneText(detail, issueRef, task.task, lanesSetUp),
+    prerequisites: task.dependsOn,
+    blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
+    ticket: ticket ? { identifier: ticket.identifier, url: ticket.url } : null,
+    parts: splitTaskText(task.line),
+    history: historyOf(ticket),
+  };
+}
+
+/** The panel's content for what a row opened, or null when the task or ticket is not in the detail. */
+export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lanesSetUp = true): TaskDetail | null {
+  if (request.kind === "task") return keelTaskDetail(detail, request.task, lanesSetUp);
+  const ticket = member(detail, request.issueRef);
+  if (!ticket) return null;
+  return {
+    key: `ticket:${ticket.identifier}`,
+    task: null,
+    keel: detail.keel === null ? null : UNKEELED_LABEL,
+    title: ticket.title,
+    flag: null,
+    section: null,
+    wave: null,
+    state: ticket.workflowStateName,
+    complexity: null,
+    lane: laneText(detail, ticket.issueRef, null, lanesSetUp),
+    prerequisites: null,
+    blocks: null,
+    ticket: { identifier: ticket.identifier, url: ticket.url },
+    parts: [],
+    history: historyOf(ticket),
+  };
+}

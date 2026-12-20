@@ -1,0 +1,61 @@
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock } from "../src/windows-private-publication.ts";
+
+async function withRoot(body: (root: string) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "cairn-private-directory-"));
+  try { await body(root); } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+void test("on Windows, a missing folder and an existing one both go to the private writer", async () => withRoot(async (root) => {
+  const secured: string[][] = [];
+  const secure = async (directories: readonly string[]): Promise<void> => {
+    secured.push([...directories]);
+    for (const directory of directories) await mkdir(directory, { recursive: true });
+  };
+  const missing = join(root, "state", "model-gateway");
+  await securePrivateDirectory(missing, { platform: "win32", secure });
+  const existing = join(root, "existing");
+  await mkdir(existing);
+  await securePrivateDirectory(existing, { platform: "win32", secure });
+  assert.deepEqual(secured, [[missing], [existing]], "an existing folder was left open instead of made private");
+}));
+
+void test("on POSIX, a missing folder and its missing parents are created owner-only", { skip: process.platform === "win32" ? "POSIX modes do not apply on Windows" : false }, async () => withRoot(async (root) => {
+  const missing = join(root, "state", "model-gateway");
+  await securePrivateDirectory(missing, { platform: "darwin" });
+  assert.equal((await stat(missing)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(root, "state"))).mode & 0o777, 0o700);
+}));
+
+/** A stand-in for PowerShell that reports `narrowed` and keeps the decoded script it was given. */
+function reportingRunner(narrowed: readonly string[], scripts: string[]) {
+  return (argumentsList: readonly string[]) => {
+    scripts.push(readFileSync(argumentsList.at(-1)!, "utf8").replace(/^\uFEFF/u, ""));
+    return Promise.resolve({ exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify({ status: "secured", narrowed })}\n`, stderr: "" });
+  };
+}
+
+void test("CAI-3254: each call that narrows folders writes its own record, so two calls are both kept, and a call that narrows none writes nothing", async () => withRoot(async (root) => {
+  const records = join(root, "records");
+  const scripts: string[] = [];
+  assert.deepEqual(await secureWindowsDirectories([join(root, "a")], reportingRunner([join(root, "a")], scripts), records), [join(root, "a")]);
+  assert.deepEqual(await secureWindowsDirectories([join(root, "b")], reportingRunner([join(root, "b")], scripts), records), [join(root, "b")]);
+  assert.deepEqual(await secureWindowsDirectories([join(root, "c")], reportingRunner([], scripts), records), []);
+  const written = await readdir(records);
+  assert.equal(written.length, 2);
+  const folders = await Promise.all(written.map(async (name) => (JSON.parse(await readFile(join(records, name), "utf8")) as { folders: string[] }).folders));
+  assert.deepEqual(folders.flat().sort(), [join(root, "a"), join(root, "b")]);
+}));
+
+void test("CAI-3765: a missing run lock folder is made private before the lock is taken, and an existing one is left to the lock", async () => withRoot(async (root) => {
+  const secured: string[] = [];
+  const secure = async (directories: readonly string[]): Promise<void> => { secured.push(...directories); await mkdir(directories[0]!, { recursive: true }); };
+  const kinds = [];
+  for (let run = 0; run < 2; run += 1) { const attempt = await takePrivateRunLock(join(root, "state", "cairn", "setup-lock.db"), { platform: "win32", secure }); kinds.push(attempt.kind); if (attempt.kind === "held") attempt.lock.release(); }
+  assert.deepEqual([kinds, secured], [["held", "held"], [join(root, "state", "cairn")]], "the lock created its folder with inherited rules, or re-secured an existing one");
+}));

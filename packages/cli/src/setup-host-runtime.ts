@@ -1,0 +1,292 @@
+import { join, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { lookup } from "node:dns/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { configSchema } from "@cairn/contract/config";
+import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
+import { createCairnLaunchdManager } from "./install-launchd.ts";
+import { readProtectedText } from "./admission-files.ts";
+import { admissionClock, preflightAdmission } from "./admission-probe.ts";
+import { readOptionalText, planHostConfig, validateHostFlags, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
+import { readInstallRecord, planService, digest } from "./host-install-record.ts";
+import { antigravityRecordMatches } from "./install-antigravity.ts";
+import { requiredHostServices } from "./host-install-services.ts";
+import { checkHostReadiness } from "./host-install-readiness.ts";
+import { runModelGatewayLoginCommand } from "./commands.ts";
+import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { gatewaySignInCompletionCheck } from "./setup-gateway.ts";
+import { prepareHostInstallConfig, runInstall } from "./install.ts";
+import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
+import type { InstallRecord } from "./host-install-record.ts";
+import { setupHostnames, type SetupAnswers } from "./setup-answer-schema.ts";
+import type { SetupCheck } from "./setup-runner.ts";
+import type { SetupHostRuntime, HostReachabilityCheck } from "./setup-host-types.ts";
+import { publicSetupFailureReason, setupCommandName, setupInstallFailure } from "./setup-types.ts";
+import { bindInstallProgress, installWait, timeInstallOperation } from "./install-progress.ts";
+import { createSetupCommandRunner, createSetupCliResolver } from "./setup-command-runner.ts";
+import { captureLoggedToolProcess } from "./setup-tool-process.ts";
+import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus, type LegacySetup } from "./corpus-older-install.ts";
+import { windowsHostLauncherCurrent } from "./windows-host-launcher.ts";
+import { windowsUserEnvironment } from "./windows-user-environment.ts";
+import type { WebhookRouteDecision } from "./webhook-route-plan.ts";
+
+const unknown = (): SetupCheck => ({ state: "unknown", reason: "Cannot verify the host install." });
+const conflict = (reason = "Host install settings or services differ."): SetupCheck => ({ state: "conflicting", reason });
+const legacyConflict = (error: unknown): boolean => error instanceof Error && error.message === LEGACY_CORPUS_CHANGED;
+
+async function checkEmptyHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Promise<SetupCheck> {
+  const names = ["sidecar", "herdr", "connector", "tunnel", ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
+  for (const name of names) {
+    const target = context.platform === "win32" ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}${name}`.toLowerCase() } : { kind: "launchd" as const, label: `${context.servicePrefix}${name}` };
+    const state = await manager.inspect(target);
+    if (state.status === "unreadable") return unknown();
+    if (state.status !== "absent") return conflict("Host services exist without an owned configuration.");
+  }
+  if (await readOptionalText(paths.recordPath) !== undefined || await readOptionalText(paths.publisherConfigPath) !== undefined) return conflict("Host records exist without an owned configuration.");
+  return { state: "absent" };
+}
+
+async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal): Promise<SetupCheck> {
+  let absent = false;
+  const problems: string[] = [];
+  for (const service of services) {
+    signal.throwIfAborted();
+    const state = await manager.inspect(service.spec.target);
+    if (state.status === "unreadable") return unknown();
+    if (state.status === "present" && record.services[serviceName(service.spec.target)] === undefined) return conflict("Host service ownership is missing.");
+    const planned = await planService(manager, service.spec, service.digest, record, false, problems);
+    if (planned === undefined || problems.length > 0) return conflict(problems.find(problem => problem.startsWith("Antigravity:")) ?? `Host service ${serviceName(service.spec.target)} differs from the install record.`);
+    if (planned.operation !== "skip") absent = true;
+  }
+  return { state: absent || !antigravityRecordMatches(record, services) ? "absent" : "done-and-ours" };
+}
+
+export async function checkSetupHost(request: HostInstallRequest, context: HostInstallContext, signal: AbortSignal): Promise<SetupCheck> {
+  try {
+    signal.throwIfAborted();
+    if (context.host?.legacySetup !== undefined) await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected);
+    validateHostFlags(request);
+    const paths = resolveHostInstallPaths(context.environment, request.nodeId);
+    let measurements: Readonly<NativeFileMeasurements> | undefined;
+    let path = "unreadable";
+    const readConfig = async () => {
+      const text = await readProtectedText(paths.configPath, { platform: context.platform });
+      path = text === undefined ? "missing" : "present";
+      return text;
+    };
+    const configText = await timeInstallOperation(context, "host check: protected config read", () => context.phases?.record === undefined ? readConfig()
+      : measureNativeFileReads(readConfig, (reading) => { measurements = reading; }), () => ` path=${path} native=${JSON.stringify(measurements)}`);
+    const manager = context.host?.manager ?? (context.platform === "win32"
+      ? createWindowsTaskServiceManager({ launcherDirectory: join(paths.cairnState, "launchers"), ...(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }) })
+      : createCairnLaunchdManager(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }, context.servicePrefix));
+    if (configText === undefined) return await checkEmptyHost(request, context, paths, manager);
+    return await checkInstalledHost(request, context, paths, configText, manager, signal);
+  } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host install.") }; }
+}
+
+async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
+    const parsed = configSchema.safeParse(JSON.parse(configText));
+    if (!parsed.success) return conflict();
+    const problems: string[] = [];
+    const plan = await planHostConfig(request, { ...context, ...context.host }, paths, problems);
+    if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
+  await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
+    const record = await readInstallRecord(paths.recordPath, problems);
+    if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
+    const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
+    const herdrLookup = await resolver("herdr");
+    const tunnelLookup = await resolver("cloudflared");
+    const pathsFor = context.platform === "win32" ? win32 : { join };
+    const herdr = request.herdr ?? (herdrLookup.found ? pathsFor.join(herdrLookup.directory, context.platform === "win32" ? "herdr.exe" : "herdr") : undefined);
+    const cloudflared = request.cloudflared ?? (tunnelLookup.found ? pathsFor.join(tunnelLookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") : undefined);
+    if (herdr === undefined || cloudflared === undefined) return unknown();
+    const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared, herdr, problems, record);
+    if (problems.length > 0 || services.length === 0) {
+      const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));
+      return pairingProblem === undefined ? unknown() : { state: "unknown", reason: pairingProblem };
+    }
+    const currentTunnel = await readOptionalText(paths.tunnelConfigPath);
+    if (currentTunnel !== undefined && currentTunnel !== plan.tunnelText && digest(currentTunnel) !== record.tunnelDigest) return conflict("Host tunnel configuration was changed.");
+    const checked = await checkHostServices(manager, services, record, signal);
+    if (checked.state !== "done-and-ours") return checked;
+    if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
+      || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };
+    const ready = await (context.host?.readiness ?? checkHostReadiness)({ config: parsed.data, agentKinds: record.agentKinds ?? [], manager,
+      // The relay name exists only after connect creates its DNS record.
+      services: services.map((service) => service.spec), logDirectory: paths.logDirectory, print: () => undefined, relayMustResolve: request.tunnelId !== undefined });
+    signal.throwIfAborted();
+    return ready.ready ? { state: "done-and-ours" } : { state: "unknown", reason: "Host services are not ready." };
+}
+
+export async function checkSetupHostConfig(request: HostInstallRequest, context: HostInstallContext, signal: AbortSignal): Promise<SetupCheck> {
+  try {
+    const paths = resolveHostInstallPaths(context.environment, request.nodeId);
+    const problems: string[] = [];
+    const record = await readInstallRecord(paths.recordPath, problems);
+    if (problems.length > 0) return conflict("Host install record is invalid.");
+    if (record.admissions?.some(attempt => attempt.blocking)) return { state: "absent" };
+    const installed = await checkSetupHost(request, context, signal);
+    if (installed.state !== "absent") return installed;
+    const text = await readProtectedText(paths.configPath, { platform: context.platform });
+    if (text === undefined) return installed;
+    const plan = await planHostConfig(request, { ...context, ...context.host }, paths, problems);
+    signal.throwIfAborted();
+    if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
+    const tunnel = await readOptionalText(paths.tunnelConfigPath);
+    return { state: isDeepStrictEqual(JSON.parse(text), JSON.parse(plan.configText)) && tunnel === plan.tunnelText
+      && plan.priorPublisherText !== undefined && isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText)) ? "done-and-ours" : "absent" };
+  } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host config.") }; }
+}
+
+type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean }>;
+
+async function checkInstalledLauncher(services: Promise<SetupCheck>, { platform, environment, repositoryRoot, deferLauncher }: HostSetupContext, nodeId: string): Promise<SetupCheck> {
+  const reading = await services;
+  if (reading.state !== "done-and-ours" || platform !== "win32") return reading;
+  if (deferLauncher) {
+    const problems: string[] = [];
+    const record = await readInstallRecord(resolveHostInstallPaths(environment, nodeId).recordPath, problems);
+    if (problems.length > 0) return conflict("Host install record is invalid.");
+    return record.releaseLink?.intended != null ? { state: "absent" } : reading;
+  }
+  try { return await windowsHostLauncherCurrent(environment, repositoryRoot) ? reading : { state: "absent" }; }
+  catch { return { state: "unknown", reason: "Cannot verify the Cairn launcher. Rerun the install." }; }
+}
+
+/** New DNS records can take minutes to reach the local resolver, which may still cache a "does not exist" answer. */
+interface HostNameWait {
+  readonly lookup: (hostname: string) => Promise<unknown>;
+  readonly wait: (milliseconds: number, signal: AbortSignal) => Promise<unknown>;
+  readonly now: () => number;
+  readonly pollMilliseconds: number;
+  readonly ceilingMilliseconds: number;
+}
+export const HOST_NAME_WAIT_MILLISECONDS = 30 * 60_000;
+const hostNameWait: HostNameWait = { lookup: (hostname) => lookup(hostname), wait: (milliseconds, signal) => sleep(milliseconds, undefined, { signal }),
+  now: () => performance.now(), pollMilliseconds: 5_000, ceilingMilliseconds: HOST_NAME_WAIT_MILLISECONDS };
+const notResolvedYet = (error: unknown): boolean => error instanceof Error && "code" in error && (error.code === "ENOTFOUND" || error.code === "EAI_AGAIN");
+
+/** False when a configured host name still does not resolve at the ceiling; other lookup errors are left to the reachability check. */
+export async function waitForHostNames(answers: SetupAnswers, signal: AbortSignal, names = hostNameWait): Promise<boolean> {
+  if (answers.cloudflare === undefined) return true;
+  const hostnames = setupHostnames(answers.cloudflare);
+  const deadline = names.now() + names.ceilingMilliseconds;
+  for (;;) {
+    signal.throwIfAborted();
+    const results = await Promise.all(hostnames.map((hostname) => names.lookup(hostname).then(() => true, (error: unknown) => !notResolvedYet(error))));
+    if (results.every(Boolean)) return true;
+    if (names.now() + names.pollMilliseconds > deadline) return false;
+    await names.wait(names.pollMilliseconds, signal);
+  }
+}
+
+async function hostNameMissing(hostnames: readonly string[], lookup: HostNameWait["lookup"]): Promise<boolean> {
+  for (const hostname of hostnames) {
+    try { await lookup(hostname); }
+    catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOTFOUND") return true; }
+  }
+  return false;
+}
+
+export async function checkHostReachability(answers: SetupAnswers, request: HostInstallRequest, signal: AbortSignal, fetcher = fetch, connector = preflightAdmission, names = { ...hostNameWait, ceilingMilliseconds: 0 }): Promise<HostReachabilityCheck> {
+  if (answers.role !== "host" || answers.cloudflare === undefined) return conflict();
+  try {
+    if (!await waitForHostNames(answers, signal, names)) {
+      if (await hostNameMissing(setupHostnames(answers.cloudflare), names.lookup)) return { state: "absent", cloudflareMissing: true };
+      return { state: "unknown", reason: "Cannot resolve the host names." };
+    }
+    const response = await fetcher(`https://${answers.cloudflare.browserHostname}`, { redirect: "manual", signal });
+    await response.body?.cancel();
+    const location = response.headers.get("location");
+    if (![302, 303, 307].includes(response.status) || location === null) {
+      // An unprotected browser response indicates missing Access; a server error does not.
+      if (response.ok || response.status === 404) return { state: "absent", cloudflareMissing: true };
+      return response.status >= 500 ? { state: "unknown", reason: "Cannot reach the host through Cloudflare." } : { state: "absent" };
+    }
+    if (location.includes("#")) return conflict("Access redirect does not match this application.");
+    const prefix = `https://${request.accessTeamDomain}/cdn-cgi/access/login/${answers.cloudflare.browserHostname}?`;
+    const audiences = new URLSearchParams(location.slice(prefix.length)).getAll("kid");
+    if (request.accessTeamDomain === undefined || !location.startsWith(prefix) || request.accessAudienceTag === undefined || audiences.length !== 1 || audiences[0] !== request.accessAudienceTag) return conflict("Access redirect does not match this application.");
+    const ready = await connector({ url: answers.destination.uplinkUrl, signal });
+    signal.throwIfAborted();
+    return ready ? { state: "done-and-ours" } : { state: "absent" };
+  } catch { return { state: "unknown", reason: "Cannot reach the host through Cloudflare." }; }
+}
+
+function localGatewayInstall({ adapter, ...runtime }: ReturnType<typeof setupGatewayTools>): Pick<HostInstallContext, "docker" | "modelGatewayRuntime"> {
+  return { docker: adapter, modelGatewayRuntime: runtime };
+}
+
+function setupInstallContext(context: HostSetupContext, print: (line: string) => void, legacySetup?: LegacySetup): HostInstallContext {
+  return { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX, runningNodeVersion: process.versions.node,
+    progress: bindInstallProgress(), print, warn: print, host: { guidedSetup: true, deferLauncher: context.deferLauncher === true, ...(legacySetup === undefined ? {} : { legacySetup }) } };
+}
+
+/** Plans, without writing, the install config this request would write, and returns the webhook route decision over it. */
+export async function planSetupWebhookRoute(context: SetupDockerContext, request: HostInstallRequest, legacySetup?: LegacySetup): Promise<WebhookRouteDecision> {
+  const problems: string[] = [];
+  const plan = await planHostConfig(request, setupInstallContext(context, () => undefined, legacySetup), resolveHostInstallPaths(context.environment, request.nodeId), problems);
+  return plan === undefined ? { refused: problems.join("; ") || "Cannot plan the host config." } : plan.webhookRoute;
+}
+
+export function createSetupHostRuntime(context: HostSetupContext, print: (line: string) => void, operations: {
+  install?: typeof runInstall; login?: typeof runModelGatewayLoginCommand; gatewayCheck?: typeof checkSetupGateway;
+  hostCheck?: typeof checkSetupHost;
+} = {}, legacySetup?: LegacySetup): SetupHostRuntime {
+  let proof: SetupCheck | undefined;
+  let completions: string[] = [];
+  const printInstall = (line: string): void => {
+    if (line === "Gateway sign-in complete.") completions.push(line);
+    if (!line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
+  };
+  const installContext = setupInstallContext(context, printInstall, legacySetup);
+  const commandOptions = (signal: AbortSignal): Pick<HostInstallContext, "host" | "hostAdmission"> => {
+    const toolContext = { ...context, signal, architecture: process.arch };
+    const runTool = createSetupCommandRunner(toolContext);
+    return { hostAdmission: { command: async (program, args, input) => {
+      const result = await captureLoggedToolProcess(toolContext, program, args, context.environment, input === undefined ? {} : { input });
+      return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+    } }, host: { ...installContext.host, runTool, resolveCli: createSetupCliResolver(toolContext, context.answers.agents), windowsTokenRunner: runTool,
+      keyRunner: args => runTool("ssh-keygen", args) } };
+  };
+  const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
+      signal.throwIfAborted();
+      const local = request.modelGatewayMachine === request.nodeId;
+      if (local) { proof = { state: "unknown", reason: "Gateway sign-in completion was not confirmed." }; completions = []; }
+      const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
+        ...(local ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
+      if (local && outcome.status === "written") proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
+      signal.throwIfAborted();
+      if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
+  };
+  return {
+    gateway: {
+      check: async (request, signal) => proof !== undefined && proof.state !== "done-and-ours" ? proof : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal)),
+      login: async (request, signal) => {
+        const problems: string[] = [];
+        const record = await readInstallRecord(resolveHostInstallPaths(context.environment, request.nodeId).recordPath, problems);
+        if (problems.length > 0) throw new Error("Cannot read the gateway install record.");
+        if (record.modelGateway === undefined) { await install(request, () => undefined, signal); return; }
+        proof = { state: "unknown", reason: "Gateway sign-in completion was not confirmed." }; completions = [];
+        const code = await (operations.login ?? runModelGatewayLoginCommand)(["login"], { ...context, ...setupGatewayTools(context, signal), print: printInstall, warn: printInstall, propagatePublicationFailure: true });
+        signal.throwIfAborted();
+        proof = gatewaySignInCompletionCheck({ exitCode: code, lines: completions });
+        if (proof.state !== "done-and-ours") throw new Error("Gateway sign-in did not finish.");
+      },
+    },
+    check: (request, signal, phases) => checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
+      () => (operations.hostCheck ?? checkSetupHost)(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }) }, signal)), context, request.nodeId),
+    checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, ...commandOptions(signal) }, signal)),
+    prepare: async (request, signal, phases) => {
+      signal.throwIfAborted();
+      const outcome = await prepareHostInstallConfig(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }),
+        ...(request.modelGatewayMachine === request.nodeId ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
+      signal.throwIfAborted();
+      if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
+    },
+    install,
+    reachable: (answers, request, signal) => installWait({ ...installContext, signal }, "checking host connection", admissionClock, () => checkHostReachability(answers, request, signal)),
+    namesResolve: (answers, signal) => installWait({ ...installContext, signal }, "waiting for host names", admissionClock, () => waitForHostNames(answers, signal)),
+  };
+}

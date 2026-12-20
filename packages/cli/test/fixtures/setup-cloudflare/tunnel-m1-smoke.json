@@ -1,0 +1,104 @@
+{
+  "metadata": {
+    "identifiersReplaced": true,
+    "changes": "Only identifying values were replaced; captured fields and response shapes are unchanged.",
+    "capture": "The smoke driver records selected non-secret response fields. HTTP status and pagination metadata were not captured. Token endpoint responses were excluded."
+  },
+  "started": "2026-10-19T06:32:54.858Z",
+  "nodeId": "setup-test-host",
+  "localBefore": [
+    {
+      "path": "/tmp/setup-test-home/.cloudflared",
+      "directory": true,
+      "symlink": false,
+      "mode": 448,
+      "uid": 501
+    },
+    {
+      "path": "/tmp/setup-test-home/cairn-host-install-output.txt",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501
+    }
+  ],
+  "fleetBefore": [
+    {
+      "path": "/accounts/11111111111111111111111111111111/cfd_tunnel?is_deleted=false",
+      "hash": "fed93087487a58f920f64076dff8ac7e3abce7648165a59003b25bf211567cf4",
+      "count": 5
+    },
+    {
+      "path": "/zones/22222222222222222222222222222222/dns_records?name=cairn.example.test",
+      "hash": "9d886be7622fcc5953f85c14f5fa5f25faf9346ff15ee1a97888d651a0efd46f",
+      "count": 1
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/apps",
+      "hash": "4bd555cfe1b63a75f8c5a632ea1f2a4dd79d287d334885437b74cfa1123457e9",
+      "count": 12
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/organizations",
+      "hash": "14406919700a5454d5a1da7d03063a65affd7e954b20e4ffc078f3a023e10222"
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/identity_providers",
+      "hash": "463b57f9d1c0b3e50b1d752638dc8a2a359ee803a5bea3c0669122a3a4c149fd",
+      "count": 2
+    }
+  ],
+  "cloudflared": "cloudflared version 2026.9.3 (built 2026-09-24-16:08 UTC)",
+  "smokeExit": 0,
+  "smokeOutput": "{\"account\":{\"id\":\"11111111111111111111111111111111\",\"name\":\"operator@example.test's Account\"}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[]}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[]}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"POST\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"config_src\":\"local\",\"deleted_at\":null,\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"inactive\"}}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"config_src\":\"local\",\"deleted_at\":null,\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"inactive\"}]}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"config_src\":\"local\",\"deleted_at\":null,\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"inactive\"}}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"config_src\":\"local\",\"deleted_at\":null,\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"inactive\"}]}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"config_src\":\"local\",\"deleted_at\":null,\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"inactive\"}}}}\n{\"tunnelId\":\"00000000-0000-4000-8000-000000000001\",\"credentialsPath\":\"/tmp/cairn-tunnel-smoke-example/tunnel/credentials.json\"}\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001/connections\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[{\"id\":\"00000000-0000-4000-8000-000000000002\"}]}}}\n{\"connected\":true,\"connections\":1}\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\ncloudflared: Registered tunnel connection\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel/00000000-0000-4000-8000-000000000001\",\"method\":\"DELETE\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"account_tag\":\"11111111111111111111111111111111\",\"name\":\"cairn-setup-test-host\",\"deleted_at\":\"2026-10-19T06:33:03.086034Z\",\"created_at\":\"2026-10-19T06:32:57.415695Z\",\"status\":\"down\"}}}}\n{\"fixture\":{\"path\":\"/client/v4/accounts/11111111111111111111111111111111/cfd_tunnel\",\"method\":\"GET\",\"response\":{\"success\":true,\"errors\":[],\"messages\":[],\"result\":[]}}}\n{\"deletedTunnelId\":\"00000000-0000-4000-8000-000000000001\",\"deletionConfirmed\":true}\n",
+  "remainingRunTunnels": 0,
+  "fleetAfter": [
+    {
+      "path": "/accounts/11111111111111111111111111111111/cfd_tunnel?is_deleted=false",
+      "hash": "fed93087487a58f920f64076dff8ac7e3abce7648165a59003b25bf211567cf4",
+      "count": 5
+    },
+    {
+      "path": "/zones/22222222222222222222222222222222/dns_records?name=cairn.example.test",
+      "hash": "9d886be7622fcc5953f85c14f5fa5f25faf9346ff15ee1a97888d651a0efd46f",
+      "count": 1
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/apps",
+      "hash": "4bd555cfe1b63a75f8c5a632ea1f2a4dd79d287d334885437b74cfa1123457e9",
+      "count": 12
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/organizations",
+      "hash": "14406919700a5454d5a1da7d03063a65affd7e954b20e4ffc078f3a023e10222"
+    },
+    {
+      "path": "/accounts/11111111111111111111111111111111/access/identity_providers",
+      "hash": "463b57f9d1c0b3e50b1d752638dc8a2a359ee803a5bea3c0669122a3a4c149fd",
+      "count": 2
+    }
+  ],
+  "fleetBeforeAfterEqual": true,
+  "localAfter": [
+    {
+      "path": "/tmp/setup-test-home/.cloudflared",
+      "directory": true,
+      "symlink": false,
+      "mode": 448,
+      "uid": 501
+    },
+    {
+      "path": "/tmp/setup-test-home/cairn-host-install-output.txt",
+      "directory": false,
+      "symlink": false,
+      "mode": 384,
+      "uid": 501
+    }
+  ],
+  "localBeforeAfterEqual": true,
+  "remoteLockReleased": true,
+  "finished": "2026-10-19T06:33:05.342Z",
+  "result": "PASS",
+  "localLockReleased": true,
+  "head": "8db872cbb377274ec9ffd3101e8db8f9c863b8e6"
+}

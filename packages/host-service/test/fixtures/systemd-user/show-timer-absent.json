@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 3",
+  "call": [
+    "systemctl",
+    "--user",
+    "show",
+    "--property=LoadState,ActiveState,SubState,FragmentPath,UnitFileState",
+    "--",
+    "cairn-lane-smoke-cai-2058.timer"
+  ],
+  "exitCode": 0,
+  "stdout": "LoadState=not-found\nActiveState=inactive\nSubState=dead\nFragmentPath=\nUnitFileState=\n",
+  "stderr": ""
+}

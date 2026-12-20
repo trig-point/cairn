@@ -1,0 +1,578 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "@cairn/contract";
+import { createReplacingCommit, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
+import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
+
+import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
+import { githubRepositoryOwner } from "./github-git-relay.ts";
+import { writeFileDurably } from "./durable-write.ts";
+
+/** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
+export const AGENT_IDENTITIES_FILE_NAME = "agent-identities.json";
+
+/** herdr's `agent_session` plus the agent kind that listed it: the whole identity a stamp matches. */
+export type ProviderTuple = Readonly<{
+  agent: string;
+  source: string;
+  kind: string;
+  value: string;
+}>;
+
+export type SavedLaunchSettings = Readonly<{
+  model?: string;
+  effort?: AgentEffortLevel;
+  permissionMode: "default" | "bypass";
+}>;
+
+/**
+ * One Cairn agent ID and the provider conversation it names. Herdr listings update its display hints.
+ */
+export type AgentIdentityRecord = Readonly<{
+  cairnAgentId: string;
+  herdrSession: string;
+  agentKind: string;
+  tuple: ProviderTuple;
+  launchPaneId?: string;
+  lastBoundTerminalId?: string;
+  lastBoundPaneId?: string;
+  lastName?: string;
+  /** The launch terminal used by the live-session check and the bypass mark. */
+  launchTerminalId?: string;
+  /** A resume can reuse a terminal while replacing its launch record. */
+  launchId?: string;
+  launchSettings?: SavedLaunchSettings;
+  /** The launch's own process, written once from the first reading that shows its launch session. */
+  launchProcess?: ProcessIdentity;
+  /** Present only for a bypass launch; the feed marks the agent from it. */
+  permissionMode?: "bypass";
+  codexProfileDigest?: string;
+  githubRepo?: string;
+}>;
+
+/** A pid alone can be reused; with its start time it names one process. */
+export type ProcessIdentity = Readonly<{ pid: number; startedAtMs: number }>;
+
+/** Carries the launch it was read for, so a delayed write cannot fill the slot of a relaunch. */
+export type LaunchProcessUpdate = Readonly<{
+  cairnAgentId: string;
+  launchProcess: ProcessIdentity;
+  launchId: string | undefined;
+  launchTerminalId: string;
+  tuple: ProviderTuple;
+}>;
+
+/** The same process, in the same launch terminal, now lists another session. */
+export type SessionRotation = Readonly<{
+  cairnAgentId: string;
+  fromTuple: ProviderTuple;
+  tuple: ProviderTuple;
+  launchProcess: ProcessIdentity;
+  launchTerminalId: string;
+  launchId: string | undefined;
+}>;
+
+export type AgentIdentityStoreRead =
+  | Readonly<{ kind: "ok"; records: readonly AgentIdentityRecord[] }>
+  | Readonly<{ kind: "unreadable"; reason: string }>;
+
+export type RecordIdentityOutcome =
+  | Readonly<{ kind: "recorded" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>
+  | Readonly<{ kind: "id-already-recorded" }>
+  | Readonly<{ kind: "session-already-listed" }>;
+
+export type IdentityHintUpdate = Readonly<{
+  cairnAgentId: string;
+  lastBoundTerminalId: string;
+  lastBoundPaneId: string;
+  lastName?: string;
+}>;
+
+type StoredRecord = Omit<AgentIdentityRecord, "cairnAgentId">;
+
+export function resolveAgentIdentitiesPath(dispatchRosterPath: string): string {
+  return join(dirname(dispatchRosterPath), AGENT_IDENTITIES_FILE_NAME);
+}
+
+export function agentIdentitiesLockPath(identitiesPath: string): string {
+  return `${identitiesPath}.lock`;
+}
+
+function sameProviderTuple(left: ProviderTuple, right: ProviderTuple): boolean {
+  return left.agent === right.agent
+    && left.source === right.source
+    && left.kind === right.kind
+    && left.value === right.value;
+}
+
+/**
+ * Parses the whole file or nothing: one malformed record makes the store unreadable, so a later
+ * write can never silently drop the records it could not read.
+ */
+function parseAgentIdentities(fileContents: string): AgentIdentityStoreRead {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fileContents);
+  } catch {
+    return { kind: "unreadable", reason: "invalid JSON" };
+  }
+  if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.records)) {
+    return { kind: "unreadable", reason: "must contain version 1 and a records object" };
+  }
+  const records: AgentIdentityRecord[] = [];
+  for (const [cairnAgentId, value] of Object.entries(parsed.records)) {
+    const record = parseStoredRecord(cairnAgentId, value);
+    if (record === undefined) {
+      return { kind: "unreadable", reason: "malformed record" };
+    }
+    records.push(record);
+  }
+  return { kind: "ok", records };
+}
+
+export async function readAgentIdentities(identitiesPath: string): Promise<AgentIdentityStoreRead> {
+  let contents: string;
+  try {
+    contents = await readFile(identitiesPath, "utf8");
+  } catch (error: unknown) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return { kind: "ok", records: [] };
+    }
+    return { kind: "unreadable", reason: describe(error) };
+  }
+  return parseAgentIdentities(contents);
+}
+
+/**
+ * Writes a new record under the store's own kernel lock. The guard refuses a tuple that any other
+ * record holds or that `listedTuples` (a complete list taken for this write) shows on any agent.
+ */
+export async function recordAgentIdentity(
+  identitiesPath: string,
+  record: AgentIdentityRecord,
+  listedTuples: readonly ProviderTuple[],
+): Promise<RecordIdentityOutcome> {
+  let outcome: RecordIdentityOutcome = { kind: "recorded" };
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    if (records.has(record.cairnAgentId)) {
+      outcome = { kind: "id-already-recorded" };
+      return false;
+    }
+    const held = [...records.values()].some((existing) => sameProviderTuple(existing.tuple, record.tuple))
+      || listedTuples.some((listed) => sameProviderTuple(listed, record.tuple));
+    if (held) {
+      outcome = { kind: "session-already-listed" };
+      return false;
+    }
+    records.set(record.cairnAgentId, storedOf(record));
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  }, record.codexProfileDigest !== undefined);
+  return outcome;
+}
+
+export async function registerAgentIdentity(
+  path: string, candidate: AgentIdentityRecord, listed: readonly ProviderTuple[], observedLaunchId = candidate.launchId,
+  observedPid?: number,
+): Promise<AgentIdentityRecord> {
+  let registered = candidate;
+  await mutateAgentIdentities(path, records => {
+    const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
+    if (listed.some(tuple => sameProviderTuple(tuple, candidate.tuple)) || owners.length > 1) {
+      throw new Error("Session is already registered elsewhere.");
+    }
+    const owner = owners[0];
+    if (owner !== undefined) {
+      const [cairnAgentId, record] = owner;
+      if (record.herdrSession !== candidate.herdrSession || record.agentKind !== candidate.agentKind) {
+        throw new Error("Session belongs to another Herdr session or agent kind.");
+      }
+      if (candidate.launchSettings === undefined) throw new Error("Launch settings unavailable for this pane.");
+      const { launchProcess } = record;
+      const sameLaunch = observedLaunchId !== undefined && observedLaunchId === record.launchId
+        && candidate.launchTerminalId === record.launchTerminalId
+        && launchProcess !== undefined && launchProcess.pid === observedPid;
+      const launch = { ...launchFieldsOf(candidate) };
+      delete launch.launchProcess;
+      const refreshed = replaceLaunchFields(record, {
+        ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
+        ...(sameLaunch ? { launchId: observedLaunchId, launchProcess } : {}),
+      });
+      registered = { ...refreshed, cairnAgentId };
+      records.set(cairnAgentId, refreshed);
+      return true;
+    }
+    if (records.has(candidate.cairnAgentId)) throw new Error("Cairn ID already exists.");
+    records.set(candidate.cairnAgentId, storedOf(candidate));
+    return true;
+  }, reason => { throw new Error(`Identity store is unreadable (${reason}).`); }, false, createReplacingCommit());
+  return registered;
+}
+
+/** The fields that describe a record's latest launch; a resume rewrites them and nothing else. */
+type LaunchFields = Readonly<{
+  herdrSession: string;
+  launchPaneId?: string;
+  launchTerminalId?: string;
+  launchId?: string;
+  launchSettings?: SavedLaunchSettings;
+  launchProcess?: ProcessIdentity;
+  permissionMode?: "bypass";
+}>;
+
+export type RelaunchIdentityRequest = Readonly<{
+  cairnAgentId: string;
+  tuple: ProviderTuple;
+  expectedLaunchTerminalId: string | undefined;
+  expectedLaunchId: string | undefined;
+  expectedCodexProfileDigest?: string;
+  launch: LaunchFields;
+}>;
+
+export type RelaunchIdentityOutcome =
+  | Readonly<{ kind: "relaunched"; previous: LaunchFields }>
+  | Readonly<{ kind: "changed" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>;
+
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "permissionMode", "launchSettings"] as const;
+
+function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
+  const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
+  return { ...kept, ...launch } as StoredRecord;
+}
+
+function launchFieldsOf(record: StoredRecord): LaunchFields {
+  return {
+    herdrSession: record.herdrSession,
+    ...(record.launchPaneId === undefined ? {} : { launchPaneId: record.launchPaneId }),
+    ...(record.launchTerminalId === undefined ? {} : { launchTerminalId: record.launchTerminalId }),
+    ...(record.launchId === undefined ? {} : { launchId: record.launchId }),
+    ...(record.launchSettings === undefined ? {} : { launchSettings: record.launchSettings }),
+    ...(record.launchProcess === undefined ? {} : { launchProcess: record.launchProcess }),
+    ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
+  };
+}
+
+/**
+ * Replaces launch fields under the store's kernel lock if the observed terminal and launch ID still match.
+ */
+export async function relaunchAgentIdentity(
+  identitiesPath: string,
+  request: RelaunchIdentityRequest,
+  replaceOptions?: Pick<ReplacingCommitOptions, "renameFile" | "wait">,
+): Promise<RelaunchIdentityOutcome> {
+  let outcome: RelaunchIdentityOutcome = { kind: "changed" };
+  // On Windows even another reader in this process can block replacement.
+  const replaceFile = createReplacingCommit(replaceOptions);
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    const current = records.get(request.cairnAgentId);
+    if (current === undefined
+      || !sameProviderTuple(current.tuple, request.tuple)
+      || (request.expectedCodexProfileDigest !== undefined && current.codexProfileDigest !== request.expectedCodexProfileDigest)
+      || current.launchId !== request.expectedLaunchId
+      || current.launchTerminalId !== request.expectedLaunchTerminalId) {
+      return false;
+    }
+    records.set(request.cairnAgentId, replaceLaunchFields(current, request.launch));
+    outcome = { kind: "relaunched", previous: launchFieldsOf(current) };
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  }, false, replaceFile);
+  return outcome;
+}
+
+/** Removes a record for an unwritten initial launch while that launch still owns it. */
+export async function deleteAgentIdentity(identitiesPath: string, cairnAgentId: string, expectedLaunchId?: string): Promise<boolean> {
+  let deleted = false;
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    if (records.get(cairnAgentId)?.launchId !== expectedLaunchId) return false;
+    deleted = records.delete(cairnAgentId);
+    return deleted;
+  }, (reason) => { if (expectedLaunchId !== undefined) throw new Error(reason); }, false, createReplacingCommit());
+  return deleted;
+}
+
+/** Writes each record's launch process once; a record that has one, has gone or was relaunched since the read is skipped. */
+export async function recordLaunchProcesses(
+  identitiesPath: string,
+  updates: readonly LaunchProcessUpdate[],
+): Promise<void> {
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    let changed = false;
+    for (const update of updates) {
+      const current = records.get(update.cairnAgentId);
+      if (current === undefined || current.launchProcess !== undefined
+        || current.launchId !== update.launchId
+        || current.launchTerminalId !== update.launchTerminalId
+        || !sameProviderTuple(current.tuple, update.tuple)) {
+        continue;
+      }
+      records.set(update.cairnAgentId, { ...current, launchProcess: { ...update.launchProcess } });
+      changed = true;
+    }
+    return changed;
+  }, () => undefined);
+}
+
+/**
+ * Moves a record to the session its own process now lists. Skipped when the record changed since the
+ * read (relaunch, other tuple, other process), when a Codex profile digest pins its first session's
+ * journal, or when any record in the store already holds the new tuple.
+ */
+export async function recordSessionRotations(
+  identitiesPath: string,
+  updates: readonly SessionRotation[],
+): Promise<void> {
+  const replaceFile = createReplacingCommit();
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    let changed = false;
+    for (const update of updates) {
+      const current = records.get(update.cairnAgentId);
+      if (current === undefined
+        || current.codexProfileDigest !== undefined
+        || current.launchId !== update.launchId
+        || current.launchTerminalId !== update.launchTerminalId
+        || !sameProviderTuple(current.tuple, update.fromTuple)
+        || current.launchProcess?.pid !== update.launchProcess.pid
+        || current.launchProcess.startedAtMs !== update.launchProcess.startedAtMs
+        || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
+        continue;
+      }
+      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple } });
+      changed = true;
+    }
+    return changed;
+  }, () => undefined, false, replaceFile);
+}
+
+/** Rewrites display hints; a record that has gone or a store that has turned unreadable is skipped. */
+export async function rewriteIdentityHints(
+  identitiesPath: string,
+  updates: readonly IdentityHintUpdate[],
+): Promise<void> {
+  await mutateAgentIdentities(identitiesPath, (records) => {
+    let changed = false;
+    for (const update of updates) {
+      const current = records.get(update.cairnAgentId);
+      if (current === undefined) {
+        continue;
+      }
+      records.set(update.cairnAgentId, {
+        ...current,
+        lastBoundTerminalId: update.lastBoundTerminalId,
+        lastBoundPaneId: update.lastBoundPaneId,
+        ...(update.lastName === undefined ? {} : { lastName: update.lastName }),
+      });
+      changed = true;
+    }
+    return changed;
+  }, () => undefined);
+}
+
+async function mutateAgentIdentities(
+  identitiesPath: string,
+  mutation: (records: Map<string, StoredRecord>) => boolean,
+  onUnreadable: (reason: string) => void,
+  durable = false,
+  replaceFile: (source: string, target: string) => Promise<void> = rename,
+): Promise<void> {
+  await mkdir(dirname(identitiesPath), { recursive: true });
+  const lock = await acquireRosterKernelLock(agentIdentitiesLockPath(identitiesPath));
+  let temporaryPath: string | undefined;
+  try {
+    const read = await readAgentIdentities(identitiesPath);
+    if (read.kind === "unreadable") {
+      onUnreadable(read.reason);
+      return;
+    }
+    const records = new Map(read.records.map((record) => [record.cairnAgentId, storedOf(record)]));
+    if (!mutation(records)) {
+      return;
+    }
+    const contents = { version: 1, records: Object.fromEntries(records) };
+    if (durable) {
+      const result = writeFileDurably(identitiesPath, `${JSON.stringify(contents, null, 2)}\n`, 0o600);
+      if (!result.written) throw new Error(result.error);
+      return;
+    }
+    temporaryPath = `${identitiesPath}.${String(process.pid)}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, `${JSON.stringify(contents, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await replaceFile(temporaryPath, identitiesPath);
+    temporaryPath = undefined;
+  } finally {
+    try {
+      if (temporaryPath !== undefined) {
+        await unlink(temporaryPath).catch(() => undefined);
+      }
+    } finally {
+      await lock.release();
+    }
+  }
+}
+
+type FileIdentity = Readonly<{ inode: number; size: number; mtimeMs: number }>;
+
+/**
+ * The binder's synchronous view of the store, re-read only when the file's identity changes, so a
+ * feed event never waits on a lock and a record written by another process is still seen.
+ */
+export class AgentIdentityCache {
+  readonly #path: string;
+  readonly #onDiagnostic: (message: string) => void;
+  #identity: FileIdentity | "missing" | undefined;
+  #read: AgentIdentityStoreRead = { kind: "ok", records: [] };
+  #reportedReason: string | undefined;
+
+  public constructor(path: string, onDiagnostic: (message: string) => void) {
+    this.#path = path;
+    this.#onDiagnostic = onDiagnostic;
+  }
+
+  public current(): AgentIdentityStoreRead {
+    let identity: FileIdentity | "missing";
+    try {
+      const stats = statSync(this.#path);
+      identity = { inode: stats.ino, size: stats.size, mtimeMs: stats.mtimeMs };
+    } catch (error: unknown) {
+      if (!hasErrorCode(error, "ENOENT")) {
+        return this.#settle({ kind: "unreadable", reason: describe(error) }, undefined);
+      }
+      identity = "missing";
+    }
+    if (this.#identity !== undefined && sameFileIdentity(this.#identity, identity)) {
+      return this.#read;
+    }
+    if (identity === "missing") {
+      return this.#settle({ kind: "ok", records: [] }, identity);
+    }
+    try {
+      return this.#settle(parseAgentIdentities(readFileSync(this.#path, "utf8")), identity);
+    } catch (error: unknown) {
+      return this.#settle({ kind: "unreadable", reason: describe(error) }, undefined);
+    }
+  }
+
+  #settle(read: AgentIdentityStoreRead, identity: FileIdentity | "missing" | undefined): AgentIdentityStoreRead {
+    this.#identity = identity;
+    this.#read = read;
+    const reason = read.kind === "unreadable" ? read.reason : undefined;
+    if (reason !== undefined && reason !== this.#reportedReason) {
+      this.#onDiagnostic(`agent identity store at ${this.#path} is unreadable (${reason}); every agent reads store-unreadable`);
+    }
+    this.#reportedReason = reason;
+    return read;
+  }
+}
+
+function sameFileIdentity(left: FileIdentity | "missing", right: FileIdentity | "missing"): boolean {
+  if (left === "missing" || right === "missing") {
+    return left === right;
+  }
+  return left.inode === right.inode && left.size === right.size && left.mtimeMs === right.mtimeMs;
+}
+
+function storedOf(record: AgentIdentityRecord): StoredRecord {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => key !== "cairnAgentId"),
+  ) as StoredRecord;
+}
+
+export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
+  if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
+  const { model, effort } = value;
+  if (model !== undefined && !isText(model)) return undefined;
+  if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
+  return {
+    permissionMode: value.permissionMode,
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+function storedLaunchSettings(value: Record<string, unknown>, kind: string): Pick<AgentIdentityRecord, "launchSettings"> {
+  const settings = parseSavedLaunchSettings(value.launchSettings, kind);
+  return settings !== undefined && settings.permissionMode === (value.permissionMode ?? "default") ? { launchSettings: settings } : {};
+}
+
+function savedSessionFields(value: Record<string, unknown>, agent: string): Pick<AgentIdentityRecord, "codexProfileDigest" | "githubRepo"> | undefined {
+  const { codexProfileDigest, githubRepo } = value;
+  if (codexProfileDigest !== undefined && (agent !== "codex" || typeof codexProfileDigest !== "string"
+    || !/^[a-f0-9]{64}$/u.test(codexProfileDigest))) return undefined;
+  if (githubRepo !== undefined && (typeof githubRepo !== "string" || githubRepo !== githubRepo.trim()
+    || githubRepositoryOwner(githubRepo) === undefined)) return undefined;
+  return {
+    ...(codexProfileDigest === undefined ? {} : { codexProfileDigest }),
+    ...(githubRepo === undefined ? {} : { githubRepo }),
+  };
+}
+
+function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityRecord | undefined {
+  if (!CAIRN_AGENT_ID_PATTERN.test(cairnAgentId) || !isRecord(value)) {
+    return undefined;
+  }
+  const tuple = isRecord(value.tuple) ? value.tuple : undefined;
+  if (tuple === undefined
+    || !isText(tuple.agent) || !isText(tuple.source) || !isText(tuple.kind) || !isText(tuple.value)
+    || !isText(value.herdrSession) || !isText(value.agentKind)) {
+    return undefined;
+  }
+  const hints = ["launchPaneId", "lastBoundTerminalId", "lastBoundPaneId", "lastName", "launchTerminalId", "launchId"] as const;
+  if (hints.some((hint) => value[hint] !== undefined && !isText(value[hint]))) {
+    return undefined;
+  }
+  if (value.permissionMode !== undefined && value.permissionMode !== "bypass") {
+    return undefined;
+  }
+  const sessionFields = savedSessionFields(value, tuple.agent);
+  if (sessionFields === undefined) return undefined;
+  const launchProcess = value.launchProcess === undefined ? undefined : parseProcessIdentity(value.launchProcess);
+  if (value.launchProcess !== undefined && launchProcess === undefined) {
+    return undefined;
+  }
+  return {
+    cairnAgentId,
+    herdrSession: value.herdrSession,
+    agentKind: value.agentKind,
+    tuple: { agent: tuple.agent, source: tuple.source, kind: tuple.kind, value: tuple.value },
+    ...(value.launchPaneId === undefined ? {} : { launchPaneId: value.launchPaneId as string }),
+    ...(value.lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId: value.lastBoundTerminalId as string }),
+    ...(value.lastBoundPaneId === undefined ? {} : { lastBoundPaneId: value.lastBoundPaneId as string }),
+    ...(value.lastName === undefined ? {} : { lastName: value.lastName as string }),
+    ...(value.launchTerminalId === undefined ? {} : { launchTerminalId: value.launchTerminalId as string }),
+    ...(value.launchId === undefined ? {} : { launchId: value.launchId as string }),
+    ...storedLaunchSettings(value, value.agentKind),
+    ...(launchProcess === undefined ? {} : { launchProcess }),
+    ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
+    ...sessionFields,
+  };
+}
+
+export function parseProcessIdentity(value: unknown): ProcessIdentity | undefined {
+  if (!isRecord(value) || !Number.isSafeInteger(value.pid) || (value.pid as number) <= 0
+    || typeof value.startedAtMs !== "number" || !Number.isFinite(value.startedAtMs)) {
+    return undefined;
+  }
+  return { pid: value.pid as number, startedAtMs: value.startedAtMs };
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

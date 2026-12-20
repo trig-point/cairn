@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
+import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
+
+import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
+
+// Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
+// web-spawned panes. The socket fixture records the same call over the daemon socket the connector uses.
+function capturedProcessInfo(fixture: string): unknown {
+  const reply = JSON.parse(readFileSync(new URL(`fixtures/${fixture}`, import.meta.url), "utf8")) as {
+    result: { process_info: unknown };
+  };
+  return reply.result.process_info;
+}
+
+function capturedArgv(fixture: string): readonly string[] {
+  const argv = harnessArgv(capturedProcessInfo(fixture));
+  assert.ok(argv !== undefined, `${fixture} names no group leader`);
+  return argv;
+}
+
+void test("the group leader is the harness even when its name is a version number", () => {
+  const argv = capturedArgv("process-info-mac-claude-cli.json");
+  assert.ok(argv[0]?.endsWith("/claude/versions/2.1.282"), argv[0]);
+  assert.equal(argv[1], "--model");
+});
+
+void test("a Mac Claude lane reads model and effort out of its --settings JSON", () => {
+  assert.deepEqual(parseLaunchArgv("claude", capturedArgv("process-info-mac-claude-cli.json")), {
+    model: "claude-opus-5-5",
+    effort: "medium",
+  });
+});
+
+void test("a Windows Claude pane reads the --model and --effort flags", () => {
+  assert.deepEqual(parseLaunchArgv("claude", capturedArgv("process-info-windows-claude-cli.json")), {
+    model: "claude-opus-5-5",
+    effort: "high",
+  });
+});
+
+void test("a Mac codex lane reads -m and -c model_reasoning_effort through its node wrapper", () => {
+  assert.deepEqual(parseLaunchArgv("codex", capturedArgv("process-info-mac-codex-cli.json")), {
+    model: "gpt-6-luna",
+    effort: "max",
+  });
+});
+
+void test("a Windows codex pane's mcp_servers overrides do not reach model or effort", () => {
+  assert.deepEqual(parseLaunchArgv("codex", capturedArgv("process-info-windows-codex-cli.json")), {
+    model: "gpt-6-luna",
+    effort: "max",
+  });
+});
+
+function lane(overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
+  return {
+    terminal_id: "term_lane",
+    agent_status: "working",
+    pane_id: "w1WC:p1",
+    workspace_id: "w1WC",
+    name: "cairn-web-cai-1925",
+    agent: "claude",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-first" },
+    ...overrides,
+  };
+}
+
+function agentsOf(event: RawFeedEvent): readonly RawAgentSnapshot[] {
+  assert.equal(event.event, "agent.list");
+  return event.event === "agent.list" ? event.agents : [];
+}
+
+function socketReader(): { reads: string[]; readProcessInfo: (paneId: string) => Promise<unknown> } {
+  const reads: string[] = [];
+  return {
+    reads,
+    readProcessInfo: (paneId) => {
+      reads.push(paneId);
+      return Promise.resolve(capturedProcessInfo("process-info-mac-claude-socket.json"));
+    },
+  };
+}
+
+void test("a pane is read once per session, and a later session in the same pane is read again", async () => {
+  const reader = socketReader();
+  const readback = new LaunchReadback({ readProcessInfo: reader.readProcessInfo });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane()] };
+
+  assert.equal(agentsOf(readback.apply(list))[0]?.observed_launch, undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, {
+    source: "observed",
+    model: "claude-opus-5-5",
+    effort: "medium",
+    otherFlags: ["--settings"],
+  });
+  readback.apply(list);
+  assert.deepEqual(reader.reads, ["w1WC:p1"]);
+
+  const nextOccupant = lane({
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-second" },
+  });
+  assert.equal(agentsOf(readback.apply({ event: "agent.list", agents: [nextOccupant] }))[0]?.observed_launch, undefined);
+  assert.deepEqual(reader.reads, ["w1WC:p1", "w1WC:p1"]);
+});
+
+const EDGE_ARGV_TAILS: readonly (readonly string[])[] = [
+  ["--model", ""],
+  ["--model="],
+  ["--model", "--effort", "high"],
+  ["--model", "m".repeat(129)],
+];
+
+void test("whatever the connector attaches to a list, the sidecar's uplink parser accepts", async () => {
+  const captured = [
+    "process-info-mac-claude-cli.json",
+    "process-info-mac-claude-socket.json",
+    "process-info-mac-codex-cli.json",
+    "process-info-windows-codex-cli.json",
+    "process-info-windows-claude-cli.json",
+  ].map((fixture) => capturedProcessInfo(fixture) as Record<string, unknown>);
+  const leaderOf = (info: Record<string, unknown>): Record<string, unknown> =>
+    (info.foreground_processes as Record<string, unknown>[])
+      .find((candidate) => candidate.pid === info.foreground_process_group_id) ?? {};
+  const edgeCases = EDGE_ARGV_TAILS.map((tail) => {
+    const info = captured[0] ?? {};
+    const leader = leaderOf(info);
+    const argv = [...(leader.argv as string[]).slice(0, 1), ...tail];
+    return { ...info, foreground_processes: [{ ...leader, argv }] };
+  });
+  for (const [index, info] of [...captured, ...edgeCases].entries()) {
+    const agentKind = String(leaderOf(info).argv).includes("codex") ? "codex" : "claude";
+    const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(info) });
+    const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: agentKind })] };
+    readback.apply(list);
+    await new Promise((resolve) => setImmediate(resolve));
+    const attached = readback.apply(list);
+    assert.ok(agentsOf(attached)[0]?.observed_launch !== undefined, `case ${index} attached nothing`);
+    assert.doesNotThrow(() => parseRawFeedEvent(JSON.parse(JSON.stringify(attached))), `case ${index}`);
+  }
+});
+
+function deferred(): { promise: Promise<unknown>; resolve: (value: unknown) => void; reject: (error: Error) => void } {
+  let resolve: (value: unknown) => void = () => undefined;
+  let reject: (error: Error) => void = () => undefined;
+  const promise = new Promise<unknown>((resolveFn, rejectFn) => {
+    resolve = resolveFn;
+    reject = rejectFn;
+  });
+  return { promise, resolve, reject };
+}
+
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+void test("a stale read that settles after its occupant left and returned cannot overwrite the newer read", async () => {
+  const reads = [deferred(), deferred()];
+  let readIndex = 0;
+  const readback = new LaunchReadback({ readProcessInfo: () => reads[readIndex++]?.promise ?? Promise.reject(new Error("extra read")) });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane()] };
+
+  readback.apply(list);
+  readback.apply({ event: "agent.list", agents: [] });
+  readback.apply(list);
+  reads[0]?.resolve(capturedProcessInfo("process-info-mac-claude-cli.json"));
+  await settle();
+  reads[1]?.resolve(capturedProcessInfo("process-info-windows-claude-cli.json"));
+  await settle();
+
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, {
+    source: "observed",
+    model: "claude-opus-5-5",
+    effort: "high",
+    otherFlags: [],
+  });
+});
+
+void test("a stale read that fails after its occupant returned leaves the newer read in flight", async () => {
+  const reads = [deferred(), deferred()];
+  let readIndex = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => reads[readIndex++]?.promise ?? Promise.reject(new Error("extra read")),
+    onDiagnostic: () => undefined,
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane()] };
+
+  readback.apply(list);
+  readback.apply({ event: "agent.list", agents: [] });
+  readback.apply(list);
+  reads[0]?.reject(new Error("pane_not_found"));
+  await settle();
+  readback.apply(list);
+  assert.equal(readIndex, 2, "the newer read was dropped and a third one started");
+
+  reads[1]?.resolve(capturedProcessInfo("process-info-windows-claude-cli.json"));
+  await settle();
+  assert.equal(agentsOf(readback.apply(list))[0]?.observed_launch?.effort, "high");
+});
+
+// claude-cairn-orch as the daemon served it on 2026-10-05, trimmed to the harness and one sibling:
+// resumed with `--resume <id>`, so its argv names no model.
+const RESUMED_SESSION = "9ef52fe5-10a3-4b13-8210-98d751d676fa";
+// Read from the capture rather than written out, so no home path sits in the test.
+const RESUMED_HARNESS_CWD = ((): string => {
+  const info = capturedProcessInfo("process-info-mac-claude-resume.json") as {
+    foreground_process_group_id: number;
+    foreground_processes: { pid: number; cwd: string }[];
+  };
+  return info.foreground_processes.find((entry) => entry.pid === info.foreground_process_group_id)?.cwd ?? "";
+})();
+
+function resumedOrchestrator(overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
+  return lane({
+    pane_id: "wM4:pC4",
+    name: "claude-cairn-orch",
+    cwd: "/pane/cwd",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: RESUMED_SESSION },
+    ...overrides,
+  });
+}
+
+type SessionRead = Readonly<{ sessionId: string; cwd: string }>;
+
+void test("a resumed Claude orchestrator with no --model takes its model from its session file", async () => {
+  const sessionReads: SessionRead[] = [];
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(capturedProcessInfo("process-info-mac-claude-resume.json")),
+    readSessionLaunch: (target) => {
+      sessionReads.push(target);
+      return Promise.resolve({ model: "claude-opus-5-5", effort: "high" });
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+
+  readback.apply(list);
+  await settle();
+  await settle();
+  const attached = readback.apply(list);
+  assert.deepEqual(agentsOf(attached)[0]?.observed_launch, {
+    source: "observed",
+    model: "claude-opus-5-5",
+    effort: "high",
+    otherFlags: [],
+  });
+  assert.doesNotThrow(() => parseRawFeedEvent(JSON.parse(JSON.stringify(attached))));
+  // The harness's own cwd from the process info outranks the pane's.
+  assert.ok(RESUMED_HARNESS_CWD.length > 0, "the capture names the harness's cwd");
+  assert.deepEqual(sessionReads, [{ sessionId: RESUMED_SESSION, cwd: RESUMED_HARNESS_CWD }]);
+  readback.apply(list);
+  await settle();
+  assert.equal(sessionReads.length, 1, "a settled model is not read again");
+});
+
+void test("a session with no answer yet is looked at again on the next list until a model appears", async () => {
+  const answers = [{}, { effort: "high" as const }, { model: "claude-opus-5-5", effort: "high" as const }];
+  let sessionReads = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(capturedProcessInfo("process-info-mac-claude-resume.json")),
+    readSessionLaunch: () => Promise.resolve(answers[sessionReads++] ?? {}),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  const readNext = async (): Promise<RawAgentSnapshot | undefined> => {
+    const shown = agentsOf(readback.apply(list))[0];
+    await settle();
+    await settle();
+    return shown;
+  };
+
+  assert.equal((await readNext())?.observed_launch, undefined);
+  assert.deepEqual((await readNext())?.observed_launch, { source: "observed", otherFlags: [] });
+  assert.deepEqual((await readNext())?.observed_launch, { source: "observed", effort: "high", otherFlags: [] });
+  assert.deepEqual((await readNext())?.observed_launch, { source: "observed", model: "claude-opus-5-5", effort: "high", otherFlags: [] });
+  await readNext();
+  assert.equal(sessionReads, 3);
+});
+
+const CLAUDE_BINARY = "/opt/claude/versions/2.1.295";
+
+void test("the flags a relaunch would not rebuild are named, and a launch route's settings file is not", () => {
+  assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-windows-claude-cli.json")), []);
+  assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-mac-claude-cli.json")), ["--settings"]);
+  assert.deepEqual(relaunchOtherFlags("claude", capturedArgv("process-info-mac-claude-resume.json")), []);
+  assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "--settings", "/routes/claude.json"]), []);
+  assert.equal(relaunchOtherFlags("codex", capturedArgv("process-info-mac-codex-cli.json")), undefined);
+});
+
+void test("session and permission flags are rebuilt in either spelling, and no value or unlisted token is ever named", () => {
+  assert.deepEqual(relaunchOtherFlags("claude", [
+    CLAUDE_BINARY, "--resume", "c67c2421-4c47-42ef-b73d-a7566dd5cb1b", "--dangerously-skip-permissions",
+    "--permission-mode=acceptEdits", "--session-id", "0d4e", "--add-dir", "/work/other", "/work/third",
+    "--mcp-config=/secrets/mcp.json", "-n", "lane", "fix the build",
+  ]), ["--add-dir", "--mcp-config", "-n", OTHER_ARGUMENTS_ENTRY]);
+  assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "-c", "--model=opus", "--effort", "high"]), []);
+  assert.deepEqual(
+    relaunchOtherFlags("claude", [CLAUDE_BINARY, "--brand-new-flag", "test-credential-value", "--verbose", "--verbose"]),
+    ["--verbose", OTHER_ARGUMENTS_ENTRY],
+  );
+  assert.deepEqual(relaunchOtherFlags("claude", [CLAUDE_BINARY, "--resume", "--verbose"]), ["--verbose"]);
+});
+
+const SECRET_SETTINGS_ARGV = ["claude", "--settings", "{\"env\":{\"ANTHROPIC_API_KEY\":\"test-credential-value\"}}"] as const;
+
+void test("an inline --settings object never reaches the uplink frame, only the flag's name", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      pane_id: "w1WC:p1",
+      shell_pid: 1,
+      foreground_process_group_id: 100,
+      foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: [...SECRET_SETTINGS_ARGV], cwd: "/work" }],
+    }),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane()] };
+  readback.apply(list);
+  await new Promise((resolve) => setImmediate(resolve));
+  const stamped = readback.apply(list);
+  const frame = JSON.stringify(stamped);
+  for (const secret of ["test-credential-value", "ANTHROPIC_API_KEY", "\"env\""]) {
+    assert.equal(frame.includes(secret), false, `the frame carries ${secret}: ${frame}`);
+  }
+  assert.deepEqual(agentsOf(parseRawFeedEvent(stamped))[0]?.observed_launch?.otherFlags, ["--settings"]);
+});
+
+void test("launch readback identifies a Claude profile without forwarding its paths", async () => {
+  const pin = `/fixture/claude-agent-profiles/${"a".repeat(64)}/${"b".repeat(64)}/plugin`;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(
+    handStartedProcessInfo(["--plugin-dir", pin, "--settings", "/fixture/claude-settings.json"]),
+  ) });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane()] };
+  readback.apply(list);
+  await new Promise(resolve => setImmediate(resolve));
+  const stamped = readback.apply(list);
+  assert.equal(JSON.stringify(stamped).includes("/fixture"), false);
+  assert.equal(agentsOf(parseRawFeedEvent(stamped))[0]?.observed_launch?.profilePinned, true);
+});
+
+void test("a muse argv yields no launch values, never codex's spellings (CAI-2673)", () => {
+  assert.deepEqual(parseLaunchArgv("muse", ["muse", "-m", "muse-wonder-full-1.0", "-c", "model_reasoning_effort=high"]), {});
+});
+
+// The resumed capture with its harness argv swapped for a hand-started one, such as `claude --model sonnet`.
+function handStartedProcessInfo(launchArguments: readonly string[]): unknown {
+  const info = capturedProcessInfo("process-info-mac-claude-resume.json") as {
+    foreground_process_group_id: number;
+    foreground_processes: { pid: number; argv: string[] }[];
+  };
+  return {
+    ...info,
+    foreground_processes: info.foreground_processes.map((entry) =>
+      entry.pid === info.foreground_process_group_id ? { ...entry, argv: [CLAUDE_BINARY, ...launchArguments] } : entry),
+  };
+}
+
+type SettingsRead = Readonly<{ cwd: string | undefined; settingsFile: string | undefined; model: string | undefined }>;
+
+type LaunchValues = Readonly<{ model?: string; effort?: "low" | "medium" | "high" | "xhigh" | "max" }>;
+
+type HandStartedOptions = Readonly<{
+  launchArguments: readonly string[];
+  transcript: readonly LaunchValues[];
+  settings?: LaunchValues;
+}>;
+
+function handStartedReadback(options: HandStartedOptions): {
+  readback: LaunchReadback;
+  settingsReads: SettingsRead[];
+  transcriptReads: () => number;
+} {
+  const settingsReads: SettingsRead[] = [];
+  let transcriptReads = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(handStartedProcessInfo(options.launchArguments)),
+    readSessionLaunch: () => {
+      const answer = options.transcript[Math.min(transcriptReads, options.transcript.length - 1)] ?? {};
+      transcriptReads += 1;
+      return Promise.resolve(answer);
+    },
+    readSettingsLaunch: (target: SettingsRead) => {
+      settingsReads.push(target);
+      return Promise.resolve(options.settings ?? {});
+    },
+  });
+  return { readback, settingsReads, transcriptReads: () => transcriptReads };
+}
+
+async function observedAfterRead(readback: LaunchReadback): Promise<RawAgentSnapshot["observed_launch"]> {
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  readback.apply(list);
+  for (let round = 0; round < 6; round += 1) {
+    await settle();
+  }
+  return agentsOf(readback.apply(list))[0]?.observed_launch;
+}
+
+void test("a Claude agent started as --model sonnet shows the model and effort its transcript answered with", async () => {
+  const { readback } = handStartedReadback({
+    launchArguments: ["--model", "sonnet"],
+    transcript: [{ model: "claude-sonnet-5-5", effort: "high" }],
+    settings: { effort: "medium" },
+  });
+  assert.deepEqual(await observedAfterRead(readback), {
+    source: "observed",
+    model: "claude-sonnet-5-5",
+    effort: "high",
+    otherFlags: [],
+  });
+});
+
+void test("with no model anywhere else, the settings files name the model", async () => {
+  const { readback } = handStartedReadback({
+    launchArguments: [],
+    transcript: [{}],
+    settings: { model: "opus", effort: "high" },
+  });
+  const observed = await observedAfterRead(readback);
+  assert.equal(observed?.model, "opus");
+  assert.equal(observed?.effort, "high");
+});
+
+void test("a settings effort shown before the first answer is replaced once the transcript answers, then the read settles", async () => {
+  const { readback, transcriptReads } = handStartedReadback({
+    launchArguments: ["--model", "sonnet"],
+    transcript: [{}, { model: "claude-sonnet-5-5", effort: "high" }],
+    settings: { effort: "medium" },
+  });
+  const first = await observedAfterRead(readback);
+  assert.equal(first?.model, "sonnet");
+  assert.equal(first?.effort, "medium");
+  const second = await observedAfterRead(readback);
+  assert.equal(second?.model, "claude-sonnet-5-5");
+  assert.equal(second?.effort, "high");
+  await observedAfterRead(readback);
+  assert.equal(transcriptReads(), 2, "a transcript answer settles the read");
+});
+
+void test("parseLaunchArgv reads gemini model, effort, and inline settings flags", () => {
+  assert.deepEqual(
+    parseLaunchArgv("gemini", ["agy", "--model", "neon", "--effort", "xhigh", "--dangerously-skip-permissions"]),
+    { model: "neon", effort: "xhigh" },
+  );
+  assert.deepEqual(
+    parseLaunchArgv("gemini", ["agy", "--model=gemini-4-neon-high"]),
+    { model: "gemini-4-neon", effort: "high" },
+  );
+  assert.deepEqual(
+    parseLaunchArgv("gemini", ["agy", "--settings", JSON.stringify({ model: "Gemini 4 Neon (XHigh)" })]),
+    { model: "gemini-4-neon", effort: "xhigh" },
+  );
+});
+
+void test("gemini LaunchReadback reads settings before the first answer and updates when the transcript version changes", async () => {
+  let version = "absent";
+  let transcriptAnswer: LaunchValues = {};
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      pane_id: "pane-g",
+      shell_pid: 1,
+      foreground_process_group_id: 200,
+      foreground_processes: [{
+        pid: 200,
+        name: "agy.exe",
+        argv0: "agy.exe",
+        argv: ["agy.exe", "--dangerously-skip-permissions", "--conversation", "02c4728f-ed12-48d3-a594-12a7e4beaf48"],
+        cwd: "C:\\work\\cairn",
+      }],
+    }),
+    readGeminiSessionVersion: () => Promise.resolve(version),
+    readGeminiSessionLaunch: () => Promise.resolve(transcriptAnswer),
+    readGeminiSettingsLaunch: () => Promise.resolve({ model: "gemini-4-neon", effort: "xhigh" }),
+  });
+  const list: RawFeedEvent = {
+    event: "agent.list",
+    agents: [lane({
+      pane_id: "pane-g",
+      agent: "agy",
+      agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: "02c4728f-ed12-48d3-a594-12a7e4beaf48" },
+    })],
+  };
+  readback.apply(list);
+  for (let round = 0; round < 6; round += 1) await settle();
+  const fromSettings = agentsOf(readback.apply(list))[0]?.observed_launch;
+  assert.deepEqual(fromSettings, { source: "observed", model: "gemini-4-neon", effort: "xhigh" });
+  for (let round = 0; round < 6; round += 1) await settle();
+
+  version = "4096:1700000001000";
+  transcriptAnswer = { model: "gemini-4-neon", effort: "high" };
+  readback.apply(list);
+  for (let round = 0; round < 6; round += 1) await settle();
+  const fromTranscript = agentsOf(readback.apply(list))[0]?.observed_launch;
+  assert.deepEqual(fromTranscript, { source: "observed", model: "gemini-4-neon", effort: "high" });
+});
+
+void test("a gemini legacy readback reads the --conversation that follows a --settings file path", () => {
+  const sessionId = "6f0c2c1e-5b1a-4c7d-9e2f-3a4b5c6d7e8f";
+  const processInfo = { pane_id: "w1:p1", shell_pid: 4242, foreground_process_group_id: 5150,
+    foreground_processes: [{ pid: 5150, argv: ["/opt/agy/bin/agy", "--model", "gemini-4-neon-high", "--dangerously-skip-permissions",
+      "--settings", "/state/agy-settings.json", "--conversation", sessionId] }] };
+  assert.deepEqual(readLegacyLaunchSettings("gemini", processInfo, { paneId: "w1:p1", sessionId }), { permissionMode: "bypass" });
+});

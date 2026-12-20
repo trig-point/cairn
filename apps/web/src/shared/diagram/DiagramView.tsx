@@ -1,0 +1,105 @@
+import {
+  Background, Controls, Handle, Panel, Position, ReactFlow, type Edge, type FitViewOptions, type Node, type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { memo, useMemo, useRef } from "react";
+
+import "./diagram.css";
+import type { LayoutOutcome } from "./layout-client.ts";
+import type { DiagramEdge, DiagramNode, DiagramPreset, DiagramProps, Point } from "./model.ts";
+import { DiagramStatus } from "./status.tsx";
+
+/** A ready state carries the graph and preset its positions were computed for, so newer props wait for their own layout. */
+export type LayoutState =
+  | { readonly status: "ready"; readonly positions: ReadonlyMap<string, Point>; readonly nodes: readonly DiagramNode[]; readonly edges: readonly DiagramEdge[]; readonly preset: DiagramPreset }
+  | Extract<LayoutOutcome, { status: "failed" }>
+  | { readonly status: "pending" };
+
+type CardNode = Node<{ node: DiagramNode }, "card">;
+
+const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<CardNode>) {
+  return (
+    <div className="diagram-card" data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <div className="diagram-card-title">{node.label}</div>
+      {node.chips === undefined ? null : (
+        <div className="diagram-card-chips">
+          {node.chips.map((chip) => <span key={`${chip.tone}:${chip.text}`} className="diagram-chip" data-tone={chip.tone} title={chip.title}>{chip.text}</span>)}
+        </div>
+      )}
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </div>
+  );
+});
+const nodeTypes = { card: DiagramCard };
+// React Flow reads this key when keyboard moves are on; nodes here only open.
+const ariaLabels = { "node.a11yDescription.keyboardDisabled": "Enter opens the card. Escape returns to the diagram." };
+
+export type KeyTarget = { closest?: (selector: string) => { getAttribute(name: string): string | null } | null };
+
+/** Enter on a focused node opens it; Escape moves focus back to the canvas. */
+export function diagramKeyHandler(onOpen: (id: string) => void, focusCanvas: () => void) {
+  return (event: { readonly key: string; readonly target: KeyTarget; preventDefault(): void }): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      focusCanvas();
+      return;
+    }
+    const id = event.key === "Enter" ? event.target.closest?.(".react-flow__node")?.getAttribute("data-id") : undefined;
+    if (id === undefined || id === null) return;
+    event.preventDefault();
+    onOpen(id);
+  };
+}
+
+function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], positions: ReadonlyMap<string, Point>, preset: DiagramPreset) {
+  const middle = preset.nodeHeight / 2;
+  const flowNodes = nodes.flatMap((node): CardNode[] => {
+    const position = positions.get(node.id);
+    return position === undefined ? [] : [{
+      id: node.id, type: "card", data: { node }, position, ariaLabel: node.ariaLabel,
+      width: preset.nodeWidth, height: preset.nodeHeight, draggable: false, connectable: false,
+      domAttributes: { "data-touch-exempt": "diagram-node" } as NonNullable<CardNode["domAttributes"]>,
+      handles: [
+        { type: "target", position: Position.Left, x: 0, y: middle, width: 1, height: 1 },
+        { type: "source", position: Position.Right, x: preset.nodeWidth, y: middle, width: 1, height: 1 },
+      ],
+    }];
+  });
+  const flowEdges = edges.map((edge): Edge => ({
+    id: edge.id, source: edge.source, target: edge.target, focusable: false,
+    ...(edge.critical === true ? { className: "diagram-edge-critical", zIndex: 1 } : {}),
+  }));
+  return { flowNodes, flowEdges };
+}
+
+function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, positions }: DiagramProps & { readonly positions: ReadonlyMap<string, Point> }) {
+  const canvas = useRef<HTMLDivElement>(null);
+  const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, preset), [nodes, edges, positions, preset]);
+  const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
+  // React Flow applies this once the pane has a size; a focused node is framed alone at the preset's reading zoom.
+  const fit = useMemo((): FitViewOptions => (focusId !== undefined && positions.has(focusId)
+    ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
+    : { padding: preset.fitPadding }), [focusId, positions, preset]);
+  return (
+    <div ref={canvas} tabIndex={-1} role="group" aria-label={label} className="diagram" onKeyDown={(event) => { onKey({ key: event.key, target: event.target as Element, preventDefault: () => { event.preventDefault(); } }); }}>
+      <ReactFlow
+        nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} minZoom={preset.minZoom} maxZoom={preset.maxZoom} fitView fitViewOptions={fit}
+        onNodeClick={(_event, node) => { onOpen(node.id); }}
+        ariaLabelConfig={ariaLabels}
+        nodesConnectable={false} nodesDraggable={false} elementsSelectable={false} edgesFocusable={false} deleteKeyCode={null}
+      >
+        <Background />
+        <Controls showInteractive={false} />
+        <Panel position="bottom-right" className="diagram-notices"><a href="/third-party-notices.html" target="_blank" rel="noreferrer">Notices</a></Panel>
+      </ReactFlow>
+    </div>
+  );
+}
+
+/** Renders one layout state, so tests can draw it without a worker. */
+export function DiagramView({ state, onRetry, ...props }: DiagramProps & { readonly state: LayoutState; readonly onRetry: () => void }) {
+  if (state.status === "pending") return <DiagramStatus />;
+  if (state.status === "failed") return <DiagramStatus failure={{ reason: state.reason, onRetry }} />;
+  return <DiagramFlow {...props} nodes={state.nodes} edges={state.edges} preset={state.preset} positions={state.positions} />;
+}

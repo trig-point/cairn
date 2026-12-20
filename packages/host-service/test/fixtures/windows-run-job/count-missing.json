@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: count a run job name nothing holds",
+  "capturedAt": "2026-09-29T07:24:54.331Z",
+  "operation": "run-job-count",
+  "exitCode": 1,
+  "stdout": "cairn-task-result:{\"status\":\"failed\",\"message\":\"job Global\\\\cairn-backup-run-1973f5f44973b59f4a0c76aba7a76b38 does not exist\",\"step\":\"count\"}\r\n",
+  "stderr": ""
+}

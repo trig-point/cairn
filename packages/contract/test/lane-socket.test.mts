@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LANE_MESSAGE_TYPES, laneSenderSuffix, withLaneSender } from "../src/fleet.ts";
+
+void test("a lane may send orchestration messages, parent changes, profile actions, operator ask and ruling requests and tracked-work reads only", () => {
+  const expected = ["agent.feed.subscribe", "agent.kill", "agent.parent.set", "agent.spawn", "agent.spawn.managed", "agent.spawn.release", "agent.spawn.stuck.list", "corpus.discard", "corpus.inbox", "corpus.promote", "director.inbox.request", "fleet.health.get", "lease.claim", "lease.release", "operator.ask.request", "operator.ruling.request", "profile.propose", "profile.read", "report.status.get", "session.prompt", "tracked-work.page.get", "tracked-work.slice.get", "tracked-work.summary.get", "transcript.read", "usage.get"];
+  assert.deepEqual([...LANE_MESSAGE_TYPES].sort(), expected);
+});
+
+void test("a lane prompt ends with the sending machine, after the reporter's send id", () => {
+  assert.equal(laneSenderSuffix("member-a"), " [from member-a]");
+  assert.equal(withLaneSender("REPORT lane DONE [send 0a1b]", "member-a"), "REPORT lane DONE [send 0a1b] [from member-a]");
+});

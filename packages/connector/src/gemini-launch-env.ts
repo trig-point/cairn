@@ -1,0 +1,67 @@
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import type { StartRefusalCause } from "@cairn/contract/fleet";
+import type { ProcessReadBounds } from "./agent-process-reader.ts";
+
+const run = promisify(execFile);
+
+export function geminiChildEnvironment(baseUrl: string) {
+  return {
+    set: {
+      GOOGLE_GEMINI_BASE_URL: baseUrl,
+      GEMINI_API_KEY: "cairn-gateway-placeholder",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+    },
+    unset: [
+      "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GOOGLE_API_KEY",
+      "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+    ],
+  } as const;
+}
+
+export type GeminiChildEnvironment = ReturnType<typeof geminiChildEnvironment>;
+
+export class GeminiGatewayAcpRefusal extends Error {
+  public readonly refusal: StartRefusalCause;
+
+  public constructor(refusal: StartRefusalCause = "Gemini gateway ACP unavailable") {
+    super(refusal);
+    this.refusal = refusal;
+  }
+}
+
+export async function hasGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean> {
+  return await readGeminiChildEnvironment(pid, expected, bounds) === true;
+}
+
+async function readDarwinEnvironment(pid: number, timeout: number, signal: AbortSignal | undefined): Promise<string> {
+  const result = run("/bin/ps", ["eww", "-p", String(pid), "-o", "command="], {
+    timeout, killSignal: "SIGKILL", maxBuffer: 131_072, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
+  });
+  const abort = () => { result.child.kill("SIGKILL"); };
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  try { return (await result).stdout; }
+  finally { signal?.removeEventListener("abort", abort); }
+}
+
+export async function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
+  const timeout = Math.min(2_000, Math.floor(bounds?.timeoutMs ?? 2_000));
+  if (timeout < 1 || bounds?.signal?.aborted) return undefined;
+  try {
+    const entries = process.platform === "linux"
+      ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal: bounds?.signal })).split("\0")
+      : (await readDarwinEnvironment(pid, timeout, bounds?.signal)).trim().split(/\s+/u);
+    const environmentVisible = process.platform === "linux" ? entries.some(entry => entry.includes("="))
+      : entries.some(entry => entry.startsWith("HERDR_PANE_ID=") || entry.startsWith("CAIRN_START_ATTEMPT="));
+    if (!environmentVisible) return undefined;
+    return Object.entries(expected.set).every(([name, value]) => {
+      const matched = entries.filter(entry => entry.startsWith(`${name}=`));
+      return matched.length === 1 && matched[0] === `${name}=${value}`;
+    }) && expected.unset.every(name => !entries.some(entry => entry.startsWith(`${name}=`)));
+  } catch {
+    return undefined;
+  }
+}

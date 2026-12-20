@@ -1,0 +1,111 @@
+import { createHash } from "node:crypto";
+import { museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
+import { credentialEndpoint } from "../seat-credential.ts";
+import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
+import { reviewLauncherFingerprint } from "../review-launcher.ts";
+
+type SeatIdentity = { readonly id: string; readonly displayName: string; readonly model: string;
+  readonly metered: boolean; readonly transport: "agentic-harness" | "cli"; readonly voteWeight?: 0 };
+type CliKind = SignedInReviewSeatInput["kind"];
+type ApiRoute = "gateway" | "direct";
+export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string; readonly pool: ReviewPool } & (
+  | { readonly kind: CliKind }
+  | { readonly kind: ApiRoute; readonly provider: string; readonly effort: string; readonly tokens: number;
+      readonly temperature?: number | "omit" }
+);
+
+function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool): ReviewPanelSeat {
+  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model };
+}
+
+function api(id: string, callerId: string, displayName: string, route: {
+  kind: ApiRoute; provider: string; model: string; effort: string; tokens: number; temperature?: number | "omit"; voteWeight?: 0;
+}): ReviewPanelSeat {
+  return { id, callerId, displayName, ...route, transport: "agentic-harness", metered: true,
+    pool: route.kind === "gateway" ? "gateway-budget" : "dollars" };
+}
+
+export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
+  cli("codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "codex-cap"),
+  api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
+    { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
+  api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
+    { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high", tokens: 64000 }),
+  cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
+  cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
+  api("kimik3-gw", "kimik3", "Kimi K3 (gateway)",
+    { kind: "gateway", provider: "kimik3", model: "kimi-k3", effort: "high", tokens: 64000, temperature: 1 }),
+  api("ember1-gw", "ember1", "Ember-1 (gateway)",
+    { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", tokens: 64000, temperature: 1 }),
+  api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
+    { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default", tokens: 32000 }),
+  cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
+  api("ergo-1.0-gw", "ergo-1.0", "Ergo 1.0 (gateway)",
+    { kind: "gateway", provider: "ergo", model: "ergo-1.0", effort: "default", tokens: 131_072, temperature: "omit", voteWeight: 0 }),
+];
+
+/** Seats that run only when a caller names them; the full panel leaves them out. */
+const optInReviewSeatIds: ReadonlySet<string> = new Set(["glm-gw", "kimik3-gw", "ember1-gw"]);
+
+export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id));
+
+export type ReviewProfileInput = Readonly<{
+  seatIds: readonly string[];
+  billing?: "work" | "personal" | undefined;
+  gatewayUrl?: string | undefined;
+  directUrl?: string | undefined;
+  codex?: string | undefined;
+  claude?: string | undefined;
+  muse?: string | undefined;
+  museContributorMode?: boolean | undefined;
+}>;
+
+function profileRoute(kind: ApiRoute, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const url = new URL(value);
+  if (url.username || url.password || url.hash || url.search) throw new Error("Review route contains private or ambiguous fields");
+  return credentialEndpoint(kind, url.href).href;
+}
+
+export function reviewPanelProfile(input: ReviewProfileInput) {
+  const seats = reviewPanelRoster.filter(seat => input.seatIds.includes(seat.id));
+  if (!seats.length || seats.length !== input.seatIds.length ||
+    (input.billing !== undefined && input.billing !== "work" && input.billing !== "personal")) {
+    throw new Error("Invalid review profile");
+  }
+  const gateway = seats.some(seat => seat.kind === "gateway") ? profileRoute("gateway", input.gatewayUrl) : undefined;
+  const direct = seats.some(seat => seat.kind === "direct") ? profileRoute("direct", input.directUrl) : undefined;
+  const fingerprints = new Map<string, string | undefined>();
+  const launcher = (kind: CliKind) => {
+    const pin = signedInReviewSeatPins[kind];
+    const path = input[pin.command];
+    if (path !== undefined && !fingerprints.has(path)) {
+      try { fingerprints.set(path, reviewLauncherFingerprint(path)); }
+      catch { fingerprints.set(path, undefined); }
+    }
+    return { pin, path, digest: path === undefined ? undefined : fingerprints.get(path) };
+  };
+  const codex = seats.some(seat => seat.kind === "codex") ? launcher("codex") : undefined;
+  const sonnet = seats.some(seat => seat.kind === "sonnet") ? launcher("sonnet") : undefined;
+  const conventions = seats.some(seat => seat.kind === "conventions") ? launcher("conventions") : undefined;
+  const muse = seats.some(seat => seat.kind === "muse") ? launcher("muse") : undefined;
+  const museContributorMode = input.museContributorMode === true;
+  const workloadVersion = "review-panel-v1";
+  const roster = [seats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
+    ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : [])];
+  const rosterVersion = createHash("sha256").update(JSON.stringify(roster)).digest("hex");
+  const complete = seats.every(seat => {
+    switch (seat.kind) {
+      case "gateway": return gateway !== undefined;
+      case "direct": return direct !== undefined;
+      case "codex": return codex?.digest !== undefined;
+      case "sonnet": return sonnet?.digest !== undefined;
+      case "conventions": return conventions?.digest !== undefined;
+      case "muse": return muse?.digest !== undefined;
+    }
+  });
+  const identity = (resolved: ReturnType<typeof launcher> | undefined) =>
+    resolved?.path !== undefined && resolved.digest !== undefined ? { path: resolved.path, digest: resolved.digest } : null;
+  return { workloadVersion, rosterVersion, key: `${workloadVersion}:${rosterVersion}`,
+    codex: identity(codex), sonnet: identity(sonnet), conventions: identity(conventions), muse: identity(muse), museContributorMode, complete };
+}

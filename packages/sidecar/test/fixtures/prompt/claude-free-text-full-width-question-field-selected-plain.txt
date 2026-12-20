@@ -1,0 +1,26 @@
+
+ ▐▛███▛█   Claude Code v2.1.291
+▝▜██████▀  Sonnet 5.5 with high effort · Claude Max
+ ▝▝   ▝▝   /…/project
+
+⚠ Your login expires in 1 day · run /login to renew
+
+❯ I am testing how a long question menu renders. Read ask-width.json in this directory and ask me that question
+  yourself with the AskUserQuestion tool, passing the file contents as the input unchanged. I will pick an option.
+
+  Read 1 file
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Width probe
+
+│ The M1 tester runs proved key creation import and the narrow keychain update but never proved that codesign can use a
+│ so this blocks beta 0.1. What should beta 0.1 do?
+
+  1. Move it to 0.2
+     Testers grant Screen Recording by hand.
+  2. Allow a dialog
+     The runbook warns about one keychain dialog.
+❯ 3. Type something.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · ctrl+g to edit in Vim · Esc to cancel

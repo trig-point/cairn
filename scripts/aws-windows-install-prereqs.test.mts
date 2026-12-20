@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { parse } from "yaml";
+import { checkPrerequisites, stackProblems } from "../ci/aws-windows-install-prereqs.mts";
+
+const [template, runner] = await Promise.all([readFile("ci/aws-windows-install-stack.yml", "utf8"), readFile("ci/aws-windows-install-runner.yml", "utf8")]);
+
+void test("the stack template agrees with the driver and the runner document", () => {
+  assert.deepEqual(stackProblems(template, runner), []);
+  const rejected: [string, string, string][] = [
+    ["another image", "AllowedValues: [ami-03447ea9a0de98592]", "AllowedValues: [ami-0123456789abcdef0]"],
+    ["another purpose on terminate", "StringEquals: { aws:ResourceTag/repo: trig-point/cairn, aws:ResourceTag/purpose: cairn-windows-install }",
+      "StringEquals: { aws:ResourceTag/repo: trig-point/cairn, aws:ResourceTag/purpose: other }"],
+    ["an account number", "Description: Per-run", "Description: 123456789012 Per-run"],
+    ["a short-form tag", "VpcId: { Ref: VpcId }", "VpcId: !Ref VpcId"],
+    ["an unknown reference", "Roles: [{ Ref: GuestRole }]", "Roles: [{ Ref: GuestRol }]"],
+    ["a guest without the parameter lock", "Sid: OnlyRunnerParameters", "Sid: Removed"],
+  ];
+  const problems = rejected.map(([, from, to]) => (assert.ok(template.includes(from), from), stackProblems(template.replace(from, to), runner)));
+  assert.deepEqual(problems.map(found => found[0]), ["template names an identifier", "terminate tags differs from the driver",
+    "template names an identifier", "template is not plain YAML", "template has an unknown reference", "guest parameter lock differs from the driver"]);
+});
+
+void test("the template's security statements match their reviewed text", () => {
+  const stack: unknown = parse(template);
+  const dig = (...path: (string | number)[]) => path.reduce<unknown>((node, key) => (node as Record<string, unknown> | undefined)?.[key], stack);
+  const sid = (role: string, name: string) => (dig("Resources", role, "Properties", "Policies", 0, "PolicyDocument", "Statement") as { Sid: string }[]).find(entry => entry.Sid === name);
+  const arn = (resource: string) => ({ "Fn::Sub": `arn:\${AWS::Partition}:${resource}` });
+  const ec2 = (resource: string) => arn(`ec2:\${AWS::Region}:\${AWS::AccountId}:${resource}`);
+  const fromTemplate = { ArnEquals: { "ec2:LaunchTemplate": ec2("launch-template/${LaunchTemplate}") } };
+  const tagLock = { Sid: "TagLock", Effect: "Deny", Action: ["ec2:CreateTags", "ec2:DeleteTags"], Resource: ec2("instance/*"),
+    Condition: { StringNotEquals: { "ec2:CreateAction": "RunInstances" } } };
+  const reviewed: [string, unknown, unknown][] = [
+    ["launch tagged instances", sid("ControllerRole", "LaunchTaggedInstance"), { Sid: "LaunchTaggedInstance", Effect: "Allow", Action: "ec2:RunInstances",
+      Resource: ec2("instance/*"), Condition: { StringEquals: { "aws:RequestTag/repo": "trig-point/cairn", "aws:RequestTag/purpose": "cairn-windows-install",
+        "ec2:InstanceType": "t3a.medium", "ec2:MetadataHttpTokens": "required" }, Null: { "aws:RequestTag/run": "false", "aws:RequestTag/attempt": "false" },
+      "ForAllValues:StringEquals": { "aws:TagKeys": ["repo", "purpose", "run", "attempt"] }, ...fromTemplate } }],
+    ["launch from the template", sid("ControllerRole", "LaunchFromTemplate"), { Sid: "LaunchFromTemplate", Effect: "Allow", Action: "ec2:RunInstances",
+      Resource: [ec2("network-interface/*"), ec2("launch-template/${LaunchTemplate}"), ec2("subnet/${SubnetId}"), ec2("security-group/${GuestSecurityGroup}"),
+        arn("ec2:${AWS::Region}::image/${ImageId}")], Condition: fromTemplate }],
+    ["launch encrypted volumes", sid("ControllerRole", "LaunchEncryptedVolume"), { Sid: "LaunchEncryptedVolume", Effect: "Allow", Action: "ec2:RunInstances",
+      Resource: ec2("volume/*"), Condition: { Bool: { "ec2:Encrypted": "true" }, ...fromTemplate } }],
+    ["command owned machines", sid("ControllerRole", "RunnerDocumentOnOwned"), { Sid: "RunnerDocumentOnOwned", Effect: "Allow", Action: "ssm:SendCommand",
+      Resource: ec2("instance/*"), Condition: { StringEquals: { "ssm:resourceTag/repo": "trig-point/cairn", "ssm:resourceTag/purpose": "cairn-windows-install" },
+        Null: { "ssm:resourceTag/run": "false", "ssm:resourceTag/attempt": "false" } } }],
+    ["outbound rules", dig("Resources", "GuestSecurityGroup", "Properties", "SecurityGroupEgress"),
+      ([["tcp", 443], ["tcp", 7844], ["udp", 7844]] as const).map(([IpProtocol, port]) => ({ IpProtocol, FromPort: port, ToPort: port, CidrIp: "0.0.0.0/0" }))],
+    ["instance metadata", dig("Resources", "LaunchTemplate", "Properties", "LaunchTemplateData", "MetadataOptions"),
+      { HttpEndpoint: "enabled", HttpTokens: "required", HttpPutResponseHopLimit: 1 }],
+    ["controller trust", dig("Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement"), [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+      Principal: { Federated: { "Fn::If": ["CreateOidc", { Ref: "GitHubOidcProvider" }, arn("iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com")] } },
+      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": "repo:trig-point/cairn:ref:refs/heads/main" } } }]],
+    ["pass the guest role", sid("ControllerRole", "PassGuestRole"), { Sid: "PassGuestRole", Effect: "Allow", Action: "iam:PassRole", Resource: { "Fn::GetAtt": ["GuestRole", "Arn"] },
+      Condition: { StringEquals: { "iam:PassedToService": "ec2.amazonaws.com" } } }],
+    ["terminate owned machines", sid("ControllerRole", "TerminateOwned"), { Sid: "TerminateOwned", Effect: "Allow", Action: "ec2:TerminateInstances",
+      Resource: arn("ec2:${AWS::Region}:${AWS::AccountId}:instance/*"), Condition: { StringEquals: { "aws:ResourceTag/repo": "trig-point/cairn",
+        "aws:ResourceTag/purpose": "cairn-windows-install" }, Null: { "aws:ResourceTag/run": "false", "aws:ResourceTag/attempt": "false" } } }],
+    ["controller tag lock", sid("ControllerRole", "TagLock"), tagLock],
+    ["guest tag lock", sid("GuestRole", "TagLock"), tagLock],
+    ["guest parameter lock", sid("GuestRole", "OnlyRunnerParameters"), { Sid: "OnlyRunnerParameters", Effect: "Deny",
+      Action: ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"], NotResource: arn("ssm:${AWS::Region}:${AWS::AccountId}:parameter/cairn/windows-install/*") }],
+    ["no inbound rule", dig("Resources", "GuestSecurityGroup", "Properties", "SecurityGroupIngress"), undefined],
+  ];
+  for (const [name, actual, expected] of reviewed) assert.deepEqual(actual, expected, name);
+});
+
+void test("the prerequisite check reports each item without printing an identifier", async () => {
+  const account = "123456789012", role = `arn:aws:iam::${account}:role/cairn-windows-install-controller`;
+  const fail = (stderr: string) => Promise.reject(Object.assign(new Error("failed"), { stderr }));
+  const replies = new Map(Object.entries({
+    "organizations describe-organization": "An error occurred (AWSOrganizationsNotInUseException) when calling the DescribeOrganization operation: x",
+    "secret list": `gh: Must have admin rights to Repository. (HTTP 403) ${role}`,
+    "iam list-open-id-connect-providers": { OpenIDConnectProviderList: [{ Arn: `arn:aws:iam::${account}:oidc-provider/token.actions.githubusercontent.com` }] },
+    "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE", Outputs: [["ControllerRoleArn", role], ["LaunchTemplateId", "lt-0123456789abcdef0"],
+      ["LaunchTemplateVersion", "1"], ["SubnetId", "subnet-0123456789abcdef0"]].map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }] },
+    "iam get-open-id-connect-provider": { ClientIDList: ["sts.amazonaws.com"] },
+    "ec2 get-ebs-default-kms-key-id": { KmsKeyId: "alias/aws/ebs" },
+    "ec2 describe-subnets": { Subnets: [{ VpcId: "vpc-0123456789abcdef0", MapPublicIpOnLaunch: true }] },
+    "ec2 describe-route-tables": { RouteTables: [{ Routes: [{ DestinationCidrBlock: "0.0.0.0/0", GatewayId: "igw-0123456789abcdef0", State: "active" }] }] },
+    "cloudformation get-template": { TemplateBody: template },
+    "iam simulate-principal-policy": { EvaluationResults: [{ EvalDecision: "allowed" }] },
+    "variable list": ["SUBNET_ID:subnet-0123456789abcdef0", "LAUNCH_TEMPLATE_ID:lt-0123456789abcdef0", "LAUNCH_TEMPLATE_VERSION:1",
+      "RUNNER_DOCUMENT_VERSION:1", "RUNNER_GROUP_ID:4", "RUNNER_APP_ID:"].map(pair => pair.split(":")).map(([name, value]) => ({ name: `CAIRN_AWS_WINDOWS_${name}`, value })),
+    "ssm get-document": { Content: JSON.stringify(parse(runner)) },
+  }));
+  const lines: string[] = [];
+  const rows = await checkPrerequisites(async (_program, args) => {
+    const reply = replies.get(args.slice(0, 2).join(" "));
+    return typeof reply === "string" ? fail(reply) : JSON.stringify(reply);
+  }, undefined, line => lines.push(line));
+  assert.deepEqual(Object.fromEntries(rows.map(([item, status]) => [item, status])), {
+    "template matches the driver": "present", "GitHub sign-in provider": "present", "AWS Organization": "answer",
+    "default disk key": "present", "image ships aws.exe": "answer", stack: "present", "guest network": "present", "stack runs the reviewed template": "present",
+    "controller permissions": "missing", "guest permissions": "missing", "repository variables": "missing", "repository secrets": "unverified",
+    "runner document": "present",
+  });
+  assert.match(String(rows.find(([item]) => item === "guest permissions")?.[2]), /^read another parameter, retag after launch$/u);
+  assert.doesNotMatch(lines.join("\n"), /\d{12}|(?:subnet|vpc|lt|igw)-[0-9a-f]{8,}|arn:/u);
+});

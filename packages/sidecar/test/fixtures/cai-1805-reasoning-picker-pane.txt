@@ -1,0 +1,27 @@
+
+╭─────────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.155.1)                      │
+│                                                 │
+│ model:     gpt-6-astra high   /model to change  │
+│ directory: /private/tmp/cairn-read-330-10bc807f │
+╰─────────────────────────────────────────────────╯
+
+  Tip: New Use /fast to enable our fastest inference with increased plan usage.
+
+⚠ 3 MCP startup issues (2 need sign-in) · ctrl + t for details
+
+⚠ loading hooks from both /fixture/operator/.codex/hooks.json and /fixture/operator/.codex/config.toml; prefer a single representation for this layer
+
+⚠ clamping SessionEnd hook timeout to 3s in /fixture/operator/.codex/plugins/cache/openai-codex/codex/1.0.6/hooks/hooks.json
+
+• You have 1 usage limit reset available. Run /usage to use one.
+
+
+  Select Reasoning Level
+
+  1. Low              Fast responses with lighter reasoning
+  2. Medium           Balanced reasoning for everyday tasks
+› 3. High (current)   Greater reasoning depth for complex problems
+  4. Xhigh            Extra reasoning depth
+
+  Press enter to confirm or esc to go back

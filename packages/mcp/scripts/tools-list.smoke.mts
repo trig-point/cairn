@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+/**
+ * Checks approved names and required schemas over the built server's stdio.
+ * Usage: node scripts/tools-list.smoke.mts (after `node build.mjs`).
+ */
+import assert from "node:assert/strict";
+import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
+import {join} from "node:path";
+
+import {cairnConfig} from "../test/support.mts";
+import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
+
+const EXPECTED: readonly [string, readonly string[]][] = [
+	["aidb_backlinks", ["relative_path"]],
+	["aidb_conventions", []],
+	["aidb_disposition_lookup", ["dedupe_key"]],
+	["aidb_find_duplicates", []],
+	["aidb_get", ["relative_path"]],
+	["aidb_graph", []],
+	["aidb_propose_topic", ["slug", "title"]],
+	["aidb_recurrence", ["query"]],
+	["aidb_search", ["query"]],
+	["aidb_suggest_bridges", []],
+	["aidb_suggest_labels", []],
+	["aidb_topics", []],
+	["aidb_update", ["relative_path", "mode", "content"]],
+	["aidb_write", ["relative_path", "content"]],
+	["cockpit_handoff", ["summary"]],
+	["create_handoff", ["relative_path", "content", "scope", "summary"]],
+	["index_status", []],
+];
+
+const REPORT_PREFIX = "_global/personal/cairn/reports";
+const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
+const LEGACY_REPORT = "_global/personal/cairn/2026-09-22-fleet-rollout-report.md";
+const NEW_REPORT = `${REPORT_PREFIX}/2026-09-23-fleet-rollout-report.md`;
+const REPORT_CONTENT = "---\nDataClass: internal\ncrew: fleet\n---\n# Fleet rollout\n";
+
+const publisher = await scratchPublisher("tools-list-smoke");
+const configHome = join(publisher.directory, "config-home");
+await mkdir(join(configHome, "cairn"), {recursive: true});
+await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify({
+	...cairnConfig({nodeId: "mac", canonicalNodeId: "mac", sidecarPort: 8420}),
+	paths: {sessionRoot: join(publisher.directory, "sessions"), corpusRoot: join(publisher.directory, "corpus-snapshots")},
+}));
+await mkdir(join(publisher.authoringRoot, REPORT_PREFIX), {recursive: true});
+await writeFile(join(publisher.authoringRoot, INDEXED_REPORT), REPORT_CONTENT);
+await writeFile(join(publisher.authoringRoot, LEGACY_REPORT), "# Fleet rollout\n");
+const client = await connectBundle({PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment});
+try {
+	const {tools} = await client.listTools();
+	const names = tools.map((tool) => tool.name).sort();
+	report("TOOLS", names);
+	report("COUNT", names.length);
+	assert.deepEqual(names, EXPECTED.map(([name]) => name));
+	for (const [name, required] of EXPECTED) {
+		const schema = tools.find((tool) => tool.name === name)!.inputSchema;
+		assert.equal(schema.type, "object", name);
+		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
+		for (const field of required) {
+			assert.partialDeepStrictEqual(schema.properties?.[field], {type: "string"}, `${name}.${field}`);
+		}
+		if (["aidb_write", "aidb_update", "aidb_propose_topic", "create_handoff"].includes(name)) {
+			assert.partialDeepStrictEqual(schema.properties?.operation_id, {type: "string"}, `${name}.operation_id`);
+			assert.ok(!schema.required?.includes("operation_id"), `${name}: operation_id stays optional`);
+		}
+		if (name === "create_handoff") {
+			const status = schema.properties?.status;
+			assert.partialDeepStrictEqual(status, {type: "string", enum: ["active", "sealed", "stale"]});
+			assert.ok(status && typeof status === "object" && !Object.hasOwn(status, "default"));
+		}
+	}
+	report("SCHEMAS", "PASS");
+
+	const conventions = await client.callTool({name: "aidb_conventions", arguments: {}});
+	assert.equal(conventions.isError, undefined);
+	assert.match(JSON.stringify(conventions.content), /Orchestration report \(orchestration-report\).*Required frontmatter: DataClass/u, "aidb_conventions documents orchestration reports");
+	const invalid = await client.callTool({
+		name: "aidb_write", arguments: {relative_path: NEW_REPORT, content: "# Fleet rollout\n"},
+	});
+	assert.equal(invalid.isError, true);
+	assert.match(JSON.stringify(invalid.content), /CONVENTION_VIOLATION.*requires these frontmatter fields.*DataClass/u);
+	const stagedReport = join(publisher.authoringRoot, "_inbox", NEW_REPORT);
+	await assert.rejects(access(stagedReport), {code: "ENOENT"});
+	const written = await client.callTool({
+		name: "aidb_write", arguments: {relative_path: NEW_REPORT, content: REPORT_CONTENT},
+	});
+	assert.equal(written.isError, undefined);
+	assert.match(JSON.stringify(written.content), /Staged to _inbox/u);
+	assert.match(await readFile(stagedReport, "utf8"), /DataClass: internal/u);
+	const searchResult = await client.callTool({
+		name: "aidb_search", arguments: {query: "Fleet rollout", regex: true, kind: "orchestration-report"},
+	});
+	assert.equal(searchResult.isError, undefined);
+	const hits = JSON.stringify(searchResult.content);
+	assert.ok(hits.includes(INDEXED_REPORT));
+	assert.match(hits, /\[orchestration-report, matched/u);
+	assert.ok(!hits.includes(LEGACY_REPORT), "the kind filter excludes older files named report");
+	report("ORCHESTRATION REPORT", "conventions, refusal, staged write, and kind-filtered search passed");
+	report("RESULT", "PASS");
+} finally {
+	await client.close();
+	await rm(publisher.directory, {recursive: true, force: true});
+}

@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { addedTime, checkPackageCoverage, COVERAGE_STEP, rewriteLcov, type Job } from "./coverage-reports.mts";
+
+const record = (path: string) => `TN:\nSF:${path}\nDA:1,1\nend_of_record\n`;
+
+void test("lcov paths become repository paths, and a record outside the package fails", () => {
+  assert.deepEqual(rewriteLcov(record("src/index.ts"), "packages/fleet-settings"), { text: record("packages/fleet-settings/src/index.ts"), records: 1, lines: 1 });
+  for (const path of ["../core/src/index.ts", "src/missing.ts"]) assert.throws(() => rewriteLcov(record(path), "packages/fleet-settings"), /is not a file in the package/u);
+  assert.throws(() => rewriteLcov(record("test/merge.test.mts"), "packages/fleet-settings"), /is a test file/u);
+});
+
+void test("a package run that wrote no lcov file or an empty one fails with its own message", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.throws(() => checkPackageCoverage(directory, "packages/fleet-settings"), /packages\/fleet-settings: its test run wrote no lcov file/u);
+  mkdirSync(join(directory, "packages/fleet-settings"), { recursive: true });
+  for (const empty of ["", "TN:\nSF:src/version.ts\nend_of_record\n", "DA:1,1\n"]) {
+    writeFileSync(join(directory, "packages/fleet-settings/node-test.lcov"), empty);
+    assert.throws(() => checkPackageCoverage(directory, "packages/fleet-settings"), /node-test.lcov: the lcov file has no line coverage/u);
+  }
+  writeFileSync(join(directory, "packages/fleet-settings/node-test.lcov"), record("src/version.ts"));
+  assert.equal(checkPackageCoverage(directory, "packages/fleet-settings"), 1);
+  assert.equal(readFileSync(join(directory, "packages/fleet-settings/node-test.lcov"), "utf8"), record("packages/fleet-settings/src/version.ts"));
+  mkdirSync(join(directory, "packages/core"), { recursive: true });
+  writeFileSync(join(directory, "packages/core/node-test.lcov"), record("src/bm25.ts"));
+  assert.throws(() => checkPackageCoverage(directory, "packages/core"), /packages\/core: 1 Vitest suites wrote 0 lcov files/u);
+});
+
+void test("added time compares only with coverage-off main runs of the same job and runner kind", () => {
+  const job = (name: string, seconds: number, labels = ["ubuntu-latest"], coverage = false): Job => ({ name, runner_name: "runner", labels, steps: [
+    { name: "Test and typecheck selected packages", conclusion: "success", started_at: "2026-11-22T00:00:00Z", completed_at: new Date(Date.parse("2026-11-22T00:00:00Z") + seconds * 1000).toISOString() },
+    ...(coverage ? [{ name: COVERAGE_STEP, conclusion: "success", started_at: null, completed_at: null }] : []),
+  ] });
+  const runs = [
+    { id: 1, created_at: "2026-11-22T00:00:00Z", jobs: [job("build-test-cli", 400, undefined, true), job("build-test-rest", 50)] },
+    { id: 2, created_at: "2026-11-21T00:00:00Z", jobs: [job("build-test-cli", 200), job("build-test-cli", 20, ["self-hosted"])] },
+  ];
+  assert.match(addedTime(job("build-test-cli", 0), 300, runs), /^Coverage added 100 s: test step 300 s against a 200 s median on main runs without coverage \(2\)$/u);
+  assert.match(addedTime(job("build-test-cli", 0), 300, runs.slice(0, 1)), /^Coverage added time unknown: no github-hosted main run without coverage/u);
+});

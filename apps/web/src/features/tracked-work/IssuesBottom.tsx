@@ -1,0 +1,285 @@
+import { Fragment, useEffect, useRef, type ReactNode } from "react";
+import type { PageMember, ProjectDetail, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+
+import { Panel } from "../../shared/components/Panel.tsx";
+import { formatEastern } from "../../shared/easternTime.ts";
+import {
+  blockedMembers, latestCompletion, MERGE_WORDS, outsideKeel, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketNames, type KeelTask, type TaskGroup,
+} from "./issuesBottomModel.ts";
+import { askOn, type TaskOpenRequest } from "./issues/issuesModel.ts";
+import { AskLink } from "./issues/links.tsx";
+import { RowStateChip } from "./issues/RowStateChip.tsx";
+import type { ListControl, Paging, PullRequestRow as PagedPullRequest } from "./pagedLists.ts";
+import "./IssuesBottom.css";
+
+/** With `paging`, the detail came from a summary: Completed rows and PRs load when asked, and the counts come from the summary. */
+export type IssuesSectionProps = Readonly<{
+  detail: ProjectDetail; onOpenTask?: (request: TaskOpenRequest) => void; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: Paging | undefined;
+}>;
+type PullRequest = ProjectDetail["pullRequests"][number];
+
+/** Shown where a list is built from members and no membership read has been confirmed. */
+const NOT_READ = "Not read yet";
+
+function TaskRef({ task, onOpenTask }: { task: KeelTask; onOpenTask: IssuesSectionProps["onOpenTask"] }): React.JSX.Element {
+  const number = <code>{task.task}</code>;
+  return onOpenTask === undefined ? number : (
+    <button className="tw-task" type="button" title={task.title} onClick={() => onOpenTask({ kind: "task", task: task.task })}>{number}</button>
+  );
+}
+
+function Title({ title, request, onOpenTask }: { title: string; request: TaskOpenRequest; onOpenTask: IssuesSectionProps["onOpenTask"] }): React.JSX.Element {
+  return onOpenTask === undefined ? <span className="tw-title">{title}</span> : (
+    <button className="tw-title tw-title-button" type="button" title={title} onClick={() => onOpenTask(request)}>{title}</button>
+  );
+}
+
+function TicketLink({ member }: { member: Pick<PageMember, "identifier" | "url" | "title"> }): React.JSX.Element {
+  return <a href={member.url} target="_blank" rel="noopener noreferrer" title={member.title}><code>{member.identifier}</code></a>;
+}
+
+function Fold({ summary, count, extra, open, boxed, onToggle, children }: {
+  summary: string; count?: number | string | undefined; extra?: string | undefined; open?: boolean | undefined; boxed?: boolean;
+  onToggle?: (open: boolean) => void; children: ReactNode;
+}): React.JSX.Element {
+  return (
+    <details className={boxed ? "tw-fold tw-box" : "tw-fold"} open={open} onToggle={onToggle && ((event) => { if (event.target === event.currentTarget) onToggle(event.currentTarget.open); })}>
+      <summary>
+        {summary}
+        {count !== undefined && <span className="tw-count">{count}</span>}
+        {extra !== undefined && <span className="tw-muted tw-extra">{extra}</span>}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+/** The open ask a row's ticket has, if any. */
+type AskOf<Row> = (row: Row) => string | undefined;
+
+function AskChip({ askId }: { askId: string | undefined }): React.JSX.Element | null {
+  return askId === undefined ? null : <RowStateChip rowState="needs-you" target={{ kind: "ask", askId }} />;
+}
+
+/** A finished ticket's delivery stage in plain words; nothing for an unfinished or unloaded ticket. */
+function Stage({ stage }: { stage: PageMember["stage"] | undefined }): React.JSX.Element | null {
+  return stage === undefined || stage === "not-done" ? null : <span className="tw-stage" data-stage={stage}>{STAGE_WORDS[stage]}</span>;
+}
+
+function TaskGroups({ groups, onOpenTask, lane, askOf, stages }: {
+  groups: readonly TaskGroup[]; onOpenTask: IssuesSectionProps["onOpenTask"]; lane: boolean; askOf?: AskOf<KeelTask>; stages?: ReadonlyMap<string, PageMember["stage"]>;
+}) {
+  return groups.map((group) => (
+    <Fold key={group.label} summary={group.label} count={group.tasks.length}>
+      <ul className="tw-rows">
+        {group.tasks.map((task) => (
+          <li key={task.task}>
+            <TaskRef task={task} onOpenTask={onOpenTask} />
+            <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
+            {lane && <span className="tw-muted">No lane</span>}
+            <Stage stage={stages?.get(task.task)} />
+            <AskChip askId={askOf?.(task)} />
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  ));
+}
+
+function MemberRows({ members, lane, onOpenTask, askOf }: { members: readonly PageMember[]; lane: boolean; onOpenTask: IssuesSectionProps["onOpenTask"]; askOf?: AskOf<PageMember> }): React.JSX.Element {
+  return (
+    <ul className="tw-rows">
+      {members.map((member) => (
+        <li key={member.identifier}>
+          <TicketLink member={member} />
+          <Title title={member.title} request={{ kind: "ticket", issueRef: member.issueRef }} onOpenTask={onOpenTask} />
+          {lane && <span className="tw-muted">No lane</span>}
+          <Stage stage={member.stage} />
+          <AskChip askId={askOf?.(member)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const taskCount = (groups: readonly TaskGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0);
+
+/** Ready and waiting keel tasks by state then section, and open tickets outside the keel with no lane. */
+export function OtherOpenIssues({ detail, onOpenTask, notSetUp }: IssuesSectionProps): React.JSX.Element {
+  const { openUnassigned } = outsideKeel(detail);
+  const lane = notSetUp?.has("assignments") !== true;
+  const ready = detail.keel === null ? [] : sectionGroups(detail.keel, "ready");
+  const waiting = detail.keel === null ? [] : sectionGroups(detail.keel, "waiting");
+  const members = new Map((detail.members ?? []).map((member) => [refKey(member.issueRef), member]));
+  const memberAsk: AskOf<PageMember> = (member) => askOn(detail.asks, member)?.askId;
+  const taskMembers = new Map(detail.taskMapping.map(({ task, issueRef }) => [task, members.get(refKey(issueRef)) ?? null]));
+  const taskAsk: AskOf<KeelTask> = (task) => askOn(detail.asks, taskMembers.get(task.task) ?? null)?.askId;
+  const parts = [
+    ...(detail.keel === null ? ["No keel"] : [`${taskCount(ready)} ready`, `${taskCount(waiting)} waiting`]),
+    ...(detail.members === null ? [NOT_READ] : openUnassigned.length > 0 ? [`${openUnassigned.length} outside`] : []),
+  ];
+  const outside = <MemberRows members={openUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} />;
+  return (
+    <Fold boxed summary="Other open issues" count={taskCount(ready) + taskCount(waiting) + openUnassigned.length} extra={parts.join(" · ")}>
+      {detail.keel !== null && <>
+        <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} lane={lane} askOf={taskAsk} /></Fold>
+        <Fold summary="Waiting" count={taskCount(waiting)}><TaskGroups groups={waiting} onOpenTask={onOpenTask} lane={lane} askOf={taskAsk} /></Fold>
+      </>}
+      {openUnassigned.length > 0 && (detail.keel === null ? outside : <Fold summary="Outside the keel" count={openUnassigned.length}>{outside}</Fold>)}
+    </Fold>
+  );
+}
+
+/** Reads the next slice, or says why there is none; a failure keeps the rows above it. Focus returns to the pressed control. */
+function ListFooter({ control, empty }: { control: ListControl<unknown>; empty: string }): React.JSX.Element | null {
+  const { load, fetching } = control;
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (fetching || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  });
+  const press = () => { refocus.current = true; load(); };
+  if (!control.ready) return null;
+  if (fetching) return <p className="tw-muted" role="status">Loading</p>;
+  if (control.failed) return <p className="tw-muted" role="status">Could not load <button ref={button} className="tw-more" type="button" onClick={press}>Retry</button></p>;
+  if (control.more) return <button ref={button} className="tw-more" type="button" onClick={press}>More</button>;
+  return control.loaded && control.rows.length === 0 ? <p className="tw-muted">{empty}</p> : null;
+}
+
+/** Done keel tasks by section and completed tickets outside the keel; the summary names the latest completion. */
+export function CompletedIssues({ detail, onOpenTask, paging }: IssuesSectionProps): React.JSX.Element {
+  const header = paging?.summary.completed;
+  const latest = header === undefined ? latestCompletion(detail.members ?? []) : header?.latest;
+  const extra = detail.members === null ? NOT_READ : latest?.completedAt ? `Latest ${latest.identifier}, ${formatEastern(latest.completedAt)}` : undefined;
+  const done = detail.keel === null ? [] : sectionGroups(detail.keel, "done");
+  const { completed } = outsideKeel(detail);
+  const rows = <MemberRows members={completed} lane={false} onOpenTask={onOpenTask} />;
+  const control = paging?.completed;
+  return (
+    <Fold boxed summary="Completed issues" count={header ? header.count : taskCount(done) + completed.length} extra={extra}
+      {...(control === undefined ? {} : { open: control.open, onToggle: (open: boolean) => (open ? control.show() : control.hide()) })}>
+      <TaskGroups groups={done} onOpenTask={onOpenTask} lane={false} stages={stagesByTask(detail)} />
+      {completed.length > 0 && (detail.keel === null ? rows : <Fold summary="Outside the keel" count={completed.length} open={control?.loaded}>{rows}</Fold>)}
+      {control !== undefined && <ListFooter control={control} empty={detail.keel === null ? "No completed issues" : "No completed issues outside the keel"} />}
+    </Fold>
+  );
+}
+
+function SectionHeading({ title, count }: { title: string; count?: string | undefined }): React.JSX.Element {
+  return <div className="tw-heading"><h3>{title}</h3>{count !== undefined && <span className="tw-count">{count}</span>}</div>;
+}
+
+/** Project asks, open tickets with open blockers, and keel tasks waiting on prerequisites. */
+export function BlockedBy({ detail, onOpenTask, notSetUp }: IssuesSectionProps): React.JSX.Element {
+  const { asks, assignments } = detail;
+  const asksSetUp = notSetUp?.has("asks") !== true;
+  const names = ticketNames(detail);
+  const label = (ref: PageMember["issueRef"]) => { const name = names(ref); return name.task === null ? name.identifier : `Task ${name.task}`; };
+  const laneOf = new Map(assignments.flatMap((entry) => (entry.issueRef ? [[refKey(entry.issueRef), entry.lane.name] as const] : [])));
+  const blocked = detail.members === null ? null : blockedMembers(detail.members);
+  const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting") ?? [];
+  const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
+  return (
+    <div className="tw-section"><Panel>
+      <SectionHeading title="Blocked by" />
+      <h4 className="tw-subhead">Asks{asksSetUp && <span className="tw-count">{asks.length}</span>}</h4>
+      {!asksSetUp ? <p className="tw-muted">Asks not set up</p> : asks.length === 0 ? <p className="tw-muted">No asks</p> : (
+        <ul className="tw-rows tw-asks">
+          {asks.map((ask) => (
+            <li key={ask.askId}>
+              <AskLink askId={ask.askId} title="Open the ask"><strong>{ask.title}</strong></AskLink>
+              <span className="tw-muted">
+                {[ask.issueRef && label(ask.issueRef), ask.issueRef && laneOf.get(refKey(ask.issueRef)), formatEastern(ask.createdAt)].filter(Boolean).join(" · ")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h4 className="tw-subhead">Blocked tickets{blocked && <span className="tw-count">{blocked.length}</span>}</h4>
+      {blocked === null ? <p className="tw-muted">{NOT_READ}</p> : blocked.length === 0 ? <p className="tw-muted">No blocked tickets</p> : (
+        <ul className="tw-rows">
+          {blocked.map((member) => (
+            <li key={member.identifier}>
+              <span>{[label(member.issueRef), laneOf.get(refKey(member.issueRef))].filter(Boolean).join(" · ")}</span>
+              <span className="tw-muted">waits for</span>
+              {member.blockedBy.map((blocker) => (
+                <Fragment key={blocker.identifier}>
+                  {blocker.url === null ? <code>{blocker.identifier}</code> : <TicketLink member={{ ...blocker, url: blocker.url, title: blocker.title ?? blocker.identifier }} />}
+                  {blocker.title === null && <span className="tw-muted">{blocker.projectName ?? "Other project"}</span>}
+                </Fragment>
+              ))}
+            </li>
+          ))}
+        </ul>
+      )}
+      {waiting.length > 0 && (
+        <Fold summary={`${waiting.length} tasks waiting on prerequisites`}>
+          <ul className="tw-rows">
+            {waiting.map((task) => (
+              <li key={task.task}>
+                <TaskRef task={task} onOpenTask={onOpenTask} />
+                <Title title={task.title} request={{ kind: "task", task: task.task }} onOpenTask={onOpenTask} />
+                <span className="tw-muted">waits for {task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      )}
+    </Panel></div>
+  );
+}
+
+type PullRequestName = { task: string | null; identifier: string };
+
+function PullRequestRow({ pullRequest, name, mergeSetUp }: { pullRequest: PullRequest; name: PullRequestName; mergeSetUp: boolean }): React.JSX.Element {
+  const { merge, review } = pullRequest;
+  return (
+    <tr>
+      <td>
+        {pullRequest.url === null ? <><code>{pullRequest.name}</code> <span className="tw-muted">No link</span></> : (
+          <a href={pullRequest.url} target="_blank" rel="noopener noreferrer"><code>{pullRequest.name}</code></a>
+        )}
+        {pullRequest.title !== undefined && <span className="tw-muted"> {pullRequest.title}</span>}
+      </td>
+      <td>{name.task ?? name.identifier}</td>
+      {mergeSetUp && <td>{merge === null ? NOT_READ : MERGE_WORDS[merge.state]}</td>}
+      <td>{review === null ? "None" : <a href={review.url} target="_blank" rel="noopener noreferrer">Round {review.round}</a>}</td>
+    </tr>
+  );
+}
+
+/** Each linked PR with its review round, and its merge state once a merge reader is set up. */
+export function PullRequests({ detail, notSetUp, paging }: IssuesSectionProps): React.JSX.Element {
+  const names = ticketNames(detail);
+  const mergeSetUp = notSetUp?.has("merge") !== true;
+  const control = paging?.pullRequests;
+  const rows: readonly (PullRequest | PagedPullRequest)[] = control === undefined ? detail.pullRequests : control.rows;
+  const associations = paging === undefined ? detail.pullRequests.length : paging.summary.pullRequests?.list.rows ?? 0;
+  const distinct = paging === undefined ? new Set(detail.pullRequests.map((row) => refKey(row.prRef))).size : paging.summary.pullRequests?.distinct;
+  const nameOf = (row: PullRequest | PagedPullRequest): PullRequestName => "identifier" in row ? { task: row.task, identifier: row.identifier } : names(row.issueRef);
+  return (
+    <div className="tw-section"><Panel>
+      <SectionHeading title="Pull requests" count={detail.members === null || distinct === undefined ? undefined : `${distinct} PRs`} />
+      {detail.noAccess !== undefined && <p className="tw-muted">No access: {detail.noAccess.join(", ")}</p>}
+      {detail.members === null ? <p className="tw-muted">{NOT_READ}</p> : associations === 0 ? <p className="tw-muted">No pull requests</p> : (
+        <>
+          {rows.length > 0 && (
+            <div className="tw-scroll"><table className="tw-table">
+              <thead><tr><th>Pull request</th><th>Task or ticket</th>{mergeSetUp && <th>Merge</th>}<th>Review</th></tr></thead>
+              <tbody>
+                {rows.map((pullRequest) => (
+                  <PullRequestRow key={refKey(pullRequest.prRef) + refKey(pullRequest.issueRef)} pullRequest={pullRequest} name={nameOf(pullRequest)} mergeSetUp={mergeSetUp} />
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          {control === undefined ? null : control.open
+            ? <ListFooter control={control} empty="No pull requests" />
+            : <button className="tw-more" type="button" onClick={control.show}>Show completed PRs</button>}
+        </>
+      )}
+    </Panel></div>
+  );
+}

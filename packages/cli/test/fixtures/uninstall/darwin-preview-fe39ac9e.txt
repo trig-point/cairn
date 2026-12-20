@@ -1,0 +1,29 @@
+Cloudflare DNS record to delete: browser.<DOMAIN>, in the zone's DNS > Records.
+Cloudflare DNS record to delete: uplink.<DOMAIN>, in the zone's DNS > Records.
+Cloudflare Access application to delete: Cairn (browser.<DOMAIN>), in Zero Trust > Access > Applications.
+GitHub deploy key to delete manually: cairn-uninstall-host-corpus (<PUBLIC_KEY>), repository tester/corpus, <GITHUB>/tester/corpus/settings/keys.
+Kept all other Git checkouts and agent logins.
+Kept <SCRATCH>/state/cairn/install-lock.db: shared setup or install lock.
+Would remove service cairn.connector.
+Would remove service cairn.herdr.
+Would remove service cairn.sidecar.
+Would remove <SCRATCH>/state/cairn/corpus/snapshots.
+Would remove <SCRATCH>/state/cairn/corpus/leases.
+Would remove <SCRATCH>/state/cairn/corpus/current.
+Would remove <SCRATCH>/state/cairn/corpus/current.json.
+Would remove <SCRATCH>/state/cairn/corpus/fetch-status.json.
+Would remove <SCRATCH>/state/cairn/keys/cairn-uninstall-host-corpus.
+Would remove <SCRATCH>/state/cairn/keys/cairn-uninstall-host-corpus.pub.
+Would remove <SCRATCH>/config/cairn/cloudflared.yml.
+Would remove <SCRATCH>/state/cairn/credentials/uninstall-host.json.
+Would remove <HOME>/.config/aidb-corpus/config.json.
+Would remove <SCRATCH>/config/cairn/config.json.
+Would remove <SCRATCH>/state/cairn/install-record.json.
+Would remove <SCRATCH>/state/cairn/credentials.
+Would remove <SCRATCH>/state/cairn/keys.
+Would remove <SCRATCH>/state/cairn/connector.
+Would remove <SCRATCH>/state/cairn/logs.
+Would remove <HOME>/.config/aidb-corpus.
+Would remove <SCRATCH>/config/cairn.
+Uninstall requires --yes; no changes made.
+Command log: none (no commands ran)

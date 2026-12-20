@@ -1,0 +1,49 @@
+import type { ClientMessageType } from "../generated/types.ts";
+
+/**
+ * The uplink path a lane dials to message agents on any machine, authenticated by its machine's
+ * admitted credential (CAI-3275). The match is exact: a query, a trailing slash or an encoding is
+ * another path.
+ */
+export const LANE_UPLINK_PATH = "/lane";
+export const LANE_PROFILE_SUBPROTOCOL = "cairn.profile.v1";
+export const MAX_PROFILE_FRAME_BYTES = 4 * 1024 * 1024;
+
+/** Everything a lane socket may send after its hello; anything else is refused as unauthorized. */
+export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<ClientMessageType>([
+  "agent.feed.subscribe",
+  "agent.kill",
+  // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
+  "agent.parent.set",
+  "agent.spawn",
+  "agent.spawn.managed",
+  "agent.spawn.release",
+  "agent.spawn.stuck.list",
+  "corpus.discard",
+  "corpus.inbox",
+  "corpus.promote",
+  "fleet.health.get",
+  "lease.claim",
+  "transcript.read",
+  "session.prompt",
+  "report.status.get",
+  "lease.release",
+  "profile.read",
+  "profile.propose",
+  "usage.get",
+  "operator.ask.request",
+  "operator.ruling.request",
+  "director.inbox.request",
+  "tracked-work.page.get",
+  "tracked-work.summary.get",
+  "tracked-work.slice.get",
+]);
+
+/** The suffix the plane adds to a lane's prompt, so the target sees which machine sent it. */
+export function laneSenderSuffix(nodeId: string): string {
+  return ` [from ${nodeId}]`;
+}
+
+export function withLaneSender(prompt: string, nodeId: string): string {
+  return `${prompt}${laneSenderSuffix(nodeId)}`;
+}

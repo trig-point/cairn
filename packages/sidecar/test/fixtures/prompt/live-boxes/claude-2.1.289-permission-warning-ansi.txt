@@ -1,0 +1,36 @@
+     
+[0m[38;2;177;185;249m───────────────────────────────────────────────────────────────────────────[0m
+ [0m[1m[38;2;177;185;249mBash command[0m
+ [0m[38;2;153;153;153mRerun all gates on the final head[0m
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+ [0m[2m│ [0mcd /fixture/operator/.herdr/worktrees/cairn/agent-cai-2416; export
+ [0m[2m│[0m PATH=/fixture/operator/.nvm/versions/node/v22.22.2/bin:$PATH; export
+ [0m[2m│ [0mNODE_OPTIONS=--max-old-space-size=8192; R=/fixture/operator/Developer/c
+ [0m[2m│[0m airn-orchestration/.orchestration/reports/2026-10-05-cai-2416/gates; rm
+ [0m[2m│[0m -f $R/*; echo "head $(git rev-parse HEAD)" > $R/summary.txt; for step
+ [0m[2m│ [0min "contract-test:pnpm --filter @cairn/contract test"
+ [0m[2m│[0m "contract-typecheck:pnpm --filter @cairn/contract typecheck"
+ [0m[2m│[0m "contract-drift:pnpm contract:drift" "sidecar-typecheck:pnpm --filter
+ [0m[2m│[0m @cairn/sidecar typecheck" "sidecar-test:pnpm --filter @cairn/sidecar
+ [0m[2m│ [0mtest" "web-typecheck:pnpm --filter @cairn/web typecheck" "web-test:pnpm
+ [0m[2m│[0m --filter @cairn/web test" "lint:pnpm lint" "lint-baseline:pnpm
+ [0m[2m│ [0mlint:baseline" "depcruise-baseline:pnpm depcruise:baseline"
+ [0m[2m│[0m "typecheck-strict:pnpm typecheck:strict" "knip-baseline:pnpm
+ [0m[2m│[0m knip:baseline" "config-guard:pnpm config:guard" "web-static-build:node
+ [0m[2m│ [0mscripts/assert-web-static-build.mts" "web-boundary-fixtures:node
+ [0m[2m│[0m scripts/check-web-boundary-fixtures.mts"; do name=${step%%:*};
+ [0m[2m│[0m cmd=${step#*:}; start=$(date +%s); zsh -c "$cmd" > $R/$name.log 2>&1;
+ [0m[2m│[0m code=$?; echo "$name exit=$code $(( $(date +%s) - start ))s" >>
+ [0m[2m│[0m $R/summary.txt; done; cat $R/summary.txt
+[0m[38;2;80;80;80m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+ [0m[2m│ [0mDangerous rm operation on possibly-empty variable path: $R/* in `rm -f
+ [0m[2m│ [0m$R/*` (rewrite it as "${R:?}"/* or use a literal path)
+ [0m[38;2;255;193;7m⚠ Claude Code will automatically deny this request in 0:21, to avoid [0m
+ [0m[38;2;255;193;7mblocking progress on an unattended session[0m
+     
+
+ Do you want to proceed?
+ [0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mYes[0m
+   [0m[38;2;153;153;153m2. [0mNo
+
+ [0m[38;2;153;153;153mEsc to cancel · Tab to amend[0m

@@ -1,0 +1,43 @@
+{
+  "id": "read-345-r2-pane-list",
+  "result": {
+    "type": "pane_list",
+    "panes": [
+      {
+        "pane_id": "pane-target",
+        "terminal_id": "terminal-target",
+        "workspace_id": "workspace-target",
+        "tab_id": "tab-target",
+        "focused": false,
+        "cwd": "/captured/worktree",
+        "foreground_cwd": "/captured/worktree",
+        "agent": "codex",
+        "terminal_title": "Captured target",
+        "terminal_title_stripped": "Captured target",
+        "agent_status": "working",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 61
+        },
+        "revision": 3
+      },
+      {
+        "pane_id": "pane-unrelated",
+        "terminal_id": "terminal-unrelated",
+        "workspace_id": "workspace-other",
+        "tab_id": "tab-other",
+        "focused": false,
+        "cwd": "/captured/other",
+        "foreground_cwd": "/captured/other",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 55
+        },
+        "revision": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "canonicalScope": "[\"trig-point/darkroom\",114]",
+  "basename": "49039181786a07fbc6486739ce5611df86745e2054152b29322a4d01094b81c8.json",
+  "derivation": {"matchingRuns":6,"latestStart":1795949998000,"latestEnd":1795950000000,"round":7,"checkpoint":1795950000000},
+  "emptyDerivation": {"matchingRuns":0,"round":1,"checkpoint":0},
+  "record": {"reviewRound":{"version":1,"repository":"trig-point/darkroom","pr":114,"round":7,"checkpoint":1795950000000,"askId":"ask-round-114-7","answeredAt":1795950001000}},
+  "legacy": {"prRepository":"trig-point/darkroom","pr":114,"approvedAt":"2026-11-27T00:00:00.000Z"}
+}

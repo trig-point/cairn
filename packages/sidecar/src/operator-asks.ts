@@ -1,0 +1,608 @@
+import { isLiveOperator } from "./access/index.ts";
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import {
+  DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
+  APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH,
+  operatorAskResultSchema,
+  type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
+} from "@cairn/contract";
+import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
+import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
+import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+
+const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
+const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine, sessionId: askSchema.shape.machine,
+  occurrenceId: askSchema.shape.machine.optional(), name: askSchema.shape.deliveryAgent, agentId: askSchema.shape.deliveryAgent,
+  cairnAgentId: askSchema.shape.deliveryAgent });
+const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
+  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt,
+});
+const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
+  reviewOwner: askSchema.shape.machine.optional(),
+  reviewWriteStarted: askSchema.shape.retryableDelivery,
+  reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
+  reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
+  reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
+  target: targetSchema.optional(), directorDelivery: directorSchema.optional() });
+type StoredAsk = ReturnType<typeof storedAskSchema.parse>;
+const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
+const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
+const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
+type StoredAnswer = ReturnType<typeof storedAnswerSchema.parse>;
+type AnswerOperation = Extract<AskOperation, { action: "post-answer" | "get-answer" | "open-answer" | "list-answers" }>;
+type DirectorOperation = Extract<AskOperation, { action: "get-director" | "set-director" }>;
+const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
+export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
+export type AskTarget = NonNullable<StoredAsk["target"]>;
+export type DeliveryResult = Pick<OperatorAsk, "deliveryPane" | "deliveryAgent" | "deliveryReason" | "retryableDelivery"> & {
+  delivery: Exclude<NonNullable<OperatorAsk["delivery"]>, "sending">;
+};
+type DirectorDelivery = ReturnType<typeof directorSchema.parse>;
+type AskPlan = Pick<StoredAsk, "directorDelivery" | "target" | "delivery" | "deliveryReason" | "deliveryPane" | "deliveryAgent" | "retryableDelivery">;
+export type AskDelivery = {
+  copiesCrew(crew: string): boolean;
+  plan(ask: StoredAsk, designation: DirectorDesignation | null): AskPlan;
+  directorState(designation: DirectorDesignation | null): DirectorSnapshot["state"];
+  directorCandidates(): DirectorSnapshot["candidates"];
+  selectDirector(ref: DirectorDesignation["ref"], occurrenceId: string): Omit<DirectorDesignation, "updatedAt"> | undefined;
+  /** "starting" names a pane whose agent has no session yet. */
+  resolve: (machine: string, pane: string) => AskTarget | "starting" | undefined;
+  send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean }, signal: AbortSignal, manualRetry: boolean,
+    saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed") => boolean,
+    onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
+  onError(error: Error): void;
+};
+const pageSize = 50;
+const maxOpen = 256;
+const maxUnread = 256;
+
+function askTransaction<Result>(db: DatabaseSync, run: () => Result): Result {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = run();
+    db.exec("COMMIT");
+    return result;
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+}
+
+function rebindAskOwner(db: DatabaseSync, ask: StoredAsk, owner: string): void {
+  if (ask.owner === owner) return;
+  // Review receipts still require the credential that verified the checkpoint.
+  const reviewOwner = ask.reviewOwner ?? (ask.reviewRound === undefined ? undefined : ask.owner);
+  if (reviewOwner === undefined) {
+    db.prepare("UPDATE asks SET record = json_set(record, '$.owner', ?) WHERE id = ?").run(owner, ask.id);
+  } else {
+    db.prepare("UPDATE asks SET record = json_set(record, '$.owner', ?, '$.reviewOwner', ?) WHERE id = ?")
+      .run(owner, reviewOwner, ask.id);
+  }
+  ask.owner = owner;
+  ask.reviewOwner = reviewOwner;
+}
+
+export function openAsks(path: string): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  closeSync(openSync(path, "a", 0o600));
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA synchronous = EXTRA; CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, record TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, unread INTEGER NOT NULL, record TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" +
+      "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'");
+    migrateReviewClaims(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+const reviewClaimColumns = "lower(json_extract(record, '$.reviewRound.repository')), " +
+  "json_extract(record, '$.reviewRound.pr'), json_extract(record, '$.reviewRound.round')";
+const activeReviewClaim = "json_extract(record, '$.reviewReceipt') IN ('pending','saved')";
+
+function migrateReviewClaims(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'review_round_claims'").get() === undefined) {
+    db.exec("BEGIN IMMEDIATE");
+    db.exec(`WITH claims AS (SELECT id, count(*) OVER (PARTITION BY ${reviewClaimColumns}) AS duplicates,
+      row_number() OVER (PARTITION BY ${reviewClaimColumns} ORDER BY position) AS position_in_round
+      FROM asks WHERE ${activeReviewClaim})
+      UPDATE asks SET record = json_set(record, '$.reviewClaimConflict',
+        (SELECT position_in_round FROM claims WHERE claims.id = asks.id))
+      WHERE id IN (SELECT id FROM claims WHERE duplicates > 1);
+      CREATE UNIQUE INDEX IF NOT EXISTS review_round_claims ON asks (${reviewClaimColumns})
+      WHERE ${activeReviewClaim} AND COALESCE(json_extract(record, '$.reviewClaimConflict'), 1) = 1;`);
+    db.exec("COMMIT");
+  }
+  db.exec("DROP INDEX IF EXISTS review_active_approvals; DROP INDEX IF EXISTS review_approvals");
+}
+
+function readDesignation(db: DatabaseSync): DirectorDesignation | null {
+  const row = db.prepare("SELECT record FROM director_designation WHERE id = 1").get();
+  return row === undefined ? null : designationSchema.parse(JSON.parse(String(row.record)));
+}
+
+function writeDesignation(db: DatabaseSync, selected: Omit<DirectorDesignation, "updatedAt">, expected: string | null): DirectorDesignation | undefined {
+  const designation = { ...selected, updatedAt: expected === null ? new Date().toISOString() : nextAskUpdate(expected) };
+  const record = JSON.stringify(designation);
+  const write = expected === null
+    ? db.prepare("INSERT INTO director_designation VALUES (1, ?) ON CONFLICT DO NOTHING").run(record)
+    : db.prepare("UPDATE director_designation SET record = ? WHERE id = 1 AND json_extract(record, '$.updatedAt') = ?").run(record, expected);
+  return write.changes === 0 ? undefined : designation;
+}
+
+const readAsk = (record: SQLOutputValue | undefined) => storedAskSchema.parse(JSON.parse(String(record)));
+
+/** An open ask that names a ticket, as the tracked work page joins it. */
+export type TicketAsk = Readonly<{ id: string; title: string; ticket: string; createdAt: string }>;
+
+/** Every open ask posted with `--ticket`, oldest first. An answered or withdrawn ask is not open. */
+export function openTicketAsks(db: DatabaseSync): TicketAsk[] {
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.ticket') IS NOT NULL ORDER BY position DESC").all()
+    .flatMap(row => {
+      const { id, title, ticket, createdAt } = readAsk(row.record);
+      return ticket === undefined ? [] : [{ id, title, ticket, createdAt }];
+    });
+}
+const openCount = (db: DatabaseSync) => Number(db.prepare("SELECT count(*) AS total FROM asks WHERE position < 0").get()?.total);
+const lastSettled = (db: DatabaseSync) => Number(db.prepare("SELECT coalesce(max(position), 0) AS last FROM asks WHERE position > 0").get()?.last);
+
+const unreadCount = (db: DatabaseSync) => Number(db.prepare("SELECT count(*) AS total FROM answers WHERE unread = 1").get()?.total);
+
+function listAsks(db: DatabaseSync, offset: number): OperatorAskResultMessage["result"] {
+  const count = openCount(db);
+  const last = lastSettled(db);
+  const open = offset >= count ? [] : db.prepare("SELECT record FROM asks WHERE position < 0 ORDER BY position LIMIT ? OFFSET ?").all(pageSize, offset);
+  // Consecutive settlement positions let deep history pages seek directly to their first row.
+  const start = last - Math.max(0, offset - count);
+  const settled = db.prepare("SELECT record FROM asks WHERE position BETWEEN 1 AND ? ORDER BY position DESC LIMIT ?").all(start, pageSize - open.length);
+  return { kind: "list", openCount: count, nextOffset: count + last > offset + pageSize ? offset + pageSize : null,
+    unreadAnswers: unreadCount(db),
+    asks: [...open, ...settled].map(row => {
+      const { id, crew, title, status, createdAt, machine } = readAsk(row.record);
+      return { id, crew, title, status, createdAt, machine };
+    }) };
+}
+
+const readAnswer = (record: SQLOutputValue | undefined) => storedAnswerSchema.parse(JSON.parse(String(record)));
+
+function listAnswers(db: DatabaseSync, offset: number): OperatorAskResultMessage["result"] {
+  const total = Number(db.prepare("SELECT count(*) AS total FROM answers").get()?.total);
+  const rows = db.prepare("SELECT record FROM answers ORDER BY position DESC LIMIT ? OFFSET ?").all(pageSize, offset);
+  return { kind: "answers", unreadCount: unreadCount(db), nextOffset: total > offset + pageSize ? offset + pageSize : null,
+    answers: rows.map(row => answerSummarySchema.parse(readAnswer(row.record))) };
+}
+
+const isAnswerOperation = (operation: AskOperation): operation is AnswerOperation =>
+  operation.action === "post-answer" || operation.action === "get-answer" || operation.action === "open-answer" || operation.action === "list-answers";
+
+function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link }: Omit<AskAccess, "delivery">):
+  OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
+  const existing = db.prepare("SELECT record FROM answers WHERE id = ?").get(operation.id)?.record;
+  const answer = existing === undefined ? undefined : readAnswer(existing);
+  if (answer !== undefined && !operator && (answer.machine !== machine || owner === undefined)) {
+    return { code: "not-found", message: "Answer not found" };
+  }
+  const rebind = () => {
+    if (answer === undefined || operator || owner === undefined || answer.owner === owner) return;
+    db.prepare("UPDATE answers SET record = json_set(record, '$.owner', ?) WHERE id = ?").run(owner, answer.id);
+    answer.owner = owner;
+  };
+  const detail = (stored: StoredAnswer) => ({ kind: "answer" as const, link, answer: answerSchema.parse(stored) });
+  if (operation.action === "post-answer") {
+    if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Answer access denied" };
+    if (link === null) return { code: "not-implemented", message: "Answer link unavailable" };
+    const { id, crew, title, question, body } = operation;
+    const postHash = createHash("sha256").update(JSON.stringify([crew, title, question, body])).digest("hex");
+    if (answer !== undefined) {
+      if (answer.postHash !== postHash) return { code: "validation-failed", message: "Answer ID already used" };
+      rebind();
+      return detail(answer);
+    }
+    if (unreadCount(db) >= maxUnread) return { code: "validation-failed", message: "Too many unread answers" };
+    const posted: StoredAnswer = { id, machine, owner, postHash, crew, title, question, body, createdAt: new Date().toISOString(), readAt: null };
+    db.prepare("INSERT INTO answers SELECT ?, coalesce(max(position), 0) + 1, 1, ? FROM answers").run(id, JSON.stringify(posted));
+    return detail(posted);
+  }
+  if (answer === undefined) return { code: "not-found", message: "Answer not found" };
+  rebind();
+  if (operation.action === "get-answer" || answer.readAt !== null) return detail(answer);
+  const read = { ...answer, readAt: new Date().toISOString() };
+  db.prepare("UPDATE answers SET unread = 0, record = ? WHERE id = ?").run(JSON.stringify(read), answer.id);
+  return detail(read);
+}
+
+type AnswerAccess = Pick<AskAccess, "operator" | "machine" | "owner"> & { origin: URL | undefined; current: boolean };
+
+function answerRequest(open: () => DatabaseSync, operation: AnswerOperation, { origin, current, ...access }: AnswerAccess):
+  OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
+  const permitted = operation.action === "post-answer" ? access.machine !== undefined
+    : operation.action === "get-answer" ? access.operator || access.machine !== undefined : access.operator;
+  if (!permitted || !current) return { code: "unauthorized", message: "Answer access denied" };
+  const link = origin === undefined || operation.action === "list-answers" ? null : new URL(`${OPERATOR_ANSWERS_PATH}/${operation.id}`, origin).href;
+  const db = open();
+  return operation.action === "list-answers" ? listAnswers(db, operation.offset)
+    : askTransaction(db, () => answerOperation(db, operation, { ...access, link }));
+}
+
+function answerReply(requestId: string, open: () => DatabaseSync, operation: AnswerOperation, access: AnswerAccess): ErrorMessage | OperatorAskResultMessage {
+  const outcome = answerRequest(open, operation, access);
+  return "code" in outcome ? { type: "error", requestId, ...outcome } : { type: "operator.ask.result", requestId, result: outcome };
+}
+
+function changeAsk(ask: StoredAsk, operation: Extract<AskOperation, { action: "update" | "withdraw" | "answer" }>, updatedAt: string): string | undefined {
+  if (ask.status !== "open") return "Ask is closed";
+  if (operation.action === "answer" && operation.updatedAt !== ask.updatedAt) return "Ask changed. Review it again.";
+  ask.updatedAt = updatedAt;
+  switch (operation.action) {
+    case "update": ask.body = operation.body; break;
+    case "withdraw": ask.status = "withdrawn"; break;
+    case "answer": ask.status = "answered"; ask.answer = operation.answer; break;
+  }
+  return undefined;
+}
+
+
+export function isCurrentLane(context: RouterHandlerContext): context is RouterHandlerContext & { laneAskOwner: string } {
+  return context.laneAskOwner !== undefined && context.revoked?.aborted === false && context.laneCredentialCurrent?.() === true;
+}
+
+export function askOwner(credential: AdmittedCredential | undefined): string | undefined {
+  return credential === undefined ? undefined
+    : createHash("sha256").update(`${credential.credentialGeneration}:${credential.secretHash}`).digest("hex");
+}
+
+type AskDisposition = AskHandler & {
+  close(): void;
+  disconnect(context: RouterHandlerContext): void;
+  openDatabase: () => DatabaseSync | undefined;
+  readDirectorDesignation: () => DirectorDesignation | null;
+  postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
+};
+
+type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
+
+export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort): AskDisposition {
+  const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
+  const lifetime = new AbortController();
+  const sending = new Set<string>();
+  const subscribers = new Set<RouterHandlerContext>();
+  let db: DatabaseSync | undefined;
+  let closed = !hosted;
+  const store = () => db ??= openAsks(path);
+
+  const pendingReviews = new Set<string>();
+  function flushReviewReceipts(): void {
+    if (review === undefined || closed) return;
+    const database = store();
+    const rows = database.prepare("SELECT record FROM asks WHERE json_extract(record, '$.reviewReceipt') = 'pending' " +
+      "AND json_extract(record, '$.reviewClaimConflict') IS NULL").all();
+    for (const row of rows) {
+      const ask = readAsk(row.record);
+      if (pendingReviews.has(ask.id)) continue;
+      const reviewOwner = ask.reviewOwner ?? ask.owner;
+      if (ask.reviewDestination === undefined || ask.reviewAnsweredAt === undefined) {
+        review.onError(new Error("Pending approval has no receipt scope"));
+        if (ask.reviewWriteStarted === false) {
+          database.prepare("UPDATE asks SET record = json_set(record, '$.reviewReceipt', 'unavailable') WHERE id = ?").run(ask.id);
+        }
+        continue;
+      }
+      pendingReviews.add(ask.id);
+      const markWrite = (started: boolean) => database.prepare("UPDATE asks SET record = json_set(record, '$.reviewWriteStarted', json(?)) " +
+        "WHERE id = ? AND json_extract(record, '$.reviewReceipt') = 'pending' AND json_extract(record, '$.reviewWriteStarted') = ?")
+        .run(JSON.stringify(started), ask.id, Number(!started));
+      void sendReviewReceipt(review, { nodeId: ask.machine, owner: reviewOwner, destinationDigest: ask.reviewDestination },
+        ask, ask.reviewAnsweredAt, lifetime.signal, ask.reviewWriteStarted !== false, () => {
+          if (markWrite(true).changes !== 1) throw new Error("Review approval no longer pending");
+        }).then(state => {
+          if (closed || state === "pending") return;
+          if (state === "queued") { markWrite(false); return; }
+          database.prepare("UPDATE asks SET record = json_set(record, '$.reviewReceipt', ?) WHERE id = ? AND json_extract(record, '$.reviewReceipt') = 'pending'")
+            .run(state, ask.id);
+        }).catch(error => review.onError(error)).finally(() => pendingReviews.delete(ask.id));
+    }
+  }
+  const flush = () => { try { flushReviewReceipts(); } catch (error) { review?.onError(error); } };
+  const retryReceipts = review === undefined || closed ? undefined : setInterval(flush, 5_000).unref();
+  if (retryReceipts !== undefined) queueMicrotask(flush);
+
+  function deliver(ask: StoredAsk, manualRetry: boolean, director = false): void {
+    const recipient = director ? ask.directorDelivery : ask;
+    if (delivery === undefined || recipient?.target === undefined || recipient.machine === undefined || ask.answer === null) return;
+    const message = { ...ask, recipientTarget: recipient.target, updatedAt: recipient.updatedAt, answer: ask.answer, recipientMachine: recipient.machine, director };
+    const key = deliveryKey(ask.id, director);
+    sending.add(key);
+    const settle = (result: DeliveryResult | { delivery: "sending" }, final = true): boolean => {
+      // An in-flight receipt can outlive the sidecar connection.
+      const store = !closed && db !== undefined ? db : result.delivery === "delivered" || result.delivery === "not-delivered" ? openAsks(path) : undefined;
+      if (store === undefined) return false;
+      try {
+        return askTransaction(store, () => {
+          const latest = readAsk(store.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id)?.record);
+          const current = director ? latest.directorDelivery : latest;
+          if (current?.updatedAt !== recipient.updatedAt || (current.delivery !== "unconfirmed" && current.delivery !== "sending"
+            && (current.delivery !== "not-delivered" || current.deliveryCheckedAt !== undefined))) return false;
+          if (!final && current.delivery === result.delivery) return true;
+          const deliveryReason = final && result.delivery === "not-delivered" ? result.deliveryReason ?? "Delivery failed" : undefined;
+          const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined };
+          const record = director ? { ...latest, directorDelivery: updated } : updated;
+          store.prepare("UPDATE asks SET record = ? WHERE id = ?").run(JSON.stringify(record), ask.id);
+          return true;
+        });
+      } finally { if (store !== db) store.close(); }
+    };
+    const rebind = (owner: string | undefined): boolean => {
+      if (closed || owner === undefined) return false;
+      const database = store();
+      return askTransaction(database, () => {
+        const row = database.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id);
+        if (row === undefined) return false;
+        const latest = readAsk(row.record);
+        const current = director ? latest.directorDelivery : latest;
+        if (current?.updatedAt !== recipient.updatedAt || latest.machine !== ask.machine) return false;
+        rebindAskOwner(database, latest, owner);
+        return true;
+      });
+    };
+    const reportError = (error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      delivery.onError(new Error(`Ask ${ask.id} delivery could not be settled: ${reason}`, { cause: error }));
+    };
+    void (async () => {
+      try {
+        settle(await delivery.send(message, lifetime.signal, manualRetry, phase => settle({ delivery: phase }, false), result => {
+          try { settle(result); } catch (error) { reportError(error); }
+        }, rebind));
+      } catch (error) { reportError(error); }
+      finally { sending.delete(key); }
+    })();
+  }
+
+  const canSetDirector = (context: RouterHandlerContext) => context.operatorAccess?.assertion !== undefined && isLiveOperator(context);
+
+  function handleDirector(requestId: string, operation: DirectorOperation, context: RouterHandlerContext): void {
+    const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
+    if (closed || !isLiveOperator(context) || delivery === undefined) return fail("unauthorized", "Director designation unavailable");
+    const canSet = canSetDirector(context);
+    if (operation.action === "set-director" && !canSet) return fail("unauthorized", "Operator sign-in (Access) required");
+
+    const database = store();
+    let designation = readDesignation(database);
+    if (operation.action === "set-director") {
+      if ((designation?.updatedAt ?? null) !== operation.expected) return fail("validation-failed", "Director changed, reload");
+      const selected = delivery.selectDirector(operation.ref, operation.occurrenceId);
+      if (selected === undefined) return fail("not-found", "Director candidate unavailable");
+      const saved = writeDesignation(database, selected, operation.expected);
+      if (saved === undefined) return fail("validation-failed", "Director changed, reload");
+      designation = saved;
+    }
+
+    const state = delivery.directorState(designation);
+    let candidates: DirectorSnapshot["candidates"] | undefined;
+    const snapshot = (allowed: boolean, version: number): DirectorSnapshot => ({
+      kind: "director", designation,
+      state: state === "Pane unavailable" && version < DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN ? "Live" : state,
+      canSet: allowed, candidates: allowed ? candidates ??= delivery.directorCandidates() : [],
+    });
+    subscribers.add(context);
+    context.send({ type: "operator.ask.result", requestId, result: snapshot(canSet, context.version) });
+    if (operation.action === "set-director") {
+      for (const subscriber of subscribers) {
+        if (subscriber !== context && isLiveOperator(subscriber)) {
+          subscriber.send({ type: "operator.ask.result", result: snapshot(canSetDirector(subscriber), subscriber.version) });
+        }
+      }
+    }
+  }
+
+  function dispatchAskAnswer(ask: StoredAsk, manualRetry: boolean): void {
+    if (ask.reviewReceipt === "pending") flush();
+    if (ask.delivery === "sending") deliver(ask, manualRetry);
+    if (ask.directorDelivery?.delivery === "sending") deliver(ask, manualRetry, true);
+  }
+
+  async function handleAsk(request: OperatorAskRequestMessage & { operation: Exclude<AskOperation, AnswerOperation | DirectorOperation> }, context: RouterHandlerContext): Promise<void> {
+    const { requestId, operation } = request;
+    const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
+    const operator = isLiveOperator(context);
+    const machine = context.laneNodeId;
+    const owner = context.laneAskOwner;
+    const current = () => !closed && (machine === undefined || isCurrentLane(context));
+    const send = (result: OperatorAskResultMessage["result"]) => context.send({ type: "operator.ask.result", requestId, result });
+    const failure = askRequestFailure(operation, context, operator, current);
+    if (failure !== undefined) return fail(failure.code, failure.message);
+    let verified: AskAccess["verified"];
+    if (operation.action === "post" && (operation.reviewRound !== undefined || operation.reviewAnswers !== undefined)) {
+      const result = await verifyReviewPost(operation, context, store, review);
+      if (!current()) return fail("unauthorized", "Ask access denied");
+      if (result !== undefined && "code" in result) return fail(result.code, result.message);
+      verified = result;
+    }
+    const database = store();
+    if (operation.action === "list") return send(listAsks(database, operation.offset));
+    const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
+    const outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault }, sending);
+    if ("code" in outcome) return fail(outcome.code, outcome.message);
+    if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry");
+    const ask = outcome.ask;
+    const detail = askSchema.parse({ ...ask, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
+    if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
+      detail.directorDelivery.retryableDelivery = false;
+    }
+    send({ kind: "detail", link, ask: detail });
+  }
+
+  function postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    const database = store();
+    if (database.prepare("SELECT 1 FROM asks WHERE id = ?").get(operation.id) !== undefined) return undefined;
+    const crew = askSchema.shape.crew.safeParse(operation.crew);
+    const ticket = askSchema.shape.ticket.safeParse(operation.ticket?.toUpperCase());
+    const outcome = persistAsk(database, {
+      ...operation, crew: crew.success ? crew.data : "Director inbox", ticket: ticket.data,
+    }, {
+      operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, inboxPane: paneId,
+    }, sending);
+    return "code" in outcome ? outcome.message : undefined;
+  }
+
+  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), readDirectorDesignation: () => closed ? null : readDesignation(store()), postInboxAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; }, handle(request, context) {
+    const { operation } = request;
+    if (operation.action === "get-director" || operation.action === "set-director") return handleDirector(request.requestId, operation, context);
+    if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
+    const machine = context.laneNodeId;
+    context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin,
+      current: !closed && (machine === undefined || isCurrentLane(context)) }));
+  } };
+}
+
+function claimReviewApproval(db: DatabaseSync, ask: StoredAsk): void {
+  const scope = ask.reviewRound!;
+  const existing = db.prepare("SELECT id FROM asks WHERE (" + reviewClaimColumns + ") = (?, ?, ?) AND " + activeReviewClaim)
+    .get(scope.repository.toLowerCase(), scope.pr, scope.round);
+  if (existing !== undefined) ask.reviewReceipt = "already-approved";
+}
+
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string };
+type AskFailure = Pick<ErrorMessage, "code" | "message">;
+type AskOutcome = { ask: StoredAsk; changed: boolean } | AskFailure;
+type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
+
+function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean): AskFailure | undefined {
+  const member = laneNodeId !== undefined;
+  const operatorOnly = operation.action === "list" || operation.action === "answer" || operation.action === "retry";
+  const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member;
+  return allowed && current() ? undefined : { code: "unauthorized", message: "Ask access denied" };
+}
+
+async function verifyReviewPost(operation: Extract<AskOperation, { action: "post" }>, context: RouterHandlerContext,
+  store: () => DatabaseSync, review: ReviewRoundPort | undefined): Promise<AskAccess["verified"] | AskFailure> {
+  if (operation.reviewRound === undefined) return { code: "validation-failed", message: "Review round required" };
+  const { laneNodeId: nodeId, laneAskOwner: owner } = context;
+  if (nodeId === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
+  if (operation.reviewAnswers?.length !== 3) return { code: "validation-failed", message: "Three review answers required" };
+  if (store().prepare("SELECT 1 FROM asks WHERE id = ?").get(operation.id) !== undefined) return undefined;
+  const result = await reviewRoundTarget(review, { nodeId, owner }, operation.reviewRound);
+  return "error" in result ? { code: "validation-failed", message: result.error } : result;
+}
+
+function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>): AskOutcome {
+  const answering = operation.action === "answer";
+  return askTransaction(db, () => {
+    const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(operation.id);
+    const existing = recoverQueuedAsk(row?.record, sending);
+    const outcome = prepareAsk(db, existing, operation, access, sending.has(operation.id) || sending.has(deliveryKey(operation.id, true)));
+    if ("code" in outcome) return outcome;
+    if (existing !== undefined && !access.operator && access.owner !== undefined && existing.machine === access.machine) {
+      rebindAskOwner(db, outcome.ask, access.owner);
+    }
+    if (!outcome.changed) return outcome;
+    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask);
+    saveAsk(db, outcome.ask, row?.position, existing?.status);
+    return outcome;
+  });
+}
+
+function saveAsk(db: DatabaseSync, ask: StoredAsk, previous: SQLOutputValue | undefined, previousStatus: OperatorAsk["status"] | undefined): void {
+  const position = ask.status !== "open" && previousStatus === "open" ? lastSettled(db) + 1 : previous ??
+    Number(db.prepare("SELECT coalesce(min(position), 0) AS first FROM asks WHERE position < 0").get()?.first) - 1;
+  db.prepare("INSERT INTO asks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET position = excluded.position, record = excluded.record")
+    .run(ask.id, position, JSON.stringify(ask));
+}
+
+function deliveryKey(id: string, director: boolean): string {
+  return director ? `${id}:director` : id;
+}
+
+function recoverRecipient(recipient: Pick<OperatorAsk, "delivery" | "deliveryReason">, active: boolean): void {
+  if (active) recipient.delivery = "sending";
+  else if (recipient.delivery === "sending") {
+    recipient.delivery = "not-delivered";
+    recipient.deliveryReason = "Delivery interrupted";
+  }
+}
+
+function recoverQueuedAsk(record: SQLOutputValue | undefined, sending: ReadonlySet<string>): StoredAsk | undefined {
+  if (record === undefined) return undefined;
+  const ask = readAsk(record);
+  recoverRecipient(ask, sending.has(ask.id));
+  if (ask.directorDelivery !== undefined) recoverRecipient(ask.directorDelivery, sending.has(deliveryKey(ask.id, true)));
+  return ask;
+}
+
+function retryRecipient<TRecipient extends DirectorDelivery>(recipient: TRecipient, updatedAt: string): TRecipient | undefined {
+  if (recipient.target === undefined || recipient.machine === undefined || recipient.delivery !== "not-delivered" || recipient.retryableDelivery === false) return undefined;
+  return { ...recipient, updatedAt, delivery: "sending", deliveryReason: undefined, deliveryCheckedAt: undefined, retryableDelivery: undefined };
+}
+
+function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, copyToDirector: boolean): AskOutcome {
+  if (sending || ask.status !== "answered") return { code: "validation-failed", message: "Answer cannot be retried" };
+  const posting = retryRecipient(ask, updatedAt);
+  const director = !copyToDirector || ask.directorDelivery === undefined ? undefined
+    : retryRecipient(ask.directorDelivery, nextAskUpdate(ask.directorDelivery.updatedAt));
+  if (posting === undefined && director === undefined) {
+    return { code: "validation-failed", message: "Answer cannot be retried" };
+  }
+  return { ask: { ...(posting ?? ask), directorDelivery: director ?? ask.directorDelivery }, changed: true };
+}
+
+function nextAskUpdate(updatedAt: string): string {
+  return new Date(Math.max(Date.now(), Date.parse(updatedAt) + 1)).toISOString();
+}
+
+function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation: StoredAskOperation, access: AskAccess, sending: boolean): AskOutcome {
+  // Any member may read an ask posted on the host, so an orchestrator elsewhere sees the operator's answer.
+  const hostRead = operation.action === "get" && access.host !== undefined && existing?.machine === access.host;
+  if (existing !== undefined && !access.operator && !hostRead && (existing.machine !== access.machine || access.owner === undefined)) {
+    return { code: "not-found", message: "Ask not found" };
+  }
+  if (operation.action === "post") return postAsk(db, operation, access, existing);
+  if (existing === undefined) return { code: "not-found", message: "Ask not found" };
+  if (operation.action === "get") return { ask: existing, changed: false };
+  const ask = { ...existing };
+  const updatedAt = nextAskUpdate(ask.updatedAt);
+  if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery?.copiesCrew(ask.crew) === true);
+  const reason = changeAsk(ask, operation, updatedAt);
+  if (reason !== undefined) return { code: "validation-failed", message: reason };
+  if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
+    && operation.answer === APPROVE_REVIEW_ROUND && ask.options.includes(APPROVE_REVIEW_ROUND)) {
+    ask.reviewReceipt = "pending";
+    ask.reviewWriteStarted = false;
+    ask.reviewAnsweredAt = Date.parse(updatedAt);
+  }
+  if (operation.action === "answer") Object.assign(ask, access.delivery?.plan(ask, readDesignation(db))
+    ?? { delivery: "not-delivered", deliveryReason: ask.target === undefined ? "No posting agent" : "Answer delivery unavailable", retryableDelivery: false });
+  return { ask, changed: true };
+}
+
+function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticket, reviewRound, reviewAnswers }: Extract<AskOperation, { action: "post" }>,
+  { machine, owner, link, delivery, verified, inboxPane }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
+  if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
+  if (link === null) return { code: "not-implemented", message: "Ask link unavailable" };
+  // The ticket is a named object, so it never hashes like a pane string; an untagged post keeps its old hash.
+  const postHash = createHash("sha256").update(JSON.stringify([crew, title, body, options, ...(pane === undefined ? [] : [pane]),
+    ...(reviewRound === undefined ? [] : [reviewRound, reviewAnswers]), ...(ticket === undefined ? [] : [{ ticket }])])).digest("hex");
+  if (existing !== undefined) return existing.postHash === postHash ? { ask: existing, changed: false }
+    : { code: "validation-failed", message: "Ask ID already used" };
+  if (openCount(db) >= maxOpen) return { code: "validation-failed", message: "Too many open asks" };
+  const requestedPane = pane ?? inboxPane;
+  const resolved = requestedPane === undefined ? undefined : delivery?.resolve(machine, requestedPane);
+  if (pane !== undefined && resolved === "starting") return { code: "not-found", message: "Agent not started yet. Post again once it starts." };
+  const target = resolved === "starting" ? undefined : resolved;
+  if (pane !== undefined && target === undefined) return { code: "not-found", message: "Posting pane unavailable" };
+  const choices = verified === undefined ? options : [...new Set([APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, ...options])];
+  if (!askSchema.shape.options.safeParse(choices).success) return { code: "validation-failed", message: "Too many review options" };
+  const now = new Date().toISOString();
+  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }),
+    ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
+    status: "open", createdAt: now, updatedAt: now, answer: null, target,
+    deliveryPane: target?.paneId, deliveryAgent: target?.name };
+  return { ask, changed: true };
+}

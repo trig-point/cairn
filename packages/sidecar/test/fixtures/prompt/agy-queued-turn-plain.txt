@@ -1,0 +1,7 @@
+● Ran 2 commands (ctrl+o to expand)
+⣾  Running command... 1s
+▸ queued note for the agent (alt+m to send immediately)
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  Press up to edit queued messages                                                  Gemini 4 Neon · high

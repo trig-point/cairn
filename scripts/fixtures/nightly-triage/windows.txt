@@ -1,0 +1,21 @@
+2026-11-04T14:58:40.6703942Z ##[group]@cairn/cli test
+2026-11-04T15:00:51.4511451Z TEST_FILE_FINISHED test\corpus-init.test.mts failed ms=128042
+2026-11-04T15:05:28.1166674Z test at test\corpus-init.test.mts:181:6
+2026-11-04T15:05:28.1167158Z ✖ CAI-3198: once the kept checkout is removed, a rerun of uninstall removes what was kept for it and names its deploy key (6187.2857ms)
+2026-11-04T15:05:28.1167717Z   AssertionError [ERR_ASSERTION]: cairn corpus init refused: CORPUS_TOOL_UNAVAILABLE: git
+2026-11-04T15:05:28.1168006Z
+2026-11-04T15:05:28.1168101Z   1 !== 0
+2026-11-04T15:05:28.1168193Z
+2026-11-04T15:05:28.1168405Z       at file:///E:/runners/cairn/_work/cairn/cairn/packages/cli/test/corpus-init.test.mts:182:10
+2026-11-04T15:05:28.1168877Z       at async withFixture (file:///E:/runners/cairn/_work/cairn/cairn/packages/cli/test/corpus-init.test.mts:114:5)
+2026-11-04T15:05:28.1169176Z       at async Test.run (node:internal/test_runner/test:1054:7)
+2026-11-04T15:05:28.1169521Z       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+2026-11-04T15:05:28.1169740Z     generatedMessage: false,
+2026-11-04T15:05:28.1169868Z     code: 'ERR_ASSERTION',
+2026-11-04T15:05:28.1169986Z     actual: 1,
+2026-11-04T15:05:28.1170099Z     expected: 0,
+2026-11-04T15:05:28.1170210Z     operator: 'strictEqual',
+2026-11-04T15:05:28.1170330Z     diff: 'simple'
+2026-11-04T15:05:28.1170429Z   }
+2026-11-04T15:05:28.1170521Z
+##[endgroup]

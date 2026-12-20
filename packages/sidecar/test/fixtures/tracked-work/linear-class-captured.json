@@ -1,0 +1,44 @@
+{
+  "//": "Recorded Dec 11 2026 by the CAI-5462 probes: the class labels (issueLabels, includeArchived), CAI-5045 standard to judgment history row, and CAI-5500 reclassification comment, verbatim.",
+  "labels": [
+    {
+      "id": "405791a1-5511-473e-9b43-8fe677940787",
+      "name": "judgment"
+    },
+    {
+      "id": "7ad79e69-6fb9-4a1a-855b-84ac538b2b90",
+      "name": "standard"
+    },
+    {
+      "id": "fc0435d7-f019-4212-bf9e-4b16da9708cc",
+      "name": "clerical"
+    },
+    {
+      "id": "54ea3ec0-edb3-4044-8ff4-883be4f342cf",
+      "name": "judgment"
+    },
+    {
+      "id": "22f91689-4f33-4422-84ff-de8c68d21c23",
+      "name": "standard"
+    },
+    {
+      "id": "0a2365a1-f174-4314-9810-262012572a4c",
+      "name": "mechanical"
+    }
+  ],
+  "cai5045SwapRow": {
+    "id": "e87eb7d5-e07d-43e1-9604-ed603902f13d",
+    "createdAt": "2026-12-07T01:44:33.544Z",
+    "addedLabelIds": [
+      "54ea3ec0-edb3-4044-8ff4-883be4f342cf"
+    ],
+    "removedLabelIds": [
+      "22f91689-4f33-4422-84ff-de8c68d21c23"
+    ]
+  },
+  "cai5500Comment": {
+    "id": "36d327d5-3cc7-453f-b848-34bf898ad74a",
+    "createdAt": "2026-12-07T18:21:03.284Z",
+    "body": "```json reclassified\n{\"version\":1,\"from\":\"standard\",\"to\":\"judgment\",\"actor\":\"tracker-orch\",\"reason\":\"raise trigger 2: one fault family in R1 and R2 of #2700 (a connection is used before the pasted workspace is checked)\",\"at\":\"2026-12-07T18:22:00Z\"}\n```"
+  }
+}

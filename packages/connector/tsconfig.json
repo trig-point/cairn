@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "noEmit": true,
+    "paths": {
+      "@cairn/host-service": ["../host-service/src/index.ts"],
+      "@cairn/host-service/cliproxy-install": ["../host-service/src/cliproxy-install.ts"],
+      "@cairn/host-service/cliproxy-management": ["../host-service/src/cliproxy-management.ts"],
+      "@cairn/host-service/access-assertion": ["../host-service/src/access-assertion.ts"],
+      "@cairn/agent-environment": ["../agent-environment/src/index.ts"],
+      "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
+      "@cairn/herdr-client": ["../herdr-client/src/index.ts"],
+      "@cairn/model-relay": ["../model-relay/src/index.ts"],
+      "@cairn/corpus-core/aidb-root": ["../corpus-core/src/aidb-root.ts"],
+      "@cairn/contract": ["../contract/src/index.ts"],
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
+      "@cairn/contract/install-receipt": ["../contract/src/install-receipt.ts"],
+      "@cairn/contract/protocol": ["../contract/src/protocol.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts", "scripts/**/*.mts"],
+  "exclude": ["dist"]
+}

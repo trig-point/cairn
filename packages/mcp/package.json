@@ -1,0 +1,28 @@
+{
+  "name": "@cairn/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node scripts/tools-list.smoke.mts && vitest run && node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout \"test/**/*.test.mts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cairn/contract": "workspace:*",
+    "@cairn/corpus-core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fastembed": "^3.0.0",
+    "ws": "8.21.3",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1",
+    "@vitest/coverage-v8": "4.1.11",
+    "esbuild": "0.28.2",
+    "vitest": "^4.1.9"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

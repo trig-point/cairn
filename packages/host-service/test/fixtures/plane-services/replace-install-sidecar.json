@@ -1,0 +1,7 @@
+{
+  "capturedFrom": "CAI-2043 plane-services smoke on JETLINER, 2026-09-29T05:37:54.309Z, call 18 (replace-install)",
+  "operation": "replace-install",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"replaced\",\"task\":{\"actions\":[\"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \\\"C:\\\\fixture\\\\mavis\\\\AppData\\\\Local\\\\Temp\\\\cai-2043-plane-qtkN2K\\\\launchers\\\\cairn-smoke-2043-sidecar.ps1\\\"\"],\"runLevel\":\"Limited\",\"taskPath\":\"\\\\\",\"state\":\"Running\",\"name\":\"cairn-smoke-2043-sidecar\",\"timeLimit\":\"PT0S\",\"restartInterval\":\"PT1M\",\"triggerLimits\":[\"\"],\"restartCount\":999},\"enabled\":true}\r\n",
+  "stderr": ""
+}

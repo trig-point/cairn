@@ -1,0 +1,565 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, type ExternalRef, type Observation, type RefreshScope, type StoredSnapshot } from "../src/tracked-work.ts";
+import { MAX_TRACKED_WORK_REPLY_BYTES } from "../src/message-table.ts";
+import {
+  MAX_RETAINED_CROSS_PROJECT_MEMBERS,
+  TRACKED_WORK_NOT_REPORTING_REASONS,
+  TRACKED_WORK_PAGE_MAX_BYTES,
+  TRACKED_WORK_REQUEST_MAX_BYTES,
+  TRACKED_WORK_SECTIONS,
+  TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
+  TRACKED_WORK_SLICE_MAX_BYTES,
+  TRACKED_WORK_SLICE_MAX_ROWS,
+  TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  TRACKED_WORK_SUMMARY_MAX_BYTES,
+  decodeTrackedWorkPage,
+  decodeTrackedWorkPageTolerant,
+  decodeTrackedWorkSlice,
+  decodeTrackedWorkSliceRequest,
+  decodeTrackedWorkSummary,
+  encodeTrackedWorkSliceRequest,
+  decodeTrackedWorkPageRequest,
+  encodeTrackedWorkPageRequest,
+  deriveSourceStatuses,
+  encodeTrackedWorkPage,
+  encodeTrackedWorkSummary,
+  projectDetailSchema,
+  projectStatusSchema,
+  railEntrySchema,
+  rowStateSchema,
+  trackedWorkPageSchema,
+  type SourceEvidence,
+  type SubjectRow,
+} from "../src/tracked-work-page.ts";
+import { trackedWorkSamplePage, webV1WorstCasePage } from "../src/tracked-work-page.testing.ts";
+
+const sample = trackedWorkSamplePage();
+const detailOf = (page: typeof sample) => {
+  assert.equal(page.selection.kind, "project");
+  return page.selection.detail;
+};
+const linear = (identifier: string) => ({ connectionId: "linear-personal", externalId: identifier });
+const trackedTicket = { where: "tracked", identifier: "CAI-4295", itemId: "owner", projectName: "Review service",
+  category: "completed", workflowStateName: "Done", url: "https://linear.app/cairn/issue/CAI-4295" } as const;
+
+void test("CAI-6187: keel tickets are optional and every location has a strict payload", () => {
+  const full = detailOf(webV1WorstCasePage);
+  const keel = full.keel!;
+  const parse = (fields: object) => projectDetailSchema.safeParse({ ...full, keel: { ...keel, tasks: [{ ...keel.tasks[0], ...fields }] } });
+  assert.ok(parse({}).success);
+  assert.ok(parse({ ticket: null }).success);
+  for (const ticket of [trackedTicket, { ...trackedTicket, projectName: null }, { identifier: "CAI-1", where: "here" }, { identifier: "CAI-1", where: "external" }]) {
+    assert.ok(parse({ ticket }).success, JSON.stringify(ticket));
+    assert.equal(parse({ ticket: { ...ticket, issueRef: linear(ticket.identifier) } }).success, false);
+  }
+  for (const ticket of [{ ...trackedTicket, where: "elsewhere" }, { ...trackedTicket, category: "done" }, { ...trackedTicket, url: "file:///ticket" },
+    { ...trackedTicket, identifier: "x".repeat(201) }, { ...trackedTicket, workflowStateName: "x".repeat(201) }, { ...trackedTicket, projectName: "x".repeat(501) }]) {
+    assert.equal(parse({ ticket }).success, false, JSON.stringify(ticket));
+  }
+});
+
+void test("CAI-6187: fifty retained completions and a tracked ticket on every worst-case task fit the summary and frame caps", () => {
+  const full = detailOf(webV1WorstCasePage);
+  const keel = full.keel!;
+  const retained = Array.from({ length: MAX_RETAINED_CROSS_PROJECT_MEMBERS }, (_unused, index) => {
+    const identifier = `CAI-${8000 + index}`;
+    return { ...full.members![0]!, issueRef: linear(identifier), identifier, category: "completed", workflowStateName: "Done",
+      completedAt: sample.readAt, stage: "done-without-pr" };
+  });
+  const list = { rows: retained.length, revision: "A".repeat(22) };
+  const detail = { ...full, keel: { ...keel, tasks: keel.tasks.map((task) => ({ ...task, ticket: trackedTicket })) }, members: [...full.members!, ...retained],
+    completed: { count: retained.length, list, latest: null }, pullRequests: { distinct: 0, list: { ...list, rows: 0 } }, keelNotes: { notInKeel: 0 }, notes: [] };
+  const reply = (members: unknown) => ({ ...webV1WorstCasePage, selection: { kind: "project", detail: { ...detail, members } } });
+  for (const [records, reasonLength] of [[8, 280], [CLASS_CHANGES_SHOWN, CLASS_CHANGE_REASON_MAX]] as const) {
+    const record = { record: "matched", from: "standard", to: "judgment", changedAt: sample.readAt, actor: "a".repeat(CLASS_CHANGE_ACTOR_MAX), reason: "r".repeat(reasonLength) };
+    const withHistory = retained.map((member) => ({ ...member, classChanges: { records: Array.from({ length: records }, () => record), earlier: 0, unreadableComments: 0 } }));
+    const untrimmed = encodeTrackedWorkSummary(reply([...full.members!, ...withHistory]));
+    assert.equal(untrimmed.ok ? "ok" : untrimmed.failure, "too-large");
+  }
+  const encoded = encodeTrackedWorkSummary(reply(detail.members));
+  assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
+  assert.ok(byteLength(encoded.value) < TRACKED_WORK_SUMMARY_MAX_BYTES);
+  const frame = { type: "tracked-work.summary.snapshot", requestId: "r".repeat(64), summary: encoded.value };
+  assert.ok(byteLength(JSON.stringify(frame)) < TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES);
+  const flagged = { ...full.members![0], inAnotherKeel: true };
+  const decoded = decodeTrackedWorkSummary(JSON.stringify(reply([flagged, ...detail.members.slice(1)])));
+  assert.ok(decoded.ok && decoded.value.selection.kind === "project");
+  assert.equal(decoded.value.selection.detail.members?.[0]?.inAnotherKeel, true);
+  const malformed = encodeTrackedWorkSummary(reply([{ ...flagged, inAnotherKeel: "yes" }, ...detail.members.slice(1)]));
+  assert.equal(malformed.ok ? "ok" : malformed.failure, "invalid");
+});
+
+void test("CAI-5410: both samples parse for every selection, and the worst case fits the reply limit", () => {
+  for (const project of [null, ...sample.rail.map((entry) => entry.itemId), "not-on-the-rail"]) {
+    assert.ok(trackedWorkPageSchema.safeParse(trackedWorkSamplePage(project)).success, String(project));
+  }
+  assert.equal(trackedWorkSamplePage("not-on-the-rail").selection.kind, "missing");
+  assert.deepEqual(sample.rail.map((entry) => entry.status.word), ["in-progress", "blocked", "done", "not-started", "not-read-yet"]);
+  const encoded = encodeTrackedWorkPage(webV1WorstCasePage);
+  assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
+  assert.equal(detailOf(webV1WorstCasePage).keel?.tasks.length, 304);
+  assert.deepEqual(webV1WorstCasePage.sources, {
+    linear: { state: "connected", oldestConfirmedAt: "2026-12-05T23:50:00Z", failedOrUnread: 0 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 }, // no member is completed, so no merge read is current
+  });
+});
+
+void test("CAI-5693: a page carries one line per silent machine with one of six reason codes, and refuses any other code", () => {
+  assert.deepEqual(TRACKED_WORK_NOT_REPORTING_REASONS, [
+    "offline", "never-connected", "connector-too-old", "roster-not-sent", "roster-stale", "host-not-set-up",
+  ]);
+  const silent = { machine: "linux-host", reason: "offline" };
+  assert.ok(trackedWorkPageSchema.safeParse({ ...sample, notReporting: [silent] }).success);
+  for (const reason of ["revoked", "Offline. Start the machine or its Cairn connector.", ""]) {
+    assert.equal(trackedWorkPageSchema.safeParse({ ...sample, notReporting: [{ ...silent, reason }] }).success, false, reason);
+  }
+  assert.equal(trackedWorkPageSchema.safeParse({ ...sample, notReporting: [{ ...silent, text: "extra" }] }).success, false, "no free text rides along");
+});
+
+void test("CAI-5410: a project status is never in review or waiting on a read, while a ticket row state can be in review", () => {
+  for (const word of ["in-review", "unreachable", "waiting-for-deploy"]) assert.equal(projectStatusSchema.safeParse({ word }).success, false, word);
+  assert.equal(rowStateSchema.parse("in-review"), "in-review");
+  assert.equal(projectStatusSchema.safeParse({ word: "blocked" }).success, false, "blocked needs its reason");
+});
+
+void test("CAI-5410: each source has one status, and a source not read yet shows no time", () => {
+  const withSources = (sources: object) => trackedWorkPageSchema.safeParse({ ...sample, sources }).success;
+  const { linear: linearStatus, github: githubStatus } = sample.sources;
+  assert.ok(withSources({ linear: linearStatus, github: githubStatus }));
+  assert.equal(withSources({ linear: linearStatus }), false, "GitHub has no status");
+  const time = sample.readAt;
+  assert.equal(withSources({ linear: { state: "not-read-yet", oldestConfirmedAt: time, failedOrUnread: 0 }, github: githubStatus }), false, "not read yet with a time");
+  assert.equal(withSources({ linear: { state: "connected", oldestConfirmedAt: time, failedOrUnread: 1 }, github: githubStatus }), false, "connected with a failure");
+  assert.equal(withSources({ linear: { state: "partial", oldestConfirmedAt: time, failedOrUnread: 0 }, github: githubStatus }), false, "partial with nothing failed");
+});
+
+void test("CAI-5410: a confirmed empty membership and a membership not read yet are different values", () => {
+  assert.deepEqual(detailOf(trackedWorkSamplePage("antigravity")).members, []);
+  assert.equal(detailOf(trackedWorkSamplePage("muse")).members, null);
+});
+
+void test("CAI-5410: a rail entry carrying ticket or keel bodies is refused", () => {
+  const [entry] = sample.rail;
+  assert.ok(railEntrySchema.safeParse(entry).success);
+  assert.equal(railEntrySchema.safeParse({ ...entry, members: detailOf(sample).members }).success, false);
+  assert.equal(railEntrySchema.safeParse({ ...entry, keel: { sections: [], tasks: [], criticalPath: [] } }).success, false);
+});
+
+/**
+ * Read by hand from the json keel block of openspec/changes/cross-machine-control-plane/tasks.md at 2c5285b3e (main): a
+ * task maps to the ticket its block row names, and a null block ticket maps to nothing, whatever the task line names.
+ * Every non-null block ticket is listed.
+ */
+const PREVIEW_TICKET: Readonly<Record<string, string | null>> = {
+  "1.5": null, // its line names CAI-1374 as landing history
+  "6.3": null, // never CAI-1648, the ticket for 10.13's subject
+  "5.8": null, // its line names two tickets
+  "9.1": null, // its line names CAI-2024
+  "16.1": null, // its line names CAI-2856
+  "9.8": "CAI-3283",
+  "11.13": "CAI-3278", // CAI-2224 is Done
+  "11.17": "CAI-3280",
+  "14.6": "CAI-3277",
+  "14.7": "CAI-3281",
+  "14.9": "CAI-3282",
+  "16.13": "CAI-3279",
+  "17.9": "CAI-3545",
+  "20.1": "CAI-3246",
+  "20.2": "CAI-3474",
+  "20.3": "CAI-3479",
+  "20.4": "CAI-3496",
+  "22.2": "CAI-3224",
+  "22.3": "CAI-3180",
+  "22.5": "CAI-3250",
+  "22.6": "CAI-3288",
+  "22.7": "CAI-3300",
+};
+
+void test("CAI-5410: the preview maps keel tasks by the keel block rule and keeps historical tasks as task numbers", () => {
+  const worst = detailOf(webV1WorstCasePage);
+  const mapped = new Map(worst.taskMapping.map((row) => [row.task, row.issueRef.externalId]));
+  for (const [task, ticket] of Object.entries(PREVIEW_TICKET)) assert.equal(mapped.get(task) ?? null, ticket, task);
+  assert.deepEqual([...mapped.keys()].sort(), Object.entries(PREVIEW_TICKET).filter(([, ticket]) => ticket !== null).map(([task]) => task).sort(), "only block tickets map");
+  const members = new Map((worst.members ?? []).map((member) => [member.identifier, member]));
+  assert.equal(members.has("CAI-1648"), false, "no member for 6.3");
+  assert.equal(members.has("CAI-2224"), false, "no member for 11.13's Done ticket");
+  const titles = new Map(worst.keel?.tasks.map((task) => [task.task, task.title]));
+  for (const row of worst.taskMapping) assert.equal(members.get(row.issueRef.externalId)?.title, titles.get(row.task), row.task);
+});
+
+const byteLength = (json: string) => new TextEncoder().encode(json).byteLength;
+
+void test("CAI-5410: a reply one UTF-8 byte over the limit is refused, and one at the limit is accepted", () => {
+  assert.equal(TRACKED_WORK_PAGE_MAX_BYTES, 1_835_008, "the published limit, written out");
+  assert.ok(MAX_TRACKED_WORK_REPLY_BYTES < 4_194_304, "the reply fits the uplink's frame");
+  const json = JSON.stringify({ ...sample, tiers: sample.tiers.map((tier) => ({ ...tier, label: `${tier.label} €` })) });
+  const outcome = (bytes: number) => {
+    const decoded = decodeTrackedWorkPage(json + " ".repeat(bytes - byteLength(json)));
+    return decoded.ok ? "ok" : decoded.failure;
+  };
+  assert.equal(outcome(1_835_008), "ok");
+  assert.equal(outcome(1_835_009), "too-large");
+});
+
+void test("CAI-5519: a page the size of the real 1,190-ticket Web V1 project encodes, though it is over the old 512 KiB limit", () => {
+  const template = detailOf(sample);
+  const sized = <Row,>(build: (padding: string) => Row, bytes: number) => build("x".repeat(bytes - byteLength(JSON.stringify(build("")))));
+  const member = sized((title) => ({ ...template.members![0]!, title: `T${title}` }), 497 - 1);
+  const pullRequest = sized((name) => ({ prRef: linear("PR"), issueRef: member.issueRef, name: `P${name}`, url: null, merge: null, review: null }), 232 - 1);
+  const note = sized((externalId) => ({ code: "linked-pr-missing", subject: { connectionId: "linear", externalId: `N${externalId}` } }), 199);
+  const detail = { ...template, members: Array(1190).fill(member), pullRequests: Array(1196).fill(pullRequest), notes: Array(726).fill(note) };
+  const encoded = encodeTrackedWorkPage({ ...sample, selection: { kind: "project", detail } });
+  assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
+  assert.ok(byteLength(encoded.value) > 1_000_000, `${byteLength(encoded.value)} bytes, the measured reply was 1,015,463`);
+});
+
+void test("CAI-5467: a reply decodes with or without notSetUp, and an unknown section or field is still refused", () => {
+  assert.deepEqual(TRACKED_WORK_SECTIONS, ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge", "directors"]);
+  const outcome = (page: unknown) => {
+    const decoded = decodeTrackedWorkPage(JSON.stringify(page));
+    return decoded.ok ? decoded.value.notSetUp ?? "absent" : decoded.failure;
+  };
+  assert.equal(outcome(sample), "absent");
+  assert.deepEqual(outcome({ ...sample, notSetUp: ["lanes", "keel"] }), ["lanes", "keel"]);
+  assert.deepEqual(outcome({ ...sample, notSetUp: [] }), []);
+  assert.equal(outcome({ ...sample, notSetUp: ["director"] }), "invalid");
+  assert.equal(outcome({ ...sample, notSetUpLater: [] }), "invalid");
+});
+
+void test("CAI-5467: the largest valid request fits its bound, a longer one is refused, and the reply cap holds the worst escaped page", () => {
+  const worst = "\u0001".repeat(200);
+  const largest = { directors: { scope: "director", director: { name: worst, node: worst } }, project: worst };
+  const encoded = encodeTrackedWorkPageRequest(largest);
+  assert.ok(encoded.ok && byteLength(encoded.value) <= TRACKED_WORK_REQUEST_MAX_BYTES);
+  assert.equal(decodeTrackedWorkPageRequest(encoded.value).ok, true);
+  assert.equal(decodeTrackedWorkPageRequest(`${encoded.value}${" ".repeat(TRACKED_WORK_REQUEST_MAX_BYTES)}`).ok, false);
+  const reply = { type: "tracked-work.page.snapshot", requestId: "r".repeat(64), page: '"'.repeat(TRACKED_WORK_PAGE_MAX_BYTES) };
+  assert.equal(byteLength(JSON.stringify(reply)), MAX_TRACKED_WORK_REPLY_BYTES);
+});
+
+void test("CAI-5521: the summary and slice codecs hold their published caps, and refuse an unknown note, a long slice or an oversized request", () => {
+  assert.deepEqual([TRACKED_WORK_SUMMARY_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, TRACKED_WORK_SLICE_MAX_BYTES, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SLICE_MAX_ROWS],
+    [393_216, 491_520, 131_072, 196_608, 50], "the published caps, written out");
+  const full = detailOf(sample);
+  const list = { rows: 0, revision: "A".repeat(22) };
+  const { members } = full;
+  const detail = { ...full, completed: { count: 0, list, latest: null }, pullRequests: { distinct: 0, list }, keelNotes: { notInKeel: full.keelNotes.notInKeel.length }, notes: [] };
+  const summary = JSON.stringify({ ...sample, selection: { kind: "project", detail } });
+  const worst = "\u0001".repeat(200);
+  const request = { directors: { scope: "director", director: { name: worst, node: worst } }, project: worst, list: "pull-requests", revision: list.revision, cursor: `t1_${"c".repeat(200)}` };
+  const slice = (rows: number) => JSON.stringify({ request, readAt: sample.readAt, result: { kind: "completed", rows: Array(rows).fill(members![0]), nextCursor: null } });
+  const padded = (json: string, size: number) => json + " ".repeat(size - byteLength(json));
+  const outcome = (decoded: { ok: boolean; failure?: string }) => (decoded.ok ? "ok" : decoded.failure);
+  const encodedRequest = encodeTrackedWorkSliceRequest(request);
+  assert.ok(encodedRequest.ok && byteLength(encodedRequest.value) <= TRACKED_WORK_REQUEST_MAX_BYTES, "the largest slice request fits");
+  const cases: readonly [string, () => { ok: boolean; failure?: string }, string][] = [
+    ["a summary at its cap", () => decodeTrackedWorkSummary(padded(summary, TRACKED_WORK_SUMMARY_MAX_BYTES)), "ok"],
+    ["a summary one byte over", () => decodeTrackedWorkSummary(padded(summary, TRACKED_WORK_SUMMARY_MAX_BYTES + 1)), "too-large"],
+    ["a review note grouped by team", () => decodeTrackedWorkSummary(summary.replace('"notes":[]', '"notes":[{"code":"review-state-not-set","teamId":"web","members":3}]')), "ok"],
+    ["an unknown note", () => decodeTrackedWorkSummary(summary.replace('"notes":[]', '"notes":[{"code":"other","teamId":"web","members":3}]')), "invalid"],
+    ["a slice of the most rows at its cap", () => decodeTrackedWorkSlice(padded(slice(TRACKED_WORK_SLICE_MAX_ROWS), TRACKED_WORK_SLICE_MAX_BYTES)), "ok"],
+    ["a slice one byte over", () => decodeTrackedWorkSlice(padded(slice(1), TRACKED_WORK_SLICE_MAX_BYTES + 1)), "too-large"],
+    ["a slice one row over", () => decodeTrackedWorkSlice(slice(TRACKED_WORK_SLICE_MAX_ROWS + 1)), "invalid"],
+    ["a slice request without a revision", () => decodeTrackedWorkSliceRequest(JSON.stringify({ ...request, revision: undefined })), "invalid"],
+    ["a slice request over its cap", () => decodeTrackedWorkSliceRequest(padded(encodedRequest.ok ? encodedRequest.value : "", TRACKED_WORK_REQUEST_MAX_BYTES + 1)), "too-large"],
+  ];
+  for (const [name, decode, expected] of cases) assert.equal(outcome(decode()), expected, name);
+});
+
+void test("CAI-5430: the page and the summary decode every keel note, and refuse one missing its task or with an unknown reason", () => {
+  const keelNotes = [
+    { code: "keel-check-unavailable", read: "keel", reason: "failed", failure: "keel-rejected:duplicate-ticket" },
+    { code: "keel-check-unavailable", read: "membership", reason: "behind-membership", failure: null },
+    { code: "ticket-not-in-keel", subject: linear("CAI-7") },
+    { code: "task-without-ticket", task: "1.3" },
+    { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
+    { code: "task-state-disagrees", task: "1.2", subject: linear("CAI-2"), checked: true },
+    { code: "dependency-disagrees", task: "1.2", subject: linear("CAI-2"), blocker: "CAI-1", edgeIn: "linear" },
+  ];
+  const full = detailOf(sample);
+  const list = { rows: 0, revision: "A".repeat(22) };
+  const summaryDetail = { ...full, completed: { count: 0, list, latest: null }, pullRequests: { distinct: 0, list }, keelNotes: { notInKeel: 0 } };
+  const decode = (notes: readonly unknown[]) => [
+    decodeTrackedWorkPage(JSON.stringify({ ...sample, selection: { kind: "project", detail: { ...full, notes } } })).ok,
+    decodeTrackedWorkSummary(JSON.stringify({ ...sample, selection: { kind: "project", detail: { ...summaryDetail, notes } } })).ok,
+  ];
+  assert.deepEqual(decode(keelNotes), [true, true]);
+  assert.deepEqual(decode([{ code: "task-without-ticket" }]), [false, false], "a task note without its task");
+  assert.deepEqual(decode([{ ...keelNotes[0], reason: "slow" }]), [false, false], "an unknown reason");
+});
+
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 6, 14, minute)).toISOString();
+const NOW = Date.parse(at(60));
+const freshness = { now: NOW, staleAfterMs: { project: 1_800_000, membership: 1_800_000, links: 1_800_000, merge: 1_800_000, keel: 1_800_000 } };
+type Stored<Role extends "project" | "membership" | "links" | "merge"> = Exclude<Observation<Role>, { outcome: "unread" }>;
+const attempt = (readAt: string, sequence = 1) => ({ sequence, startedAt: readAt, readAt, sourceChangedAt: null });
+
+function readRow<Role extends "project" | "membership" | "links" | "merge">(scope: Extract<RefreshScope, { role: Role }>, snapshot: StoredSnapshot<Role>, readAt: string): Stored<Role> {
+  const times = attempt(readAt);
+  return { scope, latest: { ...times, outcome: "read", failure: null }, confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot } };
+}
+const failedLater = <Row extends Stored<"project" | "membership" | "links" | "merge">>(row: Row, failedAt: string): Row =>
+  ({ ...row, latest: { ...attempt(failedAt, 2), outcome: "failed", failure: "502 Bad Gateway" } });
+const neverConfirmed = <Row extends Stored<"project" | "membership" | "links" | "merge">>(row: Row, failedAt: string): Row =>
+  ({ ...failedLater(row, failedAt), confirmed: null, lastGood: null });
+
+const project = { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked-work" };
+const completion = (minute: number) => ({ sourceChangedAt: at(minute), sequence: 1, startedAt: at(minute) });
+function completedMember(identifier: string, minute = 30): StoredSnapshot<"membership">["members"][number] {
+  return {
+    issueRef: linear(identifier), presence: "present", identifier, title: `Ship ${identifier}`, url: `https://linear.app/cairn/issue/${identifier}`,
+    teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: "completed",
+    priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(minute), completedAt: at(minute), completion: completion(minute),
+  };
+}
+const pr = (number: number): ExternalRef => ({ connectionId: "github", externalId: `trig-point/cairn#${number}` });
+const repository = { connectionId: "github", externalId: "trig-point/cairn" };
+const linksScope = (minute = 30) => ({ role: "links", completion: completion(minute) }) as const;
+const mergeScope = (identifier: string, minute = 30) => ({ role: "merge", memberRef: linear(identifier), completion: completion(minute), linkGeneration: 1 }) as const;
+
+/** One item: project and membership read at 14:40, member CAI-1 completed with links to `prs` read at 14:45, each merge read at 14:50. */
+function evidence(prs: readonly number[] = [1]) {
+  const linkRow: SubjectRow<"links"> = {
+    subject: linear("CAI-1"),
+    observation: readRow(linksScope(), { links: prs.map((number) => ({ prRef: pr(number), linkGeneration: 1 })) }, at(45)),
+  };
+  return {
+    items: [{
+      project: readRow({ role: "project" }, project, at(40)),
+      membership: readRow({ role: "membership" }, { members: [completedMember("CAI-1")] }, at(40)),
+    }],
+    links: [linkRow],
+    merges: prs.map((number): SubjectRow<"merge"> => ({ subject: pr(number), observation: readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(50)) })),
+  } satisfies SourceEvidence;
+}
+const statuses = (input: SourceEvidence) => deriveSourceStatuses(input, freshness);
+
+void test("CAI-5410: with zero scopes, or only unread ones, a source is not read yet with no time", () => {
+  assert.deepEqual(statuses({ items: [], links: [], merges: [] }), {
+    linear: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+  });
+  const unread = { outcome: "unread" } as const;
+  assert.deepEqual(statuses({ items: [{ project: unread, membership: unread }], links: [], merges: [] }).linear,
+    { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 2 });
+  assert.deepEqual(statuses(evidence()).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+});
+
+void test("CAI-5410: a source whose reads all failed before any confirmation is partial with no time", () => {
+  const [item] = evidence().items;
+  assert.ok(item);
+  const failed = { project: neverConfirmed(item.project, at(55)), membership: neverConfirmed(item.membership, at(55)) };
+  assert.deepEqual(statuses({ items: [failed], links: [], merges: [] }), {
+    linear: { state: "partial", oldestConfirmedAt: null, failedOrUnread: 2 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+  });
+});
+
+void test("CAI-5410: failed or unread reads beside successes make a partial source that keeps the oldest shown confirmation", () => {
+  const base = evidence([1, 2]);
+  const [item] = base.items;
+  assert.ok(item);
+  const input = { ...base, items: [{ ...item, project: failedLater(item.project, at(58)) }], merges: base.merges.slice(0, 1) };
+  assert.deepEqual(statuses(input), {
+    linear: { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 },
+    github: { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 },
+  });
+});
+
+void test("CAI-5410: one old confirmation makes the source stale and is the time it shows, however recent the others are", () => {
+  const base = evidence();
+  const [item] = base.items;
+  assert.ok(item);
+  const input = { ...base, items: [{ ...item, project: readRow({ role: "project" }, project, at(10)) }] };
+  assert.deepEqual(statuses(input).linear, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 0 });
+  assert.deepEqual(statuses(base).linear, { state: "connected", oldestConfirmedAt: at(40), failedOrUnread: 0 });
+});
+
+void test("CAI-5733: a merged PR's old merge read never dates a source that also has a failed read", () => {
+  const base = evidence([1, 2]);
+  const [first, second] = base.merges;
+  assert.ok(first && second);
+  const merged = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "merged", deliveredRevision: "abc123" }, at(1));
+  const input = { ...base, merges: [{ ...first, observation: merged }, { ...second, observation: neverConfirmed(second.observation, at(58)) }] };
+  assert.deepEqual(statuses(input).github, { state: "partial", oldestConfirmedAt: null, failedOrUnread: 1 });
+  const closed = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "closed-unmerged" }, at(1));
+  assert.deepEqual(statuses({ ...base, merges: [{ ...first, observation: closed }, second] }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+});
+
+void test("CAI-5733: a source with a failed read still says stale when a read that can go stale is past its limit", () => {
+  const base = evidence();
+  const [item] = base.items;
+  assert.ok(item);
+  const oldProjectFailedMembership = { ...item, project: readRow({ role: "project" }, project, at(10)), membership: failedLater(item.membership, at(58)) };
+  assert.deepEqual(statuses({ ...base, items: [oldProjectFailedMembership] }).linear, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 1 });
+});
+
+void test("CAI-5733: a stale open PR dates the source and keeps its failed count beside an old merged PR and a never confirmed one", () => {
+  const base = evidence([1, 2, 3]);
+  const [merged, open, unconfirmed] = base.merges;
+  assert.ok(merged && open && unconfirmed);
+  const mergedRead = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "merged", deliveredRevision: "abc123" }, at(1));
+  const openRead = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(10));
+  const merges = [{ ...merged, observation: mergedRead }, { ...open, observation: openRead }, { ...unconfirmed, observation: neverConfirmed(unconfirmed.observation, at(58)) }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 1 });
+});
+
+void test("CAI-5733: a PR confirmed missing still ages the source beside an old merged PR", () => {
+  const base = evidence([1, 2]);
+  const [merged, missing] = base.merges;
+  assert.ok(merged && missing);
+  const mergedRead = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "merged", deliveredRevision: "abc123" }, at(1));
+  const absence = { ...attempt(at(10), 2), outcome: "absent", snapshot: null } as const;
+  const absentRead = { ...missing.observation, latest: { ...absence, failure: null }, confirmed: absence };
+  const merges = [{ ...merged, observation: mergedRead }, { ...missing, observation: absentRead }];
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 0 });
+});
+
+void test("CAI-5279: an item's own refresh interval decides whether its project and membership reads are stale", () => {
+  const base = evidence();
+  const [item] = base.items;
+  assert.ok(item);
+  const own = (staleAfterMs: number | null) => statuses({ ...base, items: [{ ...item, staleAfterMs: { project: staleAfterMs, membership: staleAfterMs } }] }).linear.state;
+  assert.deepEqual([own(60_000), own(null), own(3_600_000)], ["stale", "connected", "connected"]);
+});
+
+void test("CAI-5410: a removed member's old failure and an earlier completion's failure never count", () => {
+  const base = evidence();
+  const [currentLinks] = base.links;
+  assert.ok(currentLinks);
+  const removedLinks = { subject: linear("CAI-2"), observation: neverConfirmed(readRow(linksScope(), { links: [{ prRef: pr(9), linkGeneration: 1 }] }, at(20)), at(21)) };
+  const earlierCompletion = { subject: linear("CAI-1"), observation: neverConfirmed(readRow(linksScope(5), { links: [] }, at(6)), at(7)) };
+  const removedMerge = { subject: pr(9), observation: neverConfirmed(readRow(mergeScope("CAI-2"), { repositoryRef: repository, state: "open" }, at(22)), at(23)) };
+  const input = { ...base, links: [removedLinks, earlierCompletion, currentLinks], merges: [...base.merges, removedMerge] };
+  assert.deepEqual(statuses(input), statuses(base));
+  assert.deepEqual(Object.values(statuses(input)).map((status) => status.state), ["connected", "connected"]);
+});
+
+void test("CAI-5410: a PR confirmed missing counts as confirmed at its absence, never at its older snapshot", () => {
+  const base = evidence();
+  const [merge] = base.merges;
+  assert.ok(merge);
+  const snapshotAt = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(5));
+  const absence = { ...attempt(at(50), 2), outcome: "absent", snapshot: null } as const;
+  const missing = { ...snapshotAt, latest: { ...absence, failure: null }, confirmed: absence };
+  assert.deepEqual(statuses({ ...base, merges: [{ ...merge, observation: missing }] }).github,
+    { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+});
+
+void test("CAI-5410: a project confirmed gone counts only its project read, whatever membership, links and merges it kept", () => {
+  const base = evidence();
+  const [item] = base.items;
+  assert.ok(item);
+  const absence = { ...attempt(at(55), 2), outcome: "absent", snapshot: null } as const;
+  const gone = { ...item.project, latest: { ...absence, failure: null }, confirmed: absence };
+  assert.deepEqual(statuses({ ...base, items: [{ ...item, project: gone }] }), {
+    linear: { state: "connected", oldestConfirmedAt: at(55), failedOrUnread: 0 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+  });
+});
+
+void test("CAI-5559: an older reader skips a section and fields a newer server adds, and still refuses a bad known value", () => {
+  type Loose = { readAt: string; notSetUp: unknown[]; sources: { github: Record<string, unknown> }; selection: { detail: { pullRequests: [Record<string, unknown>]; members: [Record<string, unknown>] } } };
+  const looseCopy = (page: unknown) => JSON.parse(JSON.stringify(page)) as Loose;
+  const newer = looseCopy({ ...sample, notSetUp: ["keel", "deploys", "merge"] });
+  newer.sources.github.noAccess = "none";
+  newer.selection.detail.pullRequests[0].futureField = "A value";
+  // As a tab from before CAI-5462 drops a member's classChanges.
+  newer.selection.detail.members[0].laterHistory = { records: [] };
+  const decoded = decodeTrackedWorkPageTolerant(JSON.stringify(newer));
+  assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
+  assert.deepEqual(decoded.value, { ...sample, notSetUp: ["keel", "merge"] });
+  assert.equal(decodeTrackedWorkPage(JSON.stringify(newer)).ok, false, "the strict decode still refuses it");
+
+  const failureOf = (change: (page: Loose) => void) => {
+    const page = looseCopy(newer);
+    change(page);
+    const result = decodeTrackedWorkPageTolerant(JSON.stringify(page));
+    return result.ok ? "ok" : result.failure;
+  };
+  assert.equal(failureOf((page) => { page.readAt = "yesterday"; }), "invalid");
+  assert.equal(failureOf((page) => { page.sources.github.state = "elsewhere"; }), "invalid");
+  assert.equal(failureOf((page) => { page.notSetUp.push(7); }), "invalid");
+  assert.equal(failureOf((page) => { page.selection.detail.pullRequests[0].url = "not a link"; }), "invalid");
+  assert.equal(failureOf((page) => { page.selection.detail.members[0].classChanges = { records: [{ record: "later", changedAt: at(1) }], earlier: 0, unreadableComments: 0 }; }), "invalid");
+});
+
+void test("CAI-5565: the PR title and the no-access owners are optional page fields, so the page without them stays valid and a reply with them decodes", () => {
+  type Loose = { selection: { detail: { noAccess?: string[]; pullRequests: [Record<string, unknown>] } } };
+  const plain = JSON.parse(JSON.stringify(sample)) as Loose;
+  assert.equal(decodeTrackedWorkPage(JSON.stringify(plain)).ok, true);
+  const extended = JSON.parse(JSON.stringify(sample)) as Loose;
+  extended.selection.detail.pullRequests[0].title = "Wire the merge phase";
+  extended.selection.detail.noAccess = ["acme"];
+  const decoded = decodeTrackedWorkPage(JSON.stringify(extended));
+  assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
+  assert.deepEqual(decoded.value, extended);
+  extended.selection.detail.pullRequests[0].title = "two\nlines";
+  assert.equal(decodeTrackedWorkPage(JSON.stringify(extended)).ok, false);
+});
+
+void test("CAI-5426: a keel read counts as a GitHub read, a failed attempt makes GitHub partial, and an item with no keel source adds none", () => {
+  const scope = { role: "keel", repository: "trig-point/cairn", changeId: "tracked-work-items" } as const;
+  const snapshot = { sections: [], tasks: [] };
+  const times = attempt(at(40));
+  const accepted: Observation<"keel"> = { scope, latest: { ...times, outcome: "read", failure: null }, confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot } };
+  const failedAfter: Observation<"keel"> = { ...accepted, latest: { ...attempt(at(55), 2), outcome: "failed", failure: "keel-truncated" } };
+  const base = evidence([1]);
+  const status = (keel?: Observation<"keel">) => statuses({ ...base, items: [{ ...base.items[0]!, ...keel === undefined ? {} : { keel } }] });
+  const github = [status(), status(accepted), status(failedAfter), status({ outcome: "unread" })].map((result) => result.github);
+  assert.deepEqual(github, [
+    { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 },
+    { state: "connected", oldestConfirmedAt: at(40), failedOrUnread: 0 },
+    { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 },
+    { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 },
+  ]);
+  assert.deepEqual(status(failedAfter).linear, status().linear);
+});
+
+void test("CAI-5735: a keel read that failed with keel-not-found leaves the GitHub source connected, and any other keel failure still counts", () => {
+  const scope = { role: "keel", repository: "trig-point/tare", changeId: "tracked-work-items" } as const;
+  const keelFailed = (failure: string): Observation<"keel"> => ({ scope, latest: { ...attempt(at(55)), outcome: "failed", failure }, confirmed: null, lastGood: null });
+  const base = evidence([1]);
+  const github = (failure: string) => statuses({ ...base, items: [{ ...base.items[0]!, keel: keelFailed(failure) }] }).github;
+  assert.deepEqual(github("keel-not-found"), { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+  assert.deepEqual([github("keel-truncated"), github("forbidden")].map(({ state }) => state), ["partial", "partial"]);
+});
+
+void test("CAI-5735: a keel that was accepted once and then fails with keel-not-found still counts as a failed GitHub read", () => {
+  const scope = { role: "keel", repository: "trig-point/cairn", changeId: "tracked-work-items" } as const;
+  const snapshot = { sections: [], tasks: [] };
+  const times = attempt(at(40));
+  const archived: Observation<"keel"> = {
+    scope, latest: { ...attempt(at(55), 2), outcome: "failed", failure: "keel-not-found" },
+    confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot },
+  };
+  const base = evidence([1]);
+  assert.deepEqual(statuses({ ...base, items: [{ ...base.items[0]!, keel: archived }] }).github, { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 });
+});
+
+void test("CAI-5779: free lanes is known with a nonnegative safe count or unknown with none, and a part is uppercase letters or absent", () => {
+  type Loose = { freeLanes?: unknown; selection: { detail: { keel: { tasks: Record<string, unknown>[] } } } };
+  const outcome = (change: (page: Loose) => void) => {
+    const page = JSON.parse(JSON.stringify(webV1WorstCasePage)) as Loose;
+    change(page);
+    return decodeTrackedWorkPage(JSON.stringify(page)).ok;
+  };
+  const withPart = (part: unknown) => (page: Loose) => { page.selection.detail.keel.tasks[0]!.part = part; };
+  for (const [name, change, decodes] of [
+    ["a legacy page without either field", () => undefined, true],
+    ["known 0", (page: Loose) => { page.freeLanes = { kind: "known", count: 0 }; }, true],
+    ["known 12", (page: Loose) => { page.freeLanes = { kind: "known", count: 12 }; }, true],
+    ["unknown", (page: Loose) => { page.freeLanes = { kind: "unknown" }; }, true],
+    ["unknown with a count", (page: Loose) => { page.freeLanes = { kind: "unknown", count: 3 }; }, false],
+    ["a negative count", (page: Loose) => { page.freeLanes = { kind: "known", count: -1 }; }, false],
+    ["a fractional count", (page: Loose) => { page.freeLanes = { kind: "known", count: 1.5 }; }, false],
+    ["a count past the safe range", (page: Loose) => { page.freeLanes = { kind: "known", count: Number.MAX_SAFE_INTEGER + 2 }; }, false],
+    ["part AB", withPart("AB"), true],
+    ["an empty part", withPart(""), false],
+    ["a null part", withPart(null), false],
+    ["a lowercase part", withPart("a"), false],
+  ] as const) {
+    assert.equal(outcome(change), decodes, name);
+  }
+});

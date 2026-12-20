@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  createChatSessionController,
+  TRANSCRIPT_READ_DEADLINE_MS,
+  TRANSCRIPT_READ_FLOOR_MS,
+  type ChatSessionController,
+} from "../src/features/chat/controller.ts";
+import type { TranscriptItem } from "../src/features/chat/merge.ts";
+import type { TranscriptReadOutcome, TranscriptReadRequest } from "../src/features/chat/transport.ts";
+import { ChatTranscriptStore } from "../src/features/chat/transport.ts";
+import { chatAvailability } from "../src/features/chat/availability.ts";
+import { SteppedClock } from "./support/transcript-test-support.mts";
+
+interface SentRead {
+  readonly request: TranscriptReadRequest;
+  readonly atMs: number;
+  readonly settle: (outcome: TranscriptReadOutcome) => void;
+}
+
+function createHarness(intervalMs = 1_000) {
+  const clock = new SteppedClock();
+  const sent: SentRead[] = [];
+  const controller = createChatSessionController({
+    nodeId: "orbit",
+    sessionId: "session-a",
+    vendor: "claude",
+    clock,
+    intervalMs,
+    readTranscript: (request, onSettle) => {
+      sent.push({ request, atMs: clock.now(), settle: onSettle });
+      return `read-${String(sent.length)}`;
+    },
+    abandonRead: () => undefined,
+  });
+  return { clock, sent, controller };
+}
+
+function message(itemId: string, revision = 1, kind: "you" | "agent" = "agent"): TranscriptItem {
+  return {
+    kind,
+    itemId,
+    revision,
+    recordedAt: "2026-09-29T16:00:00.000Z",
+    text: `${itemId} r${String(revision)}`,
+    clip: { clipped: false },
+    abandoned: false,
+  };
+}
+
+function page(items: readonly TranscriptItem[], cursor: string, reachedEnd = true): TranscriptReadOutcome {
+  return { kind: "page", items: [...items], cursor, reachedEnd };
+}
+
+function itemIds(controller: ChatSessionController): readonly string[] {
+  return controller.getState().items.map((item) => item.itemId);
+}
+
+// Session order is s1, s2, s3 and so on; the ids sort differently, so an id sort cannot pass for it.
+const sessionIds = ["m-kilo", "m-bravo", "m-yankee", "m-alpha", "m-tango", "m-echo", "m-zulu", "m-charlie", "m-lima", "m-delta"];
+function sid(sessionPosition: number): string {
+  return sessionIds[sessionPosition - 1] as string;
+}
+
+/**
+ * Opens the chat: the first read is the newest items read forward (oldest first), and the second,
+ * after the floor, the newest items read backward (newest first), which gives the head cursor.
+ */
+function openWithHistory(harness: ReturnType<typeof createHarness>, reachedStart = false): void {
+  harness.controller.setActive(true);
+  const newest = harness.sent.at(-1);
+  assert.deepEqual(newest?.request, { nodeId: "orbit", sessionId: "session-a", vendor: "claude", limit: 50, direction: "after" });
+  newest?.settle(page([message(sid(2)), message(sid(3))], "after-3"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  const history = harness.sent.at(-1);
+  assert.deepEqual(history?.request, { nodeId: "orbit", sessionId: "session-a", vendor: "claude", limit: 50, direction: "before" });
+  history?.settle(page([message(sid(3)), message(sid(2))], "before-2", reachedStart));
+}
+
+void test("every poll asks for the items after the cursor the last forward page returned", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.clock.advance(500);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-3");
+  harness.sent.at(-1)?.settle(page([message(sid(4)), message(sid(5))], "after-5"));
+  harness.clock.advance(1_000);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-5");
+  harness.sent.at(-1)?.settle(page([message(sid(6))], "after-6"));
+  assert.deepEqual(itemIds(harness.controller), [2, 3, 4, 5, 6].map(sid));
+  assert.deepEqual(harness.controller.getState().gapsAfter, []);
+});
+
+void test("a history page that shares nothing with the first page is placed after it, marked, and bridged by older pages", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle(page([message(sid(1)), message(sid(2))], "after-2"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  // More arrived between the two reads than one page holds: the history page starts at s6.
+  harness.sent.at(-1)?.settle(page([message(sid(7)), message(sid(6))], "before-6", false));
+  assert.deepEqual(itemIds(harness.controller), [1, 2, 6, 7].map(sid));
+  assert.deepEqual(harness.controller.getState().gapsAfter, [sid(2)]);
+  assert.equal(harness.controller.getState().fillingGaps, true);
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  const bridge = harness.sent.at(-1);
+  assert.deepEqual({ direction: bridge?.request.direction, cursor: bridge?.request.cursor }, { direction: "before", cursor: "before-6" });
+  bridge?.settle(page([message(sid(5)), message(sid(4))], "before-4", false));
+  assert.deepEqual(itemIds(harness.controller), [1, 2, 4, 5, 6, 7].map(sid));
+  assert.deepEqual(harness.controller.getState().gapsAfter, [sid(2)]);
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(3)), message(sid(2))], "before-2", false));
+  assert.deepEqual(itemIds(harness.controller), [1, 2, 3, 4, 5, 6, 7].map(sid));
+  assert.deepEqual(harness.controller.getState().gapsAfter, []);
+  assert.equal(harness.controller.getState().fillingGaps, false);
+});
+
+void test("a too-soon refusal shows no error and the next poll is served", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.clock.advance(500);
+  harness.sent.at(-1)?.settle({ kind: "refused", code: "too-soon", message: "read again in 500 ms" });
+  assert.equal(harness.controller.getState().status, "ready");
+  assert.equal(harness.controller.getState().failure, null);
+  assert.equal(harness.controller.getState().connectionNote, null);
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS - 1);
+  assert.equal(harness.sent.length, 3, "nothing is sent inside the floor");
+  harness.clock.advance(1);
+  assert.equal(harness.sent.length, 4);
+  harness.sent.at(-1)?.settle(page([message(sid(4))], "after-4"));
+  assert.deepEqual(itemIds(harness.controller), [2, 3, 4].map(sid));
+  assert.equal(harness.controller.getState().failure, null);
+});
+
+void test("the poll runs while Chat is shown and stops on the Terminal side", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.clock.advance(500);
+  harness.sent.at(-1)?.settle(page([], "after-3"));
+  assert.equal(harness.sent.length, 3);
+  harness.controller.setActive(false);
+  harness.clock.advance(60_000);
+  assert.equal(harness.sent.length, 3, "no read while the terminal is shown");
+  harness.controller.setActive(true);
+  assert.equal(harness.sent.length, 4, "showing the chat again polls at once, the interval having passed");
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-3");
+});
+
+void test("a reconnect resumes from the last cursor with nothing lost or doubled", () => {
+  const harness = createHarness();
+  const store = new ChatTranscriptStore();
+  let readCount = 0;
+  const wired: TranscriptReadRequest[] = [];
+  const controller = createChatSessionController({
+    nodeId: "orbit",
+    sessionId: "session-a",
+    vendor: "codex",
+    clock: harness.clock,
+    intervalMs: 1_000,
+    readTranscript: (request, onSettle) => {
+      readCount += 1;
+      store.begin(`read-${String(readCount)}`, request, onSettle);
+      wired.push(request);
+      return `read-${String(readCount)}`;
+    },
+    abandonRead: (requestId) => store.abandon(requestId),
+  });
+  const answer = (requestIndex: number, items: readonly TranscriptItem[], cursor: string): void => {
+    store.receive({
+      type: "transcript.page",
+      requestId: `read-${String(requestIndex)}`,
+      nodeId: "orbit",
+      sessionId: "session-a",
+      items: [...items],
+      cursor,
+      reachedEnd: true,
+    });
+  };
+  controller.setActive(true);
+  answer(1, [message(sid(1), 1, "you"), message(sid(2))], "after-2");
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  answer(2, [message(sid(2)), message(sid(1), 1, "you")], "before-1");
+  harness.clock.advance(500);
+  assert.equal(wired.at(-1)?.cursor, "after-2");
+  store.markConnectionLost();
+  assert.equal(controller.getState().connectionNote, "the connection closed before the machine answered");
+  harness.clock.advance(1_000);
+  assert.equal(wired.at(-1)?.cursor, "after-2", "the read after the reconnect resumes from the same cursor");
+  answer(4, [message(sid(2), 2), message(sid(3))], "after-3");
+  assert.deepEqual(controller.getState().items.map((item) => `${item.itemId}@${String(item.revision)}`), [
+    `${sid(1)}@1`,
+    `${sid(2)}@2`,
+    `${sid(3)}@1`,
+  ]);
+  assert.equal(controller.getState().connectionNote, null);
+});
+
+void test("an older page is asked for with the head cursor and lands above what was shown", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.controller.loadOlder();
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  const older = harness.sent.at(-1);
+  assert.deepEqual({ direction: older?.request.direction, cursor: older?.request.cursor }, { direction: "before", cursor: "before-2" });
+  assert.equal(harness.controller.getState().loadingOlder, true);
+  older?.settle(page([message(sid(1), 1, "you")], "before-1", true));
+  assert.deepEqual(itemIds(harness.controller), [1, 2, 3].map(sid));
+  assert.equal(harness.controller.getState().reachedStart, true);
+  assert.equal(harness.controller.getState().loadingOlder, false);
+});
+
+void test("a stale cursor pages the session again from the newest items, in order, keeping the shown items until they land", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.clock.advance(500);
+  harness.sent.at(-1)?.settle({
+    kind: "refused",
+    code: "transcript-refused",
+    transcriptRefusal: "cursor-stale",
+    message: "the session file changed",
+  });
+  assert.equal(harness.controller.getState().failure, null);
+  assert.deepEqual(itemIds(harness.controller), [2, 3].map(sid));
+  assert.equal(harness.controller.getState().status, "ready");
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  assert.deepEqual({ direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor }, { direction: "after", cursor: undefined });
+  harness.sent.at(-1)?.settle(page([message(sid(4)), message(sid(5))], "after-5"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(5)), message(sid(4))], "before-4", false));
+  assert.deepEqual(itemIds(harness.controller), [4, 5].map(sid));
+});
+
+void test("a refused opening read fails the chat with the machine's reason and stops polling until Try again, which reads in order again", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle({
+    kind: "refused",
+    code: "transcript-refused",
+    transcriptRefusal: "vendor-unsupported",
+    message: "no reader for this vendor",
+  });
+  assert.equal(harness.controller.getState().status, "failed");
+  assert.equal(harness.controller.getState().failure?.transcriptRefusal, "vendor-unsupported");
+  harness.clock.advance(30_000);
+  assert.equal(harness.sent.length, 1);
+  harness.controller.retry();
+  assert.deepEqual({ direction: harness.sent.at(-1)?.request.direction, cursor: harness.sent.at(-1)?.request.cursor }, { direction: "after", cursor: undefined });
+  harness.sent.at(-1)?.settle(page([message(sid(5)), message(sid(6))], "after-6"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  harness.sent.at(-1)?.settle(page([message(sid(6)), message(sid(5)), message(sid(4))], "before-4", false));
+  assert.deepEqual(itemIds(harness.controller), [4, 5, 6].map(sid));
+  assert.deepEqual(harness.controller.getState().gapsAfter, []);
+});
+
+void test("a machine without the transcript capability names itself and the reason, and opens no read", () => {
+  const agent = { agentKind: "claude" as const, machine: "orbit", sessionId: "session-a" };
+  const availability = chatAvailability(agent, { machine: "orbit", feed: "live", since: null, actionCapabilities: ["pane.read"] });
+  assert.equal(availability.kind, "unavailable");
+  assert.match(availability.kind === "unavailable" ? availability.reason : "", /orbit/u);
+  assert.match(availability.kind === "unavailable" ? availability.reason : "", /does not serve conversations/u);
+  assert.deepEqual(
+    chatAvailability(agent, { machine: "orbit", feed: "live", since: null, actionCapabilities: ["transcript.read"] }),
+    { kind: "available", vendor: "claude", sessionId: "session-a" },
+  );
+  assert.deepEqual(
+    chatAvailability({ ...agent, agentKind: "codex", sessionId: null }, {
+      machine: "orbit",
+      feed: "live",
+      since: null,
+      actionCapabilities: ["transcript.read"],
+    }),
+    { kind: "available", vendor: "codex", sessionId: null },
+  );
+  assert.deepEqual(
+    chatAvailability({ ...agent, agentKind: "gemini" }, {
+      machine: "orbit",
+      feed: "live",
+      since: null,
+      actionCapabilities: ["transcript.read"],
+    }),
+    { kind: "available", vendor: "gemini", sessionId: "session-a" },
+  );
+  assert.equal(
+    chatAvailability({ ...agent, agentKind: "gemini", sessionId: null }, {
+      machine: "orbit",
+      feed: "live",
+      since: null,
+      actionCapabilities: ["transcript.read"],
+    }).kind,
+    "unavailable",
+  );
+  assert.equal(
+    chatAvailability({ ...agent, agentKind: "muse" }, {
+      machine: "orbit",
+      feed: "live",
+      since: null,
+      actionCapabilities: ["transcript.read"],
+    }).kind,
+    "unavailable",
+  );
+});
+
+void test("a read that is never answered settles as unanswered at its deadline, shows the note, and the next poll retries from the same cursor", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.clock.advance(500);
+  const lost = harness.sent.at(-1);
+  assert.equal(lost?.request.cursor, "after-3");
+  harness.clock.advance(TRANSCRIPT_READ_DEADLINE_MS - 1);
+  assert.equal(harness.controller.getState().connectionNote, null);
+  assert.equal(harness.sent.length, 3, "no second read while the first is pending");
+  harness.clock.advance(1);
+  assert.match(harness.controller.getState().connectionNote ?? "", /did not answer/u);
+  harness.clock.advance(1_000);
+  assert.equal(harness.sent.length, 4);
+  assert.equal(harness.sent.at(-1)?.request.cursor, "after-3");
+  harness.sent.at(-1)?.settle(page([message(sid(4))], "after-4"));
+  lost?.settle(page([message(sid(9))], "after-9"));
+  assert.deepEqual(itemIds(harness.controller), [2, 3, 4].map(sid), "a late answer to the abandoned read is ignored");
+  assert.equal(harness.controller.getState().connectionNote, null);
+});
+
+
+const TOO_SOON: TranscriptReadOutcome = { kind: "refused", code: "too-soon", message: "read again in 500 ms" };
+
+void test("an older page the operator asked for and refused as too soon is asked for again after the floor", () => {
+  const harness = createHarness();
+  openWithHistory(harness);
+  harness.controller.loadOlder();
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  const older = harness.sent.at(-1);
+  assert.deepEqual({ direction: older?.request.direction, cursor: older?.request.cursor }, { direction: "before", cursor: "before-2" });
+  older?.settle(TOO_SOON);
+  const reads = harness.sent.length;
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  const again = harness.sent.at(-1);
+  assert.equal(harness.sent.length, reads + 1, "the floor only delays the older page");
+  assert.deepEqual({ direction: again?.request.direction, cursor: again?.request.cursor }, { direction: "before", cursor: "before-2" });
+  again?.settle(page([message(sid(1), 1, "you")], "before-1", true));
+  assert.deepEqual(itemIds(harness.controller), [1, 2, 3].map(sid));
+});

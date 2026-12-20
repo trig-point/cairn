@@ -1,0 +1,332 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useParams } from "@tanstack/react-router";
+import { APPROVE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { Button } from "../../shared/ui/button.tsx";
+import { AgentMarkdown } from "../../features/chat/AgentMarkdown.tsx";
+import { Shell } from "../layout/Shell.tsx";
+import { easternTime } from "../../shared/easternTime.ts";
+import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
+import type { OperatorAskClient } from "../../features/transport/index.ts";
+
+const lateReceiptPollWindowMs = 30_000;
+const lateReceiptPollStarts = new WeakMap<object, { attempt: string; startedAt: number }>();
+const detailPath = `${OPERATOR_ASKS_PATH}/$askId` as const;
+const checkpointTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+});
+
+export function AskPage({ title, children, back }: {
+  title: string; children: ReactNode; back?: typeof OPERATOR_ASKS_PATH | typeof OPERATOR_ANSWERS_PATH;
+}): React.JSX.Element {
+  return <Shell backToAgents railless center={(
+    <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-5 px-5 py-8">
+      {back !== undefined && <Link className="text-ink-2 underline" to={back}>{back === OPERATOR_ASKS_PATH ? "Back to asks" : "Back to answers"}</Link>}
+      <h1 className="m-0 break-words text-step-3 font-semibold">{title}</h1>
+      {children}
+    </div>
+  )} />;
+}
+
+function AskMetadata({ ask }: { ask: Pick<OperatorAsk, "crew" | "machine" | "createdAt" | "status"> }): React.JSX.Element {
+  return <p className="m-0 break-words text-ink-2">
+    {ask.crew} ({ask.machine}) · <time dateTime={ask.createdAt}>{easternTime.format(new Date(ask.createdAt))} ET</time> · <span className="capitalize">{ask.status}</span>
+  </p>;
+}
+
+function useAskDetail(askId: string, enabled = true) {
+  const { client, connection } = useAskSession();
+  return useQuery({ queryKey: [...askQueryKey(connection), "detail", askId], enabled: enabled && connection !== 0 && client !== undefined, retry: false,
+    refetchInterval: query => {
+      const ask = query.state.data?.ask;
+      if (ask?.reviewReceipt === "pending") return 1_000;
+      if (ask?.delivery === "sending" || ask?.directorDelivery?.delivery === "sending") return 1_000;
+      if (ask === undefined || (ask.delivery !== "unconfirmed" && ask.directorDelivery?.delivery !== "unconfirmed")) {
+        lateReceiptPollStarts.delete(query);
+        return false;
+      }
+      const attempt = JSON.stringify([ask.updatedAt, ask.deliveryCheckedAt, ask.directorDelivery?.deliveryCheckedAt]);
+      const now = performance.now();
+      const firstSeen = lateReceiptPollStarts.get(query);
+      if (firstSeen?.attempt !== attempt) {
+        lateReceiptPollStarts.set(query, { attempt, startedAt: now });
+        return 1_000;
+      }
+      return now - firstSeen.startedAt < lateReceiptPollWindowMs ? 1_000 : false;
+    },
+    queryFn: async () => {
+      const result = await client?.request({ action: "get", id: askId });
+      if (result?.kind !== "detail") throw new Error("Ask unavailable");
+      return result;
+    },
+  });
+}
+
+function deliveryStatus(delivery: OperatorAsk["delivery"]): string {
+  switch (delivery) {
+    case "delivered": return "Sent";
+    case "sending": return "Sending";
+    case "unconfirmed": return "Delivery unconfirmed";
+    default: return "Not delivered";
+  }
+}
+
+function ReviewRoundDetails({ ask }: { ask: OperatorAsk }): React.JSX.Element | null {
+  const scope = ask.reviewRound;
+  if (scope === undefined) return null;
+  return <>
+    <p>{scope.repository} · PR #{scope.pr} · Round {scope.round} · Checkpoint {scope.checkpoint === 0 ? "None"
+      : <time dateTime={new Date(scope.checkpoint).toISOString()}>{checkpointTime.format(scope.checkpoint)} ET</time>}</p>
+    <dl className="grid gap-3">
+      {REVIEW_ROUND_QUESTIONS.map((question, index) => <div key={question}>
+        <dt className="font-semibold">{question}</dt>
+        <dd className="whitespace-pre-wrap break-words">{ask.reviewAnswers?.[index]}</dd>
+      </div>)}
+    </dl>
+    {ask.reviewReceipt !== undefined && <p role="status">{reviewReceiptStatus(ask.reviewReceipt)}</p>}
+  </>;
+}
+
+function reviewReceiptStatus(status: NonNullable<OperatorAsk["reviewReceipt"]>): string {
+  switch (status) {
+    case "pending": return "Saving approval";
+    case "saved": return "Approval saved";
+    case "unavailable": return "Approval unavailable";
+    case "already-approved": return "Round already approved";
+  }
+}
+
+function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
+  const retry = useAskWrite();
+  const { reset } = retry;
+  // A refused retry's alert is stale once the refetch shows how delivery actually settled.
+  useEffect(() => { reset(); }, [ask.delivery, ask.directorDelivery?.delivery, reset]);
+  const director = ask.directorDelivery;
+  const canRetry = (ask.delivery === "not-delivered" && ask.retryableDelivery !== false)
+    || (director?.delivery === "not-delivered" && director.retryableDelivery !== false);
+  const sending = ask.delivery === "sending" || director?.delivery === "sending";
+  return <>
+    <ReviewRoundDetails ask={ask} />
+    <AgentMarkdown text={ask.body} />
+    <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
+    {ask.status === "answered" && <p role="status">
+      {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
+      {ask.deliveryReason !== undefined && <> · {ask.deliveryReason}</>}
+      {ask.delivery === undefined && <> · No posting pane</>}
+    </p>}
+    {director !== undefined && <p role="status">
+      <strong>Director · </strong>{deliveryStatus(director.delivery)}
+      {director.deliveryReason !== undefined && <> · {director.deliveryReason}</>}
+    </p>}
+    {canRetry && <Button className="w-fit" variant="outline" disabled={retry.isPending || sending}
+      onClick={() => retry.submit({ action: "retry", id: ask.id })}>Retry delivery</Button>}
+    {retry.isError && <p role="alert">{retry.error.message}</p>}
+  </>;
+}
+
+function HistoryRow({ ask }: { ask: Pick<OperatorAsk, "id" | "title" | "crew" | "machine" | "createdAt" | "status"> }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const detail = useAskDetail(ask.id, expanded);
+  return <li className="min-w-0 rounded border border-border p-4">
+    <details onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer break-words font-semibold">{ask.title}</summary>
+      <AskMetadata ask={ask} />
+      {expanded && (detail.data ? <AskContent ask={detail.data.ask} /> : <p role="status">{detail.error?.message ?? "Loading ask"}</p>)}
+    </details>
+  </li>;
+}
+
+type SetDirector = Extract<AskOperation, { action: "set-director" }>;
+
+export function DirectorRow({ director, changingFrom, change, submit, pending }: {
+  director: DirectorSnapshot; changingFrom: string | null | undefined; change: () => void; submit: (operation: SetDirector) => void; pending: boolean;
+}): React.JSX.Element {
+  const { designation, state, candidates, canSet } = director;
+  const replacements = state === "Gone" && designation !== null
+    ? candidates.filter(candidate => candidate.name !== null && candidate.ref.node === designation.ref.node && candidate.name === designation.label)
+    : [];
+  const replacement = replacements.length === 1 ? replacements[0] : undefined;
+  const revision = designation?.updatedAt ?? null;
+  const changing = changingFrom === revision;
+  const pick = changing || state === "Not set" || (state === "Gone" && replacement === undefined);
+  const choose = (candidate: DirectorSnapshot["candidates"][number]) => submit({
+    action: "set-director", ref: candidate.ref, occurrenceId: candidate.occurrenceId, expected: changing ? changingFrom : revision,
+  });
+  return <section className="grid min-w-0 gap-2 rounded border border-border p-4" aria-label="Director">
+    <p className="m-0 break-words"><strong>Director · </strong>
+      {designation !== null && <>{designation.label ?? "Unnamed agent"} · {designation.ref.node} · </>}{state}
+    </p>
+    {!canSet ? <p className="m-0">Operator sign-in (Access) required to set the director</p> : <>
+      {state !== "Not set" && <Button className="w-fit" variant="outline" disabled={pending} onClick={change}>
+        {changing ? "Cancel" : "Change"}
+      </Button>}
+      {!pick && replacement !== undefined && <Button className="h-auto w-fit max-w-full whitespace-normal" variant="outline"
+        disabled={pending} onClick={() => choose(replacement)}>
+        {`Use ${replacement.name} (${replacement.ref.node}, ${replacement.paneId}), new session`}
+      </Button>}
+      {pick && (candidates.length === 0 ? <p className="m-0">No live agents available</p>
+        : <ul aria-label="Choose director" className="m-0 grid max-h-48 list-none gap-2 overflow-y-auto p-0">
+          {candidates.map(candidate => <li key={JSON.stringify([candidate.ref.node, candidate.occurrenceId])}>
+            <Button className="h-auto max-w-full whitespace-normal" variant="outline" disabled={pending} onClick={() => choose(candidate)}>
+              {candidate.name ?? "Unnamed agent"} ({candidate.ref.node}, {candidate.paneId})
+            </Button>
+          </li>)}
+        </ul>)}
+    </>}
+  </section>;
+}
+
+function AskDirector({ client, connection }: { client: OperatorAskClient; connection: number }): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const queryKey = [...askQueryKey(connection), "director"] as const;
+  const [changingFrom, setChangingFrom] = useState<string | null>();
+  const read = useQuery({ queryKey, retry: false, refetchInterval: ASK_POLL_MILLISECONDS, queryFn: async () => {
+    const result = await client.request({ action: "get-director" });
+    if (result.kind !== "director") throw new Error("Director designation unavailable");
+    return result;
+  } });
+  useEffect(() => client.subscribeDirector(snapshot => {
+    queryClient.setQueryData([...askQueryKey(connection), "director"], snapshot);
+  }), [client, connection, queryClient]);
+  const write = useMutation({ mutationFn: async (operation: SetDirector) => {
+    if (client.connection() !== connection) throw new Error("Director designation unavailable");
+    const result = await client.request(operation);
+    if (result.kind !== "director") throw new Error("Director designation unavailable");
+    return result;
+  }, onSuccess: result => {
+    queryClient.setQueryData(queryKey, result);
+    setChangingFrom(undefined);
+  }, onError: () => queryClient.invalidateQueries({ queryKey }) });
+  return <>
+    {read.isError ? <p role="alert">{read.error.message}</p> : read.data === undefined ? <p role="status">Loading director</p>
+      : <DirectorRow director={read.data} changingFrom={changingFrom} change={() => {
+        const revision = read.data?.designation?.updatedAt ?? null;
+        setChangingFrom(value => value === revision ? undefined : revision);
+      }}
+        submit={write.mutate} pending={write.isPending} />}
+    {write.isError && <p role="alert">{write.error.message}</p>}
+  </>;
+}
+
+export function OperatorAsksPage(): React.JSX.Element {
+  const { client, connection } = useAskSession();
+  const [offset, setOffset] = useState(0);
+  const list = useAskList(client, connection, offset);
+  const open = list.data?.asks.filter(ask => ask.status === "open");
+  const settled = list.data?.asks.filter(ask => ask.status !== "open");
+  return <AskPage title="Operator asks">
+    {connection !== 0 && client?.directorSupported() && <AskDirector key={connection} client={client} connection={connection} />}
+    {connection === 0 ? <p role="status">Operator asks unavailable</p> : list.isError ? <p role="alert">{list.error.message}</p>
+      : open === undefined || settled === undefined ? <p role="status">Loading asks</p> : <>
+        <h2>Open</h2>
+        {open.length === 0 && <p>No open asks on this page</p>}
+        <ul className="m-0 grid list-none gap-3 p-0">
+          {open.map(ask => <li className="min-w-0 rounded border border-border p-4" key={ask.id}>
+            <Link className="break-words font-semibold underline" to={detailPath} params={{ askId: ask.id }}>{ask.title}</Link>
+            <AskMetadata ask={ask} />
+          </li>)}
+        </ul>
+        <h2>Answered</h2>
+        {settled.length === 0 && <p>No settled asks on this page</p>}
+        <ul className="m-0 grid list-none gap-3 p-0">
+          {settled.map(ask => <HistoryRow key={ask.id} ask={ask} />)}
+        </ul>
+      </>}
+    <div className="flex gap-2">
+      {offset > 0 && <Button variant="outline" onClick={() => setOffset(0)}>Back to first page</Button>}
+      {list.data?.nextOffset != null && <Button variant="outline" onClick={() => setOffset(list.data?.nextOffset ?? 0)}>Next page</Button>}
+    </div>
+  </AskPage>;
+}
+
+export function OperatorAskDetailPage(): React.JSX.Element {
+  const { askId } = useParams({ from: "/_authenticated/operator-asks/$askId" });
+  return <AskDetail key={askId} askId={askId} />;
+}
+
+function useAskWrite() {
+  const { client, connection } = useAskSession();
+  const queryClient = useQueryClient();
+  type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" }>;
+  const mutation = useMutation({ mutationFn: async ({ operation, connectionId, transport }: {
+    operation: WriteOperation; connectionId: number; transport: OperatorAskClient | undefined;
+  }) => {
+    if (transport?.connection() !== connectionId) throw new Error("Operator asks unavailable");
+    const result = await transport.request(operation);
+    if (result?.kind !== "detail") throw new Error("Answer unconfirmed");
+    return result;
+  }, onSuccess: (result, submitted) => {
+    queryClient.setQueryData([...askQueryKey(submitted.connectionId), "detail", submitted.operation.id], result);
+    void queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] });
+  }, onError: (_error, submitted) => Promise.all([
+    queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "detail", submitted.operation.id] }),
+    queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] }),
+  ]) });
+  return { ...mutation, submit: (operation: WriteOperation) => mutation.mutate({ operation, connectionId: connection, transport: client }) };
+}
+
+function AskDetail({ askId }: { askId: string }): React.JSX.Element {
+  const { connection } = useAskSession();
+  const [reply, setReply] = useState("");
+  const [selectedOption, setSelectedOption] = useState<AskOptionSelection>();
+  const [reviewed, setReviewed] = useState<string>();
+  const detail = useAskDetail(askId);
+  const answer = useAskWrite();
+  const ask = detail.data?.ask;
+  if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
+  const changed = ask !== undefined && reviewed !== ask.updatedAt;
+  const disabled = answer.isPending || detail.isFetching || changed;
+  return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
+    {connection === 0 ? <p role="status">Operator asks unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
+      : ask === undefined ? <p role="status">Loading ask</p> : <>
+        <AskMetadata ask={ask} />
+        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><AgentMarkdown text={ask.body} /></> : <AskContent ask={ask} />}
+        {ask.status === "open" && <>
+          {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
+          <AskReply ask={ask} reply={reply} setReply={setReply} selectedOption={selectedOption}
+            setSelectedOption={setSelectedOption} disabled={disabled}
+            submit={(reply, option) => answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt })} />
+          {answer.isError && <p role="alert">{answer.error.message}</p>}
+        </>}
+      </>}
+  </AskPage>;
+}
+
+type AskOptionSelection = { choice: string; updatedAt: string };
+
+type AskReplyProps = {
+  ask: Pick<OperatorAsk, "options" | "updatedAt" | "reviewRound">;
+  reply: string;
+  setReply: (value: string) => void;
+  selectedOption: AskOptionSelection | undefined;
+  setSelectedOption: (value: AskOptionSelection | undefined) => void;
+  disabled: boolean;
+  submit: (reply: string, clickedOption?: string) => void;
+};
+
+export function AskReply({ ask, reply, setReply, selectedOption, setSelectedOption, disabled, submit }: AskReplyProps): React.JSX.Element {
+  const review = ask.reviewRound !== undefined;
+  const option = !review && selectedOption?.updatedAt === ask.updatedAt && ask.options.includes(selectedOption.choice)
+    ? selectedOption.choice
+    : undefined;
+  const answer = [option, reply.trim()].filter(Boolean).join(": ");
+  const tooLong = [...answer].length > 20_000;
+  const canSend = !disabled && answer.length > 0 && !tooLong;
+  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer); }}>
+    <div className="flex flex-wrap gap-2">
+      {[...new Set(ask.options)].map(choice => <Button key={choice} type="button"
+        variant={choice === (review ? APPROVE_REVIEW_ROUND : option) ? "default" : "outline"}
+        className="h-auto max-w-full whitespace-normal wrap-anywhere" disabled={disabled} aria-pressed={review ? undefined : choice === option}
+        onClick={() => {
+          if (review) submit(choice, choice);
+          else setSelectedOption(choice === option ? undefined : { choice, updatedAt: ask.updatedAt });
+        }}>{choice}</Button>)}
+    </div>
+    <label className="grid gap-1">Reply
+      <textarea className="rounded border border-border bg-transparent p-2" rows={4} maxLength={20_000} value={reply} onChange={event => setReply(event.target.value)} />
+    </label>
+    <Button className="w-fit" type="submit" disabled={!canSend}>Send reply</Button>
+    {tooLong && <p role="status">Reply too long</p>}
+  </form>;
+}

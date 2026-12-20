@@ -1,0 +1,308 @@
+[
+  {
+    "file": "packages/cli/test/admit.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/admit-pending-review-controls.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/admission-application.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/admission-guard-controls.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/host-admission-completion.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/backup-run.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/backup-verify.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/fleet-model-gateway.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/revoke-cleanup.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-questions.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3802",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/host-install-identity.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/install-host.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-legacy-corpus.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-command.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-services.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-plan.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-off-machine.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-bootstrap.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-gateway.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-files.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-mcp.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-mux.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-herdr-signing.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-cloudflare-tunnel.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/backup-init.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/install.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3820",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/herdr-signing.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/install-bypass.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/install-member.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-command-flows.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-mcp.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-member.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-parts.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/setup-plane-check.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/uninstall-receipt.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/mcp/test/build-stamp-cache.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/mcp/test/read-root.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/mcp/test/read-root-model.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/sidecar/test/registry-reload-report.test.mts",
+    "prCheck": "build-test-sidecar",
+    "ticket": "CAI-4849",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/sidecar/test/self-revoke.test.mts",
+    "prCheck": "build-test-sidecar",
+    "ticket": "CAI-3825",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/connector/test/gateway-key-retention.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-3825",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/connector/test/corpus-publication-collector.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-3825",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/revoke.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3825",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/movement/test/movement.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-3833",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/movement/test/movement.property.test.mts",
+    "prCheck": "build-test-rest",
+    "ticket": "CAI-3833",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/lane-start.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3692",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/managed-lane-start.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3692",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/lane-placement.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3692",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/lane-start-journal.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3692",
+    "platform": "win32"
+  },
+  {
+    "file": "packages/cli/test/member-revoke.test.mts",
+    "prCheck": "build-test-cli",
+    "ticket": "CAI-3692",
+    "platform": "win32"
+  }
+]

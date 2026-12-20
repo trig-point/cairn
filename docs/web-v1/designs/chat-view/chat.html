@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cairn · invoice-retry</title>
+<link rel="stylesheet" href="base.css">
+<style>
+
+  p,pre{margin:0}
+  .shell{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;height:100vh;overflow:hidden}
+  .top{display:flex;align-items:baseline;gap:var(--s-4);padding:var(--s-3) var(--s-5);}
+  .brand{margin-right:auto}
+  .needs{display:flex;gap:var(--s-2);align-items:stretch;padding:var(--s-2) var(--s-5);}
+  .needs .lbl{align-self:center;flex:none;padding-right:var(--s-2)}
+  .ncell{flex:1;display:flex;gap:var(--s-2);align-items:baseline;flex-wrap:wrap;padding:var(--s-2) var(--s-3)}
+  .body{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:0}
+  .rail{overflow:auto;padding:var(--s-3);display:flex;flex-direction:column;gap:var(--s-3)}
+  .rhead{display:flex;justify-content:space-between;align-items:baseline;gap:var(--s-2)}
+  .gh{display:flex;justify-content:space-between;gap:var(--s-2);align-items:baseline;padding:var(--s-1);flex-wrap:wrap}
+  .gh .meta{display:flex;gap:var(--s-2);align-items:baseline;flex-wrap:wrap}
+  .lanes{margin-left:var(--s-2);padding-left:var(--s-2);display:flex;flex-direction:column}
+  .lr{display:flex;justify-content:space-between;gap:var(--s-2);align-items:baseline;padding:var(--s-1);flex-wrap:wrap}
+  .lr .meta{display:flex;gap:var(--s-2);align-items:baseline;flex-wrap:wrap}
+  .rfoot{margin-top:auto;padding-top:var(--s-3);display:flex;flex-direction:column;gap:var(--s-2)}
+  .center{overflow:auto;padding:var(--s-4) var(--s-5)}
+  .acol{display:flex;flex-direction:column;gap:var(--s-4);max-width:980px}
+  .ahead{display:flex;gap:var(--s-3);align-items:baseline;flex-wrap:wrap}
+  .ahead .end{margin-left:auto}
+  .qcard{padding:var(--s-3) var(--s-4);display:flex;flex-direction:column;gap:var(--s-3)}
+  .row{display:flex;gap:var(--s-3);align-items:baseline;flex-wrap:wrap}
+  .spread{justify-content:space-between}
+  .composer{padding:var(--s-3)}
+  .tbar{display:flex;gap:var(--s-4);align-items:baseline;padding-bottom:var(--s-2);flex-wrap:wrap}
+  .acts{display:flex;gap:var(--s-2)}
+  .bbar{padding:var(--s-2) var(--s-5);display:flex;gap:var(--s-5);align-items:baseline;flex-wrap:wrap}
+
+  [hidden]{display:none!important}
+  .acol{max-width:none;gap:var(--s-3)}
+  .center{padding:var(--s-3) var(--s-5)}
+  .switcher{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap;padding-bottom:var(--s-3)}
+  .switcher .view-meta{margin-left:auto}
+  .chat-head{display:flex;justify-content:space-between;align-items:baseline;gap:var(--s-3);flex-wrap:wrap;padding:var(--s-3) var(--s-4)}
+  .transcript{max-height:57vh;min-height:260px;overflow:auto;overscroll-behavior:contain;padding:var(--s-3) var(--s-4)}
+  .entry{display:grid;grid-template-columns:112px minmax(0,1fr);gap:var(--s-3);padding:var(--s-3) 0}
+  .entry-meta{display:flex;flex-direction:column;gap:var(--s-1)}
+  .entry-body{display:flex;flex-direction:column;gap:var(--s-2);min-width:0;max-width:78ch}
+  .divider{display:flex;align-items:center;gap:var(--s-3);padding:var(--s-2) 0}
+  .divider .hr{flex:1;min-width:var(--s-3)}
+  .history{padding-bottom:var(--s-2)}
+  .output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;padding:var(--s-2) var(--s-3)}
+  .tool-label{display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}
+  .working{padding:var(--s-3) var(--s-4);display:flex;justify-content:space-between;align-items:center;gap:var(--s-3);flex-wrap:wrap}
+  .send-box{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:end}
+  .send-box label{display:flex;flex-direction:column;gap:var(--s-1)}
+  textarea{width:100%;resize:vertical;min-height:56px;padding:var(--s-2)}
+  .recent{display:flex;gap:var(--s-3);flex-wrap:wrap}
+  .empty-state{padding:var(--s-6) var(--s-4)}
+  summary{cursor:pointer}
+  @media(max-width:900px){.body{grid-template-columns:240px minmax(0,1fr)}.entry{grid-template-columns:85px minmax(0,1fr)}.needs{flex-wrap:wrap}.center{padding:var(--s-3)}}
+  @media(max-width:640px){.shell{height:auto;min-height:100vh;overflow:visible}.body{grid-template-columns:minmax(0,1fr)}.rail{max-height:220px}.top{flex-wrap:wrap}.entry{grid-template-columns:minmax(0,1fr)}.entry-meta{flex-direction:row;gap:var(--s-2)}.transcript{max-height:none}.bbar{gap:var(--s-3)}.switcher .view-meta{margin-left:0}.needs{padding:var(--s-2)}}
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <header class="top">
+    <span class="brand name">Cairn</span>
+    <span class="quiet">corpus</span>
+    <span class="quieter">11 agents · 3 machines · relay ok</span>
+    <button class="btn" type="button">spawn agent</button>
+  </header>
+
+  <div class="needs" aria-label="Needs you">
+    <span class="lbl quieter">needs you (2)</span>
+    <div class="ncell panel"><span class="state state--blocked">blocked</span><span class="name">migrate-sandbox</span><span class="num quieter">9m</span></div>
+    <div class="ncell panel"><span class="state state--question">question</span><span class="name">docs-gardener</span><span class="tag tag--stale">as of 16:41</span></div>
+  </div>
+
+  <div class="body">
+
+    <aside class="rail" aria-label="Fleet">
+      <div class="rhead"><span class="name">Fleet</span><span class="quieter">11 agents · 3 machines</span></div>
+
+      <div class="grp">
+        <div class="gh"><span class="name">atlas-orch</span><span class="meta"><span class="state state--running">running</span><span class="num quieter">quiet 12s</span></span></div>
+        <div class="lanes">
+          <div class="lr"><span>billing-webhooks</span><span class="meta"><span class="state state--running">running</span><span class="num quieter">quiet 3s</span></span></div>
+          <div class="lr sel"><span class="name">invoice-retry</span><span class="meta"><span class="state state--running">running</span><span class="num quieter">quiet 1s</span></span></div>
+          <div class="lr"><span>pdf-renderer</span><span class="meta"><span class="state state--running">running</span><span class="num quieter">quiet 41s</span></span></div>
+          <div class="lr"><span>nightly-rollup</span><span class="meta"><span class="state state--stopped">stopped</span><span class="num quieter">quiet 2h04m</span></span></div>
+          <div class="lr"><span>migrate-sandbox</span><span class="meta"><span class="state state--blocked">blocked</span><span class="num quieter">quiet 9m</span></span></div>
+          <div class="lr"><span>sanity-mailer</span><span class="meta"><span class="state state--running">running</span><span class="tag tag--stale">as of 16:41</span></span></div>
+        </div>
+      </div>
+
+      <div class="grp">
+        <div class="gh"><span class="name">lattice-orch</span><span class="meta"><span class="quieter">foundry</span><span class="tag tag--stale">as of 16:41</span></span></div>
+        <div class="lanes">
+          <div class="lr"><span>schema-cleanup</span><span class="meta"><span class="state state--running">running</span><span class="tag tag--stale">as of 16:41</span></span></div>
+          <div class="lr"><span>docs-gardener</span><span class="meta"><span class="state state--question">question</span><span class="tag tag--stale">as of 16:41</span></span></div>
+        </div>
+      </div>
+
+      <div class="grp">
+        <div class="gh"><span class="tag tag--unparented">unparented</span></div>
+        <div class="lanes">
+          <div class="lr"><span>ad-hoc-grep</span><span class="meta"><span class="state state--running">running</span><span class="num quieter">quiet 19s</span></span></div>
+        </div>
+      </div>
+
+      <div class="rfoot">
+        <p><span class="caution">foundry feed dropped 16:41.</span> <span class="quiet">Those rows are last known.</span></p>
+        <p><span class="caution">quarry unreachable since 14:20.</span> <span class="quiet">Its agents are not listed.</span></p>
+      </div>
+    </aside>
+
+    <main class="center" aria-label="Agent">
+      <div class="acol">
+
+        <div class="ahead">
+          <span class="name">invoice-retry</span>
+          <span class="quiet">under atlas-orch · orbit</span>
+          <span class="state state--running">running</span>
+          <span class="tag">input: yours</span>
+          <button class="btn" type="button">release</button>
+          <span class="end"><button class="btn" type="button">kill</button></span>
+        </div>
+
+
+        <section aria-label="Agent conversation and terminal">
+          <div class="switcher" role="tablist" aria-label="Agent view">
+            <button class="btn" type="button" id="terminal-tab" role="tab" aria-selected="false" aria-controls="terminal-view" tabindex="-1">Terminal</button>
+            <button class="btn btn--primary" type="button" id="chat-tab" role="tab" aria-selected="true" aria-controls="chat-view">Chat</button>
+            <span class="view-meta quieter">invoice-retry · Codex</span>
+          </div>
+          <div id="chat-view" class="panel" role="tabpanel" aria-labelledby="chat-tab">
+            <header class="chat-head">
+              <span><span class="name">Conversation</span> <span class="mono quiet">session 9c72a1</span></span>
+              <span class="quiet" id="record-age">last record <span class="num">1s</span> ago · updates every second</span>
+              <label><input id="tool-toggle" type="checkbox" checked> Tool calls</label>
+            </header>
+            <hr class="hr">
+            <div class="transcript" id="transcript" role="log" aria-label="Session conversation" aria-live="polite" tabindex="0">
+              <p class="history quieter">Session starts here · today, 16:12</p>
+              <article class="entry">
+                <div class="entry-meta"><span class="name">you</span><time class="num quieter">16:12</time></div>
+                <p class="entry-body">Add invoice retries. Start with live Stripe keys.</p>
+              </article>
+              <article class="entry">
+                <div class="entry-meta"><span class="name">invoice-retry</span><time class="num quieter">16:29</time></div>
+                <p class="entry-body">The handler is ready. Live keys are not available in this environment.</p>
+              </article>
+              <div class="divider"><hr class="hr"><span class="quiet">16:31 · Context compacted · earlier messages remain here</span><hr class="hr"></div>
+              <div class="divider"><hr class="hr"><span class="caution">16:34 · Rewind · messages above were abandoned</span><hr class="hr"></div>
+              <article class="entry">
+                <div class="entry-meta"><span class="name">you</span><time class="num quieter">16:34</time></div>
+                <p class="entry-body">Ship it behind the test-mode flag. Live keys go through the release checklist, not this PR.</p>
+              </article>
+              <article class="entry">
+                <div class="entry-meta"><span class="name">invoice-retry</span><time class="num quieter">16:45</time></div>
+                <p class="entry-body">I’ll keep the handler behind the flag and verify the retry tests. First, checking that long command output reaches this session intact.</p>
+              </article>
+              <article class="entry" data-tool>
+                <div class="entry-meta"><span class="mono quiet">exec_command</span><time class="num quieter">16:46</time></div>
+                <div class="entry-body">
+                  <div class="tool-label"><code>seq 1 1000</code><span class="quieter">exit 0 · 1,000 lines</span></div>
+                  <pre class="output panel mono" id="output-preview">1
+2
+3</pre>
+                  <details id="full-output"><summary class="quiet">Show full output · 997 more lines</summary><pre class="output panel mono" id="output-all" tabindex="0" aria-label="All 1000 output lines"></pre></details>
+                </div>
+              </article>
+              <article class="entry" id="pending-message">
+                <div class="entry-meta"><span class="name">you</span><time class="num quieter">16:47</time></div>
+                <div class="entry-body"><p>Also check that a duplicate webhook cannot charge twice.</p><span class="caution">sent, not yet received</span></div>
+              </article>
+              <div id="working-row" class="working panel" role="status">
+                <div><span class="name">Working</span><p class="quiet">Running retry tests. Output arrives when the command finishes.</p></div>
+                <button class="btn" type="button" data-terminal>View in Terminal</button>
+              </div>
+            </div>
+            <div id="chat-empty" class="empty-state" hidden></div>
+          </div>
+          <div id="terminal-view" role="tabpanel" aria-labelledby="terminal-tab" hidden>
+            <div class="tbar"><span class="mono quieter">terminal · attached · quiet 1s</span><span class="mono quieter">no dropped output</span></div>
+            <pre class="term" tabindex="0"><span class="dim">16:46:12</span>  $ seq 1 1000
+1
+2
+3
+<span class="dim">… 997 more lines in completed command output</span>
+<span class="dim">16:47:08</span>  $ pytest tests/test_webhooks.py -q
+tests/test_webhooks.py ............</pre>
+          </div>
+        </section>
+
+        <form id="send-form" class="send-box">
+          <label for="prompt"><span class="quiet">Send input · lease: yours</span><textarea id="prompt" class="panel mono" placeholder="Message invoice-retry" required></textarea></label>
+          <button class="btn btn--primary" type="submit">Send input</button>
+        </form>
+        <div class="recent quieter" aria-label="Recent sends"><span>recent send · 16:47</span><span class="num">SENT 16:47:08</span><span class="num">SEEN IN PANE 16:47:09</span></div>
+
+
+      </div>
+    </main>
+
+  </div>
+
+  <footer class="bbar" aria-label="Machine feeds">
+    <span><span class="name">orbit</span> <span class="ok">feed live 16:47:09</span></span>
+    <span><span class="name">foundry</span> <span class="caution">feed dropped 16:41</span></span>
+    <span><span class="name">quarry</span> <span class="caution">unreachable since 14:20</span></span>
+  </footer>
+</div>
+
+<script>
+const chatTab = document.getElementById('chat-tab');
+const terminalTab = document.getElementById('terminal-tab');
+function selectView(view) {
+  const chatActive = view === 'chat';
+  document.getElementById('chat-view').hidden = !chatActive;
+  document.getElementById('terminal-view').hidden = chatActive;
+  for (const [tab, active] of [[chatTab, chatActive], [terminalTab, !chatActive]]) {
+    tab.setAttribute('aria-selected', String(active));
+    tab.classList.toggle('btn--primary', active);
+    tab.tabIndex = active ? 0 : -1;
+  }
+}
+chatTab.addEventListener('click', () => selectView('chat'));
+terminalTab.addEventListener('click', () => selectView('terminal'));
+document.querySelectorAll('[data-terminal]').forEach(button => button.addEventListener('click', () => {
+  selectView('terminal');
+  terminalTab.focus();
+}));
+document.querySelector('[role="tablist"]').addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const target = event.key === 'Home' ? terminalTab : event.key === 'End' ? chatTab : document.activeElement === chatTab ? terminalTab : chatTab;
+  selectView(target === chatTab ? 'chat' : 'terminal');
+  target.focus();
+});
+document.getElementById('tool-toggle').addEventListener('change', event => {
+  document.querySelectorAll('[data-tool]').forEach(row => row.hidden = !event.target.checked);
+});
+document.getElementById('output-all').textContent = Array.from({length:1000}, (_, index) => String(index + 1)).join('\n');
+document.getElementById('full-output').addEventListener('toggle', event => {
+  document.getElementById('output-preview').hidden = event.target.open;
+  event.target.querySelector('summary').textContent = event.target.open ? 'Hide full output · 1,000 lines' : 'Show full output · 997 more lines';
+});
+document.getElementById('send-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = document.getElementById('prompt');
+  if (!input.value.trim()) return;
+  const message = document.getElementById('pending-message').cloneNode(true);
+  message.removeAttribute('id');
+  message.querySelector('time').textContent = 'now';
+  message.querySelector('p').textContent = input.value.trim();
+  message.querySelector('.caution').textContent = 'Preview only · not sent to agent';
+  document.getElementById('working-row').before(message);
+  input.value = '';
+  message.scrollIntoView({block:'nearest'});
+});
+const readState = new URLSearchParams(location.search).get('chat');
+const stateMessages = {
+  empty: 'No conversation yet',
+  outdated: 'Chat unavailable: the connector on orbit is too old to read conversations. Update the connector, or use Terminal.',
+  unreadable: 'Chat could not be read from orbit. Try again, or use Terminal.'
+};
+if (Object.hasOwn(stateMessages, readState)) {
+  document.getElementById('transcript').hidden = true;
+  document.getElementById('record-age').textContent = 'No records read';
+  document.getElementById('tool-toggle').disabled = true;
+  const empty = document.getElementById('chat-empty');
+  empty.hidden = false;
+  const explanation = document.createElement('p');
+  explanation.textContent = stateMessages[readState];
+  empty.append(explanation);
+  if (readState !== 'empty') {
+    chatTab.textContent = readState === 'outdated' ? 'Chat · connector too old' : 'Chat · read failed';
+    const terminalButton = document.createElement('button');
+    terminalButton.type = 'button';
+    terminalButton.className = 'btn';
+    terminalButton.textContent = 'Open Terminal';
+    terminalButton.addEventListener('click', () => selectView('terminal'));
+    empty.append(terminalButton);
+    if (readState === 'unreadable') {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn';
+      retry.textContent = 'Try again';
+      retry.addEventListener('click', () => {
+        explanation.textContent = 'Preview only: no connector is attached. Chat still could not be read.';
+      });
+      empty.append(retry);
+    }
+  }
+}
+</script>
+</body>
+</html>

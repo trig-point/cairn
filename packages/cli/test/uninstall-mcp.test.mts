@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
+import { runUninstallCommand } from "./support/isolated-install-commands.mts";
+import { loginShellAgent } from "../../../test-support/agent-cli.mts";
+import { readMcp, runAgentMcp } from "../src/uninstall-mcp.ts";
+import { type UninstallContext } from "../src/uninstall-plan.ts";
+import { withUninstallCommandContext } from "../src/uninstall-command.ts";
+import { finishTests, test } from "./support/shared-test-powershell.mts";
+// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
+import "../src/herdr-signing/mac-tools.ts";
+import "../src/install-shared-types.ts";
+import "../src/model-gateway-install.ts";
+import "../src/uninstall-mux.ts";
+import "../src/uninstall-legacy-corpus.ts";
+import "../src/uninstall-gateway.ts";
+import "../src/model-gateway-runtime.ts";
+import "../src/uninstall-bootstrap.ts";
+import "../src/snapshot-key-marker.ts";
+import "../src/host-install-materials.ts";
+import "../src/corpus-init.ts";
+import "../src/uninstall-services.ts";
+import "../src/outside-command.ts";
+import "../src/setup-command-runner.ts";
+import "../src/uninstall-receipt.ts";
+import { type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices } from "./support/uninstall-fixture.mts";
+
+const MCP_REMOVE = { claude: "claude mcp remove --scope user cairn-corpus", codex: "codex mcp remove cairn-corpus" } as const;
+
+type AgentCli = keyof typeof MCP_REMOVE;
+
+const claudeFile = (fixture: Fixture) => join(fixture.paths.home, ".claude.json");
+
+const codexFile = (fixture: Fixture) => join(fixture.paths.home, ".codex", "config.toml");
+
+const mcpLines = (fixture: Fixture) => fixture.output.filter((line) => line.includes("cairn-corpus MCP server"));
+
+/** The node-and-bundle entry setup registers outside the macOS Claude mux, for an earlier release. */
+function directEntry(fixture: Fixture, rules: typeof win32 | undefined = undefined) {
+  const at = (...parts: string[]) => rules === undefined ? join(fixture.root, ...parts).replaceAll("\\", "/") : rules.join("C:\\Cairn", ...parts);
+  return { command: at("tools", rules === undefined ? "node" : "node.exe"), args: [at("old-release", "packages", "mcp", "dist", "server.mjs")],
+    env: { XDG_CONFIG_HOME: fixture.context.environment.XDG_CONFIG_HOME! } };
+}
+
+function muxEntry(fixture: Fixture) {
+  const direct = directEntry(fixture);
+  return { type: "stdio", command: "/usr/bin/env", args: ["-i", `HOME=${fixture.paths.home}`, join(fixture.root, "mux", "mcp-mux"), "--isolated", direct.command, ...direct.args], env: {} };
+}
+
+async function registerClaude(fixture: Fixture, entry: object | undefined) {
+  await put(claudeFile(fixture), JSON.stringify({ numStartups: 3, mcpServers: entry === undefined ? {} : { "cairn-corpus": entry } }));
+}
+
+async function registerCodex(fixture: Fixture, entry: ReturnType<typeof directEntry> | undefined) {
+  const lines = ['model = "gpt"', ...entry === undefined ? [] : ["[mcp_servers.cairn-corpus]", `command = ${JSON.stringify(entry.command)}`,
+    `args = [${entry.args.map((value) => JSON.stringify(value)).join(", ")}]`, "[mcp_servers.cairn-corpus.env]",
+    ...Object.entries(entry.env).map(([name, value]) => `${name} = ${JSON.stringify(value)}`)]];
+  await put(codexFile(fixture), `${lines.join("\n")}\n`);
+}
+
+/** The agent CLIs' `mcp remove`, in memory; a test must never run the machine's own claude or codex. */
+function fakeAgentCli(fixture: Fixture, effect: "removes" | "keeps" = "removes") {
+  const calls: string[] = [];
+  const agentMcp = async (cli: AgentCli, args: readonly string[]) => {
+    calls.push(`${cli} ${args.join(" ")}`);
+    if (effect === "removes") await (cli === "claude" ? registerClaude(fixture, undefined) : registerCodex(fixture, undefined));
+    return 0;
+  };
+  return { calls, agentMcp };
+}
+
+async function plantMcpState(fixture: Fixture): Promise<string[]> {
+  const files = [join(fixture.paths.cairnState, "mcp-registration.json"), join(fixture.paths.home, ".cm", "0a1b2c3d", "scratch")];
+  for (const path of files) await put(path, "planted\n");
+  return files;
+}
+
+void test("CAI-3188: a cairn-corpus server setup did not register is named with its removal command and never removed", async () => sandbox(async (fixture) => {
+  await registerClaude(fixture, { type: "stdio", command: join(fixture.root, "elsewhere", "corpus-server"), args: [], env: {} });
+  const cli = fakeAgentCli(fixture);
+  assert.equal(await uninstall(fixture, { agentMcp: cli.agentMcp }), 0, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, []);
+  assert.deepEqual(mcpLines(fixture), [`Left the cairn-corpus MCP server in claude: it is not the one setup registers. Remove it with: ${MCP_REMOVE.claude}`]);
+  assert.match(await readFile(claudeFile(fixture), "utf8"), /cairn-corpus/u);
+}));
+
+void test("CAI-3188: a removal the read-back does not confirm keeps the registration record and namespace, and the summary is incomplete", async () => sandbox(async (fixture) => {
+  await registerClaude(fixture, muxEntry(fixture));
+  const kept = await plantMcpState(fixture);
+  const cli = fakeAgentCli(fixture, "keeps");
+  assert.equal(await uninstall(fixture, { agentMcp: cli.agentMcp }), 1, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, [MCP_REMOVE.claude]);
+  assert.ok(fixture.output.includes(`Could not remove the cairn-corpus MCP server from claude. Remove it with: ${MCP_REMOVE.claude}`), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Cairn uninstall incomplete: the cairn-corpus MCP server is unconfirmed in claude."));
+  for (const path of kept) assert.equal(await readFile(path, "utf8"), "planted\n", path);
+  await assert.rejects(lstat(fixture.paths.configPath), { code: "ENOENT" });
+}));
+
+void test("CAI-3188: the macOS Claude mux entry is removed with its registration record and namespace", async () => sandbox(async (fixture) => {
+  await registerClaude(fixture, muxEntry(fixture));
+  await plantMcpState(fixture);
+  const cli = fakeAgentCli(fixture);
+  assert.equal(await uninstall(fixture, { agentMcp: cli.agentMcp }), 0, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, [MCP_REMOVE.claude]);
+  assert.deepEqual(mcpLines(fixture), ["Removed the cairn-corpus MCP server from claude."]);
+  for (const gone of [join(fixture.paths.cairnState, "mcp-registration.json"), join(fixture.paths.home, ".cm")]) await assert.rejects(lstat(gone), { code: "ENOENT" }, gone);
+  assert.equal((JSON.parse(await readFile(claudeFile(fixture), "utf8")) as { numStartups: number }).numStartups, 3);
+}));
+
+void test("CAI-3188: a rerun after config and the install record are gone still finds and removes the server", async () => sandbox(async (fixture) => {
+  await registerCodex(fixture, directEntry(fixture));
+  const cli = fakeAgentCli(fixture);
+  assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), agentMcp: cli.agentMcp }), 1, fixture.output.join("\n"));
+  assert.deepEqual(mcpLines(fixture), ["Would remove the cairn-corpus MCP server from codex."]);
+  assert.deepEqual(cli.calls, []);
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  assert.deepEqual(mcpLines(fixture), [`Kept the cairn-corpus MCP server in codex. Remove it with: ${MCP_REMOVE.codex}`]);
+  await assert.rejects(lstat(fixture.paths.configPath), { code: "ENOENT" });
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { agentMcp: cli.agentMcp }), 0, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, [MCP_REMOVE.codex]);
+  assert.deepEqual(mcpLines(fixture), ["Removed the cairn-corpus MCP server from codex."]);
+  assert.equal(fixture.output.includes("Nothing to remove."), false);
+}));
+
+void test("CAI-3188 win32: a server setup registered is named with its removal command and the CLI is never run", async () => sandbox(async (fixture) => {
+  const windows = await windowsServices(fixture);
+  await registerCodex(fixture, directEntry(fixture, win32));
+  const cli = fakeAgentCli(fixture);
+  const context: UninstallContext = { ...windows.context, environment: { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") }, agentMcp: cli.agentMcp };
+  assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, []);
+  assert.deepEqual(mcpLines(fixture), [`Kept the cairn-corpus MCP server in codex. Remove it with: ${MCP_REMOVE.codex}`]);
+}));
+
+void test("CAI-3724 win32: a cache file a running MCP server holds open stops the uninstall before anything is removed", async () => sandbox(async (fixture) => {
+  const windows = await windowsServices(fixture);
+  const database = join(fixture.context.environment.HOME!, ".cache", "cairn", "aidb-vec.db");
+  await put(database, "vectors\n");
+  let held = true;
+  const context: UninstallContext = { ...windows.context, environment: { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") },
+    heldOpen: (path) => { assert.equal(windows.running.size, 0, "Cairn's reader must exit before checking held files"); return Promise.resolve(held && path === database); } };
+  assert.equal(await runUninstallCommand(["--yes"], context), 1, fixture.output.join("\n"));
+  assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Nothing removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
+  for (const path of [database, fixture.paths.configPath, fixture.paths.recordPath]) assert.ok(await lstat(path), path);
+  assert.equal(windows.tasks.size, 3);
+  held = false;
+  assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));
+  assert.equal(windows.tasks.size, 0);
+}));
+
+void test("uninstall runs the Codex shim with the login shell PATH", { skip: process.platform === "win32" }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "uninstall-agent-cli-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { environment } = await loginShellAgent(home, "codex",
+    'if (process.argv.slice(2).join(" ") !== "mcp remove cairn-corpus") process.exit(3);');
+  const result = await withUninstallCommandContext({ platform: "darwin", environment }, () => runAgentMcp("codex", ["mcp", "remove", "cairn-corpus"]));
+  assert.equal(result, 0);
+});
+
+void test("uninstall owns a direct MCP entry whether it spells the default XDG_CONFIG_HOME or omits it, and not one for another config scope", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-mcp-scope-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const platform = process.platform === "win32" ? "win32" : "linux";
+  const [defaultHome, custom] = [join(home, ".config"), join(home, "elsewhere")];
+  for (const [configured, entryEnv, state] of [
+    [defaultHome, {}, "owned"], [undefined, { XDG_CONFIG_HOME: defaultHome }, "owned"], [defaultHome, { XDG_CONFIG_HOME: defaultHome }, "owned"],
+    [custom, {}, "foreign"], [defaultHome, { XDG_CONFIG_HOME: custom }, "foreign"], [defaultHome, { AIDB_ROOT: "other" }, "foreign"],
+  ] as const) {
+    const lines = ["[mcp_servers.cairn-corpus]", `command = ${JSON.stringify(join(home, "tools", "node"))}`,
+      `args = [${JSON.stringify(join(home, "old-release", "packages", "mcp", "dist", "server.mjs"))}]`, "[mcp_servers.cairn-corpus.env]",
+      ...Object.entries(entryEnv).map(([name, value]) => `${name} = ${JSON.stringify(value)}`)];
+    await mkdir(join(home, ".codex"), { recursive: true });
+    await writeFile(join(home, ".codex", "config.toml"), `${lines.join("\n")}\n`);
+    const environment = configured === undefined ? {} : { XDG_CONFIG_HOME: configured };
+    const plan = await readMcp(environment, platform, home, undefined);
+    assert.equal(plan.readings.find((reading) => reading.cli === "codex")?.state, state, JSON.stringify({ configured, entryEnv }));
+  }
+});
+
+await finishTests();

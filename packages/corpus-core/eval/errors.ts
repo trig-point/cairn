@@ -1,0 +1,61 @@
+/*
+ * Named refusal errors for evaluation runs. A harness that gates engine changes must fail
+ * loudly rather than score a run that did less than it claims (design D1, D12).
+ */
+export type EvalErrorCode =
+	| "FILE_UNREADABLE"
+	| "EMPTY_QUERY_SET"
+	| "EMPTY_LABELS"
+	| "MALFORMED_LINE"
+	| "INVALID_QUERY"
+	| "INVALID_LABEL"
+	| "INVALID_PROVENANCE"
+	| "DUPLICATE_QUERY_ID"
+	| "DUPLICATE_LABEL"
+	| "UNKNOWN_LABEL_QUERY"
+	| "INVALID_RUN_FILE"
+	| "UNKNOWN_ENGINE"
+	| "INVALID_ARGUMENTS"
+	| "CORPUS_INCOMPLETE"
+	| "CORPUS_PIN_MISMATCH"
+	| "INVALID_SPLIT_FILE"
+	| "EMPTY_INDEX"
+	| "INDEX_READBACK_MISMATCH"
+	| "EMBEDDER_UNAVAILABLE"
+	| "EMBEDDING_MISMATCH"
+	| "PROBE_DOCUMENT_MISSING"
+	| "DUPLICATE_IN_RANKING"
+	| "RETRIEVER_RETURNED_NOTHING"
+	| "MCP_SERVER_MISSING"
+	| "MCP_SEARCH_FAILED"
+	| "MCP_SEARCH_TIMEOUT"
+	| "MCP_WARMUP_TIMEOUT"
+	| "MCP_READ_ROOT_MISMATCH"
+	| "MCP_RESPONSE_UNPARSEABLE"
+	| "SEARCH_MODE_MISMATCH"
+	| "MCP_RANKING_MISMATCH"
+	| "CORPUS_CHANGED_DURING_RUN"
+	| "OUTPUT_EXISTS"
+	| "POOL_INPUT_MISMATCH"
+	| "INVALID_POOL_FILE"
+	| "INVALID_GRADES_FILE"
+	| "DUPLICATE_GRADE"
+	| "MISSING_GRADE"
+	| "JUDGE_PROMPT_INVALID"
+	| "JUDGE_CWD_IN_REPOSITORY"
+	| "JUDGE_TOOLS_ON"
+	| "JUDGE_PROBE_FAILED"
+	| "JUDGE_KEY_MISSING"
+	| "LABEL_UNDECIDED"
+	| "DOCUMENT_TOO_LONG"
+	| "JUDGING_INCOMPLETE";
+
+export class EvalError extends Error {
+	readonly code: EvalErrorCode;
+
+	constructor(code: EvalErrorCode, message: string) {
+		super(`${code}: ${message}`);
+		this.name = "EvalError";
+		this.code = code;
+	}
+}

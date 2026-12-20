@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity } from "@cairn/critic-harness";
+import { startLocalReviewHistoryListener } from "@cairn/connector";
+import { runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
+import { gitIn } from "./support/backup-sandbox.mts";
+
+const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+const expected = "a".repeat(40);
+type Result = { ok: boolean; kind: string; runDir: string; envelope: PanelEnvelope;
+  manifest: unknown;
+  adapted: { inventory: { unavailable: { seat: string }[] } };
+};
+
+function scratch(context: TestContext) {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "c4326-")));
+  context.after(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+
+async function run(args: string[], execution: NonNullable<Parameters<typeof runShipReviewCommand>[2]> = {}) {
+  const output: string[] = [];
+  const code = await runShipReviewCommand(args, line => output.push(line), execution);
+  return { code, result: JSON.parse(output[0]!) as Result };
+}
+
+void test("ship waits for the panel and returns its exact-head artifacts", posix, async context => {
+  const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
+  mkdirSync(repo);
+  gitIn(repo, ["init", "-q"]);
+  gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base"]);
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", head]);
+  writeFileSync(prompt, "Review the fixture");
+  const admission = join(root, "admission");
+  await provisionReviewAdmission("fixture", admission);
+  const dirty = join(repo, "dirty");
+  let statusAtPublication: string | undefined;
+  const execution = { artifactRoot, openAdmission: async () => {
+    const opened = await ReviewAdmission.open(admission, {
+      boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
+    });
+    const finish = opened.finish.bind(opened);
+    opened.finish = (id, drained, result) => {
+      const read = readReviewRunManifest(join(artifactRoot, id));
+      if (result?.exitCode === 0 && read.kind === "ok") statusAtPublication = read.manifest.status;
+      return finish(id, drained, result);
+    };
+    const endBurst = opened.endBurst.bind(opened);
+    opened.endBurst = id => { endBurst(id); if (id === "changed-run") writeFileSync(dirty, "changed"); };
+    return opened;
+  } };
+  const args = ["run", "--expected-head", head, "--request-id", "ship-fixture", "--repo", repo, "--prompt-file", prompt,
+    "--include", "musewonder-1.0", "--sidecar-dir", join(root, "unused-sidecars")];
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  writeFileSync(dirty, "dirty");
+  assert.equal((await run(args, execution)).code, 2);
+  rmSync(dirty);
+  const first = await run(args, execution);
+  assert.equal(statusAtPublication, "completed");
+  assert.equal(first.code, 0, JSON.stringify(first.result));
+  assert.equal(first.result.envelope.headSha, head);
+  assert.deepEqual(first.result.manifest, JSON.parse(readFileSync(join(first.result.runDir, "run.json"), "utf8")));
+  assert.deepEqual(first.result.adapted.inventory.unavailable.map((seat: { seat: string }) => seat.seat), ["musewonder-1.0"]);
+  assert.deepEqual(await run(args, execution), first);
+  assert.equal(await runReviewPanelCommand(args.slice(3), () => {}, execution), 2);
+  const wrong = await run(args.map(arg => arg === head ? expected : arg === "ship-fixture" ? "wrong-head" : arg), execution);
+  assert.equal(wrong.code, 2);
+  assert.equal(existsSync(join(artifactRoot, "wrong-head")), false);
+  const changed = args.map(arg => arg === "ship-fixture" ? "changed-run" : arg);
+  assert.equal((await run(changed, execution)).code, 2);
+});
+
+void test("ship reads linked records through the authenticated local route", posix, async context => {
+  const stateRoot = scratch(context), credentialPath = join(stateRoot, "credential.json");
+  const credential = { nodeId: "ship-fixture", secret: "synthetic-review-secret" };
+  chmodSync(stateRoot, 0o700);
+  writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });
+  const paths = { stateRoot, credentialPath };
+  const roundKey = JSON.stringify(["example/repo", "review-fixture", expected]);
+  const records = [{ roundKey, targetRef: expected, seat: "codex" }];
+  let readback = records;
+  const listener = await startLocalReviewHistoryListener(paths, credential, operation => {
+    assert.deepEqual(operation, { name: "review_query", arguments: { roundKey } });
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(readback) }] } });
+  });
+  try {
+    const args = ["records", "--round-key", roundKey, "--expected-head", expected];
+    const execution = { historyRoute: () => Promise.resolve(paths) };
+    assert.deepEqual(await run(args, execution), { code: 0, result: { ok: true, kind: "records", records } });
+    readback = [{ ...records[0]!, targetRef: "b".repeat(40) }];
+    assert.equal((await run(args, execution)).code, 2);
+    readback = [];
+    assert.equal((await run(args, execution)).result.kind, "history-missing");
+  } finally { await listener.close(); }
+});

@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createPublisherSandbox, SANDBOX_PAYLOADS } from "../scripts/corpus-publisher-sandbox.mts";
+import { callPublisherTool } from "../src/corpus/mcp-stdio.ts";
+import { publisherToolCall } from "../src/corpus/publisher-reply.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+
+void test("publisher lifetime pipe: descriptor 3 and its environment reach a real child", {timeout: CONNECTOR_TEST_HANG_CEILING_MS}, async () => {
+  const call = await callPublisherTool({nodePath: process.execPath,
+    serverPath: fileURLToPath(new URL("./corpus-lifetime-publisher-probe.mts", import.meta.url))},
+  "aidb_write", {}, new AbortController().signal, {...process.env, CAIRN_PUBLISHER_LIFETIME_FD: "incorrect"});
+  assert.deepEqual(JSON.parse(call.text), {fd: "3", pipe: true});
+});
+
+void test("the built publisher honours its budget: 0 refuses with nothing written, malformed exits, a large one publishes", {timeout: CONNECTOR_TEST_HANG_CEILING_MS}, async (context) => {
+  const sandbox = createPublisherSandbox();
+  context.after(() => sandbox.remove());
+  const home = join(sandbox.authoringRoot, "..", "home");
+  mkdirSync(home);
+  // A scratch HOME keeps the publisher off this machine's Cairn config and its default write lock.
+  const environment: NodeJS.ProcessEnv = {...sandbox.environment, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local", "state"), CAIRN_DISABLE_DENSE: "1"};
+  delete environment.CAIRN_CORPUS_WRITE_LOCK_DB;
+  const payload = SANDBOX_PAYLOADS.handoffCreate;
+  const { toolName, toolArguments } = publisherToolCall(payload);
+  const handoff = join(sandbox.authoringRoot, ...payload.relativePath.split("/"));
+  const bundle = { nodePath: process.execPath, serverPath: fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url)) };
+  const call = (budget: string) => callPublisherTool(bundle, toolName, toolArguments, new AbortController().signal, {...environment, CAIRN_PUBLISHER_BUDGET_MS: budget});
+
+  const refused = await call("0");
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /^\[DEADLINE_EXCEEDED\] /u);
+  assert.equal(existsSync(handoff), false);
+  await assert.rejects(call("1.5"), /the publisher exited/u);
+  const published = await call("60000");
+  assert.equal(published.isError, false, published.text);
+  assert.equal(existsSync(handoff), true);
+});

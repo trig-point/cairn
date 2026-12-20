@@ -1,0 +1,160 @@
+import {
+  LAUNCH_ENVIRONMENT_STALE_AFTER_MILLISECONDS,
+  SUPPORTED_AGENT_KINDS,
+  type SupportedAgentKind,
+} from "@cairn/contract";
+
+import type { MachineFeed, MachineLaunchEnvironment } from "../../shared/fleet/model.ts";
+import type { SpawnRouteOffer } from "./state.ts";
+
+type LaunchRouteState = "cli-login" | "configured" | "unusable" | "unknown";
+type ApiKeyState = "per-token" | "not-set" | "could-not-check" | "unknown";
+
+/** One label-and-value line of the spawn form; `detail` is the label's tooltip. */
+export type RouteLine = Readonly<{ value: string; detail: string }>;
+
+/** What the spawn form states before anything is sent: the machine's route, its billing, and the key. */
+export type LaunchRouteView = Readonly<{
+  routeState: LaunchRouteState;
+  route: RouteLine;
+  billing: RouteLine;
+  /** Claude Code only: ANTHROPIC_API_KEY moves it to per-token billing, and Codex never reads it. */
+  apiKey: (RouteLine & Readonly<{ state: ApiKeyState }>) | null;
+  /** Set when the sidecar would refuse the spawn, so the form does not offer it. */
+  refusal: string | null;
+}>;
+
+const CLI_NAMES: Readonly<Record<SupportedAgentKind, string>> = { claude: "Claude Code", codex: "Codex", muse: "Muse Code", gemini: "Gemini" };
+
+const HOUR_MILLISECONDS = 60 * 60 * 1000;
+
+const PER_TOKEN_BILLING = "Per token (ANTHROPIC_API_KEY set)";
+
+function supportedKind(kind: string): SupportedAgentKind | undefined {
+  return SUPPORTED_AGENT_KINDS.find((candidate) => candidate === kind);
+}
+
+function staleHours(environment: MachineLaunchEnvironment): number | null {
+  const age = environment.observedAgeMilliseconds;
+  if (age === undefined || age <= LAUNCH_ENVIRONMENT_STALE_AFTER_MILLISECONDS) {
+    return null;
+  }
+  return Math.floor(age / HOUR_MILLISECONDS);
+}
+
+function apiKeyLine(
+  state: ApiKeyState,
+  value: string,
+  detail: string,
+  machine: string,
+  environment: MachineLaunchEnvironment,
+): NonNullable<LaunchRouteView["apiKey"]> {
+  const hours = staleHours(environment);
+  if (hours === null) {
+    return { state, value, detail };
+  }
+  return {
+    state,
+    value: `${value} (checked ${String(hours)}h ago)`,
+    detail: `${detail} Checked about ${String(hours)} hours before ${machine}'s latest report.`,
+  };
+}
+
+function apiKeyView(machine: string, environment: MachineLaunchEnvironment | undefined): LaunchRouteView["apiKey"] {
+  if (environment === undefined) {
+    return {
+      state: "unknown",
+      value: "Not reported",
+      detail: `${machine} has not reported this for a fresh pane.`,
+    };
+  }
+  const baseline = environment.anthropicApiKey;
+  switch (baseline.status) {
+    case "present":
+      return apiKeyLine("per-token", "Set", `A fresh pane on ${machine} has it set.`, machine, environment);
+    case "absent":
+      return apiKeyLine("not-set", "Not set", `A fresh pane on ${machine} does not have it set.`, machine, environment);
+    case "could-not-check":
+      return apiKeyLine(
+        "could-not-check",
+        "Not checked",
+        `The check on ${machine} did not run (${baseline.reason}).`,
+        machine,
+        environment,
+      );
+  }
+}
+
+// Without a Cairn route, the pane's own environment decides who pays: a set key moves Claude Code
+// to per-token billing, so the login account is named only when the machine reported the key absent.
+function cliLoginBilling(machine: string, cli: string, environment: MachineLaunchEnvironment | undefined, keyApplies: boolean): RouteLine {
+  const baseline = environment?.anthropicApiKey;
+  if (!keyApplies || baseline?.status === "absent") {
+    return { value: "Login account", detail: `Bills to the account ${machine}'s ${cli} login uses.` };
+  }
+  if (baseline?.status === "present") {
+    return { value: PER_TOKEN_BILLING, detail: "Claude Code bills through the key, not the login's account." };
+  }
+  return { value: "Unknown", detail: "Per token if ANTHROPIC_API_KEY turns out to be set." };
+}
+
+/** Null until both a machine and a supported CLI are chosen. */
+export function launchRouteView(kind: string, machineFeed: MachineFeed | undefined): LaunchRouteView | null {
+  const agentKind = supportedKind(kind);
+  if (agentKind === undefined || machineFeed === undefined) {
+    return null;
+  }
+  const machine = machineFeed.machine;
+  const cli = CLI_NAMES[agentKind];
+  const apiKey = agentKind === "claude" ? apiKeyView(machine, machineFeed.launchEnvironment) : null;
+  const reported = machineFeed.launchRoutes?.[agentKind];
+  if (reported === undefined) {
+    return {
+      routeState: "unknown",
+      route: { value: "Not reported", detail: `${machine} has not reported its ${cli} route.` },
+      billing: { value: "Unknown", detail: `Unknown until ${machine} reports its route.` },
+      apiKey,
+      refusal: null,
+    };
+  }
+  switch (reported.route) {
+    case "none":
+      return {
+        routeState: "cli-login",
+        route: { value: "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },
+        billing: cliLoginBilling(machine, cli, machineFeed.launchEnvironment, agentKind === "claude"),
+        apiKey,
+        refusal: null,
+      };
+    case "configured":
+      return {
+        routeState: "configured",
+        route: { value: reported.label, detail: `${machine} launches ${cli} through this route.` },
+        billing: { value: "Route account", detail: "Bills to the account behind the route." },
+        apiKey,
+        refusal: null,
+      };
+    case "unusable":
+      return {
+        routeState: "unusable",
+        route: { value: `Unusable (${reported.reason})`, detail: `${machine} reported this route as unusable.` },
+        billing: { value: "None", detail: "Cairn will not fall back to the CLI login." },
+        apiKey,
+        refusal: `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
+      };
+  }
+}
+
+export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineFeed | undefined): LaunchRouteView {
+  const preview = launchRouteView(offer.kind, machineFeed?.feed === "live" ? machineFeed : undefined);
+  const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
+    || preview?.routeState === "configured" && offer.route.label === preview.route.value;
+  if (matches) return preview;
+  return {
+    routeState: "unknown",
+    route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },
+    billing: { value: "Unknown", detail: "Billing was not reported for the offered route." },
+    apiKey: preview?.apiKey ?? null,
+    refusal: null,
+  };
+}

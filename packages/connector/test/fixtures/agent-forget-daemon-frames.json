@@ -1,0 +1,294 @@
+{
+  "capturedFrom": "herdr 0.9.1 daemon on the office Mac, request API socket, 2026-09-23",
+  "note": "Replies exactly as the daemon sent them, one JSON line each. agent.list results are filtered to the cai1872-* agents stranded for this capture; the other entries were the operator's own panes and are dropped, not edited. cai1872-strand-droid is the sessionless starting agent that was forgotten; cai1872-strand-grok reported a session and stands in for a live agent.",
+  "stranding": "herdr agent start cai1872-strand-<kind> --kind <kind> --pane <pane>: droid, amp, opencode, muse and gemini stayed without agent_session for over 60 seconds on herdr 0.9.1; grok reported one about 30 seconds after start.",
+  "forgetSessionless": {
+    "terminalId": "term_65c2ae3553e3fb4",
+    "agentName": "cai1872-strand-droid",
+    "paneId": "w1TT:p1",
+    "listBefore": {
+      "request": {
+        "method": "agent.list",
+        "params": {}
+      },
+      "reply": {
+        "id": "cap:listBefore",
+        "result": {
+          "type": "agent_list",
+          "agents": [
+            {
+              "terminal_id": "term_65c2ad98dca1ab1",
+              "name": "cai1872-strand-grok",
+              "agent": "grok",
+              "terminal_title": "grok",
+              "terminal_title_stripped": "grok",
+              "agent_status": "idle",
+              "agent_session": {
+                "source": "herdr:grok",
+                "agent": "grok",
+                "kind": "id",
+                "value": "01a0cf95-9f63-7902-a449-d600de8b1242"
+              },
+              "workspace_id": "w1TQ",
+              "tab_id": "w1TQ:t1",
+              "pane_id": "w1TQ:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2449,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 5
+            },
+            {
+              "terminal_id": "term_65c2ae315c8eeb2",
+              "name": "cai1872-strand-opencode",
+              "agent": "opencode",
+              "terminal_title": "OpenCode",
+              "terminal_title_stripped": "OpenCode",
+              "agent_status": "idle",
+              "workspace_id": "w1TR",
+              "tab_id": "w1TR:t1",
+              "pane_id": "w1TR:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2450,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 1
+            },
+            {
+              "terminal_id": "term_65c2ae335a97ab3",
+              "name": "cai1872-strand-amp",
+              "agent": "amp",
+              "agent_status": "idle",
+              "workspace_id": "w1TS",
+              "tab_id": "w1TS:t1",
+              "pane_id": "w1TS:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2451,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 0
+            },
+            {
+              "terminal_id": "term_65c2ae3553e3fb4",
+              "name": "cai1872-strand-droid",
+              "agent": "droid",
+              "terminal_title": "\u26ec Droid",
+              "terminal_title_stripped": "\u26ec Droid",
+              "agent_status": "idle",
+              "workspace_id": "w1TT",
+              "tab_id": "w1TT:t1",
+              "pane_id": "w1TT:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2452,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 1
+            },
+            {
+              "terminal_id": "term_65c2ae3754437b5",
+              "name": "cai1872-strand-muse",
+              "agent": "muse",
+              "agent_status": "blocked",
+              "workspace_id": "w1TV",
+              "tab_id": "w1TV:t1",
+              "pane_id": "w1TV:p1",
+              "focused": false,
+              "launch_pending": true,
+              "state_change_seq": 2453,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 0
+            },
+            {
+              "terminal_id": "term_65c2ae3959804b6",
+              "name": "cai1872-strand-gemini",
+              "agent": "gemini",
+              "terminal_title": "\u25c7  Ready (untrusted-strand)                                                     ",
+              "terminal_title_stripped": "\u25c7  Ready (untrusted-strand)",
+              "agent_status": "idle",
+              "workspace_id": "w1TW",
+              "tab_id": "w1TW:t1",
+              "pane_id": "w1TW:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2454,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 1
+            }
+          ]
+        }
+      }
+    },
+    "closePane": {
+      "request": {
+        "method": "pane.close",
+        "params": {
+          "pane_id": "w1TT:p1"
+        }
+      },
+      "reply": {
+        "id": "cap:closePane",
+        "result": {
+          "type": "ok"
+        }
+      }
+    },
+    "listAfter": {
+      "request": {
+        "method": "agent.list",
+        "params": {}
+      },
+      "reply": {
+        "id": "cap:listAfter",
+        "result": {
+          "type": "agent_list",
+          "agents": [
+            {
+              "terminal_id": "term_65c2ad98dca1ab1",
+              "name": "cai1872-strand-grok",
+              "agent": "grok",
+              "terminal_title": "grok",
+              "terminal_title_stripped": "grok",
+              "agent_status": "idle",
+              "agent_session": {
+                "source": "herdr:grok",
+                "agent": "grok",
+                "kind": "id",
+                "value": "01a0cf95-9f63-7902-a449-d600de8b1242"
+              },
+              "workspace_id": "w1TQ",
+              "tab_id": "w1TQ:t1",
+              "pane_id": "w1TQ:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2449,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 5
+            },
+            {
+              "terminal_id": "term_65c2ae315c8eeb2",
+              "name": "cai1872-strand-opencode",
+              "agent": "opencode",
+              "terminal_title": "OpenCode",
+              "terminal_title_stripped": "OpenCode",
+              "agent_status": "idle",
+              "workspace_id": "w1TR",
+              "tab_id": "w1TR:t1",
+              "pane_id": "w1TR:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2450,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 1
+            },
+            {
+              "terminal_id": "term_65c2ae335a97ab3",
+              "name": "cai1872-strand-amp",
+              "agent": "amp",
+              "agent_status": "idle",
+              "workspace_id": "w1TS",
+              "tab_id": "w1TS:t1",
+              "pane_id": "w1TS:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2451,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 0
+            },
+            {
+              "terminal_id": "term_65c2ae3754437b5",
+              "name": "cai1872-strand-muse",
+              "agent": "muse",
+              "agent_status": "blocked",
+              "workspace_id": "w1TV",
+              "tab_id": "w1TV:t1",
+              "pane_id": "w1TV:p1",
+              "focused": false,
+              "launch_pending": true,
+              "state_change_seq": 2453,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 0
+            },
+            {
+              "terminal_id": "term_65c2ae3959804b6",
+              "name": "cai1872-strand-gemini",
+              "agent": "gemini",
+              "terminal_title": "\u25c7  Ready (untrusted-strand)                                                     ",
+              "terminal_title_stripped": "\u25c7  Ready (untrusted-strand)",
+              "agent_status": "idle",
+              "workspace_id": "w1TW",
+              "tab_id": "w1TW:t1",
+              "pane_id": "w1TW:p1",
+              "focused": false,
+              "interactive_ready": true,
+              "state_change_seq": 2454,
+              "cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "foreground_cwd": "/private/tmp/claude-501/-fixture-profile--herdr-worktrees-cairn-agent-cai-1872/25fc0871-db12-4e42-985a-aa545eeb4298/scratchpad/untrusted-strand",
+              "revision": 1
+            }
+          ]
+        }
+      }
+    },
+    "closeAgain": {
+      "request": {
+        "method": "pane.close",
+        "params": {
+          "pane_id": "w1TT:p1"
+        }
+      },
+      "reply": {
+        "id": "cap:closeAgain",
+        "error": {
+          "code": "pane_not_found",
+          "message": "pane w1TT:p1 not found"
+        }
+      }
+    }
+  },
+  "agentGetRejectsTerminalId": {
+    "request": {
+      "method": "agent.get",
+      "params": {
+        "target": "term_65c2ad98dca1ab1"
+      }
+    },
+    "reply": {
+      "id": "cap:getByTerminal",
+      "error": {
+        "code": "agent_not_found",
+        "message": "agent target term_65c2ad98dca1ab1 not found"
+      }
+    }
+  },
+  "ping": {
+    "request": {
+      "method": "ping",
+      "params": {}
+    },
+    "reply": {
+      "id": "cap:ping",
+      "result": {
+        "type": "pong",
+        "version": "0.9.1",
+        "protocol": 22,
+        "capabilities": {
+          "live_handoff": true,
+          "detached_server_daemon": false,
+          "endpoint_protocol_generation": 1,
+          "surface_interest": true,
+          "health_check": true
+        }
+      }
+    }
+  }
+}

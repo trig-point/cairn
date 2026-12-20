@@ -1,0 +1,282 @@
+import type { LeaseKey } from "../lease/index.ts";
+import type {
+  AgentPermissionMode,
+  AgentRestartOutcome,
+  ErrorMessage,
+  ServerMessage,
+  SupportedAgentKind,
+} from "@cairn/contract";
+
+export interface RestartTarget {
+  readonly nodeId: string;
+  readonly agentId: string;
+  readonly occurrenceId: string;
+}
+
+/** "sending": the switch is on the wire and runs until the sidecar answers, minutes for a busy agent. */
+type RestartStatus = "claiming" | "sending" | "restarted" | "refused" | "failed";
+
+type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "sidecar-too-old";
+
+export interface RestartRecord extends RestartTarget {
+  readonly permissionMode: AgentPermissionMode;
+  readonly agentKind: SupportedAgentKind | undefined;
+  /** Kept for the rail's notice once the agent's own row has gone. */
+  readonly agentName: string;
+  readonly status: RestartStatus;
+  readonly requestId?: string;
+  readonly outcome?: AgentRestartOutcome;
+  readonly errorCode?: RestartErrorCode;
+  readonly sessionId?: string;
+  readonly startCode?: string;
+  readonly droppedFlags?: readonly string[];
+  /** Set once the page has claimed the session's lease back after a switch that worked. */
+  readonly leaseReclaimed?: true;
+  /** The session lease the switch writes under, captured when it began: a restarting row may read sessionless. */
+  readonly lease?: LeaseKey;
+  /** Set once the page has asked for that lease, so an unclaimed reading after it means refused. */
+  readonly claimSent?: true;
+}
+
+/** The menu items, by the mode each switches to. */
+export const RESTART_MENU_LABELS = {
+  bypass: "Switch to bypass permissions",
+  default: "Switch to default permissions",
+} as const satisfies Readonly<Record<AgentPermissionMode, string>>;
+
+/** The operator's words for each outcome. A totality test writes every row out by hand. */
+const RESTART_OUTCOME_WORDS = {
+  restarted: "Restarted",
+  "unsent-text": "Input box has unsent text",
+  "same-mode": "Already in that mode",
+  "no-conversation": "No conversation to resume",
+  "bypass-not-allowed": "Bypass not allowed here",
+  unsupported: "Can't restart this agent",
+  "in-progress": "Already restarting",
+  "wrap-up-timeout": "Agent kept working",
+  "stop-timeout": "Agent did not stop",
+  "start-failed": "Stopped, not relaunched",
+  "start-unconfirmed": "Relaunch not confirmed",
+} as const satisfies Readonly<Record<AgentRestartOutcome, string>>;
+
+function failureWords(errorCode: RestartRecord["errorCode"]): string {
+  switch (errorCode) {
+    case "no-lease":
+    case "already-owned":
+      return "Input held elsewhere";
+    case "machine-not-connected":
+      return "Machine offline";
+    case "target-not-found":
+      return "Agent gone";
+    case "unknown-message-type":
+    case "sidecar-too-old":
+      return "Plane can't restart agents";
+    case "operator-session-required":
+      return "Operator sign-in required";
+    case "not-sent":
+      return "Restart not sent";
+    case "answer-lost":
+      return "Restart outcome unknown";
+    default:
+      return "Restart failed";
+  }
+}
+
+/** The one short label beside the row, or null while there is nothing to say. */
+export function restartNotice(record: RestartRecord | undefined): string | null {
+  if (record === undefined) {
+    return null;
+  }
+  switch (record.status) {
+    case "claiming":
+    case "sending":
+      return "Restarting";
+    case "restarted":
+      return record.droppedFlags !== undefined && record.droppedFlags.length > 0 ? RESTART_OUTCOME_WORDS.restarted : null;
+    case "refused":
+      return record.outcome === undefined ? null : RESTART_OUTCOME_WORDS[record.outcome];
+    case "failed":
+      return failureWords(record.errorCode);
+  }
+}
+
+/** What the label's tooltip adds: the flags a relaunch dropped, or how to resume a stopped agent by hand. */
+export function restartDetail(record: RestartRecord | undefined): string | undefined {
+  if (record === undefined) {
+    return undefined;
+  }
+  if (record.status === "restarted") {
+    const dropped = record.droppedFlags ?? [];
+    return dropped.length === 0 ? undefined : `Relaunched without: ${dropped.join(", ")}`;
+  }
+  if (record.sessionId === undefined) {
+    return undefined;
+  }
+  const command = record.agentKind === "gemini" ? "agy --conversation" : "claude --resume";
+  if (record.outcome === "start-failed") {
+    const code = record.startCode === undefined ? "" : ` (${record.startCode})`;
+    return `Resume by hand: ${command} ${record.sessionId}${code}`;
+  }
+  if (record.outcome === "start-unconfirmed") {
+    return `If it is not running: ${command} ${record.sessionId}`;
+  }
+  return `Session ${record.sessionId}`;
+}
+
+export function restartInFlight(record: RestartRecord | undefined): boolean {
+  return record?.status === "claiming" || record?.status === "sending";
+}
+
+export type RestartStateListener = () => void;
+
+function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
+  return `${target.nodeId}\u0000${target.agentId}`;
+}
+
+/**
+ * One switch per agent at a time, keyed by machine and terminal, because the launch changes
+ * under the switch while the terminal stays.
+ */
+export class RestartStateStore {
+  private readonly records = new Map<string, RestartRecord>();
+  private readonly listeners = new Set<RestartStateListener>();
+  private listed: readonly RestartRecord[] = [];
+
+  public subscribe(listener: RestartStateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public get(target: Pick<RestartTarget, "nodeId" | "agentId">): RestartRecord | undefined {
+    return this.records.get(recordKey(target));
+  }
+
+  /** Every switch the page still has something to say about; the same array until one changes. */
+  public readonly list = (): readonly RestartRecord[] => this.listed;
+
+  /** False while a switch of the same agent is still in flight. */
+  public begin(
+    target: RestartTarget,
+    permissionMode: AgentPermissionMode,
+    agentKind: SupportedAgentKind | undefined,
+    agentName: string,
+    lease?: LeaseKey,
+  ): boolean {
+    if (restartInFlight(this.get(target))) {
+      return false;
+    }
+    this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming", ...(lease === undefined ? {} : { lease }) });
+    return true;
+  }
+
+  public markClaimSent(target: Pick<RestartTarget, "nodeId" | "agentId">): void {
+    const record = this.get(target);
+    if (record?.status !== "claiming" || record.claimSent === true) {
+      return;
+    }
+    this.set({ ...record, claimSent: true });
+  }
+
+  public markSending(target: RestartTarget, requestId: string): void {
+    const record = this.get(target);
+    if (record?.status !== "claiming") {
+      return;
+    }
+    this.set({ ...record, status: "sending", requestId });
+  }
+
+  public fail(target: Pick<RestartTarget, "nodeId" | "agentId">, errorCode: RestartErrorCode): void {
+    const record = this.get(target);
+    if (!restartInFlight(record) || record === undefined) {
+      return;
+    }
+    this.set({ ...record, status: "failed", errorCode });
+  }
+
+  public receive(message: ServerMessage): boolean {
+    if (message.type !== "agent.restart.result" && message.type !== "error") {
+      return false;
+    }
+    const record = this.findSending(message.requestId);
+    if (record === undefined) {
+      return false;
+    }
+    if (message.type === "error") {
+      this.set({ ...record, status: "failed", errorCode: message.code });
+      return true;
+    }
+    this.set({
+      ...record,
+      status: message.outcome === "restarted" ? "restarted" : "refused",
+      outcome: message.outcome,
+      ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+      ...(message.startCode === undefined ? {} : { startCode: message.startCode }),
+      ...(message.droppedFlags === undefined ? {} : { droppedFlags: message.droppedFlags }),
+    });
+    return true;
+  }
+
+  /**
+   * The lease to claim back after a switch that worked, once the page lists the relaunch as a new
+   * launch holding the session; before that, a grant for the departed session is dropped. Returns it
+   * at most once per switch.
+   */
+  public takeLeaseToReclaim(
+    target: Pick<RestartTarget, "nodeId" | "agentId">,
+    listed: Readonly<{ occurrenceId: string | undefined; sessionId: string | null }>,
+  ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
+    const record = this.get(target);
+    if (
+      record?.status !== "restarted" || record.leaseReclaimed === true || record.sessionId === undefined
+      || listed.occurrenceId === undefined || listed.occurrenceId === record.occurrenceId
+      || listed.sessionId !== record.sessionId
+    ) {
+      return undefined;
+    }
+    this.set({ ...record, leaseReclaimed: true });
+    return { nodeId: record.nodeId, sessionId: record.sessionId };
+  }
+
+  public clear(target: Pick<RestartTarget, "nodeId" | "agentId">): void {
+    if (this.records.delete(recordKey(target))) {
+      this.publish();
+    }
+  }
+
+  /** A switch already on the wire keeps running on the sidecar; only its answer is lost. */
+  public markConnectionLost(): void {
+    let changed = false;
+    for (const [key, record] of this.records) {
+      if (restartInFlight(record)) {
+        this.records.set(key, { ...record, status: "failed", errorCode: record.status === "sending" ? "answer-lost" : "not-sent" });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.publish();
+    }
+  }
+
+  private findSending(requestId: string | undefined): RestartRecord | undefined {
+    for (const record of this.records.values()) {
+      if (record.status === "sending" && record.requestId === requestId) {
+        return record;
+      }
+    }
+    return undefined;
+  }
+
+  private set(record: RestartRecord): void {
+    this.records.set(recordKey(record), record);
+    this.publish();
+  }
+
+  private publish(): void {
+    this.listed = [...this.records.values()];
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}

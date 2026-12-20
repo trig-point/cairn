@@ -1,0 +1,638 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once, type EventEmitter } from "node:events";
+import type { Readable } from "node:stream";
+
+import {
+  BUILT_IN_LAUNCH_MODELS,
+  CLAUDE_MODEL_ALIASES,
+  agentCliExecutableFor,
+  type AgentCliPresence,
+  type LaunchRoute,
+  type SupportedAgentKind,
+  type LaunchModels,
+} from "@cairn/contract";
+
+import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
+
+import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
+import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
+import type { UplinkTimer } from "./uplink/socket.ts";
+
+/**
+ * Result of running `codex debug models`. `missing` means no codex is installed, the only case
+ * that clears a list already reported; `failed` covers all other failures.
+ */
+export type CodexCatalogRun =
+  | Readonly<{ kind: "output"; stdout: string }>
+  | Readonly<{ kind: "missing"; reason: string }>
+  | Readonly<{ kind: "failed"; reason: string }>;
+
+export type RunCodexCatalog = () => Promise<CodexCatalogRun>;
+
+export const CODEX_CATALOG_DEADLINE_MS = 10_000;
+export const CODEX_CATALOG_TIMEOUT_REASON = `no answer within ${String(CODEX_CATALOG_DEADLINE_MS)} ms`;
+export const CODEX_CATALOG_KILL_GRACE_MS = 2_000;
+const CODEX_CATALOG_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
+ * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
+ */
+export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+  let catalog: unknown;
+  try {
+    catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
+  } catch {
+    return undefined;
+  }
+  if (typeof catalog !== "object" || catalog === null || !("models" in catalog)) {
+    return undefined;
+  }
+  const models: unknown = catalog.models;
+  if (!Array.isArray(models)) {
+    return undefined;
+  }
+  const listed: Array<{ slug: string; priority: number }> = [];
+  for (const model of models as readonly unknown[]) {
+    if (typeof model !== "object" || model === null) {
+      return undefined;
+    }
+    const { slug, visibility, priority } = model as Record<string, unknown>;
+    if (typeof slug !== "string" || slug.length === 0 || typeof visibility !== "string"
+      || typeof priority !== "number" || !Number.isFinite(priority)) {
+      return undefined;
+    }
+    if (visibility === "list") {
+      listed.push({ slug, priority });
+    }
+  }
+  if (listed.length === 0) {
+    return undefined;
+  }
+  return listed.sort((left, right) => left.priority - right.priority).map((entry) => entry.slug);
+}
+
+/** Claude Code lists no models, so this is produced here rather than probed: aliases, then names. */
+export function claudeLaunchModels(): readonly string[] {
+  return [...CLAUDE_MODEL_ALIASES, ...BUILT_IN_LAUNCH_MODELS.claude];
+}
+
+const systemTimer: UplinkTimer = {
+  setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
+type ProbeExit = EventEmitter & Pick<ChildProcess, "pid" | "exitCode" | "signalCode">;
+type ProbeChild = ProbeExit & Readonly<{ stdout: Readable; stderr: Readable }>;
+type SpawnProbe = (command: string, args: readonly string[]) => ProbeChild;
+type StopWindowsTree = (pid: number, signal: AbortSignal) => Promise<TreeKillOutcome>;
+
+export type CodexCatalogRunnerOptions = Readonly<{
+  timer?: UplinkTimer;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string | undefined;
+  platform?: NodeJS.Platform;
+  onDiagnostic?: (message: string) => void;
+  run?: (command: string, args: readonly string[], shell: boolean) => Promise<BoundedRun>;
+  deadlineMs?: number;
+  now?: () => number;
+  resolveCli?: (command: string) => Promise<AgentCliResolution>;
+  spawnProbe?: SpawnProbe;
+  stopWindowsTree?: StopWindowsTree;
+  geminiGateway?: boolean;
+  signal?: AbortSignal;
+}>;
+
+type BoundedRun =
+  | Readonly<{ kind: "exited"; code: number | null; stdout: string; stderr?: string }>
+  | Readonly<{ kind: "spawn-error"; code: string | undefined; message: string }>
+  | Readonly<{ kind: "expired" }>
+  | Readonly<{ kind: "overflow" }>;
+
+type RunContext = KillContext & Readonly<{
+  deadlineMs: number;
+  env: NodeJS.ProcessEnv;
+  cwd: string | undefined;
+  spawnProbe?: SpawnProbe | undefined;
+  signal?: AbortSignal | undefined;
+}>;
+
+function reportKillFailure(context: KillContext, pid: number, error: unknown): void {
+  if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+    context.onDiagnostic(`could not stop codex process tree ${String(pid)}: ${String(error)}`);
+  }
+}
+
+export type KillContext = Readonly<{
+  timer: UplinkTimer;
+  platform: NodeJS.Platform;
+  onDiagnostic: (message: string) => void;
+  stopWindowsTree?: StopWindowsTree | undefined;
+}>;
+
+async function stopWindowsCodexTree(child: ProbeExit, pid: number, context: KillContext): Promise<void> {
+  const cleanup = new AbortController();
+  const { signal } = cleanup;
+  const graceElapsed = once(signal, "abort").then(() => "failed" as const);
+  const grace = context.timer.setTimeout(() => cleanup.abort(), CODEX_CATALOG_KILL_GRACE_MS);
+  try {
+    const exited = child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve(true)
+      : once(child, "exit", { signal }).then(() => true, () => false);
+    const stop = context.stopWindowsTree ?? killWindowsTree;
+    let outcome: TreeKillOutcome;
+    try {
+      outcome = await Promise.race([stop(pid, signal), graceElapsed]);
+    } catch {
+      outcome = "failed";
+    }
+    if (outcome === "failed") {
+      context.onDiagnostic(`could not stop codex process tree ${String(pid)}: taskkill failed`);
+    } else if (!(await exited)) {
+      context.onDiagnostic(`could not stop codex process tree ${String(pid)}: child exit not observed`);
+    }
+  } finally {
+    context.timer.clearTimeout(grace);
+    cleanup.abort();
+  }
+}
+
+/** A shell or npm shim leaves grandchildren holding the pipes, so the whole tree is killed. */
+export function killCodexTree(child: ProbeExit, context: KillContext): Promise<void> | undefined {
+  const pid = child.pid;
+  if (pid === undefined) {
+    return undefined;
+  }
+  if (context.platform === "win32") {
+    return stopWindowsCodexTree(child, pid, context);
+  }
+  const signalGroup = (signal: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, signal);
+    } catch (error: unknown) {
+      reportKillFailure(context, pid, error);
+    }
+  };
+  signalGroup("SIGTERM");
+  context.timer.setTimeout(() => signalGroup("SIGKILL"), CODEX_CATALOG_KILL_GRACE_MS);
+  return undefined;
+}
+
+/** Bounds both the command and the Windows cleanup that can hold its working directory open. */
+function runBounded(
+  command: string,
+  args: readonly string[],
+  shell: boolean,
+  context: RunContext,
+): Promise<BoundedRun> {
+  if (context.signal?.aborted === true) return Promise.resolve({ kind: "expired" });
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = context.spawnProbe?.(command, args) ?? spawn(command, args, {
+      shell,
+      env: context.env,
+      cwd: context.cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      // Its own process group on POSIX, so the deadline can signal every descendant at once.
+      detached: context.platform !== "win32",
+    });
+    const deadline = context.timer.setTimeout(() => {
+      settle({ kind: "expired" });
+    }, context.deadlineMs);
+    const abort = (): void => { settle({ kind: "expired" }); };
+    context.signal?.addEventListener("abort", abort, { once: true });
+    const settle = (run: BoundedRun): void => {
+      if (settled) return;
+      settled = true;
+      context.timer.clearTimeout(deadline);
+      context.signal?.removeEventListener("abort", abort);
+      if (run.kind === "expired" || run.kind === "overflow") {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        const stopped = killCodexTree(child, context);
+        if (stopped !== undefined) {
+          // Cleanup diagnostics cannot replace the outcome already chosen for the probe.
+          const finish = (): void => { resolve(run); };
+          void stopped.then(finish, finish);
+          return;
+        }
+      }
+      resolve(run);
+    };
+    const chunks: Buffer[] = [];
+    const errorChunks: Buffer[] = [];
+    let byteCount = 0;
+    const collect = (into: Buffer[]) => (chunk: Buffer) => {
+      byteCount += chunk.length;
+      if (byteCount > CODEX_CATALOG_MAX_BYTES) {
+        settle({ kind: "overflow" });
+        return;
+      }
+      into.push(chunk);
+    };
+    child.stdout.on("data", collect(chunks));
+    child.stderr.on("data", collect(errorChunks));
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      settle({ kind: "spawn-error", code: error.code, message: error.message });
+    });
+    child.on("close", (code: number | null) => {
+      settle({ kind: "exited", code, stdout: Buffer.concat(chunks).toString("utf8"), stderr: Buffer.concat(errorChunks).toString("utf8") });
+    });
+  });
+}
+
+function catalogRunOf(run: BoundedRun): CodexCatalogRun {
+  switch (run.kind) {
+    case "exited":
+      return run.code === 0
+        ? { kind: "output", stdout: run.stdout }
+        : { kind: "failed", reason: `exited with code ${String(run.code)}` };
+    case "spawn-error":
+      return run.code === "ENOENT"
+        ? { kind: "missing", reason: run.message }
+        : { kind: "failed", reason: run.message };
+    case "expired":
+      return { kind: "failed", reason: CODEX_CATALOG_TIMEOUT_REASON };
+    case "overflow":
+      return { kind: "failed", reason: `printed more than ${String(CODEX_CATALOG_MAX_BYTES)} bytes` };
+  }
+}
+
+export function codexCatalogRunner(options: CodexCatalogRunnerOptions = {}): RunCodexCatalog {
+  return codexCommandRunner(["debug", "models"], options);
+}
+
+function agyCatalogRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
+  const run = nativeAgentCommandRunner("gemini", ["models"], options, { sharedDeadline: true });
+  return async () => catalogRunOf(await run());
+}
+
+function parseAgyCatalog(stdout: string): readonly string[] | undefined {
+  const models = new Set<string>();
+  for (const line of stdout.replace(/^\uFEFF/u, "").split(/\r?\n/u)) {
+    const fields = line.split("\t");
+    const [id, label] = fields;
+    if (fields.length === 2 && id !== undefined && /^[a-z0-9][a-z0-9._-]*$/iu.test(id) && label?.trim()) {
+      models.add(id);
+    }
+  }
+  return models.size === 0 ? undefined : [...models];
+}
+
+/** Runs one fixed Codex subcommand under the catalog's deadline and output cap. */
+export function codexCommandRunner(
+  subcommand: readonly string[],
+  options: CodexCatalogRunnerOptions = {},
+): RunCodexCatalog {
+  const run = agentCommandRunner("codex", subcommand, options);
+  return async () => catalogRunOf(await run());
+}
+
+function agentRunContext(
+  options: CodexCatalogRunnerOptions,
+  platform: NodeJS.Platform,
+  baseEnv: NodeJS.ProcessEnv,
+): RunContext {
+  return {
+    timer: options.timer ?? systemTimer,
+    deadlineMs: options.deadlineMs ?? CODEX_CATALOG_DEADLINE_MS,
+    platform,
+    cwd: options.cwd,
+    // Without this, cmd.exe and where.exe look in the working directory before PATH.
+    env: platform === "win32" ? withWindowsAgentPath(baseEnv, baseEnv.PATH ?? baseEnv.Path ?? "") : baseEnv,
+    onDiagnostic: options.onDiagnostic ?? (() => undefined),
+    spawnProbe: options.spawnProbe,
+    stopWindowsTree: options.stopWindowsTree,
+    signal: options.signal,
+  };
+}
+
+function agentCommandRunner(
+  kind: SupportedAgentKind,
+  subcommand: readonly string[],
+  options: CodexCatalogRunnerOptions,
+): () => Promise<BoundedRun> {
+  if (kind !== "claude" && kind !== "codex") return nativeAgentCommandRunner(kind, subcommand, options);
+  const platform = options.platform ?? process.platform;
+  const baseEnv = options.env ?? process.env;
+  return async () => {
+    const context = agentRunContext(options, platform, baseEnv);
+    const now = options.now ?? (() => performance.now());
+    const deadline = now() + context.deadlineMs;
+    const capture = (program: string, args: readonly string[], environment?: NodeJS.ProcessEnv) => {
+      const remaining = Math.ceil(deadline - now());
+      if (remaining <= 0) return Promise.resolve({ kind: "expired" as const });
+      return options.run?.(program, args, false)
+        ?? runBounded(program, args, false, { ...context, env: environment ?? context.env, deadlineMs: remaining });
+    };
+    let lookupFailure: BoundedRun | undefined;
+    // The normal Windows probes share a cache across per-call launch environments.
+    const windowsCacheEnvironment = platform === "win32" && options.cwd === undefined && options.run === undefined ? baseEnv : undefined;
+    const resolveCli = options.resolveCli ?? createAgentCliResolver(platform, async (program, args, environment) => {
+      const result = await capture(program, args, environment);
+      if (result.kind === "exited") return { exitCode: result.code ?? 2, stdout: result.stdout, stderr: result.stderr ?? "" };
+      lookupFailure = result.kind === "spawn-error" ? { ...result, code: undefined } : result;
+      return { exitCode: 2, stdout: "", stderr: "" };
+    }, context.env, "login", windowsCacheEnvironment);
+    try {
+      const lookup = await resolveCli(kind);
+      if (!lookup.found) return lookupFailure ?? { kind: "spawn-error", code: lookup.absent ? "ENOENT" : undefined, message: lookup.detail };
+      return await runResolvedAgentCli(lookup, subcommand, platform, capture);
+    } catch (error) {
+      return { kind: "spawn-error", code: undefined, message: error instanceof Error ? error.message : String(error) };
+    }
+  };
+}
+
+function nativeAgentCommandRunner(
+  kind: "gemini" | "muse",
+  subcommand: readonly string[],
+  options: CodexCatalogRunnerOptions,
+  bounds?: { sharedDeadline: true },
+): () => Promise<BoundedRun> {
+  if (kind === "gemini" && options.geminiGateway === true) {
+    return () => Promise.resolve({ kind: "spawn-error", code: undefined, message: "Gemini gateway CLI helper unavailable" });
+  }
+  const platform = options.platform ?? process.platform;
+  const baseEnv = options.env ?? process.env;
+  return async () => {
+    try {
+      const now = options.now ?? (() => performance.now());
+      const deadline = bounds === undefined ? undefined : now() + (options.deadlineMs ?? CODEX_CATALOG_DEADLINE_MS);
+      const run = async (command: string, args: readonly string[], shell: boolean): Promise<BoundedRun> => {
+        const context = agentRunContext(options, platform, baseEnv);
+        const remaining = deadline === undefined ? context.deadlineMs : Math.ceil(deadline - now());
+        if (remaining <= 0 && deadline !== undefined) return { kind: "expired" };
+        const result = await (options.run?.(command, args, shell)
+          ?? runBounded(command, args, shell, { ...context, deadlineMs: remaining }));
+        return deadline !== undefined && now() >= deadline ? { kind: "expired" } : result;
+      };
+      const configuredAgy = kind === "gemini" && typeof baseEnv[AGY_PATH_KEY] === "string" && baseEnv[AGY_PATH_KEY].length > 0
+        ? baseEnv[AGY_PATH_KEY] : undefined;
+      const executable = configuredAgy ?? agentCliExecutableFor(kind);
+      if (platform !== "win32") {
+        return await run(executable, subcommand, false);
+      }
+      if (configuredAgy !== undefined) {
+        const launched = await run(configuredAgy, subcommand, false);
+        return launched.kind === "spawn-error" ? { ...launched, code: undefined } : launched;
+      }
+      // A missing command through cmd.exe yields exit 1 and localized text instead of ENOENT;
+      // where.exe documents exit 1 as "not found".
+      const lookup = await run("where.exe", [executable], false);
+      if (lookup.kind === "exited" && lookup.code === 1) {
+        return { kind: "spawn-error", code: "ENOENT", message: `where.exe found no ${executable} on PATH` };
+      }
+      if (lookup.kind !== "exited") return lookup.kind === "spawn-error" ? { ...lookup, code: undefined } : lookup;
+      if (lookup.code !== 0) return { kind: "spawn-error", code: undefined, message: `where.exe lookup for ${executable} exited with code ${String(lookup.code)}` };
+      // Node requires a shell to run Windows command shims.
+      const launched = await run([executable, ...subcommand].join(" "), [], true);
+      return launched.kind === "spawn-error" ? { ...launched, code: undefined } : launched;
+    } catch (error) {
+      return { kind: "spawn-error", code: undefined, message: error instanceof Error ? error.message : String(error) };
+    }
+  };
+}
+
+/** A CLI's `--version`, shared by setup, readiness, and presence checks. */
+export async function readAgentVersion(
+  kind: SupportedAgentKind,
+  options: CodexCatalogRunnerOptions = {},
+): Promise<HarnessReading<HarnessVersion>> {
+  return versionReadingOf(await agentCommandRunner(kind, ["--version"], options)());
+}
+
+/** One copy's `--version` by path: null stdin, its own deadline, and its process group stopped on expiry or abort. */
+export async function readExecutableVersion(executable: string, options: CodexCatalogRunnerOptions = {}): Promise<HarnessReading<HarnessVersion>> {
+  const platform = options.platform ?? process.platform;
+  const context = agentRunContext(options, platform, options.env ?? process.env);
+  return versionReadingOf(await (options.run?.(executable, ["--version"], false) ?? runBounded(executable, ["--version"], false, context)));
+}
+
+function versionReadingOf(run: BoundedRun): HarnessReading<HarnessVersion> {
+  switch (run.kind) {
+    case "exited": {
+      if (run.code === 127) return { status: "unknown", reason: "not-installed" };
+      if (run.code !== 0) return { status: "unknown", reason: "command-failed" };
+      const version = harnessVersionIn(run.stdout);
+      return version === undefined ? { status: "unknown", reason: "unparsed" } : { status: "read", value: { version } };
+    }
+    case "spawn-error":
+      return { status: "unknown", reason: run.code === "ENOENT" ? "not-installed" : "command-failed" };
+    case "expired":
+      return { status: "unknown", reason: "timed-out" };
+    case "overflow":
+      return { status: "unknown", reason: "unparsed" };
+  }
+}
+
+export async function probeAgentCliKindPresence(
+  kind: SupportedAgentKind,
+  options: CodexCatalogRunnerOptions = {},
+): Promise<"present" | "missing" | undefined> {
+  const reading = await readAgentVersion(kind, options);
+  if (reading.status === "read") return "present";
+  if (reading.reason === "not-installed") return "missing";
+  options.onDiagnostic?.(`${kind} CLI presence unreported: ${reading.reason}`);
+  return undefined;
+}
+
+/** Only a clean status answer of signed out refuses a start; every failure to read it is unknown. */
+export async function readAgentSignIn(
+  kind: "claude" | "codex" | "muse",
+  options: CodexCatalogRunnerOptions = {},
+): Promise<Readonly<{ reading: AgentSignIn; cause?: string }>> {
+  const args = kind === "claude" ? ["auth", "status", "--json"]
+    : kind === "codex" ? ["login", "status"] : ["usage", "--json"];
+  const run = await agentCommandRunner(kind, args, options)();
+  if (run.kind !== "exited" || run.code === null) return { reading: "unknown", cause: run.kind === "exited" ? "killed" : run.kind };
+  const reading = parseAgentSignIn(kind, { exitCode: run.code, stdout: run.stdout, stderr: run.stderr ?? "" });
+  return reading === "unknown" ? { reading, cause: `unread status, exit ${String(run.code)}` } : { reading };
+}
+
+/** Only an agent's own login is read: a route, or a key the panes may hold, can sign it in without one. */
+export async function agentSignedOut(
+  kind: "claude" | "codex" | "muse",
+  waitMs: number,
+  options: CodexCatalogRunnerOptions & Readonly<{
+    ownSignIn: () => boolean;
+    route: (kind: "claude" | "codex") => LaunchRoute["route"] | undefined;
+    paneKeyAbsent: (kind: "claude" | "codex") => boolean;
+    observeSignIn?: () => ((reading: AgentSignIn) => void) | undefined;
+  }>,
+): Promise<boolean> {
+  if (kind !== "muse" && (!options.ownSignIn() || options.route(kind) !== "none" || !options.paneKeyAbsent(kind))) return false;
+  const observe = options.observeSignIn?.();
+  const signIn = await readAgentSignIn(kind, { ...options, deadlineMs: Math.min(waitMs, CODEX_CATALOG_DEADLINE_MS) })
+    .catch((error: unknown) => ({ reading: "unknown" as const, cause: error instanceof Error ? error.message : String(error) }));
+  observe?.(signIn.reading);
+  if (signIn.cause !== undefined) options.onDiagnostic?.(`agent.start: ${kind} sign-in unread (${signIn.cause}); starting anyway`);
+  return signIn.reading === "signed-out";
+}
+
+export type AgentCliPresenceOptions = CodexCatalogRunnerOptions & Readonly<{
+  installedAgentKinds?: readonly ("claude" | "codex")[];
+}>;
+
+export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {}): Promise<AgentCliPresence | undefined> {
+  const probe = new AgentCliPresenceProbe(options);
+  await probe.refresh();
+  return probe.reading();
+}
+
+export class AgentCliPresenceProbe {
+  readonly #options: AgentCliPresenceOptions;
+  readonly #installed: readonly ("claude" | "codex")[];
+  readonly #readings: Partial<Record<SupportedAgentKind, "present" | "missing">> = {};
+  #inFlight: Promise<void> | undefined;
+
+  public constructor(options: AgentCliPresenceOptions) {
+    this.#options = options;
+    this.#installed = options.installedAgentKinds ?? ["claude", "codex"];
+  }
+
+  public current(): AgentCliPresence | undefined {
+    void this.refresh();
+    return this.reading();
+  }
+
+  public reading(): AgentCliPresence | undefined {
+    const known = Object.entries(this.#readings)
+      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present");
+    return known.length === 0 && this.#installed.length > 0 ? undefined : Object.fromEntries(known);
+  }
+
+  public async probe(kind: SupportedAgentKind): Promise<"present" | "missing" | undefined> {
+    if (kind === "gemini" && this.#options.geminiGateway === true) return undefined;
+    if (kind !== "muse" && kind !== "gemini" && !this.#installed.includes(kind)) return "missing";
+    const reading = await probeAgentCliKindPresence(kind, this.#options);
+    if (reading !== undefined) this.#readings[kind] = reading;
+    return reading;
+  }
+
+  public async refresh(): Promise<void> {
+    const optional = this.#options.geminiGateway === true ? ["muse"] as const : ["muse", "gemini"] as const;
+    this.#inFlight ??= Promise.all([...this.#installed, ...optional]
+      .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.probe(kind)))
+      .then(() => undefined).finally(() => { this.#inFlight = undefined; });
+    await this.#inFlight;
+  }
+}
+
+const AGY_REFRESH_MS = 10 * 60_000;
+const agyRefreshTimer: UplinkTimer = {
+  setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
+  clearTimeout: systemTimer.clearTimeout,
+};
+
+/** Codex refreshes at startup and hello. Gemini refreshes at most once per interval. */
+export class LaunchModelProbe {
+  readonly #runCodex: RunCodexCatalog;
+  readonly #runAgy: RunCodexCatalog | undefined;
+  readonly #onDiagnostic: (message: string) => void;
+  readonly #agyTimer: UplinkTimer;
+  #codex: readonly string[] | undefined;
+  #gemini: readonly string[] | undefined;
+  #inFlight: Promise<void> | undefined;
+  #agyInFlight: Promise<void> | undefined;
+  #agyTimeout: unknown;
+  #agyUnavailableReason: string | undefined;
+  #stopped = false;
+
+  public constructor(options: {
+    runCodex?: RunCodexCatalog;
+    agy?: CodexCatalogRunnerOptions;
+    agyRefreshTimer?: UplinkTimer;
+    onDiagnostic: (message: string) => void;
+  }) {
+    this.#onDiagnostic = options.onDiagnostic;
+    this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
+    this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
+    this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
+  }
+
+  public current(): LaunchModels {
+    void this.refresh();
+    return this.reading();
+  }
+
+  public reading(): LaunchModels {
+    return {
+      claude: claudeLaunchModels(),
+      ...(this.#codex === undefined ? {} : { codex: this.#codex }),
+      ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
+    };
+  }
+
+  public async refresh(): Promise<void> {
+    if (this.#stopped) return;
+    this.#inFlight ??= this.#probe().finally(() => {
+      this.#inFlight = undefined;
+    });
+    await Promise.all([this.#inFlight, this.#refreshAgy()]);
+  }
+
+  public stop(): void {
+    this.#stopped = true;
+    if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
+  }
+
+  #refreshAgy(): Promise<void> | undefined {
+    const runAgy = this.#runAgy;
+    if (this.#stopped || runAgy === undefined || this.#agyTimeout !== undefined || this.#agyInFlight !== undefined) {
+      return this.#agyInFlight;
+    }
+    this.#agyTimeout = this.#agyTimer.setTimeout(() => {
+      this.#agyTimeout = undefined;
+      void this.#refreshAgy();
+    }, AGY_REFRESH_MS);
+    this.#agyInFlight = this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
+    return this.#agyInFlight;
+  }
+
+  async #probeAgy(runAgy: RunCodexCatalog): Promise<void> {
+    const run = await runAgy();
+    if (this.#stopped) return;
+    this.#gemini = run.kind === "output" ? parseAgyCatalog(run.stdout) : undefined;
+    const reason = this.#gemini !== undefined ? undefined : run.kind === "output" ? "unrecognised catalog" : run.reason;
+    if (reason !== undefined && reason !== this.#agyUnavailableReason) {
+      this.#onDiagnostic(`agy models unavailable (${reason}); Gemini launch list absent`);
+    }
+    this.#agyUnavailableReason = reason;
+  }
+
+  async #probe(): Promise<void> {
+    const run = await this.#runCodex();
+    const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
+    if (codex !== undefined) {
+      this.#codex = codex;
+      return;
+    }
+    if (run.kind === "missing") {
+      this.#codex = undefined;
+      this.#onDiagnostic(`codex not found (${run.reason}); codex launch list absent`);
+      return;
+    }
+    const kept = this.#codex === undefined ? "codex launch list absent" : "keeping the last codex launch list";
+    this.#onDiagnostic(run.kind === "failed"
+      ? `codex debug models failed (${run.reason}); ${kept}`
+      : `codex debug models printed an unrecognised catalog; ${kept}`);
+  }
+}
+
+/** taskkill's exit code when no process has the pid: that part of the tree is already gone. */
+const TASKKILL_NOT_FOUND = 128;
+
+export type TreeKillOutcome = "killed" | "not-found" | "failed";
+
+/** Runs `taskkill /PID <pid> /T /F` and settles with its own result, so the caller can verify. */
+export function killWindowsTree(pid: number, signal?: AbortSignal): Promise<TreeKillOutcome> {
+  return new Promise((resolve) => {
+    const taskkill = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", signal, windowsHide: true });
+    taskkill.once("error", () => resolve("failed"));
+    taskkill.once("exit", (code) => {
+      resolve(code === 0 ? "killed" : code === TASKKILL_NOT_FOUND ? "not-found" : "failed");
+    });
+  });
+}

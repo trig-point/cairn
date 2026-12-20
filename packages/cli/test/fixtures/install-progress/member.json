@@ -1,0 +1,4 @@
+{
+  "stdout": "Corpus deploy public key (<ROOT>/home/state/cairn/keys/cairn-member-node-corpus.pub): ssh-ed25519 cnVudGltZS1wdWJsaWMtaGFsZg== cairn-member-node-corpus\nReview host: research-node\nThe admit line contains a machine credential. Keep it private.\ncairn admit --review-research-host 'research-node' -- 'member-node' '<CREDENTIAL>'\n",
+  "stderr": "stdout is not a terminal: the next host command exposes the machine credential in output and scrollback\n"
+}

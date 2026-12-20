@@ -1,0 +1,227 @@
+## 1. Store and source reads
+
+- [x] 1.1 Tracked work items and their source observations persist on the host and read back the same after a restart (merged: #2633, #2636)
+- [x] 1.2 A Linear driver reads one tracked project's issues, priorities and workflow history into stored observations, keeping the last good read (merged: #2641, #2645)
+- [x] 1.3 Merge observations for a tracked project's linked PRs come from the configured GitHub connection (merged: #2712, #2718)
+
+Run a real project read for 1.2 with a project spanning multiple pages. For 1.3, smoke the real read boundary and prove correlation for a matching and a mismatched repository and revision.
+
+## 2. Derived state and mirror
+
+- [x] 2.1 Each tracked item's state, staleness, owner and next step are derived from its stored observations alone
+  Merged: the reducer and evidence notes (#2657, #2659), staleness, blocked members, next step and owner rules (#2681), and the live read's neglect windows and owner evidence (#2740, #2756). Left: the host loop does not consume the evaluator's refresh requests (task 2.4, CAI-5723).
+- [x] 2.2 Linear mirror, part B: the refresher writes each opted-in project's status and an update on change, recovers interrupted mirrors and repairs hand edits (CAI-5795, part B; parent CAI-5278) (merged: #2901)
+- [x] 2.3 A tracked item keeps its observed progress when a member is canceled and the next read's history starts at the cancellation (CAI-5480) (merged: #2868)
+- [x] 2.4 The host refresher runs the refresh requests the tracked-work evaluator emits, instead of only its fixed poll (CAI-5723) (merged: #2802)
+  Last piece of 2.1: nothing outside tests reads `refreshRequests`, which the evaluator sets at packages/sidecar/src/tracked-work-state.ts:75.
+- [x] 2.5 Linear mirror, part A: mirror config, the schema 3 mirrors table and a read-only Linear seam with status catalog validation (CAI-5794) (merged: #2852)
+
+Tasks 1.2, 1.3, and 2.1 use only completed members for PR checks. Before 1.2 ships, verify that the configured review state IDs belong to their configured Linear teams. Before 2.1 implements ownership, identify the existing assignment sources and settle precedence for conflicting current assignments.
+
+For 2.1, compare the reducer against an independent model using the ordered table below and the confirmed-read, freshness, progress, and review-note rules under “Reference model for tracked-work state” in design.md. Exercise the spec scenarios, unchanged refreshes past a neglect window, and a red flip that accepts an open PR as Done.
+
+| Step | Evidence | Observation | Result |
+| --- | --- | --- | --- |
+| 1 | Operator input | Explicit abandonment | Abandoned. |
+| 1 | Operator input | Abandonment unset | Continue to step 2. |
+| 2 | Linear project, then membership with each issue's team, workflow state, workflow transition history, and issue priority | A required read is confirmed absent | Missing. A member still listed but confirmed absent gives Missing. An issue removed from an authoritative complete list leaves membership. |
+| 2 | Linear project and membership | A required read has no confirmed result | Not read yet. |
+| 2 | Linear members | Complete read with no members | Not started. |
+| 2 | Linear members | Complete read with members | Continue to step 3. |
+| 3 | Linear member states | At least one open member is in mapped review | In review. |
+| 3 | Linear member states | Open members exist, none is in mapped review, and a member has recorded progress | In progress. |
+| 3 | Linear member states | Open members exist, none is in mapped review, and no member has recorded progress | Not started. |
+| 3 | Linear member states | Every member is canceled | Abandoned. |
+| 3 | Linear member states | Every member is completed or canceled, with at least one completed | Continue to step 4 using completed members only. |
+| 4 | PR links for completed members | A required read is confirmed absent | Missing. |
+| 4 | PR links for completed members | A required read has no confirmed result | In review. |
+| 4 | PR links for completed members | Every read is confirmed | Done if no links exist. Otherwise continue to step 5. A successfully read empty collection is valid. |
+| 5 | Merge state of each linked PR | A required read is confirmed absent | Missing. A dangling link shows “Linked PR missing” with its ref until a new authoritative link read removes it or the PR becomes readable. |
+| 5 | Merge state of each linked PR | A required read has no confirmed result, the linking members' results disagree, or a PR is open | In review. |
+| 5 | Merge state of each linked PR | Every linked PR is confirmed closed unmerged or superseded unmerged | In progress. |
+| 5 | Merge state of each linked PR | Every linked PR is confirmed merged, closed unmerged, or superseded unmerged, and at least one is merged | Done. A merged PR read without a delivered revision is a failed read. |
+
+For 2.2, use a test project to verify both writes and recovery from an interrupted mirror.
+
+## 3. Operator and orchestrator access
+
+- [x] 3.2 Orchestrators read tracked work through the sidecar API, and the operator registers items (CAI-5279)
+  Merged: #2689 (CAI-5279) shipped the read route and idempotent registration; registration accepts the live operator only. Lanes read over the uplink since #2860 (CAI-5803). The version-checked update half was canceled on Dec 9 (CAI-5640): only the operator edits a tracked item by hand.
+- [ ] 3.1 A tracked work page shows each item's state, staleness, evidence and mirror result
+  Merged: the page contract, frame, Issues view, task panel, route and live reader (#2676, #2680, #2683, #2684, #2685, #2688, #2691, #2708). Left: mirror outcomes until 2.2 lands, the evidence notes (the summary adapter drops them, apps/web/src/features/tracked-work/summaryPage.ts:9), and the operator check on the operator's Cairn web install.
+- [x] 3.4 A tracked project's keel comes from a "Keel" link on its Linear project, read on the existing project refresh, so the Track form needs only the project URL (CAI-5729) (merged: #2804)
+- [x] 3.5 A tracked ticket whose lane is asking a question, or that has an open operator ask, reads Needs you on the tracked work page (CAI-5714) (merged: #2853)
+- [x] 3.6 A tracked ticket whose Linear status is In Review reads In review on the tracked work page (CAI-5715) (merged: #2862)
+- [x] 3.7 Each completed ticket on the tracked work page shows its delivery stage: Completed not merged, Merged or Done without a PR (CAI-5716) (merged: #2845)
+- [x] 3.3 Orchestrators read and register tracked work from the cairn CLI, with or without a director (CAI-5283) (merged: #2854)
+- [x] 3.8 The tracked work page reads live data, gets its route and menu entry, and passes the operator check on his install (CAI-5415) (merged: #2896)
+- [ ] 3.9 OPS (no PR): the tracked work page passes the task 3.1 operator check on his install (CAI-5468)
+- [ ] 3.10 An operator ask can name the tracked work it blocks, and the tracked work page shows each item's open asks (CAI-5362)
+- [x] 3.11 A tracked ticket's history shows each class change with from, to, when, who and reason, read from Linear's label history and a tagged reclassification comment (CAI-5462) (merged: #2898)
+- [x] 3.12 The tracked work page's paged reads are proven on a real-size project, in both deploy orders and after a cached-assets reload (CAI-5584) (merged: #2873)
+- [x] 3.13 The tracked work "read" log line reports what the store accepted, and the page click test checks which project the form submitted (CAI-5527) (merged: #2796)
+- [x] 3.14 The tracked work Map tab's Show list names each choice once and plainly: sections by name, or waves by number and title, never both mixed and repeated (CAI-5730) (merged: #2807)
+- [x] 3.15 Tracking a Linear initiative URL tracks every project under it and groups them on the tracked work rail (CAI-5732) (merged: #2850)
+- [x] 3.16 The tracked work footer's GitHub line ages only reads that can go stale, and says stale when a partial source's limited reads are past their limit (CAI-5733) (merged: #2806)
+- [x] 3.17 A tracked project whose keel change is not on the default branch yet shows "Keel not merged yet" on its own line, instead of counting as a failed GitHub read in the footer (CAI-5735) (merged: #2810)
+- [x] 3.18 The tracked work board splits a wave bigger than the lanes free right now into parts (4A, 4B), computed live, with the tasks that block the next wave in the first part (CAI-5779) (merged: #2844)
+- [x] 3.19 The tracked work page's Notes list is collapsed by default behind a toggle that shows the note count (CAI-5906) (merged: #2924)
+- [x] 3.20 A team with no configured review states reads its "In Review" issues as in review, and the page stops saying "Review state not set" (CAI-5907) (merged: #2926)
+
+Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
+
+For 3.1, the operator check opens the page on the operator's Cairn web install with a connected test project. Inject a controlled PR-link read failure after member completion, verify the item keeps its state and the source status shows the failure, then restore the read and verify recovery. Also verify stale and pending mirror states. For 3.2 and 3.3, verify registration retry through the API, and list and show through the CLI.
+
+## 4. Director report and status rule
+
+- [ ] 4.1 The director report is built from tracked work and delivered through the store-first message channel at the operator's chosen time
+- [ ] 4.2 Staleness and next-step notices for tracked work reach agents through the store-first message channel
+- [ ] 4.3 AGENTS.md names Cairn's tracked-item state and the one-way Linear mirror in the status rule
+
+Tasks 4.1 and 4.2 require CAI-5051 and CAI-5128 from cairn-product-orch. Verify the recipient's real channel read and delivery confirmation. Group 4 starts after the PR review service, the CI changes, Antigravity, then Muse.
+
+## 5. Keel map
+
+- [x] 5.1 A shared diagram package draws a graph with React Flow and ELK in a web worker (CAI-5398) (merged: #2658)
+- [x] 5.2 The keel map turns a project's keel into folded, per-section and per-wave graphs with the critical path marked (CAI-5399) (merged: #2677)
+- [x] 5.3 The tracked work page's Map tab shows the keel folded by section and wave, and draws one section or one wave on request (CAI-5400) (merged: #2680, #2761)
+
+The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteboard imports the same module with its own preset.
+
+## 6. Keel, roll-up and orchestrator checks
+
+- [x] 6.1 The tracker says when a project's keel is out of date: tickets not in it, tasks without a ticket, and keel and Linear states or dependencies that disagree (CAI-5430) (merged: #2884)
+- [ ] 6.2 One command slots a ticket into its project's keel, links its Linear blockers, and reports success only after the host reads the published commit (CAI-5431)
+- [x] 6.3 OPS (no PR): Show each open ticket's lane and a row state built from live fleet claims, with stale or missing feeds read as unknown (CAI-5427)
+  Main covers part of the scope: #2853 for the row-state behaviour. #2860's contribution against the original acceptance is unverified. The open bullets conflicted with #2853's reviewed state rules and were closed.
+- [ ] 6.4 A tracked project records its orchestrator and director, the tracked work read filters by director, and a lane under another orchestrator is flagged (CAI-5428)
+- [ ] 6.5 A tracked project's status is a roll-up of its tickets' rows and lanes, and no screen, CLI line or mirror shows a project as In review (CAI-5429)
+- [ ] 6.6 agent-config: lane-start refuses a ticket that is not in its project's keel, except the fixed admit cases, and the keel skill gets the re-keel rule (CAI-5432)
+- [ ] 6.7 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
+- [x] 6.8 docs/wiki has one table mapping each tracked work row state and delivery stage to the rule that sets it, its Linear status, and what an orchestrator does (CAI-5709) (merged: #2795)
+- [x] 6.9 agent-config: every 15 minutes the orchestrator watchdog prompts each unfinished project's orchestrator only with work it can start now, capped at its lane slots, and stays silent otherwise (CAI-5710) (merged: agent-config #472)
+- [x] 6.10 The tracked-work-items keel lists every open Tracked work board ticket in a section and wave, and names a ticket for task 2.1's last piece (CAI-5712) (merged: #2798)
+- [x] 6.11 agent-config: the operator-ask stop gate resolves a director or orchestrator from its herdr pane name when CAIRN_AGENT_KIND is unset, instead of silently letting every question through (CAI-5727) (merged: agent-config #465)
+- [x] 6.12 agent-config: lane-start's admission rules and Linear ticket reader move to a shared lane-admission module the orchestrator project pass can import (CAI-5737) (merged: agent-config #467)
+- [x] 6.13 agent-config: a keel reader parses an OpenSpec change's tasks.md Keel block and walks its waves, without Cairn's packages (CAI-5738) (merged: agent-config #470)
+- [x] 6.14 agent-config: the orchestrator project pass decides, from one project's issues, keel and lanes, which lines to send its orchestrator, and runs one pass (CAI-5739) (merged: agent-config #471)
+- [x] 6.15 agent-config: the orchestrator project pass re-sends a line only when it changed or its wait has passed, instead of every pass (CAI-5747) (merged: agent-config #484)
+- [x] 6.16 agent-config: the orchestrator project pass skips a start line while the ticket waits on an open operator ask, via a hold record (CAI-5751) (merged: agent-config #477)
+- [x] 6.17 agent-config: a refused or failed sync alerts the director once per reason, and the agent-config landing check reads each machine's installed commit (CAI-5758) (merged: agent-config #481)
+- [x] 6.18 agent-config: the hourly sync's macOS LaunchAgent writes its stderr to a log in its own state folder, instead of discarding every diagnostic (CAI-5764) (merged: agent-config #498)
+- [x] 6.19 agent-config: the orchestrator project pass stops sending the 'split wave N' line, which asks crews to add fake dependency links (CAI-5780) (merged: agent-config #490)
+- [x] 6.20 agent-config: the orchestrator skill posts an operator ask about one ticket with `cairn ask post --ticket <KEY>` (CAI-5792) (merged: agent-config #510)
+  6.11 to 6.20 ship in trig-point/agent-config.
+
+Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
+
+The order between tasks is recorded only in the Keel block at the end of this file. Every link there is a real dependency.
+
+## 7. Source connections and refresh
+
+- [x] 7.1 Linear connections, part 1: a shared credential vault, a typed vault reader, the Linear vault and key source, and startup loading config plus vault, with nothing the operator sees changing (CAI-5820) (merged: #2872)
+  7.1 and 7.9 split CAI-5502 after its approach gate; together they cover its scope.
+- [x] 7.2 Settings has a Linear access section where the operator adds a workspace with its API key, sees each connection's state, replaces a key and removes a connection (CAI-5503)
+- [ ] 7.3 Each tracked project's rail entry shows which Linear workspace it is from once more than one is connected (CAI-5523)
+- [ ] 7.4 Linear webhook, part 1: the receiver verifies deliveries against every stored webhook secret, and the page shows "Linear updates paused" when Linear disables one (CAI-5839)
+- [ ] 7.5 A tracked project stores its canonical Linear project ID beside the slug at registration, and every reader compares IDs of one kind (CAI-5558)
+- [ ] 7.6 The tracked work refresher reads a project as soon as a stored Linear webhook hint arrives, with one trailing read and the poll as the safety net (CAI-5546)
+- [x] 7.7 The tracked work page marks a project or its links stale from when each read was last accepted and when the next is due, including when quota or a retry delays it (CAI-5528) (merged: #2865)
+- [x] 7.8 A tracked-work read lost to a busy store shows on the page as a failed attempt, instead of the older read staying current (CAI-5691) (merged: #2877)
+- [x] 7.9 Linear connections, part 2: the Settings route adds, replaces and removes a verified Linear connection, and the tracker picks up each change without a restart (CAI-5821) (merged: #2888)
+- [ ] 7.10 Linear webhook, part 2: Settings creates a workspace's Linear webhook with a write-ahead secret, and removing the connection deletes it (CAI-5840)
+- [ ] 7.11 OPS (no PR): create the personal workspace's Linear webhook from Settings on the Windows host, and read its secret back from the Windows vault (CAI-5841)
+- [ ] 7.12 After a Linear connection's removal fails ambiguously and recovers, the tracked work page stops showing that connection as connected without a restart (CAI-5846)
+
+Sections 1 to 5 hold no task for the Linear connection settings, the webhook or when refresh runs, which the page now depends on.
+
+## 8. Deploy status (after Web V1)
+
+- [ ] 8.1 Verified deploy observations for tracked work come from the host deploy record (CAI-5275)
+- [ ] 8.2 Cairn's deploy path appends a verified entry to the host deploy record at its existing verify step (CAI-5364)
+- [ ] 8.3 agent-config: the installer sync appends a verified entry to the host deploy record at its existing read-back (CAI-5365)
+- [ ] 8.4 Each release tag records the tickets and PRs it shipped, and tracked work reads an item's deployed status from that record (CAI-5451)
+- [x] 8.5 The tracked-work-items keel matches Linear: every dependency edge has a blocks relation, every relation has an edge, and task titles match ticket titles (CAI-5828) (merged: #2893)
+
+Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy read in CAI-5275 as the one it replaces, so 8.1 to 8.3 may be canceled once release tags exist. 8.4 waits on release tags, which no ticket delivers yet.
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-5272", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.2", "ticket": "CAI-5274", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.3", "ticket": "CAI-5276", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.1", "ticket": "CAI-5277", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.2", "ticket": "CAI-5795", "noPr": null, "dependsOn": ["2.5"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.3", "ticket": "CAI-5480", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "2.4", "ticket": "CAI-5723", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.5", "ticket": "CAI-5794", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.2", "ticket": "CAI-5279", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.1", "ticket": "CAI-5282", "noPr": null, "dependsOn": ["3.2", "2.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.4", "ticket": "CAI-5729", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.5", "ticket": "CAI-5714", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.6", "ticket": "CAI-5715", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.7", "ticket": "CAI-5716", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.3", "ticket": "CAI-5283", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.8", "ticket": "CAI-5415", "noPr": null, "dependsOn": ["3.2"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.9", "ticket": "CAI-5468", "noPr": "OPS", "dependsOn": ["3.8", "3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-5362", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.11", "ticket": "CAI-5462", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.12", "ticket": "CAI-5584", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.13", "ticket": "CAI-5527", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.14", "ticket": "CAI-5730", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.15", "ticket": "CAI-5732", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.16", "ticket": "CAI-5733", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.17", "ticket": "CAI-5735", "noPr": null, "dependsOn": ["3.16"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.18", "ticket": "CAI-5779", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.19", "ticket": "CAI-5906", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.20", "ticket": "CAI-5907", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "4.1", "ticket": "CAI-5280", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "4.2", "ticket": "CAI-5281", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "4.3", "ticket": "CAI-5284", "noPr": null, "dependsOn": ["2.2"], "complexity": "mechanical", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "5.3", "ticket": "CAI-5400", "noPr": null, "dependsOn": ["3.1", "5.1", "5.2"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.1", "ticket": "CAI-5430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.2", "ticket": "CAI-5431", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.3", "ticket": "CAI-5427", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-5428", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.5", "ticket": "CAI-5429", "noPr": null, "dependsOn": ["6.3", "6.4"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.6", "ticket": "CAI-5432", "noPr": null, "dependsOn": ["6.2", "6.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.7", "ticket": "CAI-5436", "noPr": "OPS", "dependsOn": ["6.6"], "complexity": "standard", "gate": "none" },
+    { "task": "6.8", "ticket": "CAI-5709", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "6.9", "ticket": "CAI-5710", "noPr": null, "dependsOn": ["6.14", "6.12", "6.13"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.10", "ticket": "CAI-5712", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.11", "ticket": "CAI-5727", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.12", "ticket": "CAI-5737", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.13", "ticket": "CAI-5738", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.14", "ticket": "CAI-5739", "noPr": null, "dependsOn": ["6.12", "6.13"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "6.15", "ticket": "CAI-5747", "noPr": null, "dependsOn": ["6.9"], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.16", "ticket": "CAI-5751", "noPr": null, "dependsOn": ["6.14"], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.17", "ticket": "CAI-5758", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.18", "ticket": "CAI-5764", "noPr": null, "dependsOn": ["6.17"], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.19", "ticket": "CAI-5780", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "6.20", "ticket": "CAI-5792", "noPr": null, "dependsOn": ["3.5"], "complexity": "mechanical", "gate": "mutation" },
+    { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
+    { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
+    { "task": "7.4", "ticket": "CAI-5839", "noPr": null, "dependsOn": ["7.9"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.5", "ticket": "CAI-5558", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.6", "ticket": "CAI-5546", "noPr": null, "dependsOn": ["7.5"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.7", "ticket": "CAI-5528", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "7.8", "ticket": "CAI-5691", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.9", "ticket": "CAI-5821", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.10", "ticket": "CAI-5840", "noPr": null, "dependsOn": ["7.4", "7.9"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.11", "ticket": "CAI-5841", "noPr": "OPS", "dependsOn": ["7.6", "7.10"], "complexity": "standard", "gate": "none" },
+    { "task": "7.12", "ticket": "CAI-5846", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
+    { "task": "8.1", "ticket": "CAI-5275", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "8.2", "ticket": "CAI-5364", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "mutation" },
+    { "task": "8.3", "ticket": "CAI-5365", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "mutation" },
+    { "task": "8.4", "ticket": "CAI-5451", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "8.5", "ticket": "CAI-5828", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" }
+  ]
+}
+```

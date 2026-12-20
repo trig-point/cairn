@@ -1,0 +1,181 @@
+slot-admitted:
+  trigger: workflow_dispatch
+  run: 45870592903
+  defaultJobResult: success
+  inputs: &slot-inputs {slot: '2026-11-26', install-build: &build 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}
+  vars: &cloud {CAIRN_INSTALL_MACHINES: cloud}
+  outputs: &cloud-outputs
+    harness-preflight: &host-output
+      windows-host:
+        expression: ${{ steps.routing.outputs.host }}
+        value: 'true'
+    select-build: &selected-build
+      build:
+        expression: ${{ steps.select.outputs.build }}
+        value: *build
+    windows/windows-install:
+      install-attempt: &install-attempt {expression: '${{ steps.inventory.outputs.install-attempt }}', value: '1'}
+  results: {install-check-result-windows/result: failure}
+  expected: [ admit-slot, harness-preflight, select-build, drivers, macos-guest, windows/windows-install,
+    windows/windows-uninstall, install-check-result-macos/result, install-check-result-windows/result,
+    confirm-slot-attempt,
+    windows/not-tested-result]
+schedule:
+  trigger: schedule
+  run: null
+  defaultJobResult: success
+  vars: *cloud
+  outputs: *cloud-outputs
+  expected: [ harness-preflight, select-build, drivers, runner-watchdog, macos-guest, windows-harness, windows-release,
+    windows/windows-guest-reset, windows/windows-install, windows/windows-uninstall, windows/windows-guest-save, install-check-result-macos/result, install-check-result-windows/result,
+    windows/not-tested-result]
+slot-refused:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  inputs: *slot-inputs
+  vars: *cloud
+  results: {admit-slot: failure}
+  expected: [admit-slot, confirm-slot-attempt]
+manual-no-slot:
+  trigger: workflow_dispatch
+  run: 45875274420
+  defaultJobResult: success
+  inputs: {machines: cloud}
+  outputs:
+    harness-preflight: *host-output
+    select-build: *selected-build
+    windows/windows-install:
+      install-attempt: *install-attempt
+    archive/archive:
+      already-published: {expression: '${{ steps.published.outputs.found }}', value: 'true'}
+  results: {install-check-result-windows/result: failure}
+  expected: [ harness-preflight, select-build, drivers, archive/archive, macos-guest, windows/windows-install,
+    windows/windows-uninstall, install-check-result-macos/result, install-check-result-windows/result,
+    windows/not-tested-result]
+manual-mac:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  inputs: {replica-target: macos}
+  outputs: {select-build: *selected-build}
+  expected: [ harness-preflight, select-build, drivers, runner-watchdog, archive/archive, archive/release, macos-guest,
+    install-check-result-macos/result]
+manual-windows:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  inputs: {replica-target: windows}
+  outputs: &home-outputs {harness-preflight: *host-output, select-build: *selected-build}
+  expected: [ harness-preflight, select-build, drivers, runner-watchdog, archive/archive, archive/release, windows-harness, windows/windows-guest-reset,
+    windows/windows-install, windows/windows-uninstall, windows/windows-guest-save, windows-release,
+    install-check-result-windows/result,
+    windows/not-tested-result]
+cancelled-before-admission:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  inputs: *slot-inputs
+  cancelled: true
+  expected: [confirm-slot-attempt]
+installed-product-home:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  workflow: installed-product.yml
+  inputs: &product-inputs {install-build: *build}
+  outputs:
+    prepare: &product-prepare
+      build:
+        expression: ${{ steps.build.outputs.build }}
+        value: *build
+      windows: {expression: '${{ steps.routes.outputs.host }}', value: 'true'}
+      member: {expression: '${{ steps.routes.outputs.member }}', value: 'true'}
+    macos: &teardown-clean
+      fixture-clean: {expression: '${{ steps.teardown.outputs.fixture_clean }}', value: 'true'}
+    windows/windows-product-release: &release-clean
+      fixture-clean: {expression: "${{ steps.release.outcome == 'success' }}", value: 'true'}
+    windows-pair/windows-install:
+      install-outcome: &install-outcome
+        expression: '${{ inputs.files-install && steps.files-install.outcome || steps.install.outcome }}'
+        value: success
+    windows-pair/macos-member: *teardown-clean
+    windows-pair/windows-product-release: *release-clean
+  expected: [ prepare, macos, windows/windows-guest-reset, windows/windows-install, windows/windows-uninstall,
+    windows/windows-guest-save, windows/windows-product-release, windows-pair/windows-guest-reset,
+    windows-pair/pair-clock, windows-pair/windows-install, windows-pair/macos-member,
+    windows-pair/windows-approve-macos-member, windows-pair/windows-uninstall,
+    windows-pair/windows-guest-save, windows-pair/pair-result, windows-pair/windows-product-release,
+    mac-pair-prepare, mac-pair, windows-member/windows-member-guest-reset, windows-member/windows-member,
+    windows-member/windows-member-guest-restore, result, member-result,
+    windows/not-tested-result, windows-pair/not-tested-result, windows-member/not-tested-result]
+installed-product-cloud:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  workflow: installed-product.yml
+  inputs: *product-inputs
+  vars: *cloud
+  outputs:
+    prepare: *product-prepare
+    macos: *teardown-clean
+    windows/windows-install: {install-attempt: *install-attempt}
+    windows/windows-uninstall: &cleanup-complete
+      cleanup-complete:
+        expression: >-
+          ${{ steps.uninstall.outcome == 'success' && steps.verify.outcome == 'success' && steps.restore.outcome == 'success' && steps.signins-check.outputs.ready == 'true' && (inputs.machines != 'cloud' || steps.release.outcome == 'success') }}
+        value: 'true'
+    windows-pair/windows-install: {install-attempt: *install-attempt, install-outcome: *install-outcome}
+    windows-pair/macos-member: *teardown-clean
+    windows-pair/windows-uninstall: *cleanup-complete
+    mac-pair-prepare:
+      started: {expression: '${{ steps.clock.outputs.started }}', value: '1795694400000'}
+  expected: [ prepare, macos, windows/windows-install, windows/windows-uninstall, windows-pair/pair-clock,
+    windows-pair/windows-install, windows-pair/macos-member, windows-pair/windows-approve-macos-member,
+    windows-pair/windows-uninstall, windows-pair/pair-result, mac-pair-prepare, mac-pair,
+    windows-member/windows-member, windows-member-cloud-release, result, member-result,
+    windows/not-tested-result, windows-pair/not-tested-result, windows-member/not-tested-result]
+release-candidate:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  workflow: installed-product.yml
+  inputs: &candidate-inputs { install-build: *build, release-candidate: true }
+  outputs:
+    prepare: *product-prepare
+    macos-reinstall: *teardown-clean
+    windows-reinstall/windows-uninstall: *cleanup-complete
+    windows-reinstall/windows-product-release: *release-clean
+  expected: [ prepare, macos-reinstall, macos-previous-release, windows-reinstall/windows-guest-reset,
+    windows-reinstall/windows-install, windows-reinstall/windows-uninstall, windows-reinstall/windows-guest-save,
+    windows-reinstall/windows-product-release, windows-previous-release/windows-guest-reset, windows-previous-release/windows-install,
+    windows-previous-release/windows-uninstall, windows-previous-release/windows-guest-save, windows-previous-release/windows-product-release,
+    compatibility-result,
+    windows-reinstall/not-tested-result, windows-previous-release/not-tested-result]
+release-candidate-cloud:
+  trigger: workflow_dispatch
+  run: null
+  defaultJobResult: success
+  workflow: installed-product.yml
+  inputs: *candidate-inputs
+  vars: *cloud
+  outputs:
+    prepare: *product-prepare
+    macos-reinstall: *teardown-clean
+    windows-reinstall/windows-install: { install-attempt: *install-attempt }
+    windows-reinstall/windows-uninstall: *cleanup-complete
+    windows-previous-release/windows-install: { install-attempt: *install-attempt }
+  results: { macos-reinstall: failure, windows-reinstall/windows-install: failure }
+  expected: [ prepare, macos-reinstall, macos-previous-release, windows-reinstall/windows-install, windows-reinstall/windows-uninstall,
+    windows-previous-release/windows-install, windows-previous-release/windows-uninstall, compatibility-result,
+    windows-reinstall/not-tested-result, windows-previous-release/not-tested-result]
+schedule-before-fix:
+  trigger: schedule
+  revision: 8a0768949
+  run: 45867562343
+  defaultJobResult: success
+  vars: *cloud
+  outputs: {harness-preflight: *host-output}
+  results: {windows-pair-not-tested: failure, install-check-result-macos/result: failure, install-check-result-windows/result: failure}
+  expected: [ harness-preflight, windows-pair-not-tested, install-check-result-macos/result,
+    install-check-result-windows/result]

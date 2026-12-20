@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: an owner-only key that needs a passphrase",
+  "capturedAt": "2026-09-29T09:02:22.987Z",
+  "operation": "key-acl",
+  "keyPath": "C:\\scratch\\acl-capture\\keys\\passphrase",
+  "refusal": "ssh-key-unusable \"C:\\scratch\\acl-capture\\keys\\passphrase\" does not load with an empty passphrase (Load key \"C:\\\\scratch\\\\acl-capture\\\\keys\\\\passphrase\": incorrect passphrase supplied to decrypt private key); the key needs a passphrase and the job has no agent; repair: point init at a key without a passphrase (or remove it with ssh-keygen -p), then run init again",
+  "load": {
+    "loads": false,
+    "detail": "Load key \"C:\\\\scratch\\\\acl-capture\\\\keys\\\\passphrase\": incorrect passphrase supplied to decrypt private key"
+  },
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"entries\":[{\"flags\":0,\"sid\":\"S-1-5-32-544\",\"type\":0,\"mask\":2032127},{\"flags\":0,\"sid\":\"S-1-5-18\",\"type\":0,\"mask\":2032127},{\"flags\":0,\"sid\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\",\"type\":0,\"mask\":2032127}],\"daclNull\":false,\"daclPresent\":true,\"groups\":[\"S-1-5-21-1111111111-2222222222-3333333333-513\",\"S-1-1-0\",\"S-1-5-114\",\"S-1-5-32-544\",\"S-1-5-32-545\",\"S-1-5-2\",\"S-1-5-11\",\"S-1-5-15\",\"S-1-5-113\",\"S-1-11-96-1111111111-22222-33333-1111111111-2222222222-3333333333-4444444444-5555555555-6666666666-7777777777\",\"S-1-5-64-10\"],\"directory\":false,\"openFailure\":\"\",\"label\":\"none\",\"owner\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\",\"reparse\":false,\"status\":\"read\",\"readable\":true,\"user\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\"}\r\n",
+  "stderr": ""
+}

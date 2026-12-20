@@ -1,0 +1,89 @@
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+
+export const CAIRN_CREATED_LABEL = "cairn.created=1";
+
+type ModelGatewayVolumeRecord = Readonly<{
+  kind: "volume";
+  name: string;
+  created: boolean;
+}>;
+
+export type ModelGatewayContainerRecord = Readonly<{
+  kind: "container";
+  name: string;
+  image: string;
+  volume: string;
+  ports: readonly number[];
+  containerId?: string;
+  created: boolean;
+}>;
+
+export type ModelGatewayResourceRecord = ModelGatewayVolumeRecord | ModelGatewayContainerRecord;
+
+export type ModelGatewayInstallRecord = Readonly<{
+  resources: readonly ModelGatewayResourceRecord[];
+  balancers?: readonly ModelBalancerId[];
+  publicCaPath: string;
+  codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
+}>;
+
+export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy-install").resolveInstalledGemini =
+  async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);
+
+export function validModelGatewayRecord(value: unknown): value is ModelGatewayInstallRecord {
+  if (!isRecord(value) || !Array.isArray(value.resources) || value.resources.length === 0 || !absolutePath(value.publicCaPath)) return false;
+  if (value.balancers !== undefined && !validGatewayBalancers(value.balancers)) return false;
+  const resourceKeys = new Set<string>();
+  for (const resource of value.resources) {
+    if (!isRecord(resource) || typeof resource.name !== "string" || !validName(resource.name) || typeof resource.created !== "boolean") return false;
+    if (resource.kind !== "volume" && resource.kind !== "container") return false;
+    const resourceKind = resource.kind;
+    const key = `${resourceKind}:${resource.name}`;
+    if (resourceKeys.has(key)) return false;
+    resourceKeys.add(key);
+    if (resourceKind === "volume") continue;
+    if (typeof resource.image !== "string" || !validImage(resource.image)
+      || typeof resource.volume !== "string" || !validName(resource.volume) || !Array.isArray(resource.ports)
+      || !resource.ports.every(validPort)
+      || resource.containerId !== undefined && (typeof resource.containerId !== "string" || !validContainerId(resource.containerId))) return false;
+  }
+  return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
+}
+
+function validCodexOnboarding(onboarding: unknown, resources: readonly unknown[]): boolean {
+  if (!isRecord(onboarding) || Object.keys(onboarding).length !== 2 || onboarding.confirmed !== true
+    || typeof onboarding.containerId !== "string" || !validContainerId(onboarding.containerId)) return false;
+  return resources.some((resource: unknown) => isRecord(resource) && resource.kind === "container"
+    && resource.image === MODEL_GATEWAY_IMAGES.codex.reference && resource.containerId === onboarding.containerId);
+}
+
+function validGatewayBalancers(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && new Set(value).size === value.length
+    && value.every((kind: unknown) => MODEL_BALANCER_IDS.some(allowed => allowed === kind));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validName(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(value);
+}
+
+function validImage(value: string): boolean {
+  return value.length > 0 && value.length <= 256 && !/\s/u.test(value)
+    && ![...value].some((character) => character.charCodeAt(0) < 32);
+}
+
+function validPort(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 65535;
+}
+
+function validContainerId(value: string): boolean {
+  return /^[a-f0-9]{64}$/u.test(value);
+}
+
+function absolutePath(value: unknown): value is string {
+  return typeof value === "string" && (value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value));
+}

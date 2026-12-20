@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { format, inspect } from "node:util";
+import { LINEAR_CONNECTIONS_PATH, linearConnectionsResponseSchema } from "@cairn/contract";
+import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT, type CairnConfig } from "@cairn/contract/config";
+import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
+import type { OwnerAccess } from "../src/github-access.ts";
+import { LinearConnectionRoutes } from "../src/linear-connections-route.ts";
+import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
+import { startTrackedWork } from "../src/tracked-work-refresh.ts";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { fakeLinear, issue } from "./tracked-work-linear-fake.mts";
+import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+
+const KEY = "lin_api_K+y/=9";
+const NEW_KEY = "lin_api_N+w/=8";
+const forms = (key: string) => [key, Buffer.from(key).toString("base64"), encodeURIComponent(key)];
+const KEY_FORMS = [...forms(KEY), ...forms(NEW_KEY)];
+const leaked = (text: string) => KEY_FORMS.filter((form) => text.includes(form));
+const printedAs = (message: unknown) => format(message) + inspect(message, { showHidden: true, depth: null });
+const ORGANIZATION = "6a1f0d2e-3b4c-4d5e-8f60-718293a4b5c6";
+const PR = `https://${GITHUB_HOST}/trig-point/cairn/pull/7`;
+const viewer = (urlKey: string) => Response.json({ data: { viewer: { organization: { id: ORGANIZATION, urlKey } } } });
+
+void test("Settings adds, replaces and removes a Linear connection over a real listener, the reads follow each change without a restart, and no key leaves", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "linear-connections-route-"));
+  const statePath = join(directory, "state.json");
+  const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
+  if (seeded.kind !== "opened") return assert.fail(seeded.kind);
+  const itemOf = (externalId: string) => {
+    const result = seeded.store.register({ projectRef: { connectionId: "work", externalId }, words: "Ship it", tier: "standard", doneCheck: { kind: "merged-prs" } });
+    return result.kind === "registered" ? result.itemId : assert.fail(result.kind);
+  };
+  const [held, merged] = [itemOf("project-held"), itemOf("project-merged")];
+  seeded.store.close();
+
+  let saved: string | undefined;
+  let vaultFailure: Error | undefined;
+  const vault: CredentialVault = {
+    label: "Linear",
+    read: () => (vaultFailure === undefined ? Promise.resolve(saved) : Promise.reject(vaultFailure)),
+    takeWriteLock: () => takeVaultWriteLock(directory, "Linear"),
+    write(value) { saved = value; return Promise.resolve(); },
+  };
+  const outbound: { url: string; authorization: string | null; body: string }[] = [];
+  let check: () => Promise<Response> = () => Promise.resolve(viewer("cairn"));
+  let holdLinear = false;
+  const linearHeld = Promise.withResolvers<void>();
+  const linearAborted = Promise.withResolvers<void>();
+  const source = fakeLinear({ issues: [issue("c", "completed", { completedAt: "2026-12-01T00:00:00.000Z" })], details: { c: { attachments: [PR] } } });
+  const fetchRequest = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const body = typeof init?.body === "string" ? init.body : "";
+    outbound.push({ url, authorization: new Headers(init?.headers).get("authorization"), body });
+    if (url !== LINEAR_GRAPHQL_ENDPOINT) return Promise.reject(new Error("GitHub is not reached in this test"));
+    if (body.includes("SettingsCheck")) return check();
+    if (holdLinear && body.includes("project-held")) {
+      linearHeld.resolve();
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => { linearAborted.resolve(); reject(new Error("aborted")); }));
+    }
+    return source.fetchRequest(url, init!);
+  }) as typeof fetch;
+  const lookupHeld = Promise.withResolvers<void>();
+  const lookupAnswer = Promise.withResolvers<OwnerAccess>();
+  const ownerAccess = () => { lookupHeld.resolve(); return lookupAnswer.promise; };
+
+  const printed: string[] = [];
+  const waiters: { prefix: string; settle: () => void }[] = [];
+  const logged = (prefix: string) => new Promise<void>((settle) => { waiters.push({ prefix, settle }); });
+  const diagnostics = (message: unknown) => {
+    printed.push(printedAs(message));
+    for (const waiter of waiters) if (String(message).startsWith(waiter.prefix)) waiter.settle();
+  };
+  const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN] };
+  const quota = new LinearQuota(() => new Date());
+  const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath, diagnostics, quota, linearVault: vault, ownerAccess,
+    schedule: () => () => {}, fetchRequest });
+  const routes = new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, fetchRequest });
+  const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });
+  const access = started.access!;
+  context.after(async () => {
+    await closeTestSidecar(handle);
+    await started.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const replies: string[] = [];
+  const send = async (body: string | object | undefined) => {
+    const response = await fetch(`http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`, body === undefined ? { headers: { authorization: `Bearer ${VALID_TOKEN}` } } : {
+      method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const text = await response.text();
+    replies.push(JSON.stringify([...response.headers]) + text);
+    return { status: response.status, text };
+  };
+  const names = () => access.connections.map((connection) => connection.connectionId);
+  const add = { operation: "add", name: "work", workspace: "cairn", key: KEY };
+
+  assert.deepEqual(linearConnectionsResponseSchema.parse(JSON.parse((await send(undefined)).text)), { rows: [], writable: true });
+  assert.deepEqual(outbound, [], "a listing sends nothing to Linear");
+  assert.equal((await send(`{"operation":"add","key":"${KEY}"`)).status, 400, "malformed JSON");
+  assert.equal((await send({ ...add, workspace: `bad ${KEY}` })).status, 400, "a schema failure");
+  assert.equal((await send({ ...add, name: `work-${KEY}` })).status, 400, "a name holding the key");
+  check = () => Promise.resolve(Response.json({ errors: [{ message: `bad key ${KEY_FORMS.join(" ")}`, extensions: { code: "AUTHENTICATION_ERROR" } }] }, { status: 401 }));
+  assert.equal((await send(add)).status, 422, "Linear refused the key and its error body embeds it");
+  check = () => Promise.reject(new Error(`connect failed ${KEY}`, { cause: { key: KEY } }));
+  assert.equal((await send(add)).status, 502, "Linear did not answer and the failure embeds the key");
+  check = () => Promise.resolve(viewer("elsewhere"));
+  assert.equal((await send(add)).status, 422, "the key belongs to another workspace");
+  vaultFailure = new Error(`Keychain refused ${KEY}`);
+  assert.deepEqual([(await send(undefined)).status, (await send(add)).status], [503, 503], "a vault that does not answer");
+  vaultFailure = undefined;
+  assert.deepEqual([saved, names()], [undefined, []], "nothing is saved and nothing reads");
+
+  check = () => Promise.resolve(viewer("cairn"));
+  holdLinear = true;
+  assert.equal((await send(add)).status, 200);
+  assert.deepEqual(names(), ["work"], "the registry follows the add");
+  access.refreshItem(held);
+  access.refreshItem(merged);
+  await Promise.all([linearHeld.promise, lookupHeld.promise]);
+  const removing = send({ operation: "remove", name: "work" });
+  await linearAborted.promise;
+  assert.deepEqual(names(), ["work"], "the connection is held, not dropped, until the vault write");
+  lookupAnswer.resolve({ kind: "no-access", reason: "missing" });
+  assert.equal((await removing).status, 200);
+  const store = access.store()!;
+  const latest = (itemId: string, role: "project" | "membership") => {
+    const row = store.readObservation(store.item(itemId)!.projectRef, { role });
+    return "latest" in row ? row.latest.failure : undefined;
+  };
+  assert.deepEqual([held, merged].flatMap((itemId) => [latest(itemId, "project"), latest(itemId, "membership")]), Array(4).fill("connection-unknown"));
+  assert.deepEqual(store.listObservations("merge", { connectionId: "github", externalId: "trig-point/cairn#7" }), [], "the held lookup's refusal writes nothing");
+
+  holdLinear = false;
+  const reread = logged("Tracked work: read work/project-held: read");
+  assert.equal((await send(add)).status, 200, "a removed connection can be added again");
+  await reread;
+  assert.deepEqual(names(), ["work"]);
+  check = () => Promise.resolve(viewer("other"));
+  assert.equal((await send({ operation: "add", name: "spare", workspace: "other", key: NEW_KEY })).status, 200, "a second workspace");
+  assert.equal((await send({ operation: "remove", name: "spare" })).status, 200);
+  assert.equal((await send({ operation: "add", name: "work", workspace: "other", key: NEW_KEY })).status, 409, "the name is taken");
+
+  for (let spent = 0; spent < 800; spent += 1) {
+    const admission = quota.admit();
+    if ("spend" in admission) quota.settle(admission.spend, 1);
+  }
+  const headroom = quota.headroom();
+  check = () => Promise.resolve(viewer("cairn"));
+  const replaced = logged("Tracked work: read work/project-held: read");
+  assert.equal((await send({ operation: "replace", name: "work", key: NEW_KEY })).status, 200);
+  await replaced;
+  assert.deepEqual([quota.headroom(), headroom], ["hourly-request-budget", "hourly-request-budget"], "a key replace keeps the shared quota");
+  assert.equal(outbound.at(-1)?.authorization, NEW_KEY, "reads after a replace use the new key");
+
+  saved = JSON.stringify([{ name: `row-${KEY}`, workspace: "cairn", organizationId: ORGANIZATION, key: KEY, generation: ORGANIZATION, checkedAt: new Date().toISOString() }]);
+  const exit = await send(undefined);
+  assert.deepEqual([exit.status, exit.text], [500, ""], "a body that would carry a stored key leaves as an empty 500");
+
+  const frames: unknown[] = [];
+  const page = createTrackedWorkDispositions(access)["tracked-work.page.get"];
+  if (page.kind === "handler") void page.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) },
+    { operatorAuthenticated: true, send: (message: unknown) => frames.push(message) } as unknown as RouterHandlerContext);
+  const rows = [held, merged].flatMap((itemId) => (["project", "membership", "links"] as const).map((role) => store.listObservations(role, store.item(itemId)!.projectRef)));
+  assert.deepEqual(leaked([...replies, ...printed, JSON.stringify(rows), JSON.stringify(frames)].join("\n")), []);
+  const strays = outbound.filter(({ url, body }: { url: string; body: string }) => url !== LINEAR_GRAPHQL_ENDPOINT || KEY_FORMS.some((form) => body.includes(form)));
+  assert.deepEqual(strays, [], "only Linear is asked, with the key only in authorization");
+});
+
+void test("CAI-5821: Settings refuses a change with 503 until startup has read the vault, and saves and sends nothing", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "linear-connections-loading-"));
+  const startupRead = Promise.withResolvers<string | undefined>();
+  let reads = 0;
+  const written: string[] = [];
+  const vault: CredentialVault = {
+    label: "Linear",
+    read: () => (++reads === 1 ? startupRead.promise : Promise.resolve(undefined)),
+    takeWriteLock: () => takeVaultWriteLock(directory, "Linear"),
+    write(value) { written.push(value); return Promise.resolve(); },
+  };
+  const outbound: string[] = [];
+  const fetchRequest = ((url: string) => { outbound.push(url); return Promise.resolve(viewer("cairn")); }) as typeof fetch;
+  const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN] };
+  const quota = new LinearQuota(() => new Date());
+  const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath: join(directory, "state.json"), diagnostics: () => {}, quota, linearVault: vault,
+    schedule: () => () => {}, fetchRequest });
+  const routes = new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, fetchRequest });
+  const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });
+  context.after(async () => {
+    await closeTestSidecar(handle);
+    startupRead.resolve(undefined);
+    await started.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const response = await fetch(`http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`, {
+    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ operation: "add", name: "work", workspace: "cairn", key: KEY }),
+  });
+  assert.deepEqual([response.status, JSON.parse(await response.text()), written, outbound], [503, { error: "Linear connections are still loading" }, [], []]);
+});
+
+void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 with its own body", async (context) => {
+  const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN] };
+  const fetchRequest = (() => Promise.resolve(viewer("cairn"))) as typeof fetch;
+  for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
+    const directory = mkdtempSync(join(tmpdir(), "linear-connections-publication-"));
+    const vault: CredentialVault = {
+      label: "Linear",
+      read: () => Promise.resolve(undefined),
+      takeWriteLock: () => takeVaultWriteLock(directory, "Linear"),
+      write: () => Promise.reject(new ConfigPublicationError(outcome, `${outcome}: vault move`)),
+    };
+    const quota = new LinearQuota(() => new Date());
+    const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath: join(directory, "state.json"), diagnostics: () => {}, quota, linearVault: vault,
+      schedule: () => () => {}, fetchRequest });
+    const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, fetchRequest }) });
+    context.after(async () => {
+      await closeTestSidecar(handle);
+      await started.stop();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const url = `http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`;
+    const response = await fetch(url, {
+      method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ operation: "add", name: "work", workspace: "cairn", key: KEY }),
+    });
+    assert.deepEqual([response.status, await response.json()],
+      [503, { error: outcome === "confirmed-refused" ? "Linear connection not saved" : "Linear connection save unconfirmed" }]);
+  }
+});

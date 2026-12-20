@@ -1,0 +1,84 @@
+# Install on Windows
+
+[Install overview](../onboarding.md)
+
+The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn?s tasks can run in that session.
+
+## Get the bootstrap
+
+Download **Installer bundle** and **Installer SHA-256 checksum** from the [Cairn downloads page][downloads] into the same folder. Open a non-elevated PowerShell window in that folder, verify and unpack the bundle with the block below, then follow the Host or Member section.
+If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $bundle = (Get-ChildItem -Filter 'cairn-bootstrap-*.tar.gz' | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+  $expected = (Get-Content -LiteralPath "$bundle.sha256" -Raw).Split(' ')[0]
+  if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ne $expected) { throw 'Installer checksum failed.' }
+  tar -xzf $bundle
+  if ($LASTEXITCODE -ne 0) { throw 'Installer extraction failed.' }
+  Set-Location ($bundle -replace '\.tar\.gz$','')
+}
+```
+
+[downloads]: https://cairn-downloads.pages.dev
+
+## Host
+
+Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window open in that folder, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
+
+After downloading and verifying the archive, it prints the Cairn commit it installed and starts setup. Setup opens a file in Notepad for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
+
+1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
+2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
+3. The host install. If this machine runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a Notepad file the same way.
+4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. Once every member has joined, run the [final check](final-check.md).
+
+At the end, setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member. Once the installer finishes successfully, open a new PowerShell window to use `cairn`.
+
+## Member
+
+On the member, double-click `install.cmd` in the unpacked bundle folder, answer `member`, and give it the uplink when it asks. Or pass the uplink in a PowerShell window in that folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --join <uplink>
+```
+
+The member fetches the host's join details from that address over HTTPS. They hold no secret and grant no access; the browser approval below handles that. The long join line from `cairn setup --print-join` on the host still works in place of the address.
+
+The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and which agents run here, saves those choices privately, then checks prerequisites. Install anything it lists and rerun; it asks `Use these answers? [Y/n]` to reuse the saved choices. Setup shows the host it's joining and asks you to confirm, then stops for these:
+
+1. The Windows OpenSSH Client, the same as on the host.
+2. Docker, if this machine runs the gateway, the same as on the host.
+3. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the one on this screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
+4. [Gateway sign-in](reference.md#gateway-sign-in), if this machine runs the gateway.
+
+Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
+
+If the approval wait expires, rerun the installer with the same options, then match the code and approve the new request. Setup keeps the existing machine credential.
+
+For a host without browser access, press Ctrl+C on the member if setup is already waiting. Rerun the PowerShell command from the Member section with `--print-admit-line` added. Run the printed `cairn admit` command in a private terminal on the host. If the host is still in setup, replace `cairn admit` with the staged command printed on the host and keep the arguments from the member. The member continues after the host prints `admitted: <node ID>`. The command contains a reusable machine credential. Keep it out of messages and shared files.
+
+`cairn install --role member` uses the same approval lines and wait. Supply `--browser-origin <origin>` for the host's HTTPS web address, or omit it for the generic host-page instruction. Add `--print-admit-line` only for the terminal fallback.
+
+## Herdr commands from a new window
+
+The install sets `HERDR_SOCKET_PATH` in your user environment variables, so a Herdr command such as `herdr agent list` reaches Cairn's Herdr from a new PowerShell window, a new SSH session or a scheduled task. It is set only for the user who ran the install. It also sets `HERDR_CONFIG_PATH` to the file Cairn's Herdr reads, `%USERPROFILE%\.config\herdr\config.toml`, so a `herdr config` command edits that file; everything below applies to both variables.
+
+Windows that were already open keep their old environment. New windows get the variable once Windows Explorer restarts: restart it from Task Manager. Signing out also works, but it stops the Herdr running on your desktop.
+
+If `HERDR_SOCKET_PATH` already held a value Cairn did not set, the install leaves it and prints `HERDR_SOCKET_PATH kept: Cairn did not set it`. Uninstall removes the variable only if it still holds the value Cairn set. If you go back to an older Cairn release, the variable stays; it does no harm, and you can remove it in Environment Variables.
+
+## What the bootstrap does
+
+`install.ps1` is the bootstrap. It puts Node in Cairn's folder, downloads the built Cairn runtime archive, checks its SHA-256 checksum before unpacking it, and starts `cairn setup`. You don't need a GitHub account or GitHub CLI, and you don't download the runtime archive yourself. Cairn's installed copy goes under `%LOCALAPPDATA%\Cairn\tools\releases`. Keep the other bundle files next to `install.ps1`. `install.ps1` refuses an elevated window and tells you to open a normal one. `install.cmd` runs `install.ps1` with the execution-policy bypass and keeps the window open after it finishes.
+
+Cairn's search components need the Microsoft Visual C++ runtime, which a fresh Windows install may not have. If the bootstrap lists `Microsoft Visual C++ Runtime: missing`, download `vc_redist.x64.exe` from the link it prints and run it. It's the one step that asks for administrator rights, and you only do it once. Then run the bootstrap again.

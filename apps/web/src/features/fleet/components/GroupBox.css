@@ -1,0 +1,18 @@
+/* The group box shared by the phone list, the dashboard and the rail. */
+.group-box {
+  --group-box-guide: var(--color-border-strong);
+  /* Where the guide line runs, and where the lanes start, from the box's left edge. */
+  --group-box-guide-x: 23px;
+  --group-box-lanes-start: 40px;
+
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
+}
+
+/* The guide line ties every lane to the head above it. */
+.group-box__lanes {
+  padding-left: var(--group-box-lanes-start);
+  background: linear-gradient(var(--group-box-guide), var(--group-box-guide)) var(--group-box-guide-x) 0 / 1px 100% no-repeat;
+}

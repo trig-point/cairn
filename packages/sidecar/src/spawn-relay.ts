@@ -1,0 +1,493 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { ReservationRefused } from "./spawn/reservations.ts";
+import type { AgentSpawnManagedMessage, AgentSpawnPlacementMessage, AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
+import { once } from "node:events";
+import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
+  type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
+  type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
+import type { FeedConsumer } from "./feed/index.ts";
+import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
+  type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
+import type { PaneObserver, SessionInputHandler } from "./input/index.ts";
+import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
+
+type Options = Readonly<{
+  spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage">>;
+  input: Pick<SessionInputHandler, "handleClientMessage" | "deliverOccurrenceKeys">;
+  feed: Pick<FeedConsumer, "subscribe" | "getRoster" | "availability" | "absenceProvenFor">;
+  leases: LeaseRegistry;
+  readSpawnProfile?: ReadSpawnProfile;
+  observer?: PaneObserver;
+  timeoutSignal?: (milliseconds: number) => AbortSignal;
+  schedule?: (callback: () => void, milliseconds: number) => () => void;
+  onDiagnostic?: (error: Error) => void;
+}>;
+const STARTUP_READ_BUDGET_MS = 4_000;
+const STARTUP_GATE_POLL_MS = 2_000;
+const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
+function spawnFacts(spawned: AgentSpawnedMessage) {
+  return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }) };
+}
+const NO_PARENT = "No parent orchestrator";
+const UNVERIFIED_PARENT = "DONE report parent unverified";
+
+function parentLine(name: string, machine: string): string {
+  return `DONE report parent ${JSON.stringify({ name, machine })}`;
+}
+
+function kickoffBytes(firstPrompt: string): NonNullable<SpawnRequester["kickoffBytes"]> {
+  const briefBytes = Buffer.byteLength(firstPrompt);
+  return parent => {
+    const lineBytes = parent.kind === "standalone" ? Buffer.byteLength(NO_PARENT)
+      : Math.max(Buffer.byteLength(UNVERIFIED_PARENT), Buffer.byteLength(parentLine(parent.parentName, parent.parentNode)));
+    return briefBytes + lineBytes + 2;
+  };
+}
+
+function kickoffLine(request: ConnectorAgentSpawnFrame, spawned: AgentSpawnedMessage): string {
+  const parent = spawned.parentRef;
+  if (spawned.groupingStatus === "grouped" && parent?.kind === "name") {
+    return parentLine(parent.value, parent.node);
+  }
+  return request.parentName === undefined ? NO_PARENT : UNVERIFIED_PARENT;
+}
+
+type StartupShape = Readonly<{
+  lineCount: number;
+  finalLineClass: "empty" | "question" | "prompt" | "text";
+  knownFragments: Readonly<{ claude: boolean; codex: boolean; welcome: boolean; theme: boolean; login: boolean; trust: boolean; apiKey: boolean; hooks: boolean; commandNotFound: boolean }>;
+}>;
+type TargetedRelayFrame = ConnectorAgentSpawnFrame & { nodeId: string };
+
+/** A fresh Claude or Codex start on a named machine with no profile; `ticket` is not the test (CAI-6093). */
+export function isUnmanagedRelayStart(frame: ConnectorAgentSpawnFrame): boolean {
+  return !("placement" in frame) && (frame.kind === "claude" || frame.kind === "codex")
+    && frame.resumeSessionId === undefined && frame.profile === undefined;
+}
+
+function relayProfileException(frame: Pick<ConnectorAgentSpawnFrame, "kind" | "resumeSessionId">): Pick<SpawnRequester, "profileException"> {
+  if (frame.kind === "muse" || frame.kind === "gemini") return { profileException: frame.kind };
+  return frame.resumeSessionId === undefined ? {} : { profileException: frame.kind === "claude" ? "relay-resume" : "resume" };
+}
+
+type StartupDiagnosis = Readonly<{ reasonCode: StartupReason; startupShape?: StartupShape }>;
+function startupFinalLineClass(text: string): StartupShape["finalLineClass"] {
+  const trimmed = text.trimEnd();
+  if (trimmed.length === 0) return "empty";
+  if (trimmed.endsWith("?")) return "question";
+  if (/[>$%#]$/u.test(trimmed)) return "prompt";
+  return "text";
+}
+function unmatchedStartupShape(text: string): StartupShape {
+  return {
+    lineCount: Math.min(text.length === 0 ? 0 : text.split(/\r?\n/u).length, 80),
+    finalLineClass: startupFinalLineClass(text),
+    knownFragments: {
+      claude: /claude/iu.test(text), codex: /codex/iu.test(text), welcome: /welcome/iu.test(text),
+      theme: /theme|text style|light mode|dark mode/iu.test(text), login: /login|log in|sign in/iu.test(text),
+      trust: /trust/iu.test(text), apiKey: /api key/iu.test(text), hooks: /hooks/iu.test(text),
+      commandNotFound: /command not found|not recognized/iu.test(text),
+    },
+  };
+}
+function isStartupShellPrompt(text: string): boolean {
+  const lastLine = text.trimEnd().split("\n").at(-1);
+  return lastLine !== undefined && /^(?:[\w.-]+@[\w.-]+(?:[ \t:]+[^\r\n]*)?[$%#]|[\w.-]+:[^\r\n]+\s[\w.-]+\$|PS [^\r\n]+>)\s*$/u.test(lastLine);
+}
+const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
+  { code: "hooks-review", matches: text => /hooks need review/iu.test(text) },
+  { code: "custom-api-key", matches: text => /detected a custom api key/iu.test(text) && /use this (?:api )?key/iu.test(text) },
+  { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
+  { code: "agent-command-not-found", matches: text => /(?:zsh|bash|sh|fish): (?:command not found: (?:claude|codex|agy)|(?:claude|codex|agy): command not found)/iu.test(text)
+    || /['"]?(?:claude|codex|agy)['"]? is not recognized as an internal or external command/iu.test(text)
+    || /the term ['"](?:claude|codex|agy)['"] is not recognized/iu.test(text) },
+  { code: "codex-sign-in", matches: text => /sign in with (?:chatgpt|device code)/iu.test(text)
+    || /(?:welcome to codex|openai codex)/iu.test(text) && /sign in|log in/iu.test(text) },
+  { code: "claude-theme-selection", matches: text => /choose the text style/iu.test(text) && /light mode|dark mode/iu.test(text)
+    || /claude code/iu.test(text) && /select (?:a |your )?theme/iu.test(text) },
+  { code: "claude-login", matches: text => /(?:claude|anthropic)/iu.test(text) && /select login method|log in|sign in/iu.test(text) },
+  { code: "claude-onboarding", matches: text => /claude code/iu.test(text) && /let['’]s get started|terms of service|press enter to (?:continue|begin)/iu.test(text) },
+  { code: "claude-welcome", matches: text => /welcome to claude code/iu.test(text) },
+  { code: "shell-prompt", matches: isStartupShellPrompt },
+];
+function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, source: AbortSignal, lease: AbortSignal): boolean {
+  return !sent && timeout.aborted && !source.aborted && !lease.aborted && cause instanceof Error && cause.message === "spawn-relay-feed-ended";
+}
+// Refused before any launch write, so the relay reports a refusal even when the pane's cleanup failed.
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch"]);
+
+function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
+  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
+}
+
+function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined): SpawnRelayReply | undefined {
+  if (refusalCode === undefined || (reply.status !== "consumed" && reply.status !== "reusable")) return undefined;
+  return { relay: 1, outcome: "refused", code: refusalCode,
+    ...(reply.message === undefined ? {} : { message: reply.message }) };
+}
+
+function relayErrorText(message: string, dispatch: string): string {
+  const failure = spawnErrorDetails(message, dispatch);
+  const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
+    ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);
+  return relaySpawnFailureText(fit, failure.dispatch);
+}
+
+function fencedStartReply(reply: ServerMessage): SpawnRelayReply {
+  return relayRefusal("agent-not-started", "Safe to retry", reply.type === "error" ? reply.dispatch ?? DISPATCH_UNCONFIRMED : DISPATCH_UNCONFIRMED);
+}
+
+export class SpawnRelay {
+  readonly #options: Options;
+  readonly #resumeOfferKey = randomBytes(32);
+  public constructor(options: Options) { this.#options = options; }
+  private findNamedParent(source: string, target: string, name: string, savedNode?: string) {
+    const nodes = savedNode !== undefined ? [savedNode] : source === target ? [source] : [source, target];
+    const roster = this.#options.feed.getRoster({ completedOnly: true });
+    const available = this.#options.feed.availability();
+    for (const nodeId of nodes) {
+      const parent = roster.findLast(value => value.nodeId === nodeId && value.message.agentName === name);
+      if (parent !== undefined) return parent;
+      // The first completed-roster match wins. A miss on a known machine can hide a parent until absence is proven.
+      if (available.has(nodeId) && !this.#options.feed.absenceProvenFor(nodeId)) return `${nodeId} feed unavailable; retry`;
+    }
+    return savedNode === undefined ? `Searched machines ${nodes.join(" and ")}` : `Searched machine ${savedNode}`;
+  }
+  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+    const identity = profile === undefined ? null : profile.identity;
+    if (identity === undefined) return "profile-missing";
+    if (identity === "malformed") return "profile-malformed";
+    if (signal.aborted) return "profile-unverified";
+    if (this.#options.readSpawnProfile === undefined) return checkSpawnProfile(identity, null) ?? identity;
+    const done = new AbortController();
+    try {
+      const approved = await Promise.race([
+        this.#options.readSpawnProfile(signal),
+        once(signal, "abort", { signal: done.signal }).then(() => "unavailable" as const),
+      ]);
+      return checkSpawnProfile(identity, approved) ?? identity;
+    } finally { done.abort(); }
+  }
+  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+    // Skipping approveProfile keeps its reply to an already aborted start.
+    if (unmanaged) return signal.aborted ? "profile-unverified" : null;
+    return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
+  }
+  public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
+    if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
+    const leaseLost = new AbortController();
+    const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
+    const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
+    const ownerId = `node:${source}`;
+    const spawned = "placement" in request
+      ? await this.startManaged(source, request, ownerId, signal)
+      : await this.startForRelay(source, request, ownerId, signal);
+    if (!("type" in spawned)) return spawned;
+    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
+    const facts = spawnFacts(spawned);
+    let epoch: number | undefined;
+    let sessionId: string | undefined;
+    let sent = false;
+    let reachedWaiting = false;
+    let stopRenewing = (): void => undefined;
+    const stopLeaseTracking = this.#options.leases.onLeaseEvent(event => {
+      if (event.kind === "transferred" && event.ownerId === ownerId && event.fromKey.nodeId === frame.nodeId && event.fromKey.sessionId === sessionId) {
+        sessionId = event.toKey.sessionId; epoch = event.epoch;
+      }
+    });
+    const release = (): void => {
+      stopRenewing();
+      if (epoch !== undefined && sessionId !== undefined) this.#options.leases.release({ nodeId: frame.nodeId, sessionId }, ownerId, epoch, frame.requestId);
+    };
+    signal.addEventListener("abort", release, { once: true });
+    const gate = new AbortController();
+    let gateReason: StartupReason | undefined;
+    const stopGateWatch = this.watchStartupGate(frame.nodeId, spawned.paneId, signal, () => reachedWaiting, reason => { gateReason = reason; gate.abort(); });
+    // A ready reading does not prove the screen: a sessionless one is set while a trust dialog is up.
+    // This read replaces a watcher result that landed with the ready reading, so a later failure names the current screen.
+    const refuseGate = async (): Promise<void> => {
+      const { reasonCode } = await this.startupReason(frame.nodeId, spawned.paneId);
+      gateReason = PERSON_GATES.has(reasonCode) ? reasonCode : undefined;
+      if (gateReason !== undefined) throw new Error("spawn-relay-startup-gate");
+    };
+    try {
+      const waiting = await this.wait(frame.nodeId, spawned.occurrenceId, AbortSignal.any([signal, gate.signal]), message => message.state === "waiting" || message.sessionId === null && message.inputReady === true);
+      stopGateWatch();
+      await refuseGate();
+      reachedWaiting = true;
+      if (signal.aborted) throw new Error("source-revoked");
+      sessionId = waiting.sessionId ?? occurrenceLeaseKey(frame.nodeId, spawned.occurrenceId).sessionId;
+      const claim = this.#options.leases.claim({ nodeId: frame.nodeId, sessionId }, ownerId, frame.requestId);
+      if (claim.type !== "lease.granted") throw new Error("lease-refused");
+      epoch = claim.epoch;
+      if (claim.expiresInMilliseconds === undefined) throw new Error("lease-missing-lifetime");
+      stopRenewing = this.renewLease(() => ({ nodeId: frame.nodeId, sessionId: sessionId!, epoch: epoch! }), ownerId, claim.expiresInMilliseconds, leaseLost);
+      const answer = await this.deliverFirstPrompt(frame, spawned, ownerId, waiting, () => ({ sessionId: sessionId!, epoch: epoch! }), signal, refuseGate, () => { sent = true; });
+      return this.deliveryReply(facts, answer, sent, leaseLost.signal);
+    } catch (cause: unknown) {
+      const diagnosis = await this.startupFailure(gateReason,
+        () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
+      const reasonCode = diagnosis?.reasonCode;
+      this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
+      return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) };
+    } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
+  }
+  private async startManaged(source: string, frame: Extract<ConnectorAgentSpawnFrame, { placement: unknown }>,
+    ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, keepOpen, ...intent } = frame;
+    void type;
+    const { resumeSessionId } = intent;
+    const { confirmation } = placement;
+    const admissionPayload = [intent, parentName, profile, keepOpen, createHash("sha256").update(firstPrompt).digest("hex"),
+      ...(parentNode === undefined ? [] : [parentNode])] as const;
+    if (resumeSessionId !== undefined && confirmation !== undefined) {
+      const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
+      const supplied = Buffer.from(resumeOfferProof ?? "", "hex");
+      if (confirmation.startId !== placement.startId || placement.mode !== "explicit" || confirmation.nodeId !== placement.nodeId
+        || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        return { relay: 1, outcome: "placement", status: "reusable", message: "Request a new resume offer" };
+      }
+    }
+    const message: AgentSpawnManagedMessage = { ...intent, placement, requestId, type: "agent.spawn.managed", parentAgentId: null };
+    const target = placement.mode === "explicit" ? placement.nodeId : source;
+    let parentNotFound: string | undefined;
+    let refusalCode: string | undefined;
+    const result = await this.#options.spawn.handleManagedMessage?.(message, {
+      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
+      keepOpen,
+      // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
+      onStartRefused: code => { refusalCode = CONFIRMED_START_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt),
+      ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
+        readApprovedProfile: async () => {
+          const approved = await this.approveProfile(frame.profile, signal);
+          return typeof approved === "string" ? "unavailable" : approved;
+        },
+      }),
+    }, undefined, request => {
+      if (parentName === undefined) return request;
+      const parent = this.findNamedParent(source, target, parentName, parentNode);
+      if (typeof parent === "string") {
+        parentNotFound = parent;
+        throw new ReservationRefused(parent);
+      }
+      return { ...request, parentAgentId: parent.message.agentId, parentNodeId: parent.nodeId };
+    });
+    if (parentNotFound !== undefined) return relayRefusal("parent-not-found", parentNotFound, NOT_DISPATCHED);
+    if (result?.type === "agent.spawned") return result;
+    if (result?.type === "agent.spawn.placement") {
+      const { type: resultType, requestId: correlation, ...facts } = result;
+      void resultType; void correlation;
+      return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
+        ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
+          resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
+        }) };
+    }
+    if (result?.type === "error") {
+      const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
+      return relayRefusal(code ?? result.code ?? "spawn-failed", code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED);
+    }
+    return { relay: 1, outcome: "placement", status: "reusable", message: "Lane placement unavailable" };
+  }
+
+  private resumeOfferProof(
+    ownerId: string,
+    admissionPayload: readonly unknown[],
+    offer: NonNullable<AgentSpawnPlacementMessage["offer"]>,
+  ): Buffer {
+    // An offer has no reservation yet, so sign the request before any slot can be claimed.
+    const { startId, nodeId, kind, route } = offer;
+    return createHmac("sha256", this.#resumeOfferKey)
+      .update(JSON.stringify([ownerId, admissionPayload, startId, nodeId, kind, route.revision, route.label])).digest();
+  }
+
+  private async startForRelay(source: string, frame: Extract<ConnectorAgentSpawnFrame, { nodeId: string }>,
+    ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    const { ticket, ...admissionPayload } = frame;
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
+      keepOpen: frame.keepOpen };
+    let claim: ReturnType<SpawnHandler["claimReservation"]>;
+    let createdPaneId: string | undefined;
+    let launchFenced = false;
+    let refusalCode: string | undefined;
+    let spawned: ServerMessage;
+    let handedToHandler = false;
+    try {
+      claim = this.#options.spawn.claimReservation?.(frame, requester);
+      if (claim !== undefined && "reply" in claim) return { ...spawnFacts(claim.reply), outcome: "delivery-unconfirmed" };
+      const unmanaged = isUnmanagedRelayStart(frame);
+      const identity = await this.relayIdentity(frame, unmanaged, signal);
+      if (typeof identity === "string") return relayRefusal(identity, "", NOT_DISPATCHED);
+      const parent = frame.parentName === undefined ? undefined : this.findNamedParent(source, frame.nodeId, frame.parentName, frame.parentNode);
+      if (typeof parent === "string") return relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
+      handedToHandler = true;
+      spawned = await this.#options.spawn.handleClientMessage({
+        type: "agent.spawn", requestId: frame.requestId, nodeId: frame.nodeId, name: frame.name, kind: frame.kind,
+        workingDirectory: frame.workingDirectory, parentAgentId: parent?.message.agentId ?? null, parentNodeId: parent?.nodeId ?? source,
+        ...(frame.resumeSessionId === undefined ? {} : { resumeSessionId: frame.resumeSessionId }),
+        ...(frame.model === undefined ? {} : { model: frame.model }),
+        ...(frame.effort === undefined ? {} : { effort: frame.effort }),
+        ...(frame.permissionMode === undefined ? {} : { permissionMode: frame.permissionMode }),
+      }, {
+        ...requester, admissionClaim: claim,
+        profile: identity === null ? null : { harness: frame.kind, identity },
+        ...relayProfileException(frame),
+        ...(unmanaged ? { profile: null, profileException: "unmanaged" as const } : {}),
+        onPaneCreated: pane => { createdPaneId = pane.paneId; },
+        onPaneClosed: () => { createdPaneId = undefined; },
+        onFencedLaunchClosed: () => { launchFenced = true; },
+        onStartRefused: code => { if (CONFIRMED_START_REFUSALS.has(code) || code === "codex-app-server-start-timeout" || code === "stale-fence") refusalCode = code; },
+      });
+    } catch (error) {
+      if (!(error instanceof ReservationRefused)) throw error;
+      return relayRefusal("spawn-failed", error.message, NOT_DISPATCHED);
+    } finally {
+      if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
+    }
+    if (launchFenced) return fencedStartReply(spawned);
+    return spawned.type === "agent.spawned" ? spawned : this.spawnFailure(spawned, source, frame, createdPaneId, refusalCode);
+  }
+  private async startupFailure(gateReason: StartupReason | undefined, timedOut: () => boolean, nodeId: string, paneId: string): Promise<StartupDiagnosis | undefined> {
+    if (gateReason !== undefined) return { reasonCode: gateReason };
+    return timedOut() ? await this.startupReason(nodeId, paneId) : undefined;
+  }
+  /**
+   * Polls the startup screen while the relay waits, and reports a person-only gate once two reads in
+   * a row name it, so a passing frame never ends a start. The pane is only read, never written.
+   */
+  private watchStartupGate(nodeId: string, paneId: string, signal: AbortSignal, settled: () => boolean, found: (reason: StartupReason) => void): () => void {
+    if (this.#options.observer === undefined) return () => undefined;
+    const schedule = this.#schedule();
+    let stopped = false;
+    let previous: StartupReason | undefined;
+    let cancel = (): void => undefined;
+    const done = (): boolean => stopped || signal.aborted || settled();
+    const poll = async (): Promise<void> => {
+      if (done()) return;
+      const { reasonCode } = await this.startupReason(nodeId, paneId);
+      if (done()) return;
+      if (reasonCode === previous && PERSON_GATES.has(reasonCode)) { found(reasonCode); return; }
+      previous = reasonCode;
+      cancel = schedule(() => { void poll(); }, STARTUP_GATE_POLL_MS);
+    };
+    cancel = schedule(() => { void poll(); }, STARTUP_GATE_POLL_MS);
+    return () => { stopped = true; cancel(); };
+  }
+  #schedule(): NonNullable<Options["schedule"]> {
+    return this.#options.schedule ?? ((callback, milliseconds) => {
+      const timer = setTimeout(callback, milliseconds); timer.unref();
+      return () => { clearTimeout(timer); };
+    });
+  }
+  // An accepted "text" start read above the composer confirms submission; a fast turn
+  // can finish before the feed reports running (CAI-3883).
+  private deliveryReply(facts: ReturnType<typeof spawnFacts>, answer: ServerMessage, sent: boolean, leaseLost: AbortSignal): SpawnRelayReply {
+    if (!sent || leaseLost.aborted || answer.type !== "prompt.accepted") return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered" };
+    return { ...facts, outcome: "started" };
+  }
+  private async startupReason(nodeId: string, paneId: string): Promise<StartupDiagnosis> {
+    const observer = this.#options.observer;
+    if (observer === undefined) return { reasonCode: "pane-read-unavailable" };
+    const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(STARTUP_READ_BUDGET_MS);
+    let expired = (): void => undefined;
+    try {
+      // Fixed public fields keep pane contents and read errors out of diagnostics.
+      const text = await Promise.race([
+        observer.readRecent(nodeId, paneId, 80),
+        new Promise<never>((_resolve, reject) => {
+          expired = () => { reject(new Error("pane-read-unavailable")); };
+          deadline.addEventListener("abort", expired, { once: true });
+          if (deadline.aborted) expired();
+        }),
+      ]);
+      const reasonCode = startupClassifiers.find(classifier => classifier.matches(text))?.code ?? "startup-unrecognized";
+      return reasonCode === "startup-unrecognized" ? { reasonCode, startupShape: unmatchedStartupShape(text) } : { reasonCode };
+    } catch {
+      return { reasonCode: "pane-read-unavailable" };
+    } finally { deadline.removeEventListener("abort", expired); }
+  }
+  private async deliverFirstPrompt(
+    frame: TargetedRelayFrame,
+    spawned: AgentSpawnedMessage,
+    ownerId: string,
+    initial: AgentStateMessage,
+    currentLease: () => { sessionId: string; epoch: number },
+    signal: AbortSignal,
+    refuseGate: () => Promise<void>,
+    onPromptWriteIssued: () => void,
+  ): Promise<ServerMessage> {
+    let ready = initial;
+    let attempts = 0;
+    for (;;) {
+      attempts++;
+      if (signal.aborted) throw new Error("source-revoked");
+      let writeIssued = false;
+      const onWrite = (): void => { writeIssued = true; onPromptWriteIssued(); };
+      const lease = currentLease();
+      const answer = ready.sessionId === null
+        ? await this.#options.input.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: frame.requestId, nodeId: frame.nodeId, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, data: `${frame.firstPrompt}\r` }, ownerId, () => undefined, signal, undefined, "automation", undefined, onWrite)
+        : await this.#options.input.handleClientMessage({ type: "session.prompt", requestId: frame.requestId, nodeId: frame.nodeId, sessionId: lease.sessionId, occurrenceId: spawned.occurrenceId, epoch: lease.epoch, prompt: frame.firstPrompt },
+            ownerId, undefined, undefined, signal, frame.kind === "claude" ? { firstClaudeTerminalId: spawned.agentId } : "automation",
+            undefined, onWrite, undefined, { kickoff: true });
+      // Retained readiness would retry a failed read without a new signal from the agent.
+      if (attempts >= 3 || writeIssued || answer.type !== "error" || !["operator-session-required", "delivery-unconfirmed", "internal"].includes(answer.code ?? "")) return answer;
+      ready = await this.wait(frame.nodeId, spawned.occurrenceId, signal, message => message.state === "waiting" || message.sessionId === null && message.inputReady === true, false);
+      await refuseGate();
+    }
+  }
+  private renewLease(current: () => { nodeId: string; sessionId: string; epoch: number }, ownerId: string, lifetime: number, lost: AbortController): () => void {
+    const schedule = this.#schedule();
+    let stopped = false;
+    let cancel = (): void => undefined;
+    // Confirmation can outlive one lease period; touch cannot reclaim a lost lease.
+    const renew = (): void => {
+      if (stopped) return;
+      const lease = current();
+      if (!this.#options.leases.touch({ nodeId: lease.nodeId, sessionId: lease.sessionId }, ownerId, lease.epoch).ok) {
+        lost.abort(); return;
+      }
+      cancel = schedule(renew, Math.max(1, Math.floor(lifetime / 2)));
+    };
+    cancel = schedule(renew, Math.max(1, Math.floor(lifetime / 2)));
+    return () => { stopped = true; cancel(); };
+  }
+  private spawnFailure(reply: ServerMessage, source: string, frame: TargetedRelayFrame, paneId: string | undefined, refusalCode?: string): SpawnRelayReply {
+    const nodeId = frame.nodeId;
+    if (reply.type === "error") {
+      const dispatch = reply.dispatch ?? DISPATCH_UNCONFIRMED;
+      if (reply.fieldPath === "profile" && isProfileSpawnRefusal(reply.message)) {
+        return relayRefusal(reply.message, "", dispatch);
+      }
+      const code = refusalCode ?? reply.code ?? "spawn-failed";
+      if (paneId === undefined || CONFIRMED_START_REFUSALS.has(code)) return relayRefusal(code, reply.message, dispatch);
+      const message = relayErrorText(reply.message, dispatch);
+      this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-start-failed", source, target: nodeId, kind: frame.kind, paneId, code, message })));
+      return { relay: 1, outcome: "delivery-unconfirmed", nodeId, paneId, code, message };
+    }
+    return { relay: 1, outcome: "delivery-unconfirmed", ...("paneId" in reply ? { nodeId, paneId: reply.paneId } : {}) };
+  }
+  private wait(nodeId: string, occurrenceId: string, signal: AbortSignal, matches: (message: AgentStateMessage) => boolean, includeRetained = true): Promise<AgentStateMessage> {
+    return new Promise((resolveState, rejectState) => {
+      let settled = false;
+      let unsubscribe = (): void => undefined;
+      const finish = (message?: AgentStateMessage): void => {
+        settled = true; unsubscribe(); signal.removeEventListener("abort", aborted);
+        if (message === undefined) rejectState(new Error("spawn-relay-feed-ended")); else resolveState(message);
+      };
+      const aborted = (): void => finish();
+      signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) { finish(); return; }
+      let subscribing = true;
+      unsubscribe = this.#options.feed.subscribe(value => {
+        if (subscribing && !includeRetained) return;
+        if (settled || value.nodeId !== nodeId) return;
+        const message = value.message;
+        if (message.type === "agent.gone" && message.occurrenceId === occurrenceId) finish();
+        if (message.type === "agent.state" && message.occurrenceId === occurrenceId && matches(message)) finish(message);
+      });
+      subscribing = false;
+      if (settled) unsubscribe();
+    });
+  }
+}

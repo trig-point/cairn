@@ -1,0 +1,145 @@
+{
+  "machine": "M1",
+  "head": "824c512962947d1f09706712075695341440d042",
+  "started": "2026-10-19T04:40:53.397Z",
+  "finished": "2026-10-19T04:40:57.330Z",
+  "result": "PASS",
+  "observations": {
+    "token": {
+      "state": "done-and-ours",
+      "value": true
+    },
+    "resourceScope": {
+      "state": "unknown",
+      "reason": "The token detail API did not expose scope."
+    },
+    "account": {
+      "state": "done-and-ours",
+      "value": {
+        "id": "11111111111111111111111111111111",
+        "name": "operator@example.test's Account"
+      }
+    },
+    "zone": {
+      "state": "done-and-ours",
+      "value": {
+        "id": "22222222222222222222222222222222",
+        "name": "example.test",
+        "status": "active",
+        "type": "full",
+        "account": {
+          "id": "11111111111111111111111111111111"
+        }
+      }
+    },
+    "fleetBefore": [
+      {
+        "path": "/accounts/11111111111111111111111111111111/cfd_tunnel?is_deleted=false",
+        "hash": "fed93087487a58f920f64076dff8ac7e3abce7648165a59003b25bf211567cf4"
+      },
+      {
+        "path": "/zones/22222222222222222222222222222222/dns_records?name=cairn.example.test",
+        "hash": "9d886be7622fcc5953f85c14f5fa5f25faf9346ff15ee1a97888d651a0efd46f"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/apps",
+        "hash": "4bd555cfe1b63a75f8c5a632ea1f2a4dd79d287d334885437b74cfa1123457e9"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/organizations",
+        "hash": "14406919700a5454d5a1da7d03063a65affd7e954b20e4ffc078f3a023e10222"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/identity_providers",
+        "hash": "463b57f9d1c0b3e50b1d752638dc8a2a359ee803a5bea3c0669122a3a4c149fd"
+      }
+    ],
+    "organization": {
+      "state": "done-and-ours",
+      "value": {
+        "name": "example.cloudflareaccess.com",
+        "auth_domain": "test.cloudflareaccess.com"
+      }
+    },
+    "identity-provider": {
+      "state": "done-and-ours",
+      "value": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "",
+        "type": "onetimepin"
+      }
+    },
+    "fleetAfter": [
+      {
+        "path": "/accounts/11111111111111111111111111111111/cfd_tunnel?is_deleted=false",
+        "hash": "fed93087487a58f920f64076dff8ac7e3abce7648165a59003b25bf211567cf4"
+      },
+      {
+        "path": "/zones/22222222222222222222222222222222/dns_records?name=cairn.example.test",
+        "hash": "9d886be7622fcc5953f85c14f5fa5f25faf9346ff15ee1a97888d651a0efd46f"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/apps",
+        "hash": "4bd555cfe1b63a75f8c5a632ea1f2a4dd79d287d334885437b74cfa1123457e9"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/organizations",
+        "hash": "14406919700a5454d5a1da7d03063a65affd7e954b20e4ffc078f3a023e10222"
+      },
+      {
+        "path": "/accounts/11111111111111111111111111111111/access/identity_providers",
+        "hash": "463b57f9d1c0b3e50b1d752638dc8a2a359ee803a5bea3c0669122a3a4c149fd"
+      }
+    ],
+    "localBefore": [
+      {
+        "artifact": "cloudflared-directory",
+        "directory": true,
+        "symlink": false,
+        "mode": 448,
+        "uid": 501
+      },
+      {
+        "artifact": "host-install-output",
+        "directory": false,
+        "symlink": false,
+        "mode": 384,
+        "uid": 501
+      }
+    ],
+    "localAfter": [
+      {
+        "artifact": "cloudflared-directory",
+        "directory": true,
+        "symlink": false,
+        "mode": 448,
+        "uid": 501
+      },
+      {
+        "artifact": "host-install-output",
+        "directory": false,
+        "symlink": false,
+        "mode": 384,
+        "uid": 501
+      }
+    ]
+  },
+  "created": [],
+  "adopted": [
+    {
+      "kind": "organization",
+      "authDomain": "test.cloudflareaccess.com"
+    },
+    {
+      "kind": "identity-provider",
+      "id": "11111111-1111-4111-8111-111111111111"
+    }
+  ],
+  "writes": 0,
+  "localBeforeAfterEqual": true,
+  "fleetBeforeAfterEqual": true,
+  "boxLocksReleased": true,
+  "remoteProbeFilesCreated": 0,
+  "organizationPost": "not performed; existing organization preserved",
+  "sanitization": "Identifiers were replaced with reserved stand-ins; all other fields, status codes and response shapes are unchanged."
+}

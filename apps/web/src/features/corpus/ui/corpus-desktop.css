@@ -1,0 +1,605 @@
+@import "tailwindcss";
+
+/*
+ * @cairn/ui design tokens : the E3 semantic token system (CAI-69/107/114).
+ * Extracted from the app (Slice 2) so @cairn/ui is self-contained for /design-sync.
+ * Imported by the app AFTER `@import "tailwindcss"`. The app-runtime vibrancy block
+ * (html[data-vibrancy], settings-driven --vib-*) stays in the app (App.css).
+ */
+@source "./";
+
+@custom-variant dark (&:where(.dark *, [data-theme="dark"] *));
+
+:root {
+  --accent: var(--color-accent);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
+  /* Preflight reads these for inline code in the reader; Tailwind emits them only when the theme sets them. */
+  --default-mono-font-feature-settings: normal;
+  --default-mono-font-variation-settings: normal;
+}
+
+/*
+ * Light palette : neutral base.
+ */
+.corpus-desktop {
+  /* Enables CSS light-dark() (used by topic hex colors, CAI-299). */
+  color-scheme: light;
+
+  --radius: 0.5rem;
+
+  /* The detail pane's inset edge shadow, tokenised out of the ported component. */
+  --corpus-detail-edge-shadow: oklch(0 0 0 / 0.12);
+
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.14 0 0);
+  --card: oklch(0.99 0 0);
+  --card-foreground: oklch(0.14 0 0);
+  /* E3.1: popovers/sheets/dialogs ride the overlay surface. */
+  --popover: var(--surface-overlay);
+  --popover-foreground: oklch(0.14 0 0);
+  --primary: oklch(0.14 0 0);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0 0);
+  --secondary-foreground: oklch(0.14 0 0);
+  --muted: oklch(0.96 0 0);
+  /* E3/CAI-69: 0.52 → 0.50 so muted text clears WCAG 4.5:1 on the darkest
+   * light surface (--surface-sunken 0.915 → 4.66:1). Y=L^3 is exact for
+   * neutral grays, so this is measured, not estimated. */
+  --muted-foreground: oklch(0.50 0 0);
+  --accent: oklch(0.55 0.12 145);
+  --accent-foreground: oklch(0.99 0 0);
+  --warn: oklch(0.60 0.12 60);
+  --warn-foreground: oklch(0.99 0 0);
+  --destructive: oklch(0.55 0.22 27);
+  /* Semantic status colors. error → reuse --destructive. --success is the
+   * one gap; emerald hue 162 keeps it clear of the green --accent (h145).
+   * Theme-adaptive as text (darker in light), so text-success is legible
+   * in both palettes : unlike the old raw text-emerald-300. */
+  --success: oklch(0.58 0.14 162);
+  --success-foreground: oklch(0.99 0 0);
+  --border: oklch(0.90 0 0);
+  --input: oklch(0.90 0 0);
+  --ring: oklch(0.70 0 0);
+  /* C18.4v in-doc find: all matches vs. the active one. */
+  --find-hl: oklch(0.90 0.15 95);
+  --find-hl-foreground: oklch(0.20 0.04 95);
+  --find-hl-active: oklch(0.78 0.18 70);
+  --find-hl-active-foreground: oklch(0.18 0.04 70);
+
+  /*
+   * C18.5v : structural color for the Markdown reader (roadmap C25).
+   * Deliberate, user-driven exception to the sparse-palette directive
+   * for the dense, frequently-scanned MD surface: color encodes
+   * document structure for fast scanning (IDE/editor convention).
+   * "Richer / editor-like" verdict: headings tinted per level, links
+   * blue, inline code warm, blockquote/table-header/list-markers tinted.
+   * On a light ground these are mid-lightness so they read on near-white.
+   */
+  --md-h1: oklch(0.52 0.13 145);
+  --md-h2: oklch(0.50 0.13 255);
+  --md-h3: oklch(0.50 0.08 215);
+  --md-h4: oklch(0.52 0.04 255);
+  --md-link: oklch(0.52 0.16 260);
+  --md-code: oklch(0.52 0.15 30);
+  --md-quote: oklch(0.62 0.10 60);
+  --md-quote-bg: oklch(0.97 0.02 60);
+  --md-table-header: oklch(0.95 0.02 255);
+  /* Faint zebra fill for even table rows : just enough to track a row
+   * across wide tables. */
+  --md-row-alt: oklch(0.975 0.003 255);
+  --md-marker: oklch(0.55 0.12 145);
+
+  /*
+   * C27.4 inbox update-diff. Added = green family, removed = red family;
+   * faint bg for the line fill + a saturated fg for the +/- gutter. Light
+   * ground: mid-lightness fills that read on near-white.
+   */
+  --diff-add-bg: oklch(0.94 0.06 150);
+  --diff-add-fg: oklch(0.45 0.13 150);
+  --diff-remove-bg: oklch(0.94 0.06 25);
+  --diff-remove-fg: oklch(0.50 0.17 25);
+
+  /*
+   * C18.5v dense-view structural color (roadmap C25, second pass).
+   * --section-label: subtle cool tint for group/section headers so a
+   * dense list's structure scans top-to-bottom.
+   * --kind-*: a kind/source hue family, deliberately a SEPARATE axis from
+   * the status palette (accent/warn/muted) so kind and status don't
+   * collide. Applied as a small kind glyph in MIXED lists + on
+   * membership/taxonomy chips. Hues chosen clear of accent(145)/warn(60)/
+   * destructive(27).
+   */
+  --section-label: oklch(0.50 0.05 255);
+  --kind-doc: oklch(0.52 0.13 255);
+  --kind-ticket: oklch(0.52 0.12 210);
+  --kind-pr: oklch(0.52 0.15 300);
+  --kind-topic: oklch(0.52 0.15 330);
+
+  /*
+   * C37 : per-topic color palette (user-selectable swatches). 8 hues spaced
+   * across the wheel. Light values are mid-lightness so they read as text /
+   * dots on the near-white ground. Keep keys in sync with TOPIC_COLORS in
+   * src/features/topics/topic-color.ts.
+   */
+  --topic-blue: oklch(0.55 0.13 255);
+  --topic-cyan: oklch(0.55 0.12 195);
+  --topic-teal: oklch(0.55 0.11 165);
+  --topic-green: oklch(0.55 0.13 142);
+  --topic-amber: oklch(0.58 0.12 70);
+  --topic-orange: oklch(0.57 0.14 35);
+  --topic-rose: oklch(0.55 0.16 350);
+  --topic-violet: oklch(0.54 0.16 300);
+
+  /*
+   * E3 / CAI-69 : surface-elevation taxonomy (light). Neutral grays
+   * (chroma 0) on a single cool ramp. Chrome reads RECESSED, the active
+   * document pane reads RAISED; the window ground (base) sits between them
+   * : intentionally NOT the brightest surface ("grey desk, white card").
+   * Values are the Canvas+Codex reconciled ramp; see the 2026-06-04 E3
+   * design doc. Defined but NOT yet applied to components : that's E3.1.
+   */
+  --surface-sunken: oklch(0.915 0 0);
+  /* `--surface-chrome-solid` is the opaque chrome value; `--surface-chrome`
+   * normally equals it, but goes translucent under [data-vibrancy] (CAI-10) so
+   * the sidebar/tab-strip reveal the native material. Keep them in lockstep. */
+  --surface-chrome-solid: oklch(0.945 0 0);
+  --surface-chrome: oklch(0.945 0 0);
+  --surface-chrome-hover: oklch(0.955 0 0);
+  --surface-base: oklch(0.967 0 0);
+  --surface-input: oklch(0.980 0 0);
+  /* `--surface-content-solid` is the opaque content value; `--surface-content`
+   * normally equals it, but is redefined translucent inside the reading zone
+   * (CAI-112) so the reader pane AND its cards track the Reading-opacity slider
+   * together. Keep them in lockstep. */
+  --surface-content-solid: oklch(0.990 0 0);
+  --surface-content: oklch(0.990 0 0);
+  /* Bonds to the content tone, but the SOLID one : the active-tab pill is a
+   * chrome affordance, not a content card, so it must NOT glass with the Content
+   * opacity slider (which redefines --surface-content under [data-vibrancy]). */
+  --surface-tab-active: var(--surface-content-solid);
+  --surface-content-selected: oklch(0.975 0.01 250);
+  /* Overlay is pure white; in light mode it separates from content (0.990)
+   * by shadow, not tone (the 0.5% step is imperceptible). */
+  --surface-overlay: oklch(1.000 0 0);
+  /* Modal scrim : opacity over black, not a lightness step. */
+  --scrim: oklch(0 0 0 / 0.20);
+  /* border-subtle is the default 1px line. In LIGHT it equals legacy --border
+   * (0.90) exactly; in DARK it is intentionally a touch lower than legacy
+   * --border (0.280 vs 0.30), recalibrated against the tighter dark surface
+   * ramp : so the E3.1 `border` → `border-subtle` swap is a deliberate ~7%
+   * softening in dark, NOT a 1:1 rename. border-strong is load-bearing edges
+   * only (chrome→content seam, splitters, focus joins) : in light the
+   * lightness step usually self-separates, so it's referenced rarely. */
+  --border-subtle: oklch(0.900 0 0);
+  --border-strong: oklch(0.840 0 0);
+  /* Disabled is explicit (fill + foreground), not opacity-only, so tiny text
+   * stays legible. Provisional values : tune in E3.1 against real chrome. */
+  --disabled-surface: oklch(0.935 0 0);
+  --disabled-foreground: oklch(0.68 0 0);
+
+  /*
+   * CAI-113 : this theme's first-run vibrancy defaults (the "theme owns its
+   * glass look" anchor). The four `--vib-*-default`s feed the effective
+   * `--vib-*` vars when the user hasn't customized a knob (shell.tsx leaves the
+   * inline override off → these win via the cascade); a custom value overrides
+   * inline. `--vib-blur-default` is read by JS and bridged to the native blur
+   * (it is NOT applied as a CSS property). A new theme ships its own four.
+   *   Light: a light surface over the bright blurred desktop stays bright, so
+   *   dark text holds at a more see-through 55. Frost off (native blur carries
+   *   the diffusion). Content cards opaque (legibility floor).
+   */
+  --vib-blur-default: 30;
+  --vib-ui-opacity-default: 55;
+  --vib-ui-frost-default: 0;
+  --vib-content-opacity-default: 100;
+  /* CAI-115 : text-scrim halo color for this theme: a light surface tone (white)
+   * backs the dark light-theme text. Space-separated RGB so it drops into
+   * `rgb(<triplet> / <alpha>)`. */
+  --vib-scrim-rgb: 255 255 255;
+}
+
+/*
+ * Dark palette : dense, monospace-leaning, two-tone restraint.
+ * Single green accent for active flow, single amber for stuck/terminal.
+ * Everything else is grayscale on a cool near-black ground.
+ * See aidb-hub-design-recommendations §Visual stance.
+ */
+.corpus-desktop[data-theme="dark"],
+.dark .corpus-desktop,
+[data-theme="dark"] .corpus-desktop {
+  /* Enables CSS light-dark() (used by topic hex colors, CAI-299). */
+  color-scheme: dark;
+
+  --background: oklch(0.18 0.005 250);
+  --foreground: oklch(0.92 0.005 250);
+  --card: oklch(0.215 0.005 250);
+  --card-foreground: oklch(0.92 0.005 250);
+  /* E3.1: popovers/sheets/dialogs ride the overlay surface. */
+  --popover: var(--surface-overlay);
+  --popover-foreground: oklch(0.92 0.005 250);
+  --primary: oklch(0.92 0.005 250);
+  --primary-foreground: oklch(0.18 0.005 250);
+  --secondary: oklch(0.27 0.006 250);
+  --secondary-foreground: oklch(0.92 0.005 250);
+  --muted: oklch(0.24 0.005 250);
+  --muted-foreground: oklch(0.65 0.008 250);
+  --accent: oklch(0.72 0.14 145);
+  --accent-foreground: oklch(0.18 0.005 250);
+  --warn: oklch(0.72 0.14 60);
+  --warn-foreground: oklch(0.18 0.005 250);
+  --destructive: oklch(0.65 0.18 25);
+  --success: oklch(0.72 0.15 162);
+  --success-foreground: oklch(0.18 0.005 250);
+  --border: oklch(0.3 0.005 250);
+  --input: oklch(0.27 0.006 250);
+  --ring: oklch(0.5 0.008 250);
+  --find-hl: oklch(0.58 0.13 95);
+  --find-hl-foreground: oklch(0.97 0.02 95);
+  --find-hl-active: oklch(0.74 0.18 70);
+  --find-hl-active-foreground: oklch(0.18 0.04 70);
+
+  /* C18.5v : structural MD color, dark ground. Lifted lightness so the
+   * same hues read against the near-black background; quote/table fills
+   * are dark tints, not light washes. */
+  --md-h1: oklch(0.78 0.14 145);
+  --md-h2: oklch(0.74 0.12 255);
+  --md-h3: oklch(0.74 0.08 215);
+  --md-h4: oklch(0.72 0.04 255);
+  --md-link: oklch(0.74 0.13 260);
+  --md-code: oklch(0.78 0.13 40);
+  --md-quote: oklch(0.72 0.12 60);
+  --md-quote-bg: oklch(0.24 0.02 60);
+  --md-table-header: oklch(0.26 0.02 255);
+  --md-row-alt: oklch(0.205 0.004 250);
+  --md-marker: oklch(0.72 0.14 145);
+
+  /* C27.4 inbox update-diff : dark ground: low-lightness fills, bright fg. */
+  --diff-add-bg: oklch(0.30 0.06 150);
+  --diff-add-fg: oklch(0.82 0.14 150);
+  --diff-remove-bg: oklch(0.30 0.06 25);
+  --diff-remove-fg: oklch(0.80 0.15 25);
+
+  /* C18.5v dense-view structural color, dark ground (lifted lightness). */
+  --section-label: oklch(0.70 0.05 255);
+  --kind-doc: oklch(0.74 0.12 255);
+  --kind-ticket: oklch(0.74 0.11 210);
+  --kind-pr: oklch(0.74 0.13 300);
+  --kind-topic: oklch(0.74 0.13 330);
+
+  /* C37 topic palette, dark ground (lifted lightness). */
+  --topic-blue: oklch(0.74 0.12 255);
+  --topic-cyan: oklch(0.76 0.11 195);
+  --topic-teal: oklch(0.76 0.10 165);
+  --topic-green: oklch(0.76 0.13 142);
+  --topic-amber: oklch(0.78 0.12 70);
+  --topic-orange: oklch(0.76 0.13 35);
+  --topic-rose: oklch(0.74 0.15 350);
+  --topic-violet: oklch(0.72 0.15 300);
+
+  /*
+   * E3 / CAI-69 : surface-elevation taxonomy (dark). Wider tonal steps than
+   * light: at low lightness a small ΔL reads flat and there is no shadow to
+   * lean on, so chrome→content spans 0.07 L and border-strong does the
+   * load-bearing separation. Cool hue 250, matching the dark ramp.
+   */
+  --surface-sunken: oklch(0.140 0.004 250);
+  /* See light-mode note : `--surface-chrome-solid` is the opaque base the
+   * [data-vibrancy] chrome veil mixes against (CAI-10). */
+  --surface-chrome-solid: oklch(0.165 0.005 250);
+  --surface-chrome: oklch(0.165 0.005 250);
+  --surface-chrome-hover: oklch(0.182 0.005 250);
+  --surface-base: oklch(0.200 0.005 250);
+  --surface-input: oklch(0.205 0.005 250);
+  /* See light-mode note : `--surface-content-solid` is the opaque base the
+   * reading-zone veil mixes against (CAI-112). */
+  --surface-content-solid: oklch(0.238 0.006 250);
+  --surface-content: oklch(0.238 0.006 250);
+  /* Bonds to the content tone, but the SOLID one : the active-tab pill is a
+   * chrome affordance, not a content card, so it must NOT glass with the Content
+   * opacity slider (which redefines --surface-content under [data-vibrancy]). */
+  --surface-tab-active: var(--surface-content-solid);
+  --surface-content-selected: oklch(0.255 0.008 250);
+  --surface-overlay: oklch(0.275 0.006 250);
+  --scrim: oklch(0 0 0 / 0.50);
+  /* In dark mode shadows are near-useless, so border-strong is the primary
+   * elevation separator (not optional as it is in light). */
+  --border-subtle: oklch(0.280 0.005 250);
+  --border-strong: oklch(0.335 0.006 250);
+  --disabled-surface: oklch(0.220 0.005 250);
+  --disabled-foreground: oklch(0.45 0.005 250);
+
+  /*
+   * CAI-113 : dark's first-run vibrancy defaults. A dark surface over the
+   * bright blurred desktop washes toward bright, so light text needs a more
+   * solid surface than light mode: UI opacity 62 (vs light's 55). Blur / frost
+   * / content match light. See the light block for how `--vib-*-default` feeds
+   * the effective vars.
+   */
+  --vib-blur-default: 30;
+  --vib-ui-opacity-default: 62;
+  --vib-ui-frost-default: 0;
+  --vib-content-opacity-default: 100;
+  /* CAI-115 : text-scrim halo color for dark: a dark surface tone (black) backs
+   * the light dark-theme text. */
+  --vib-scrim-rgb: 0 0 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .corpus-desktop {
+    color-scheme: dark;
+
+    --background: oklch(0.18 0.005 250);
+    --foreground: oklch(0.92 0.005 250);
+    --card: oklch(0.215 0.005 250);
+    --card-foreground: oklch(0.92 0.005 250);
+    --popover: var(--surface-overlay);
+    --popover-foreground: oklch(0.92 0.005 250);
+    --primary: oklch(0.92 0.005 250);
+    --primary-foreground: oklch(0.18 0.005 250);
+    --secondary: oklch(0.27 0.006 250);
+    --secondary-foreground: oklch(0.92 0.005 250);
+    --muted: oklch(0.24 0.005 250);
+    --muted-foreground: oklch(0.65 0.008 250);
+    --accent: oklch(0.72 0.14 145);
+    --accent-foreground: oklch(0.18 0.005 250);
+    --warn: oklch(0.72 0.14 60);
+    --warn-foreground: oklch(0.18 0.005 250);
+    --destructive: oklch(0.65 0.18 25);
+    --success: oklch(0.72 0.15 162);
+    --success-foreground: oklch(0.18 0.005 250);
+    --border: oklch(0.3 0.005 250);
+    --input: oklch(0.27 0.006 250);
+    --ring: oklch(0.5 0.008 250);
+    --find-hl: oklch(0.58 0.13 95);
+    --find-hl-foreground: oklch(0.97 0.02 95);
+    --find-hl-active: oklch(0.74 0.18 70);
+    --find-hl-active-foreground: oklch(0.18 0.04 70);
+    --md-h1: oklch(0.78 0.14 145);
+    --md-h2: oklch(0.74 0.12 255);
+    --md-h3: oklch(0.74 0.08 215);
+    --md-h4: oklch(0.72 0.04 255);
+    --md-link: oklch(0.74 0.13 260);
+    --md-code: oklch(0.78 0.13 40);
+    --md-quote: oklch(0.72 0.12 60);
+    --md-quote-bg: oklch(0.24 0.02 60);
+    --md-table-header: oklch(0.26 0.02 255);
+    --md-row-alt: oklch(0.205 0.004 250);
+    --md-marker: oklch(0.72 0.14 145);
+    --diff-add-bg: oklch(0.30 0.06 150);
+    --diff-add-fg: oklch(0.82 0.14 150);
+    --diff-remove-bg: oklch(0.30 0.06 25);
+    --diff-remove-fg: oklch(0.80 0.15 25);
+    --section-label: oklch(0.70 0.05 255);
+    --kind-doc: oklch(0.74 0.12 255);
+    --kind-ticket: oklch(0.74 0.11 210);
+    --kind-pr: oklch(0.74 0.13 300);
+    --kind-topic: oklch(0.74 0.13 330);
+    --topic-blue: oklch(0.74 0.12 255);
+    --topic-cyan: oklch(0.76 0.11 195);
+    --topic-teal: oklch(0.76 0.10 165);
+    --topic-green: oklch(0.76 0.13 142);
+    --topic-amber: oklch(0.78 0.12 70);
+    --topic-orange: oklch(0.76 0.13 35);
+    --topic-rose: oklch(0.74 0.15 350);
+    --topic-violet: oklch(0.72 0.15 300);
+    --surface-sunken: oklch(0.140 0.004 250);
+    --surface-chrome-solid: oklch(0.165 0.005 250);
+    --surface-chrome: oklch(0.165 0.005 250);
+    --surface-chrome-hover: oklch(0.182 0.005 250);
+    --surface-base: oklch(0.200 0.005 250);
+    --surface-input: oklch(0.205 0.005 250);
+    --surface-content-solid: oklch(0.238 0.006 250);
+    --surface-content: oklch(0.238 0.006 250);
+    --surface-tab-active: var(--surface-content-solid);
+    --surface-content-selected: oklch(0.255 0.008 250);
+    --surface-overlay: oklch(0.275 0.006 250);
+    --scrim: oklch(0 0 0 / 0.50);
+    --border-subtle: oklch(0.280 0.005 250);
+    --border-strong: oklch(0.335 0.006 250);
+    --disabled-surface: oklch(0.220 0.005 250);
+    --disabled-foreground: oklch(0.45 0.005 250);
+    --vib-blur-default: 30;
+    --vib-ui-opacity-default: 62;
+    --vib-ui-frost-default: 0;
+    --vib-content-opacity-default: 100;
+    --vib-scrim-rgb: 0 0 0;
+  }
+}
+
+@theme inline {
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-warn: var(--warn);
+  --color-warn-foreground: var(--warn-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  /* C18.5v structural MD tokens */
+  --color-md-h1: var(--md-h1);
+  --color-md-h2: var(--md-h2);
+  --color-md-h3: var(--md-h3);
+  --color-md-h4: var(--md-h4);
+  --color-md-link: var(--md-link);
+  --color-md-code: var(--md-code);
+  --color-md-quote: var(--md-quote);
+  --color-md-quote-bg: var(--md-quote-bg);
+  --color-md-table-header: var(--md-table-header);
+  --color-md-row-alt: var(--md-row-alt);
+  --color-md-marker: var(--md-marker);
+  /* C18.5v dense-view tokens */
+  --color-section-label: var(--section-label);
+  --color-kind-doc: var(--kind-doc);
+  --color-kind-ticket: var(--kind-ticket);
+  --color-kind-pr: var(--kind-pr);
+  --color-kind-topic: var(--kind-topic);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  /*
+   * E3 / CAI-69 : surface-elevation + state tokens (bg-surface-chrome,
+   * border-border-strong, bg-scrim, …). See the :root / .dark blocks above
+   * and the 2026-06-04 design doc.
+   */
+  --color-surface-base: var(--surface-base);
+  --color-surface-chrome: var(--surface-chrome);
+  --color-surface-chrome-hover: var(--surface-chrome-hover);
+  --color-surface-input: var(--surface-input);
+  --color-surface-content: var(--surface-content);
+  --color-surface-tab-active: var(--surface-tab-active);
+  --color-surface-content-selected: var(--surface-content-selected);
+  --color-surface-overlay: var(--surface-overlay);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-scrim: var(--scrim);
+  --color-border-subtle: var(--border-subtle);
+  --color-disabled-surface: var(--disabled-surface);
+  --color-disabled-foreground: var(--disabled-foreground);
+
+  /*
+   * E3 / CAI-69 : semantic SPACING scale. A small step ladder (named for the
+   * real values the app already clusters on at 14px / 2px granularity) plus
+   * role aliases so chrome expresses intent (p-pane, gap-inline) instead of
+   * hand-picked numerics. The numeric scale (p-2, gap-3, …) stays available
+   * for genuine one-offs. Values are pixel-identical to the literals they
+   * replace, so migration is non-visual.
+   *   hairline .5 · tight 1 · snug 1.5 · cozy 2 · comfortable 3 · roomy 4 · section 6
+   */
+  --spacing-hairline: 0.125rem;
+  --spacing-tight: 0.25rem;
+  --spacing-snug: 0.375rem;
+  --spacing-cozy: 0.5rem;
+  --spacing-comfortable: 0.75rem;
+  --spacing-roomy: 1rem;
+  --spacing-section: 1.5rem;
+  /* Role aliases : reach for these in chrome. Literal values (not var()
+   * indirection): @theme inline does NOT emit these as :root vars, so an
+   * alias referencing another inline key would resolve to nothing. Keep the
+   * rem in sync with the step it mirrors (noted per line). */
+  --spacing-row-y: 0.25rem; /* = tight */
+  --spacing-inline: 0.375rem; /* = snug */
+  --spacing-control-x: 0.5rem; /* = cozy */
+  --spacing-stack: 0.5rem; /* = cozy */
+  --spacing-pane: 0.75rem; /* = comfortable */
+  /* Control heights : the h-6/7/8 chrome cluster (h-control-sm/md/lg). */
+  --spacing-control-sm: 1.5rem;
+  --spacing-control-md: 1.75rem;
+  --spacing-control-lg: 2rem;
+
+  /*
+   * E3 / CAI-69 : semantic TYPOGRAPHY scale. Dense app: body is 0.75rem
+   * (the text-xs workhorse, ×134). Roles bundle size + line-height + weight.
+   * In-document MD prose keeps its own --md-* color tokens; this is chrome +
+   * list type. text-secondary = text-body + text-muted-foreground (a color,
+   * not a size : not a token here).
+   */
+  --text-body: 0.75rem;
+  --text-body--line-height: 1.4;
+  --text-label: 0.75rem;
+  --text-label--line-height: 1.4;
+  --text-label--font-weight: 500;
+  --text-title: 0.875rem;
+  --text-title--line-height: 1.4;
+  --text-title--font-weight: 600;
+  --text-heading: 1rem;
+  --text-heading--line-height: 1.3;
+  --text-heading--font-weight: 600;
+  --text-code: 0.75rem;
+  --text-code--line-height: 1.5;
+}
+
+/*
+ * The app styles every bare <button> from an unlayered rule, which therefore outranks
+ * the utility classes the copied controls style themselves with. revert-layer, itself
+ * unlayered, rolls each property back to the layers beneath it: a control with
+ * utilities gets its own, and one with none gets the preflight defaults.
+ */
+.corpus-desktop button {
+  all: revert-layer;
+}
+
+@layer base {
+  .corpus-desktop,
+  .corpus-desktop * {
+    @apply border-border;
+  }
+  .corpus-desktop {
+    font-size: 14px;
+    /* E3.1: the window ground is the recessed "desk" (surface-base), so chrome
+     * (0.945) reads recessed below it and the active document pane
+     * (surface-content) reads raised above it. */
+    @apply bg-surface-base text-foreground;
+    font-family: var(--font-sans);
+    font-weight: 400;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  .corpus-desktop code,
+  .corpus-desktop kbd,
+  .corpus-desktop samp,
+  .corpus-desktop pre,
+  .corpus-desktop .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.corpus-desktop.h-screen {
+  padding: 1rem;
+}
+
+.corpus-desktop [data-walk="corpus-reader-content"] {
+  padding-right: 0;
+}
+
+.corpus-desktop [data-walk="corpus-reader-content"] [class~="max-w-[78ch]"] {
+  max-width: none;
+}
+
+/*
+ * CAI-292 : the readable-pane / dual-opacity composition, as a WEB APPROXIMATION.
+ * Cairn's real depth is a NATIVE window effect (CGS blur on a transparent window,
+ * settings-driven : apps/tauri/src/App.css `[data-vibrancy]`), which a browser or a
+ * Claude Design canvas cannot reproduce. `surface-veil` ships the static stand-in:
+ * a less-opaque, backdrop-blurred DESK that readable `bg-surface-content` rows/cards
+ * sit on top of. Put it on the CONTAINER behind content (see the `VeilPane`
+ * component + the conventions "Depth & layering" section) so a design built from
+ * Cairn UI renders panes-over-veil instead of one flat surface. Light + dark aware
+ * via the `--surface-base` token; the blur only reads over textured/tinted ground.
+ *
+ * Defined HERE (not styles.css) on purpose: tokens.css is imported by both the lib
+ * entry (styles.css) AND the app (apps/tauri/src/App.css), so the utility resolves in
+ * both CSS builds : a VeilPane in the app gets the real veil, not a plain box (CAI-297).
+ */
+@utility surface-veil {
+  /* 78% is a fixed alpha, NOT a --vib-* token, on purpose: the app's veil opacity
+   * is user-driven (App.css `--vib-ui-opacity`/`--vib-content-opacity` sliders over
+   * a native blurred desktop), but a Claude Design canvas has neither the sliders
+   * nor a real material behind it. 78% is hand-tuned so the desk reads as a distinct
+   * recessed layer under `bg-surface-content` panes while staying legible. If VeilPane
+   * is ever adopted in the app, swap this for the live `--vib-content-opacity`. */
+  background-color: color-mix(in oklch, var(--surface-base) 78%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  backdrop-filter: blur(16px) saturate(1.2);
+}

@@ -1,0 +1,140 @@
+import type { UplinkTimer } from "./uplink/socket.ts";
+import { createServer, type Socket } from "node:net";
+import { randomUUID } from "node:crypto";
+import type { ConnectorAgentSpawnReplyFrame } from "@cairn/contract/fleet";
+import { localGitHubTokenRequestSchema, localLaneAttemptsRequestSchema, type GitHubTokenResult, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { MAX_SPAWN_RELAY_BYTES, SPAWN_RELAY_TIMEOUT_MS, parseSpawnRelayRequest, parseSpawnRelayReply, spawnProfileRefusal, spawnRelayReplyForLegacyPeer,
+  type SpawnRelayRequest, type SpawnRelayReply } from "@cairn/contract/fleet";
+import { authenticateLocalClient, closeServer, listenOwnerOnly, prepareOwnerOnlySocket, readLocalLine } from "./local-socket.ts";
+import { withSpawnRelayConnection } from "./spawn-relay-client.ts";
+import { LOCAL_RESUME_READY, parseLocalResume, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
+import { startWindowsPrivatePipe } from "./windows-private-pipe.ts";
+export { loadSpawnRelayKey, withSpawnRelayConnection } from "./spawn-relay-client.ts";
+
+type DeadlineSignal = (milliseconds: number) => AbortSignal;
+const deadlineSignal: DeadlineSignal = milliseconds => AbortSignal.timeout(milliseconds);
+
+type ResumeInPane = (target: LocalResume) => Promise<void | LocalResumeNotice>;
+type ResumeReply = { resumed: boolean; notice?: LocalResumeNotice; message?: string; unwrittenStaleFence?: true };
+
+async function replyToLocalResume(resume: LocalResume, resumeInPane: ResumeInPane | undefined): Promise<ResumeReply> {
+  if (resumeInPane === undefined) return { resumed: false, message: "Connector resume is unavailable." };
+  return resumeInPane(resume).then(
+    notice => ({ resumed: true, ...(notice === undefined ? {} : { notice }) }),
+    (error: unknown) => ({ resumed: false, message: error instanceof Error ? error.message : "Session resume failed.",
+      ...(error instanceof UnwrittenResumeFenceError ? { unwrittenStaleFence: true as const } : {}) }),
+  );
+}
+
+export async function requestSpawnRelay(socketPath: string, key: Buffer, request: SpawnRelayRequest, deadline: DeadlineSignal = deadlineSignal): Promise<SpawnRelayReply> {
+  const text = JSON.stringify(request);
+  parseSpawnRelayRequest(text);
+  const signal = deadline(SPAWN_RELAY_TIMEOUT_MS);
+  let sent = false;
+  try {
+    return await withSpawnRelayConnection(socketPath, key, signal, async socket => {
+      sent = true;
+      socket.write(`${text}\n`);
+      return parseSpawnRelayReply(await readLocalLine(socket, MAX_SPAWN_RELAY_BYTES, signal));
+    });
+  } catch (error) {
+    if (sent) return { relay: 1, outcome: "delivery-unconfirmed" };
+    throw error;
+  }
+}
+export async function startSpawnRelayListener(options: Readonly<{
+  socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
+  resumeInPane?: ResumeInPane;
+  resumeReady?: () => boolean;
+  readGitHubToken?: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
+  readLaneAttempts?: (after: number, signal: AbortSignal) => Promise<LaneAttemptsResult>;
+  deadlineSignal?: DeadlineSignal;
+  privateWindowsPipe?: Readonly<{ onFailure?: () => void }>;
+}>): Promise<Readonly<{ close(): Promise<void> }>> {
+  const privateWindowsPipe = process.platform === "win32" ? options.privateWindowsPipe : undefined;
+  const canAccessPrivateRequests = process.platform !== "win32" || privateWindowsPipe !== undefined;
+  const resumeInPane = canAccessPrivateRequests ? options.resumeInPane : undefined;
+  await prepareOwnerOnlySocket(options.socketPath, "spawn-relay");
+  const clients = new Set<Socket>();
+  const deadline = options.deadlineSignal ?? deadlineSignal;
+  const accept = (socket: Socket): void => {
+    socket.on("error", () => socket.destroy());
+    if (clients.size >= 16) { socket.destroy(); return; }
+    clients.add(socket); socket.once("close", () => clients.delete(socket));
+    void (async () => {
+      const signal = deadline(10_000);
+      await authenticateLocalClient(socket, options.key, signal);
+      const text = await readLocalLine(socket, MAX_SPAWN_RELAY_BYTES, signal);
+      const value: unknown = JSON.parse(text);
+      const resume = parseLocalResume(value);
+      const tokenRequest = localGitHubTokenRequestSchema.safeParse(value);
+      const laneAttempts = localLaneAttemptsRequestSchema.safeParse(value);
+      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | { ready: boolean } | ResumeReply;
+      if (resume !== undefined) {
+        reply = await replyToLocalResume(resume, resumeInPane);
+      } else if (typeof value === "object" && value !== null && "type" in value && value.type === LOCAL_RESUME_READY && Object.keys(value).length === 1) {
+        reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
+      } else if (tokenRequest.success) {
+        if (!canAccessPrivateRequests || options.readGitHubToken === undefined) { socket.destroy(); return; }
+        reply = await options.readGitHubToken(tokenRequest.data.githubOwner, signal);
+      } else if (laneAttempts.success) {
+        if (!canAccessPrivateRequests) { socket.destroy(); return; }
+        reply = await options.readLaneAttempts?.(laneAttempts.data.after, signal) ?? { kind: "unsupported" };
+      } else {
+        const request = parseSpawnRelayRequest(text);
+        const refusal = request.profile == null ? undefined : spawnProfileRefusal(request.profile);
+        reply = refusal === undefined ? spawnRelayReplyForLegacyPeer(await options.relay(request)) : { relay: 1, outcome: "refused", code: refusal };
+      }
+      if (socket.destroyed) return;
+      const replySignal = deadline(5_000);
+      const abortReply = (): void => { socket.destroy(); };
+      replySignal.addEventListener("abort", abortReply, { once: true });
+      socket.once("close", () => replySignal.removeEventListener("abort", abortReply));
+      if (replySignal.aborted) { socket.destroy(); return; }
+      socket.end(`${JSON.stringify(reply)}\n`, () => socket.destroy());
+    })().catch(() => socket.destroy());
+  };
+  const listener = privateWindowsPipe !== undefined ? await startWindowsPrivatePipe(options.socketPath, accept, privateWindowsPipe.onFailure) : await (async () => {
+    const server = createServer({ allowHalfOpen: true }, accept);
+    await listenOwnerOnly(server, options.socketPath);
+    return { close: () => closeServer(server) };
+  })();
+  return { close: async () => { for (const socket of clients) socket.destroy(); await listener.close(); } };
+}
+
+type RelayLink = Readonly<{ sendChecked(text: string): boolean }>;
+export class SpawnRelayRequester {
+  readonly #ready: () => RelayLink | undefined;
+  readonly #timer: UplinkTimer;
+  readonly #pending = new Map<string, { link: RelayLink; settle(result: SpawnRelayReply): void }>();
+  public constructor(ready: () => RelayLink | undefined, timer: UplinkTimer = {
+    setTimeout: (callback, milliseconds) => setTimeout(callback, milliseconds),
+    clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
+  }) { this.#ready = ready; this.#timer = timer; }
+  public relay(request: SpawnRelayRequest): Promise<SpawnRelayReply> {
+    const link = this.#ready();
+    if (link === undefined) return Promise.resolve({ relay: 1, outcome: "refused", code: "machine-not-connected" });
+    if (this.#pending.size >= 4) return Promise.resolve({ relay: 1, outcome: "refused", code: "input-overloaded" });
+    const requestId = randomUUID();
+    return new Promise(resolveReply => {
+      const timer = this.#timer.setTimeout(() => settle({ relay: 1, outcome: "delivery-unconfirmed" }), SPAWN_RELAY_TIMEOUT_MS);
+      const settle = (result: SpawnRelayReply): void => { this.#timer.clearTimeout(timer); this.#pending.delete(requestId); resolveReply(result); };
+      this.#pending.set(requestId, { link, settle });
+      const { relay, ...payload } = request;
+      void relay;
+      try {
+        if (!link.sendChecked(JSON.stringify({
+          type: "connector.agent.spawn",
+          requestId, ...payload,
+        }))) settle({ relay: 1, outcome: "refused", code: "machine-not-connected" });
+      } catch { settle({ relay: 1, outcome: "delivery-unconfirmed" }); }
+    });
+  }
+  public reply(frame: ConnectorAgentSpawnReplyFrame, link: RelayLink): void {
+    const pending = this.#pending.get(frame.requestId);
+    if (pending?.link === link) pending.settle(frame.result);
+  }
+  public linkGone(link: RelayLink): void {
+    for (const pending of [...this.#pending.values()]) if (pending.link === link) pending.settle({ relay: 1, outcome: "delivery-unconfirmed" });
+  }
+}

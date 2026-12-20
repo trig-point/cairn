@@ -1,0 +1,250 @@
+import { StrictMode, useEffect, useState } from "react";
+
+import { AgentSurface } from "./AgentSurface.tsx";
+import { ComposerDraftReleaser } from "../composerDrafts.ts";
+import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.ts";
+import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
+import type { LeaseState } from "../../lease/index.ts";
+import type { RecentSend } from "../surfaceState.ts";
+
+/**
+ * The composer's drafts across agent switches and feed events, with the app's own draft releaser
+ * mounted above a page that can be left. Shared by the Storybook story and the dev-server test,
+ * and free of Storybook imports so the dev server compiles only app modules for it.
+ */
+
+const machineFeed: MachineFeed = { machine: "orbit", feed: "live", since: null };
+const leaseState: LeaseState = {
+  kind: "yours",
+  ownerId: "operator",
+  epoch: 4,
+  expiresAt: "2026-09-03T16:48:00.000Z",
+  reason: null,
+  requestId: null,
+  asOf: "2026-09-03T16:43:00.000Z",
+};
+const baseAgent: AgentRow = {
+  id: "draft-agent-a",
+  name: "draft-agent-a",
+  machine: "orbit",
+  parentId: null,
+  sessionId: "session-draft-a",
+  paneId: "pane-draft-a",
+  questionId: null,
+  agentKind: "claude",
+  liveness: "live",
+  assignment: "waiting",
+  quietSeconds: 12,
+  asOf: null,
+  feed: "live",
+  occurrenceId: "occurrence-draft-a",
+};
+const agentA = baseAgent;
+const agentB: AgentRow = {
+  ...baseAgent,
+  id: "draft-agent-b",
+  name: "draft-agent-b",
+  sessionId: "session-draft-b",
+  paneId: "pane-draft-b",
+  occurrenceId: "occurrence-draft-b",
+};
+
+/** A different terminal the feed lists in A's pane while it still keeps A for one more roster. */
+const agentD: AgentRow = {
+  ...baseAgent,
+  id: "draft-agent-d",
+  name: "draft-agent-d",
+  sessionId: "session-draft-d",
+  occurrenceId: "occurrence-draft-d",
+};
+
+/** The sidecar departs the record it holds now, so a departure names the row's current launch. */
+function listedDeparture(snapshot: FleetSnapshot, agent: AgentRow, extra: Partial<DepartedAgent> = {}): DepartedAgent {
+  return departureOf(snapshot.agents.find((listed) => listed.id === agent.id) ?? agent, extra);
+}
+
+function departureOf(agent: AgentRow, extra: Partial<DepartedAgent> = {}): DepartedAgent {
+  return {
+    machine: agent.machine,
+    sessionId: agent.sessionId,
+    agentId: agent.id,
+    occurrenceId: agent.occurrenceId ?? "",
+    name: agent.name,
+    reason: "snapshot-absent",
+    paneId: agent.paneId,
+    ...extra,
+  };
+}
+
+/** Each step is one feed event the sidecar can publish for agent A's pane. */
+const feedEvents = {
+  "A exits and a new agent starts in its pane": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: [
+      // The same terminal and kind, still starting: only the exit tells it apart from A.
+      { ...agentA, name: "draft-agent-c", sessionId: null, liveness: "starting", occurrenceId: "occurrence-draft-c" },
+      ...snapshot.agents.filter((agent) => agent.paneId !== agentA.paneId),
+    ],
+    departures: [...snapshot.departures, listedDeparture(snapshot, agentA)],
+  }),
+  "The feed reconnects and lists A without its session": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.map((agent) => (agent.paneId === agentA.paneId
+      ? { ...agent, sessionId: null, occurrenceId: "occurrence-draft-a-recovered" }
+      : agent)),
+  }),
+  "A's session comes back": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.map((agent) => (agent.paneId === agentA.paneId
+      ? { ...agent, sessionId: agentA.sessionId }
+      : agent)),
+  }),
+  "The feed reconnects before A is listed": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.filter((agent) => agent.paneId !== agentA.paneId),
+  }),
+  "List A again": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: [{ ...agentA, occurrenceId: "occurrence-draft-a-relisted" }, ...snapshot.agents.filter((agent) => agent.paneId !== agentA.paneId)],
+  }),
+  "Run /clear in A": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.map((agent) => (agent.paneId === agentA.paneId
+      ? { ...agent, sessionId: "session-draft-a-cleared", occurrenceId: "occurrence-draft-a-cleared" }
+      : agent)),
+    departures: [
+      ...snapshot.departures,
+      listedDeparture(snapshot, agentA, { replacedBy: { occurrenceId: "occurrence-draft-a-cleared", sessionId: "session-draft-a-cleared" } }),
+    ],
+  }),
+  "The control leg is replaced and D is listed in A's pane beside A": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: [...snapshot.agents, agentD],
+  }),
+  "The next roster drops A": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.filter((agent) => agent.id !== agentA.id),
+    departures: [...snapshot.departures, listedDeparture(snapshot, agentA)],
+  }),
+  "D exits": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.filter((agent) => agent.id !== agentD.id),
+    departures: [...snapshot.departures, listedDeparture(snapshot, agentD)],
+  }),
+  "Close A's pane": (snapshot: FleetSnapshot): FleetSnapshot => ({
+    ...snapshot,
+    agents: snapshot.agents.filter((agent) => agent.paneId !== agentA.paneId),
+    departures: [...snapshot.departures, listedDeparture(snapshot, agentA, { reason: "pane-closed" })],
+  }),
+} as const;
+
+type FeedEventName = keyof typeof feedEvents;
+
+/** A fleet source the fixture drives by hand, as the live source is driven by the sidecar. */
+function useFixtureSource(snapshot: FleetSnapshot): FleetSource {
+  const [source] = useState(() => {
+    let current = snapshot;
+    const listeners = new Set<(next: FleetSnapshot) => void>();
+    return {
+      snapshot: (): FleetSnapshot => current,
+      subscribe: (listener: (next: FleetSnapshot) => void): (() => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      publish: (next: FleetSnapshot): void => {
+        current = next;
+        for (const listener of listeners) {
+          listener(next);
+        }
+      },
+    };
+  });
+  useEffect(() => {
+    source.publish(snapshot);
+  }, [snapshot, source]);
+  return source;
+}
+
+function refusedRecord(record: RecentSend): RecentSend {
+  return record.status === "sent"
+    ? { ...record, status: "failed", errorCode: "internal", errorMessage: "Images could not be saved on the machine." }
+    : record;
+}
+
+function ComposerDraftsPage(): React.JSX.Element {
+  const [snapshot, setSnapshot] = useState<FleetSnapshot>({
+    agents: [agentA, agentB],
+    feeds: [machineFeed],
+    departures: [],
+    transport: { state: "live", since: null, reason: null },
+  });
+  const [openAgentId, setOpenAgentId] = useState<string | null>(agentA.id);
+  const [sends, setSends] = useState<readonly string[]>([]);
+  const [records, setRecords] = useState<ReadonlyMap<string, readonly RecentSend[]>>(new Map());
+  const source = useFixtureSource(snapshot);
+  const openAgent = openAgentId === null ? undefined : snapshot.agents.find((agent) => agent.id === openAgentId);
+  const paneRecords = openAgent === undefined ? [] : records.get(openAgent.paneId) ?? [];
+  return (
+    <FleetSourceProvider source={source}>
+      <ComposerDraftReleaser />
+      <div className="grid h-screen min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+        <nav className="flex flex-wrap gap-2 p-2">
+          {snapshot.agents.map((agent) => (
+            <button key={agent.id} onClick={() => setOpenAgentId(agent.id)} type="button">{`Open ${agent.name}`}</button>
+          ))}
+          <button onClick={() => setOpenAgentId(null)} type="button">Go home</button>
+          {(Object.keys(feedEvents) as FeedEventName[]).map((eventName) => (
+            <button key={eventName} onClick={() => setSnapshot((current) => feedEvents[eventName](current))} type="button">{eventName}</button>
+          ))}
+          <button
+            onClick={() => setRecords((current) => new Map([...current, [agentA.paneId, (current.get(agentA.paneId) ?? []).map(refusedRecord)]]))}
+            type="button"
+          >
+            Refuse A's send
+          </button>
+        </nav>
+        <output className="p-2" data-story-sends>{sends.join("|")}</output>
+        {openAgent === undefined ? <p data-fixture-home>Home</p> : (
+          <AgentSurface
+            agent={openAgent}
+            attachmentsAvailable
+            currentUser="operator"
+            leaseOwner="operator"
+            leaseState={leaseState}
+            machineFeed={machineFeed}
+            sends={paneRecords}
+            terminal={{ frameState: "attached", droppedOutput: false, paneContent: <div>terminal</div>, protocolError: null }}
+            onSendPrompt={(prompt, attachments) => {
+              setSends((previous) => [...previous, `${openAgent.name}:${prompt}:${String(attachments?.length ?? 0)} images`]);
+              const requestId = `fixture-${openAgent.paneId}-${String(paneRecords.length + 1)}`;
+              const record: RecentSend = {
+                id: requestId,
+                requestId,
+                kind: "prompt",
+                nodeId: openAgent.machine,
+                sessionId: openAgent.sessionId ?? "",
+                text: prompt,
+                ...(attachments === undefined ? {} : { attachmentCount: attachments.length }),
+                sentAt: "2026-09-03T16:43:00",
+                status: "sent",
+              };
+              setRecords((current) => new Map([...current, [openAgent.paneId, [...(current.get(openAgent.paneId) ?? []), record]]]));
+              return true;
+            }}
+          />
+        )}
+      </div>
+    </FleetSourceProvider>
+  );
+}
+
+/** The app renders under StrictMode; a development build replays mount effects under it. */
+export function ComposerDraftsFixture(): React.JSX.Element {
+  return (
+    <StrictMode>
+      <ComposerDraftsPage />
+    </StrictMode>
+  );
+}

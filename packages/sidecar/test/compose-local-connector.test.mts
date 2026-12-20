@@ -1,0 +1,2142 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { writeSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import nodeTest, { type TestContext } from "node:test";
+import {
+  AgentProcessReader,
+  createAgentIdentities,
+  recordAgentIdentity,
+  resolveAgentIdentitiesPath,
+  DispatchRosterReader,
+  FleetConnector,
+  clearDispatchRosterParent,
+  laneEvidenceBody,
+  laneEvidenceDigest,
+  requestLaneAttemptPage,
+  setDispatchRosterParent,
+  startSpawnRelayListener,
+  type FleetConnectorOptions,
+  webSocketUplink,
+  type UplinkSocketFactory,
+} from "@cairn/connector";
+import {
+  Deadline,
+  DirectoryListing,
+  HerdrDaemonClient,
+  HerdrSocketFeedSource,
+} from "@cairn/herdr-client";
+import {
+  PROTOCOL_VERSION_MAX,
+  PROTOCOL_VERSION_MIN,
+  SIDECAR_AUTH_SUBPROTOCOL,
+  SIDECAR_WEBSOCKET_PATH,
+  type ServerMessage,
+} from "@cairn/contract";
+import {
+  CONNECTOR_CLOSE_REVOKED_CODE,
+  CONNECTOR_CLOSE_REVOKED_REASON,
+  CONNECTOR_PROTOCOL_VERSION,
+  FLEET_REFUSAL_HEADER,
+  FLEET_REFUSAL_REVOKED,
+  decodeSocketText,
+  machineSubprotocols,
+  parseConnectorFrame,
+  parseSidecarFrame,
+  serializeFrame,
+  serializeHeartbeat,
+  type ConnectorActionRequestFrame,
+  type SidecarToConnectorFrame,
+  type SpawnRelayRequest,
+  type UplinkActionName,
+} from "@cairn/contract/fleet";
+import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
+import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
+import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
+import { createProfileStoragePrivacy } from "@cairn/host-service";
+import WebSocket, { type RawData } from "ws";
+import { composeSidecar as startSidecar, type ComposedSidecar } from "../src/compose.ts";
+import { runClientHello } from "../src/handshake/hello.ts";
+import { CompositionFeedServer } from "./composition-daemon-server.mts";
+import { ManualSourceTimer } from "./support/manual-source-timer.mts";
+import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
+import {
+  dialOutcome,
+  fakeObservations,
+  openUplinkSocket,
+  scriptedFeedSource,
+  uplinkUrlFor,
+  upgradeRefusal,
+  withUplinkFixture,
+  type FakeObservation,
+  type ResourceRegistrar,
+} from "./connector-uplink-harness.mts";
+import { TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { credentialSubprotocol } from "../src/auth.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { pinDirectory } from "./pinned-workspace.mts";
+import { calibrationFixture, calibrationHarness } from "./support/lane-calibration.mts";
+import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
+
+let pendingPhase = "world setup";
+function inPhase<TValue>(name: string, operation: () => Promise<TValue>): Promise<TValue> {
+  pendingPhase = name;
+  return operation();
+}
+// A rejected deadline alone leaves live sockets holding the test worker open.
+function test(name: string, body: (context: TestContext) => Promise<void>): Promise<void> {
+  return nodeTest(name, async context => {
+    pendingPhase = "world setup";
+    const watchdog = setTimeout(() => {
+      writeSync(2, `Test timed out: ${name}; pending phase: ${pendingPhase}\n`);
+      process.exit(1);
+    }, TEST_HANG_CEILING_MILLISECONDS);
+    try {
+      await body(context);
+    } finally {
+      clearTimeout(watchdog);
+    }
+  });
+}
+
+const ALLOWED_ORIGIN = "https://127.0.0.1";
+/** The identity tested here: the sidecar's own daemon, also reached over a connector. */
+const LOCAL_NODE_ID = "node-compose";
+const LOCAL_SECRET = "local-machine-secret-value";
+const LOCAL_SECOND_SECRET = "local-machine-second-secret";
+const REMOTE_NODE_ID = "machine-a";
+const REMOTE_SECRET = "machine-a-secret-value-here";
+const LOCAL_SESSION_ID = "local-session";
+const LOCAL_PANE_ID = "local-pane";
+const OLD_FEED_RECONNECT_BUDGET = 5;
+const FEED_RECONNECT_INITIAL_DELAY_MS = 10;
+type MachineRow = Readonly<{ nodeId: string; credentialPath: string }>;
+type ObservedClose = Readonly<{ code: number; reason: string }>;
+type RawControlLeg = Readonly<{ socket: WebSocket; closes: ObservedClose[] }>;
+
+function localFleetConfig(
+  options: Readonly<{
+    uplinkPort: number;
+    statePath: string;
+    machines: readonly MachineRow[];
+    daemonSocketUrl: string;
+  }>,
+): CairnConfig {
+  return configSchema.parse({
+    sidecar: {
+      bindHost: "127.0.0.1",
+      port: 0,
+      helloTimeoutMilliseconds: 5_000,
+      allowedOrigins: [ALLOWED_ORIGIN],
+      authToken: null,
+      uplink: {
+        initialTransitAllowanceMs: 0,
+        maximumTransitAllowanceMs: 1,
+        minimumActionBudgetMs: 1,
+        lateReplyGraceMs: 1,
+        maxPendingActions: 16,
+      },
+      fleet: {
+        machines: [...options.machines],
+        statePath: options.statePath,
+        uplink: { bindHost: "127.0.0.1", port: options.uplinkPort },
+      },
+    },
+    daemon: {
+      baseUrl: "http://127.0.0.1:4000",
+      stateFeedUrl: options.daemonSocketUrl,
+      nodeId: LOCAL_NODE_ID,
+    },
+    lease: { ttlMilliseconds: 10_000 },
+    attach: {
+      maxQueueBytes: 262_144,
+      stalledSendTimeoutMilliseconds: 2_000,
+      maxFrameRingBytes: 524_288,
+      rebaselineTimeoutMilliseconds: 5_000,
+    },
+    input: {
+      daemonCallDeadlineMilliseconds: 1_000,
+      maxReplyFrameBytes: 65_536,
+      deliveryTimeoutMilliseconds: 2_000,
+      pollIntervalMilliseconds: 10,
+      observationLines: 40,
+    },
+    spawn: {
+      startTimeoutMilliseconds: 60_000,
+      readinessTimeoutMilliseconds: 30_000,
+      daemonCallTimeoutMilliseconds: 10_000,
+    },
+    kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5_000 },
+    feed: {
+      heartbeatSilenceMilliseconds: 30_000,
+      heartbeatIntervalMilliseconds: 10_000,
+    },
+    paths: { sessionRoot: "/sessions", corpusRoot: "/corpus" },
+    tunnel: { name: "cairn" },
+  });
+}
+
+type LocalWorld = { lastUplinkPort: number } & Readonly<{
+  root: string;
+  statePath: string;
+  daemonSocketPath: string;
+  daemonSocketUrl: string;
+  /** The row for the sidecar's own daemon identity. */
+  localRow: MachineRow;
+  /** The same identity under a second secret, for rotation and for the duplicate refusal. */
+  localRotatedRow: MachineRow;
+  remoteRow: MachineRow;
+  diagnostics: unknown[];
+  configWith: (machines: readonly MachineRow[]) => CairnConfig;
+}>;
+
+async function composeSidecar(
+  world: LocalWorld,
+  config: Parameters<typeof startSidecar>[0],
+  options?: Parameters<typeof startSidecar>[1],
+): Promise<ComposedSidecar> {
+  const composed = await startSidecar(config, options);
+  if (composed.connectorUplink !== undefined) world.lastUplinkPort = composed.connectorUplink.address().port;
+  return composed;
+}
+
+async function withLocalWorld(body: (world: LocalWorld) => Promise<void>): Promise<void> {
+  const root = await inPhase("world setup: mkdtemp", async () => (mkdtemp(join(tmpdir(), "cairn-local-connector-"))));
+  let unpin: (() => Promise<void>) | undefined;
+  try {
+    unpin = await inPhase("world setup: pinDirectory", async () => (pinDirectory(root)));
+    const daemonSocketAddress = socketFixtureAddress(process.platform);
+    const credentials = join(root, "credentials");
+    await inPhase("world setup: mkdir", async () => (mkdir(credentials, { recursive: true })));
+    const writeCredential = async (
+      fileName: string,
+      nodeId: string,
+      secret: string,
+    ): Promise<MachineRow> => {
+      const credentialPath = join(credentials, fileName);
+      await inPhase("world setup: writeFile", async () => (writeFile(credentialPath, JSON.stringify({ nodeId, secret }), "utf8")));
+      return { nodeId, credentialPath };
+    };
+    const world: LocalWorld = {
+      root,
+      lastUplinkPort: 0,
+      statePath: join(root, "state", "fleet-revocation.json"),
+      daemonSocketPath: daemonSocketAddress.socketPath,
+      daemonSocketUrl: daemonSocketAddress.socketUrl,
+      localRow: await inPhase("world setup: writeCredential", async () => (writeCredential("local.json", LOCAL_NODE_ID, LOCAL_SECRET))),
+      localRotatedRow: await inPhase("world setup: writeCredential", async () => (writeCredential("local-second.json", LOCAL_NODE_ID, LOCAL_SECOND_SECRET))),
+      remoteRow: await inPhase("world setup: writeCredential", async () => (writeCredential("remote.json", REMOTE_NODE_ID, REMOTE_SECRET))),
+      diagnostics: [],
+      configWith: (machines) =>
+        localFleetConfig({
+          uplinkPort: 0,
+          statePath: world.statePath,
+          machines,
+          daemonSocketUrl: world.daemonSocketUrl,
+        }),
+    };
+    await inPhase("body", async () => (body(world)));
+  } finally {
+    try {
+      await inPhase("world teardown: unpin", async () => (unpin?.()));
+    } finally {
+      await inPhase("world teardown: rm", async () => (rm(root, { recursive: true, force: true })));
+    }
+  }
+}
+
+async function composeWith(
+  world: LocalWorld,
+  machines: readonly MachineRow[],
+): Promise<ComposedSidecar> {
+  return await inPhase("composeSidecar", async () => (composeSidecar(world, world.configWith(machines), {
+    onDiagnostic: (message) => world.diagnostics.push(message),
+  })));
+}
+
+async function waitForCondition(condition: () => boolean, description: string): Promise<void> {
+  await inPhase(description, async () => waitForTestCondition(condition, description));
+}
+
+async function waitForLocalActionCapability(
+  composed: ComposedSidecar,
+  action: UplinkActionName,
+): Promise<void> {
+  await waitForCondition(
+    () => {
+      const capabilities = composed.connectorUplink?.actionCapabilitiesFor(LOCAL_NODE_ID) ?? [];
+      return capabilities.includes(action) && capabilities.includes("workspace.create");
+    },
+    `the local connector to admit ${action}`,
+  );
+}
+
+/** Every diagnostic the composer emitted that names a feed the local identity must never have. */
+function duplicateFeedDiagnostics(world: LocalWorld): string[] {
+  return world.diagnostics
+    .map((entry) => String(entry))
+    .filter(
+      (entry) =>
+        entry.includes("Duplicate daemon feed source")
+        || entry.includes("Unknown daemon feed machine")
+        || entry.includes("failed effect(s)")
+        || entry.includes("could not be registered after the startup reconciliation"),
+    );
+}
+
+type BrowserSocket = Readonly<{
+  socket: WebSocket;
+  messages: ServerMessage[];
+  close: () => Promise<void>;
+}>;
+
+async function openBrowser(port: number, helloRequestId: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], register?: ResourceRegistrar): Promise<BrowserSocket> {
+  const url = new URL(SIDECAR_WEBSOCKET_PATH, `ws://127.0.0.1:${port}`);
+  const socket = new WebSocket(url.toString(), protocols, {
+    origin: ALLOWED_ORIGIN,
+  });
+  register?.(() => socket.terminate());
+  await withTestDeadline(
+    new Promise<void>((resolveOpen, reject) => {
+      socket.once("open", () => resolveOpen());
+      socket.once("error", reject);
+    }),
+    "browser socket open",
+  );
+  const messages: ServerMessage[] = [];
+  socket.on("message", (data: RawData) => {
+    messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
+  });
+  await inPhase("runClientHello", async () => (runClientHello(socket, {
+    requestId: helloRequestId,
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [],
+    timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
+  })));
+  return {
+    socket,
+    messages,
+    close: async () => {
+      const closed = once(socket, "close");
+      socket.close();
+      await closed;
+    },
+  };
+}
+
+/** Which node ids the roster names; a machine with no feed source is omitted. */
+async function feedNodeIds(port: number, requestId: string): Promise<ReadonlySet<string>> {
+  const browser = await inPhase("openBrowser", async () => (openBrowser(port, `${requestId}-hello`)));
+  try {
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId }));
+    await waitForCondition(
+      () => browser.messages.some((message) => {
+        const identified = message as ServerMessage & Readonly<{ nodeId?: string }>;
+        return identified.type === "agent.feed.status" && identified.nodeId !== undefined;
+      }),
+      `the agent.feed.status event for ${requestId}`,
+    );
+    const nodeIds = new Set<string>();
+    for (const message of browser.messages) {
+      const identified = message as ServerMessage & Readonly<{ nodeId?: string }>;
+      if (identified.type === "agent.feed.status" && identified.nodeId !== undefined) {
+        nodeIds.add(identified.nodeId);
+      }
+    }
+    return nodeIds;
+  } finally {
+    await inPhase("browser.close", async () => (browser.close()));
+  }
+}
+
+type HoldStart = (deliver: () => void, send: (text: string) => void) => void;
+
+function tracedSocketFactory(
+  closeEvents: ObservedClose[],
+  receivedFrames?: string[],
+  fenceDelivery?: { held: boolean; release?: () => void },
+  holdStart?: HoldStart,
+  holdGrant?: (deliver: () => void) => void,
+  sendFrame?: (text: string, send: (replacement?: string) => void) => void,
+): UplinkSocketFactory {
+  return (url, subprotocols) => {
+    const socket = webSocketUplink(new WebSocket(url, [...subprotocols]));
+    return {
+      ...socket,
+      send: text => sendFrame === undefined ? socket.send(text) : sendFrame(text, (replacement = text) => socket.send(replacement)),
+      onMessage: (listener) => {
+        socket.onMessage((text) => {
+          receivedFrames?.push(text);
+          if (
+            fenceDelivery?.held === true
+            && parseSidecarFrame(text).type === "connector.fence"
+          ) {
+            fenceDelivery.release = () => listener(text);
+            return;
+          }
+          const frame = holdStart === undefined && holdGrant === undefined ? undefined : parseSidecarFrame(text);
+          if (holdGrant !== undefined && frame?.type === "connector.agent-profile.reply"
+            && frame.result.outcome === "authorize-workspace") {
+            holdGrant(() => listener(text));
+            return;
+          }
+          if (holdStart !== undefined && frame?.type === "connector.action.request" && frame.action === "agent.start") {
+            holdStart(() => listener(text), (heartbeat) => socket.send(heartbeat));
+            return;
+          }
+          listener(text);
+        });
+      },
+      onClose: (listener) => {
+        socket.onClose((close) => {
+          closeEvents.push(close);
+          listener(close);
+        });
+      },
+    };
+  };
+}
+
+async function openRawControlLeg(
+  composed: ComposedSidecar,
+  port: number,
+  nodeId: string,
+  secret: string,
+  legName: string,
+  options: Readonly<{
+    capabilities?: readonly UplinkActionName[];
+    protocolVersion?: number;
+    managedPlacement?: true;
+    onFrame?: (frame: SidecarToConnectorFrame, socket: WebSocket) => void;
+  }> = {},
+): Promise<RawControlLeg> {
+  const socket = await inPhase("openUplinkSocket", async () => (openUplinkSocket(() => undefined, port, machineSubprotocols(secret))));
+  socket.on("error", () => undefined);
+  if (options.onFrame !== undefined) {
+    socket.on("message", (data: RawData) => {
+      options.onFrame?.(parseSidecarFrame(decodeSocketText(data)), socket);
+    });
+  }
+  const closes: ObservedClose[] = [];
+  socket.on("close", (code, reason) => {
+    closes.push({ code, reason: reason.toString() });
+  });
+  try {
+    socket.send(serializeFrame({
+      type: "connector.hello",
+      protocolVersion: options.protocolVersion ?? CONNECTOR_PROTOCOL_VERSION,
+      forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
+      daemonProtocolVersion: 20,
+      ...(options.managedPlacement === true ? { managedPlacement: 1 as const } : {}),
+      ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
+    }));
+    socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+    await waitForCondition(
+      () => composed.connectorUplink?.open(
+        { nodeId, sessionId: `${legName}-session`, paneId: `${legName}-pane` },
+        1_024,
+      ).kind === "opened",
+      `the ${legName} control leg to register at the uplink`,
+    );
+  } catch (error: unknown) {
+    socket.close();
+    throw error;
+  }
+  return { socket, closes };
+}
+
+async function openLiveLocalObservation(
+  composed: ComposedSidecar,
+  browser: BrowserSocket,
+  observations: ReturnType<typeof fakeObservations>,
+  requestId: string,
+): Promise<FakeObservation> {
+  await waitForCondition(
+    () => composed.connectorUplink?.open(
+      { nodeId: LOCAL_NODE_ID, sessionId: `${requestId}-probe`, paneId: `${requestId}-probe` },
+      1_024,
+    ).kind === "opened",
+    `the ${requestId} local connector control leg to register at the uplink`,
+  );
+  browser.socket.send(
+    JSON.stringify({ type: "agent.feed.subscribe", requestId: `${requestId}-feed` }),
+  );
+  await waitForCondition(
+    () => browser.messages.some(
+      (message) => message.type === "agent.state"
+        && (message as ServerMessage & Readonly<{ nodeId?: string }>).nodeId === LOCAL_NODE_ID,
+    ),
+    `the local agent.state event for ${requestId}`,
+  );
+  browser.socket.send(
+    JSON.stringify({
+      type: "pane.attach",
+      requestId: `${requestId}-attach`,
+      nodeId: LOCAL_NODE_ID,
+      sessionId: LOCAL_SESSION_ID,
+      paneId: LOCAL_PANE_ID,
+    }),
+  );
+  await waitForCondition(
+    () => observations.observations.length > 0,
+    `the ${requestId} local daemon observation to open`,
+  );
+  const observation = observations.latest();
+  observation.emit({
+    sequence: 1,
+    full: true,
+    bytes: Buffer.from(`${requestId}-baseline`),
+  });
+  await waitForCondition(
+    () => browser.messages.some((message) => message.type === "pane.snapshot"),
+    `the ${requestId} local pane snapshot to arrive`,
+  );
+  return observation;
+}
+
+async function assertLocalFeedDeliversAfterReload(
+  daemon: CompositionFeedServer,
+  browser: BrowserSocket,
+  reloadName: string,
+): Promise<void> {
+  const messageCountBeforeEvent = browser.messages.length;
+  daemon.emitEvent({
+    event: "pane.agent_status_changed",
+    data: {
+      pane_id: LOCAL_PANE_ID,
+      workspace_id: "local-workspace",
+      agent_status: "idle",
+    },
+  });
+  await waitForCondition(
+    () => browser.messages.slice(messageCountBeforeEvent).some(
+      (message) => message.type === "agent.state"
+        && (message as ServerMessage & Readonly<{ nodeId?: string }>).nodeId === LOCAL_NODE_ID
+        // Test contract corrected because: an idle status now publishes unknown until a read proves
+        // an empty prompt (CAI-2040); any idle reading proves the feed delivered the event.
+        && message.state === "unknown",
+    ),
+    `the local daemon feed to deliver the post-${reloadName} agent.state event`,
+  );
+}
+
+function localConnector(
+  uplinkPort: number,
+  secret: string,
+  daemonSocketPath: string,
+  daemonSocketUrl: string,
+  observations: ReturnType<typeof fakeObservations>,
+  closeEvents?: ObservedClose[],
+  receivedFrames?: string[],
+  nodeId = LOCAL_NODE_ID,
+): FleetConnector {
+  return new FleetConnector({
+    uplinkUrl: uplinkUrlFor(uplinkPort),
+    credential: { nodeId, secret },
+    daemon: {
+      clientSocketPath: "/unused-by-the-injected-observations",
+      protocolVersion: 20,
+      forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
+      helloTimeoutMs: 1_000,
+      maxFrameBytes: 4_194_304,
+    },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 256,
+      maxPendingBytes: 1_048_576,
+      reobserveBudget: 8,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 5_000,
+    },
+    // The sidecar uses its own daemon feed when the connector identifies as the local node.
+    feedSource: scriptedFeedSource(nodeId).source,
+    reconnectInitialDelayMs: 50,
+    reconnectMaxDelayMs: 500,
+    observationFactory: observations.factory,
+    daemonClient: new HerdrDaemonClient({
+      nodeId,
+      stateFeedUrl: daemonSocketUrl,
+      callDeadlineMs: 5_000,
+      maxReplyFrameBytes: 65_536,
+    }),
+    ...(closeEvents === undefined && receivedFrames === undefined
+      ? {}
+      : { socketFactory: tracedSocketFactory(closeEvents ?? [], receivedFrames) }),
+  });
+}
+
+void test("the member socket reads bounded saved attempt pages from the composed sidecar", async () => {
+  await withLocalWorld(async world => {
+    await mkdir(dirname(world.statePath), { recursive: true });
+    const store = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+    const sessionId = "50000000-0000-4000-8000-000000000001";
+    try {
+      store.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+      const insert = store.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
+      const row = (requestId: string, name: string) => ({
+        id: requestId, digest: "digest", principal: "principal",
+        request: { requestId, nodeId: LOCAL_NODE_ID, name, kind: "claude", firstPrompt: "private brief" },
+      });
+      for (let index = 0; index < 256; index += 1) {
+        const requestId = `old-${index}`;
+        insert.run(requestId, JSON.stringify({ ...row(requestId, "no-session"), phase: "done" }));
+      }
+      insert.run("ended", JSON.stringify({ ...row("ended", "saved-lane"), phase: "done", workingDirectory: "/work",
+        live: { sessionId, confirmed: true }, replyFields: { model: "opus", effort: "high",
+          parentRef: { kind: "name", value: "crew-orch", node: "parent-machine" } } }));
+      insert.run("open", JSON.stringify({ ...row("open", "resuming-lane"), phase: "start", start: { resumeSessionId: sessionId } }));
+    } finally { store.close(); }
+
+    const sidecar = await composeWith(world, [world.remoteRow]);
+    const connector = localConnector(world.lastUplinkPort, REMOTE_SECRET, world.daemonSocketPath, world.daemonSocketUrl,
+      fakeObservations(), undefined, undefined, REMOTE_NODE_ID);
+    try {
+      connector.start();
+      await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID) === true, "member control leg");
+      const socketName = process.platform === "win32" ? undefined : "relay.sock";
+      const { socketPath } = socketFixtureAddress(process.platform, socketName, await realpath(world.root));
+      const key = Buffer.alloc(32, 1);
+      const listener = await startSpawnRelayListener({ socketPath, key, privateWindowsPipe: {},
+        relay: request => connector.relaySpawn(request), readLaneAttempts: (after, signal) => connector.readLaneAttempts(after, signal) });
+      try {
+        const signal = AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS);
+        assert.deepEqual(await requestLaneAttemptPage(socketPath, key, 0, signal), { kind: "rows", rows: [], next: 256 });
+        assert.deepEqual(await requestLaneAttemptPage(socketPath, key, 256, signal), { kind: "rows", rows: [
+          { rowid: 257, phase: "done", machine: LOCAL_NODE_ID, name: "saved-lane", kind: "claude",
+            sessionId, workingDirectory: "/work", model: "opus", effort: "high",
+            parentName: "crew-orch", parentNode: "parent-machine", managed: false },
+          { rowid: 258, phase: "start", machine: LOCAL_NODE_ID, name: "resuming-lane", sessionId, state: "starting" },
+        ] });
+        assert.deepEqual(await requestLaneAttemptPage(socketPath, key, 258, signal), { kind: "rows", rows: [] });
+        await sidecar.close();
+        assert.deepEqual(await requestLaneAttemptPage(socketPath, key, 0, signal), { kind: "sidecar-unreachable" });
+      } finally { await listener.close(); }
+    } finally {
+      await connector.stop();
+      await sidecar.close();
+    }
+  });
+});
+
+function localActionConnector(
+  world: LocalWorld,
+  rosterPath: string,
+  rosterMutation?: FleetConnectorOptions["rosterMutation"],
+  receivedFrames?: string[],
+  fenceDelivery?: { held: boolean; release?: () => void },
+  sessionLister?: FleetConnectorOptions["sessionLister"],
+  holdStart?: HoldStart,
+  profile?: { verify: NonNullable<FleetConnectorOptions["verifySpawnProfile"]>; holdGrant: (deliver: () => void) => void },
+  routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"> = {},
+  sendFrame?: (text: string, send: (replacement?: string) => void) => void,
+): FleetConnector {
+  const daemonClient = new HerdrDaemonClient({
+    nodeId: LOCAL_NODE_ID,
+    stateFeedUrl: world.daemonSocketUrl,
+    callDeadlineMs: 5_000,
+    maxReplyFrameBytes: 65_536,
+  });
+  const connectorHolder: { connector?: FleetConnector } = {};
+  const localDirectoryListing = new DirectoryListing(LOCAL_NODE_ID, world.root);
+  const directoryListing = {
+    list: (message: Parameters<DirectoryListing["list"]>[0]) => localDirectoryListing.list(message),
+    resolve: (message: Parameters<DirectoryListing["resolve"]>[0]) => localDirectoryListing.resolve(message),
+    hasConfiguredRoot: (): boolean => true,
+  };
+  const feedSource = new HerdrSocketFeedSource({
+    nodeId: LOCAL_NODE_ID,
+    stateFeedUrl: world.daemonSocketUrl,
+    heartbeatIntervalMs: 10_000,
+    agentListTimeoutMs: 5_000,
+    maxReconnectAttempts: 3,
+    onConnectionGenerationChange: (generation) => {
+      daemonClient.setFeedGeneration(generation);
+      connectorHolder.connector?.daemonGenerationChanged(generation);
+    },
+  });
+  const connector = new FleetConnector({
+    ...routing,
+    harness: { current: () => ({ ...calibrationHarness, codex: { status: "read", value: { version: "3.0.0" } } }), refresh() {}, stop() {} },
+    ...(holdStart === undefined && profile === undefined ? {} : { startAttemptStateRoot: world.root }),
+    agentCliPresence: () => ({ claude: "present", codex: "present" }),
+    uplinkUrl: uplinkUrlFor(world.lastUplinkPort),
+    credential: { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
+    daemon: {
+      clientSocketPath: world.daemonSocketPath,
+      protocolVersion: 20,
+      forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
+      helloTimeoutMs: 1_000,
+      maxFrameBytes: 4_194_304,
+    },
+    session: {
+      defaultGeometry: { width: 120, height: 40 },
+      maxPendingFrames: 256,
+      maxPendingBytes: 1_048_576,
+      reobserveBudget: 8,
+      reobserveWindowMs: 60_000,
+      baselineTimeoutMs: 5_000,
+    },
+    feedSource,
+    reconnectInitialDelayMs: 50,
+    reconnectMaxDelayMs: 500,
+    daemonClient,
+    directoryListing,
+    ...(sessionLister === undefined ? {} : { sessionLister }),
+    ...(profile === undefined ? {} : { verifySpawnProfile: profile.verify }),
+    dispatchRoster: new DispatchRosterReader({ path: rosterPath, nodeId: LOCAL_NODE_ID }),
+    rosterMutation: rosterMutation ?? {
+      setParent: async (entry) => setDispatchRosterParent({ rosterPath }, entry),
+      clearParent: async (entry) => clearDispatchRosterParent({ rosterPath }, entry),
+      forgetAgent: () => Promise.resolve(false),
+    },
+    ...(receivedFrames === undefined && holdStart === undefined
+      ? {}
+      : { socketFactory: tracedSocketFactory([], receivedFrames, fenceDelivery, holdStart, profile?.holdGrant, sendFrame) }),
+  });
+  connectorHolder.connector = connector;
+  return connector;
+}
+
+void test("composed local feed recovers after the old reconnect budget is exceeded", async () => {
+  await withLocalWorld(async (world) => {
+    const timer = new ManualSourceTimer();
+    const baseConfig = world.configWith([world.localRow]);
+    const config: CairnConfig = {
+      ...baseConfig,
+      feed: {
+        ...baseConfig.feed,
+        heartbeatSilenceMilliseconds: 30_000,
+        heartbeatIntervalMilliseconds: FEED_RECONNECT_INITIAL_DELAY_MS,
+      },
+    };
+    const failedCycles = (): number => world.diagnostics.filter((entry) =>
+      String(entry).startsWith("herdr feed cycle "),
+    ).length;
+    let composed: ComposedSidecar | undefined;
+    let browser: BrowserSocket | undefined;
+    let daemon: CompositionFeedServer | undefined;
+    let elapsedWithoutDaemonMilliseconds = 0;
+
+    const localFeedStatuses = (): Array<"feed-available" | "feed-unavailable"> => {
+      const statuses: Array<"feed-available" | "feed-unavailable"> = [];
+      for (const message of browser?.messages ?? []) {
+        if (message.type === "agent.feed.status" && message.nodeId === LOCAL_NODE_ID) {
+          statuses.push(message.status);
+        }
+      }
+      return statuses;
+    };
+
+    try {
+      composed = await inPhase("composeSidecar", async () => (composeSidecar(world, config, {
+        feedTimer: timer,
+        onDiagnostic: (message) => world.diagnostics.push(message),
+      })));
+      browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-feed-recovery-hello")));
+      browser.socket.send(JSON.stringify({
+        type: "agent.feed.subscribe",
+        requestId: "local-feed-recovery-subscribe",
+      }));
+      await waitForCondition(() => failedCycles() >= 1, "the initial absent local daemon cycle");
+      await waitForCondition(
+        () => localFeedStatuses().includes("feed-unavailable"),
+        "the composed feed to report unavailable",
+      );
+
+      for (
+        let retryNumber = 1;
+        retryNumber <= OLD_FEED_RECONNECT_BUDGET + 1;
+        retryNumber += 1
+      ) {
+        const delays = timer.timeoutDelays();
+        assert.equal(
+          delays.length,
+          1,
+          `the absent daemon still has a scheduled retry ${String(retryNumber)} beyond the old budget`,
+        );
+        const delayMilliseconds = delays[0];
+        assert.ok(delayMilliseconds !== undefined);
+        elapsedWithoutDaemonMilliseconds += delayMilliseconds;
+        timer.advance(delayMilliseconds);
+        await waitForCondition(
+          () => failedCycles() >= retryNumber + 1,
+          `absent local daemon retry ${String(retryNumber)}`,
+        );
+        assert.equal(localFeedStatuses().at(-1), "feed-unavailable");
+      }
+
+      assert.ok(
+        elapsedWithoutDaemonMilliseconds > OLD_FEED_RECONNECT_BUDGET * FEED_RECONNECT_INITIAL_DELAY_MS,
+        "the daemon stayed absent longer than the old retry window",
+      );
+      daemon = new CompositionFeedServer(world.daemonSocketPath);
+      await inPhase("daemon.ready", async () => (daemon.ready()));
+      const recoveryDelays = timer.timeoutDelays();
+      assert.equal(recoveryDelays.length, 1, "a retry remains scheduled after the old budget");
+      const recoveryDelayMilliseconds = recoveryDelays[0];
+      assert.ok(recoveryDelayMilliseconds !== undefined);
+      timer.advance(recoveryDelayMilliseconds);
+      await waitForCondition(
+        () => localFeedStatuses().includes("feed-available"),
+        "the composed local feed to become available after socket recovery",
+      );
+      await inPhase("daemon.waitForRequest", async () => (daemon.waitForRequest("events.subscribe")));
+      assert.equal(localFeedStatuses()[0], "feed-unavailable");
+      assert.equal(localFeedStatuses().at(-1), "feed-available");
+    } finally {
+      if (browser !== undefined) {
+        await inPhase("browser.close", async () => (browser.close()));
+      }
+      if (composed !== undefined) {
+        await inPhase("composed.close", async () => (composed.close()));
+      }
+      if (daemon !== undefined) {
+        await inPhase("daemon.close", async () => (daemon.close()));
+      }
+    }
+  });
+});
+
+for (const reconnectConnector of [true]) {
+  void test(`fleet composition groups a local-node spawn through its connector${reconnectConnector ? " after reconnect" : ""}`, async () => {
+    await assertLocalSpawn(reconnectConnector);
+  });
+}
+
+void test("a designated Director can parent a lane after a pane restart", async () => {
+  await assertLocalSpawn(false, { parentName: "cairn-director-gem", roleSeed: "designated" });
+});
+
+void test("a Director in agent_roles can parent a lane after a pane restart", async () => {
+  await assertLocalSpawn(false, { parentName: "cairn-director-gem", roleSeed: "recorded" });
+});
+
+void test("a plain lane with no role record is refused as a parent", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", refusal: "Parent agent plain-lane is not an orchestrator and sits under none, so nothing can group beneath it" });
+});
+
+void test("an unreadable sender identity store still allows grouping under the wire orchestrator", async () => {
+  await assertLocalSpawn(false, { roleSeed: "unreadable" });
+});
+
+void test("the browser confirms a managed start under the selected lane's leader", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", managed: "explicit", underLeader: true });
+});
+
+void test("automatic placement groups under a leader on a third machine", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", managed: "automatic", underLeader: true, remoteLeader: true });
+});
+
+void test("automatic managed placement reports a standalone lane parent refusal", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", managed: "automatic",
+    refusal: "Parent agent plain-lane is not an orchestrator and sits under none, so nothing can group beneath it" });
+});
+
+void test("automatic managed placement reports a cycle in the selected lane's parents", async () => {
+  await assertLocalSpawn(false, { parentName: "plain-lane", managed: "automatic", underLeader: true, cycle: true,
+    refusal: "Parent chain for plain-lane contains a cycle" });
+});
+
+void test("designation read failure preserves the saved role and reports renewed failure", async () => {
+  await assertLocalSpawn(false, { parentName: "cairn-director-gem", managed: "explicit", failingStore: "designation" });
+});
+
+void test("role read failure preserves the designation and reports renewed failure", async () => {
+  await assertLocalSpawn(false, { parentName: "cairn-director-gem", managed: "explicit", failingStore: "roles" });
+});
+
+type LocalSpawnOptions = {
+  parentName?: string;
+  roleSeed?: "designated" | "recorded" | "unreadable";
+  managed?: "explicit" | "automatic";
+  underLeader?: true;
+  refusal?: string;
+  failingStore?: "designation" | "roles";
+  remoteLeader?: true;
+  cycle?: true;
+};
+
+async function seedParentRoles(statePath: string, options: LocalSpawnOptions, ref: { kind: "session"; node: string; value: string },
+  designation: string): Promise<void> {
+  await mkdir(dirname(statePath), { recursive: true });
+  if (options.roleSeed === "designated" || options.failingStore !== undefined) {
+    const database = new DatabaseSync(`${statePath}.operator-asks`);
+    try {
+      database.exec("CREATE TABLE director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)");
+      database.prepare("INSERT INTO director_designation VALUES (1, ?)").run(designation);
+    } finally { database.close(); }
+  }
+  if (options.roleSeed === "recorded" || options.failingStore !== undefined) {
+    const store = new SenderIdentityStore({ path: `${statePath}.sender-identity.sqlite` });
+    try { store.setRole(ref, "director"); } finally { store.close(); }
+  } else if (options.roleSeed === "unreadable") {
+    await mkdir(`${statePath}.sender-identity.sqlite`);
+  }
+}
+
+async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawnOptions = {}): Promise<void> {
+  const leaderName = options.cycle ? "cycle-lane" : "spawn-routing-local-orch";
+  const leaderNode = options.remoteLeader ? REMOTE_NODE_ID : LOCAL_NODE_ID;
+  const parentNode = options.remoteLeader ? "parent-machine" : LOCAL_NODE_ID;
+  await withLocalWorld(async (world) => {
+    const parentAgentId = "local-parent-terminal";
+    const leaderId = options.underLeader ? "leader-terminal" : parentAgentId;
+    const parentName = options.parentName ?? leaderName;
+    const childName = "spawn-routing-local-child";
+    const parentSession = "local-parent-session";
+    const ref = { kind: "session", node: LOCAL_NODE_ID, value: JSON.stringify(["codex", parentSession]) } as const;
+    const designation = JSON.stringify({ ref, label: parentName, updatedAt: "2026-12-12T00:00:00.000Z" });
+    await seedParentRoles(world.statePath, options, ref, designation);
+    const leader = { terminal_id: leaderId, agent_status: "working", agent: "codex", name: leaderName,
+      pane_id: "leader-pane", workspace_id: "leader-workspace", role: options.cycle ? "lane" : "orchestrator" } as const;
+    const rosterAgents = [{
+      terminal_id: parentAgentId,
+      agent_status: "working",
+      agent: "codex",
+      name: parentName,
+      pane_id: "local-parent-pane",
+      workspace_id: "local-parent-workspace",
+      agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: parentSession },
+    }, ...(options.underLeader && !options.remoteLeader ? [leader] : [])];
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: options.remoteLeader ? [] : rosterAgents });
+    await inPhase("daemon.ready", async () => (daemon.ready()));
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    const agents = {
+      ...(options.underLeader ? { [parentName]: { parentName: leaderName, parentNode: leaderNode, pane: "local-parent-pane" } } : {}),
+      ...(options.cycle ? { [leaderName]: { parentName, parentNode: LOCAL_NODE_ID, pane: "leader-pane" } } : {}),
+    };
+    await inPhase("world setup: writeFile", async () => (writeFile(rosterPath, `${JSON.stringify({ version: 2, agents })}\n`, "utf8")));
+    const parentCredential = join(world.root, "parent-machine.json");
+    const parentSecret = "parent-machine-test-secret";
+    if (options.remoteLeader) await writeFile(parentCredential, JSON.stringify({ nodeId: parentNode, secret: parentSecret }), { mode: 0o600 });
+    const baseConfig = world.configWith(options.remoteLeader
+      ? [world.localRow, world.remoteRow, { nodeId: parentNode, credentialPath: parentCredential }] : [world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const composed = await inPhase("composeSidecar", async () => (composeSidecar(world, {
+      ...baseConfig,
+      ...(options.managed === undefined ? {} : {
+        sidecar: { ...baseConfig.sidecar, authToken: token,
+          fleet: { ...baseConfig.sidecar.fleet!, laneCapacityMode: "configured", laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+      }),
+      fleet: { ...baseConfig.fleet, dispatchRosterPath: rosterPath },
+      paths: {
+        ...baseConfig.paths,
+        spawnRoot: world.root,
+      },
+    }, {
+      ...(options.managed === undefined ? {} : { laneLoadAllowsStart: () => true }),
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    })));
+    const receivedFrames: string[] = [];
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const connect = () => options.managed === undefined
+      ? localActionConnector(world, rosterPath, undefined, receivedFrames)
+      : localActionConnector(world, rosterPath, undefined, receivedFrames, undefined, undefined, deliver => deliver(), undefined, {
+        managedRoutes: () => ({ codex: route }),
+        launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
+      });
+    let connector = connect();
+    const protocols = options.managed === undefined ? [SIDECAR_AUTH_SUBPROTOCOL] : [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
+    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-grouping-hello", protocols)));
+    let remote: RawControlLeg | undefined;
+    let remoteParent: RawControlLeg | undefined;
+    try {
+      connector.start();
+      await waitForLocalActionCapability(composed, "workspace.create");
+      if (options.remoteLeader) await announceRemoteLeader();
+      browser.socket.send(JSON.stringify({
+        type: "agent.feed.subscribe",
+        requestId: "local-grouping-feed",
+      }));
+      await waitForCondition(
+        () => [parentAgentId, leaderId].every(agentId => browser.messages.some(message =>
+          message.type === "agent.state" && message.agentId === agentId)),
+        "the local parent feed row",
+      );
+
+      async function reconnect() {
+        const previousGeneration = composed.connectorUplink?.feedGenerationFor(LOCAL_NODE_ID);
+        assert.equal(previousGeneration, 1);
+        await inPhase("connector.stop", async () => (connector.stop()));
+        await waitForCondition(
+          () => composed.connectorUplink?.feedGenerationFor(LOCAL_NODE_ID) === undefined,
+          "the connector feed to close",
+        );
+        connector = connect();
+        connector.start();
+        await waitForLocalActionCapability(composed, "workspace.create");
+        await waitForCondition(
+          () => composed.connectorUplink?.feedGenerationFor(LOCAL_NODE_ID) === 2,
+          "the reconnected connector feed generation",
+        );
+      }
+      if (reconnectConnector) await reconnect();
+
+      async function announceRemoteLeader() {
+        remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "remote-leader");
+        remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [leader] } }));
+        remoteParent = await openRawControlLeg(composed, world.lastUplinkPort, parentNode, parentSecret, "remote-parent");
+        remoteParent.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list",
+          agents: rosterAgents.map(agent => ({ ...agent, role: "lane", parent_name: leaderName, parent_node: leaderNode })) } }));
+      }
+
+      const request = { requestId: "local-grouping-spawn", name: childName, kind: "codex", workingDirectory: ".", parentAgentId };
+      const send = async (requestId: string, confirmation?: object, name = childName, startId = "0d64dda8-17ab-4b62-85d7-726fb7ad7261") => {
+        browser.socket.send(JSON.stringify(options.managed === undefined
+          ? { ...request, requestId, name, type: "agent.spawn", nodeId: LOCAL_NODE_ID }
+          : { ...request, requestId, name, type: "agent.spawn.managed", parentNodeId: parentNode, placement: {
+            mode: options.managed, version: "1", startId,
+            ...(options.managed === "explicit" ? { nodeId: LOCAL_NODE_ID } : {}),
+            ...(confirmation === undefined ? {} : { confirmation }),
+          } }));
+        await waitForCondition(() => browser.messages.some(message => settlesSpawn(message, requestId)), requestId);
+        return browser.messages.find(message => settlesSpawn(message, requestId));
+      };
+
+      async function checkFailedStore(store: "designation" | "roles") {
+        const failsDesignation = store === "designation";
+        const path = failsDesignation ? `${world.statePath}.operator-asks` : `${world.statePath}.sender-identity.sqlite`;
+        const update = failsDesignation ? "UPDATE director_designation SET record = ?" : "UPDATE agent_roles SET ref_json = ?";
+        const diagnostic = failsDesignation ? "Director designation failed to load for spawn parents" : "Sender identity store failed to read spawn parent roles";
+        const database = new DatabaseSync(path);
+        try {
+          for (const [index, fail] of [true, true, false, true].entries()) {
+            database.prepare(update).run(fail ? "{" : failsDesignation ? designation : JSON.stringify(ref));
+            const name = `${childName}-${index}`;
+            const startId = `0d64dda8-17ab-4b62-85d7-726fb7ad727${index}`;
+            const offer = await send(`store-offer-${index}`, undefined, name, startId);
+            assert.ok(offer?.type === "agent.spawn.placement" && offer.offer, JSON.stringify(offer));
+            if (index === 0 || index === 3) {
+              const spawned = await send(`store-start-${index}`, offer.offer, name, startId);
+              assert.partialDeepStrictEqual(spawned, { type: "agent.spawned", parentAgentId },
+                JSON.stringify({ diagnostics: world.diagnostics, creates: daemon.requestsFor("workspace.create") }));
+              assert.equal(daemon.requestsFor("workspace.create").length, index === 0 ? 1 : 2);
+              if (index === 0) {
+                daemon.setAgents(rosterAgents);
+                daemon.emitEvent({ event: "pane.closed", data: { pane_id: "spawned-local-pane", workspace_id: "spawned-local-workspace" } });
+                await reconnect();
+              }
+            }
+            assert.equal(world.diagnostics.filter(message => String(message).includes(diagnostic)).length, index === 3 ? 2 : 1);
+          }
+        } finally { database.close(); }
+      }
+      if (options.failingStore !== undefined) {
+        await checkFailedStore(options.failingStore);
+        return;
+      }
+      async function checkRefusal(refusal: string) {
+        assert.partialDeepStrictEqual(await send(request.requestId), options.managed === undefined
+          ? { type: "error", code: "validation-failed", fieldPath: "parentAgentId", dispatch: "not dispatched", message: refusal }
+          : { type: "agent.spawn.placement", status: "reusable", message: refusal });
+        assert.equal(daemon.requestsFor("workspace.create").length, 0);
+        assert.deepEqual(JSON.parse(await readFile(rosterPath, "utf8")), { version: 2, agents });
+      }
+      async function checkStart() {
+        let spawnMessage = await send(request.requestId);
+        if (options.managed !== undefined) {
+          assert.ok(spawnMessage?.type === "agent.spawn.placement" && spawnMessage.offer, JSON.stringify(spawnMessage));
+          spawnMessage = await send("confirmed-spawn", spawnMessage.offer);
+        }
+        assert.equal(spawnMessage?.type, "agent.spawned", JSON.stringify(spawnMessage));
+        assert.ok(spawnMessage?.type === "agent.spawned");
+        assert.notEqual(spawnMessage.cairnAgentId, undefined);
+        assert.equal(spawnMessage.cairnAgentIdStatus, "unrecorded");
+        if (options.managed === undefined) assert.deepEqual(browser.messages
+          .filter(message => message.requestId === request.requestId).map(message => message.type), ["agent.spawn.delivered", "agent.spawned"]);
+        assert.equal(spawnMessage.nodeId, LOCAL_NODE_ID);
+        assert.equal(spawnMessage.parentAgentId, leaderId);
+        // The node is recorded on every grouped spawn, same machine included, so a roster entry
+        // never has to be read as "wherever this file happens to live".
+        assert.deepEqual(JSON.parse(await inPhase("readFile", async () => (readFile(rosterPath, "utf8")))), {
+          version: 2,
+          agents: {
+            ...agents,
+            [childName]: {
+              parentName: options.underLeader ? leaderName : parentName,
+              parentNode: leaderNode,
+              pane: "spawned-local-pane",
+              parentLabel: options.underLeader ? leaderName : parentName,
+            },
+          },
+        });
+        assert.equal(
+          browser.messages.find(
+            (message) => message.type === "agent.state" && message.agentId === parentAgentId,
+          )?.role,
+          parentName === leaderName ? "orchestrator" : "lane",
+        );
+        assert.equal(world.diagnostics.filter(message => String(message).includes("Sender identity store failed to read spawn parent roles")).length,
+          options.roleSeed === "unreadable" ? 1 : 0);
+        const create = receivedFrames.map(frameText => JSON.parse(frameText) as ConnectorActionRequestFrame)
+          .find(frame => frame.type === "connector.action.request" && frame.action === "workspace.create");
+        assert.ok(create, JSON.stringify(receivedFrames));
+        assert.equal(daemon.requestsFor("workspace.create").length, 1);
+        assert.equal(create.payload.profile, null);
+      }
+      if (options.refusal === undefined) await checkStart();
+      else await checkRefusal(options.refusal);
+    } finally {
+      remoteParent?.socket.terminate();
+      remote?.socket.terminate();
+      await inPhase("connector.stop", async () => (connector.stop()));
+      await inPhase("browser.close", async () => (browser.close()));
+      await inPhase("composed.close", async () => (composed.close()));
+      await inPhase("daemon.close", async () => (daemon.close()));
+    }
+  });
+}
+
+void test("a composed sidecar admits one overlapping start for the last slot", async () => {
+  await withLocalWorld(async (world) => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    await daemon.ready();
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const base = world.configWith([world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const configured: CairnConfig = {
+      ...base,
+      sidecar: { ...base.sidecar, authToken: token,
+        fleet: { ...base.sidecar.fleet!, laneCapacityMode: "configured", laneCeilings: { [LOCAL_NODE_ID]: 1 } } },
+      paths: { ...base.paths, spawnRoot: world.root },
+    };
+    let loadAllowsStart: boolean | undefined = true;
+    const sidecar = await composeSidecar(world, configured, { laneLoadAllowsStart: () => loadAllowsStart });
+    const start = Promise.withResolvers<{ deliver: () => void; heartbeat: (text: string) => void }>();
+    const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined,
+      (deliver, heartbeat) => start.resolve({ deliver, heartbeat }));
+    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
+    const first = await openBrowser(sidecar.address.port, "first-lane", protocols);
+    const second = await openBrowser(sidecar.address.port, "second-lane", protocols);
+    const send = (browser: BrowserSocket, requestId: string) => browser.socket.send(JSON.stringify({
+      type: "agent.spawn", requestId, nodeId: LOCAL_NODE_ID, name: requestId, kind: "codex",
+      workingDirectory: ".", parentAgentId: null,
+    }));
+    const reply = async (browser: BrowserSocket, requestId: string) => {
+      await waitForCondition(() => browser.messages.some((message) => settlesSpawn(message, requestId)), requestId);
+      return browser.messages.find((message) => settlesSpawn(message, requestId));
+    };
+    const refuse = async (requestId: string, message: string) => {
+      send(second, requestId);
+      await waitForCondition(() => second.messages.some((frame) => settlesSpawn(frame, requestId))
+        || daemon.requestsFor("workspace.create").length > 1, requestId);
+      assert.equal(daemon.requestsFor("workspace.create").length, 1);
+      assert.partialDeepStrictEqual(second.messages.find((frame) => settlesSpawn(frame, requestId)), { type: "error", message });
+    };
+    try {
+      connector.start();
+      await waitForLocalActionCapability(sidecar, "agent.start.attempt");
+      await waitForCondition(() => sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
+      send(first, "lane-first");
+      const { deliver, heartbeat } = await withTestDeadline(start.promise, "first start in flight");
+      await refuse("lane-first", "Start already pending");
+      const { evidence, observation } = calibrationFixture(LOCAL_NODE_ID, Date.now());
+      const body = laneEvidenceBody(evidence);
+      const digest = laneEvidenceDigest(body);
+      const calibration = () => sidecar.connectorUplink?.laneCalibrationFor(LOCAL_NODE_ID).kind;
+      const heartbeatFields = { sentAtMilliseconds: 0, agentCliPresence: { claude: "present", codex: "present" } } as const;
+      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "1", reviewCapacityProbe: true }));
+      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", laneCalibration: { kind: "evidence", digest, body, observation },
+        reviewCapacity: { activity: { revision: 0, observation: { activePanelCount: 2, observedAt: Date.now() } } } }));
+      await waitForCondition(() => calibration() === "current", "verified calibration");
+      await waitForCondition(() => sidecar.connectorUplink?.reviewCapacityFor(LOCAL_NODE_ID).activity.kind === "current", "review activity accepted");
+      const occupancyResponse = await fetch(`http://127.0.0.1:${sidecar.address.port}/fleet-occupancy`);
+      assert.partialDeepStrictEqual(await occupancyResponse.json(), { nodes: { [LOCAL_NODE_ID]: { reviewCapacity: { activePanelCount: { kind: "current", value: 2 } } } } });
+      const measured: CairnConfig = { ...configured, sidecar: { ...configured.sidecar,
+        fleet: { ...configured.sidecar.fleet!, laneCapacityMode: "measured", laneCeilings: { [LOCAL_NODE_ID]: 2 } } } };
+      assert.equal((await sidecar.reloadFleet(measured)).kind, "applied");
+      await refuse("lane-overlap", "Machine at lane capacity");
+      loadAllowsStart = undefined;
+      await refuse("missing-load", "Lane capacity unavailable");
+      loadAllowsStart = true;
+      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "3", laneCalibration: { kind: "evidence", digest,
+        observation: { ...observation, fingerprint: "f".repeat(64) } } }));
+      await waitForCondition(() => calibration() === "unavailable", "invalid calibration");
+      await refuse("invalid-calibration", "Lane capacity unavailable");
+      assert.equal((await sidecar.reloadFleet(configured)).kind, "applied");
+      await refuse("after-rollback", "Machine at lane capacity");
+      const invalidPath = { ...configured, sidecar: { ...configured.sidecar,
+        fleet: { ...configured.sidecar.fleet!, statePath: "relative-state" } } };
+      assert.equal((await sidecar.reloadFleet(invalidPath)).kind, "refused");
+      await refuse("invalid-state-path", "Lane capacity unavailable");
+      const queued = await Promise.all([sidecar.reloadFleet(invalidPath), sidecar.reloadFleet(configured)]);
+      assert.deepEqual(queued.map(({ kind }) => kind), ["refused", "applied"]);
+      await refuse("queued-recovery", "Machine at lane capacity");
+      assert.equal((await sidecar.reloadFleet({ ...configured, sidecar: { ...configured.sidecar,
+        fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } } })).kind, "applied");
+      await refuse("missing-mode", "Lane capacity unavailable");
+      assert.equal((await sidecar.reloadFleet(configured)).kind, "applied");
+      sidecar.invalidateLaneAdmissionConfig();
+      await refuse("invalid-config", "Lane capacity unavailable");
+      assert.equal((await sidecar.reloadFleet(configured)).kind, "applied");
+      deliver();
+      const started = await reply(first, "lane-first");
+      assert.equal(started?.type, "agent.spawned", JSON.stringify(started));
+      await refuse("lane-after-handoff", "Machine at lane capacity");
+      assert.equal(daemon.requestsFor("workspace.create").length, 1);
+      assert.equal(daemon.requestsFor("agent.start").length, 1);
+      assert.equal(sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy, 1);
+      daemon.setAgents([]);
+      daemon.emitEvent({ event: "pane.closed", data: { pane_id: "spawned-local-pane", workspace_id: "spawned-local-workspace" } });
+      await waitForCondition(() => sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy === 0, "reconciled departure");
+      send(second, "lane-after-departure");
+      await waitForCondition(() => daemon.requestsFor("workspace.create").length === 2
+        || second.messages.some((frame) => settlesSpawn(frame, "lane-after-departure")), "admission after departure");
+      assert.equal(daemon.requestsFor("workspace.create").length, 2);
+      console.log("cutover=capacity invalid=unavailable rollback=capacity creates-before-departure=1 after-departure=create");
+    } finally {
+      await Promise.all([first.close(), second.close(), connector.stop()]);
+      await sidecar.close();
+      await daemon.close();
+    }
+  });
+});
+
+void test("bulk move holds both launch boundaries across replay and restart", async () => {
+  await withLocalWorld(async (world) => {
+    const startReply = Promise.withResolvers<() => void>();
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { replyToStart: startReply.resolve });
+    await daemon.ready();
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const base = world.configWith([world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const config = { ...base, paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token } };
+    const request = { principal: "operator", requestId: "move-source", sourceNodeId: LOCAL_NODE_ID, destinations: [], assignments: {} };
+    let sidecar = await composeSidecar(world, config);
+    const received: string[] = [];
+    const connect = () => {
+      const connector = localActionConnector(world, rosterPath, undefined, received, undefined, undefined, undefined, undefined,
+        { startAttemptStateRoot: world.root });
+      connector.start();
+      return connector;
+    };
+    assert.equal(sidecar.bulkMoves!.holdForPlacement(LOCAL_NODE_ID), "unknown");
+    assert.deepEqual(await sidecar.bulkMoves!.begin(request), { kind: "source-unavailable" });
+    const old = await openRawControlLeg(sidecar, world.lastUplinkPort, LOCAL_NODE_ID, LOCAL_SECRET, "old-source", {
+      protocolVersion: CONNECTOR_PROTOCOL_VERSION - 1, capabilities: ["workspace.create"],
+    });
+    assert.equal(sidecar.bulkMoves!.holdForPlacement(LOCAL_NODE_ID), "unknown");
+    assert.deepEqual(await sidecar.bulkMoves!.begin(request), { kind: "source-unavailable" });
+    assert.equal(sidecar.bulkMoves!.store.active(LOCAL_NODE_ID), undefined);
+    old.socket.terminate();
+    await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "old control leg detached");
+    let connector = connect();
+    const browser = await openBrowser(sidecar.address.port, "move-browser", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    const later = await openBrowser(sidecar.address.port, "move-later", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    const spawn = (client: BrowserSocket, name: string) => client.socket.send(JSON.stringify({
+      type: "agent.spawn", requestId: name, nodeId: LOCAL_NODE_ID, name, kind: "codex",
+      workingDirectory: ".", parentAgentId: null,
+    }));
+    let releaseStart: (() => void) | undefined;
+    try {
+      await waitForLocalActionCapability(sidecar, "bulk-move.hold");
+      const moves = sidecar.bulkMoves!;
+      assert.equal(moves.holdForPlacement(LOCAL_NODE_ID), "clear");
+      spawn(browser, "earlier-start");
+      releaseStart = await withTestDeadline(startReply.promise, "earlier daemon write");
+      await assert.rejects(moves.begin(request).then(() => { throw new Error("Lost response"); }), /Lost response/u);
+      const operationId = moves.store.active(LOCAL_NODE_ID);
+      assert.ok(operationId);
+      assert.deepEqual(await moves.begin(request), { kind: "accepted", operationId, sourceNodeId: LOCAL_NODE_ID });
+      assert.equal(moves.store.evidence(operationId).length, 1);
+      assert.deepEqual(await moves.begin({ ...request, requestId: "competing" }), { kind: "source-busy", operationId, sourceNodeId: LOCAL_NODE_ID });
+      assert.deepEqual(await moves.checkInventory(operationId), { kind: "unknown", reason: "start-in-flight" });
+      spawn(later, "held-start");
+      await waitForCondition(() => later.messages.some((message) => settlesSpawn(message, "held-start")), "sidecar hold");
+      assert.match(JSON.stringify(later.messages.find((message) => settlesSpawn(message, "held-start"))), /source-held/u);
+      assert.equal(received.map(parseSidecarFrame).filter((frame) =>
+        frame.type === "connector.action.request" && frame.action === "workspace.create").length, 1);
+      const hold = received.map(parseSidecarFrame).find((frame) => frame.type === "connector.action.request" && frame.action === "bulk-move.hold");
+      assert.ok(hold?.type === "connector.action.request");
+      const refusal = await sidecar.connectorUplink!.actionDispatcher.dispatch(LOCAL_NODE_ID, "workspace.create",
+        { workingDirectory: world.root, label: "held-direct", profile: null }, {
+          fence: hold.fence, daemonGeneration: hold.daemonGeneration, mutation: true,
+          deadline: Deadline.after(config.spawn.daemonCallTimeoutMilliseconds, () => performance.now()),
+        });
+      assert.partialDeepStrictEqual(refusal, { outcome: "refused", reason: { code: "source-held" } });
+      assert.equal(daemon.requestsFor("workspace.create").length, 1);
+      daemon.setAgents([]);
+      releaseStart();
+      releaseStart = undefined;
+      await waitForCondition(() => browser.messages.some((message) => message.type === "agent.spawn.delivered"
+        && message.requestId === "earlier-start"), "earlier start acknowledgement");
+      assert.deepEqual(await moves.checkInventory(operationId), { kind: "unknown", reason: "start-unconfirmed" });
+      moves.store.recordAttempt(operationId, "lane", "attempt", "target");
+      moves.store.recordReceipt(operationId, { participant: LOCAL_NODE_ID, laneId: "lane", attemptId: "attempt", action: "stage", receiptId: "receipt", evidenceDigest: "digest" });
+      const evidence = moves.store.evidence(operationId);
+      await connector.stop();
+      browser.socket.terminate();
+      later.socket.terminate();
+      await sidecar.close();
+      sidecar = await composeSidecar(world, config);
+      connector = connect();
+      await waitForLocalActionCapability(sidecar, "bulk-move.hold");
+      assert.equal(sidecar.connectorUplink!.sourceHoldFor(LOCAL_NODE_ID), operationId);
+      assert.equal(sidecar.bulkMoves!.holdForPlacement(LOCAL_NODE_ID), "held");
+      assert.deepEqual(sidecar.bulkMoves!.store.evidence(operationId), evidence);
+      assert.deepEqual(await sidecar.bulkMoves!.checkInventory(operationId), { kind: "unknown", reason: "coverage-unproven" });
+      assert.equal(daemon.requestsFor("agent.start").length, 1);
+    } finally {
+      releaseStart?.();
+      await connector.stop();
+      browser.socket.terminate();
+      later.socket.terminate();
+      await sidecar.close();
+      await daemon.close();
+    }
+  });
+});
+
+void test("managed placement through the composed sidecar", async context => {
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agentStartBusyCount: 1 });
+    await daemon.ready();
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const base = world.configWith([world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    let loadAllowsStart = true;
+    const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
+      sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
+    }, { laneLoadAllowsStart: () => loadAllowsStart, onDiagnostic: message => world.diagnostics.push(message) });
+    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
+    const browser = await openBrowser(sidecar.address.port, "placement", protocols);
+    const actions: string[] = [];
+    const immediate = (deliver: () => void) => deliver();
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const older = localActionConnector(world, rosterPath, undefined, actions, undefined, undefined, immediate, undefined, {
+      managedRoutes: () => ({ codex: route }),
+    });
+    let refuseCreate = true;
+    let activeRoute = route;
+    let nextDirectory: PromiseWithResolvers<() => void> | undefined;
+    let directoryReplies = 0;
+    const routing = { managedRoutes: () => ({ codex: route }),
+      launchRoute: () => ({ accepted: true as const, flags: [], managedRoute: activeRoute }) };
+    const unreadable = localActionConnector(world, rosterPath, undefined, actions, undefined, undefined, immediate, undefined, routing,
+      (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (frame.type === "connector.hello") delete (frame as { bulkMoveHold?: unknown }).bulkMoveHold;
+        send(serializeFrame(frame));
+      });
+    const capable = localActionConnector(world, rosterPath, undefined, actions, undefined, undefined, immediate, undefined, {
+      ...routing,
+      workspaceEnvironment: () => Promise.resolve(refuseCreate ? { kind: "refused" } : { kind: "ready" }),
+    }, (text, deliver) => {
+      const frame = parseConnectorFrame(text);
+      if (nextDirectory !== undefined && frame.type === "connector.action.reply" && frame.action === "directory.resolve"
+        && ++directoryReplies === 2) nextDirectory.resolve(deliver);
+      else deliver();
+    });
+    const automatic = { mode: "automatic", version: "1", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
+    await mkdir(join(world.root, "workspace"));
+    const send = async (requestId: string, placement: object, name = "lane-placed", client = browser) => {
+      client.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId,
+        name, kind: "codex", workingDirectory: "./workspace/.", parentAgentId: null, placement }));
+      await waitForCondition(() => client.messages.some(message => settlesSpawn(message, requestId)), requestId);
+      return client.messages.find(message => settlesSpawn(message, requestId));
+    };
+    const mutations = () => actions.map(text => parseSidecarFrame(text)).filter(frame => frame.type === "connector.action.request"
+      && (frame.action === "workspace.create" || frame.action === "agent.start"));
+    try {
+      older.start();
+      await waitForLocalActionCapability(sidecar, "agent.start.attempt");
+      const explicit = { ...automatic, mode: "explicit", nodeId: LOCAL_NODE_ID };
+      await context.test("an attempt-capable old connector receives no managed mutation", async () => {
+        const old = await send("old", explicit);
+        assert.ok(old?.type === "agent.spawn.placement" && old.status === "reusable", JSON.stringify(old));
+        assert.equal(old.message, "Connector route confirmation unavailable");
+        assert.equal(mutations().length, 0);
+      });
+      await older.stop();
+      await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "old connector detached");
+      await context.test("an unreadable source hold rules out a connector with spare slots", async () => {
+        unreadable.start();
+        try {
+          await waitForCondition(() => sidecar.connectorUplink?.managedRoutesFor(LOCAL_NODE_ID)?.codex?.revision === route.revision
+            && sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy === 0
+            && sidecar.connectorUplink.actionCapabilitiesFor(LOCAL_NODE_ID).includes("workspace.create"), "unreadable hold with spare slots");
+          assert.partialDeepStrictEqual(await send("unknown-hold", explicit), { status: "reusable", message: "Source admission unavailable" });
+          assert.equal(mutations().length, 0);
+        } finally { await unreadable.stop(); }
+      });
+      await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "unreadable connector detached");
+      capable.start();
+      await waitForCondition(() => sidecar.connectorUplink?.managedRoutesFor(LOCAL_NODE_ID)?.codex?.revision === route.revision
+        && sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy === 0, "managed connector and empty inventory");
+      await waitForLocalActionCapability(sidecar, "bulk-move.hold");
+      const offer = { nodeId: LOCAL_NODE_ID, startId: automatic.startId, kind: "codex", route };
+      await context.test("a busy explicit machine returns the load reason without creating a lane", async () => {
+        loadAllowsStart = false;
+        try {
+          assert.deepEqual(await send("busy-explicit", { ...explicit, confirmation: offer }), {
+            type: "agent.spawn.placement", requestId: "busy-explicit", status: "reusable", message: "Machine load too high",
+          });
+          assert.partialDeepStrictEqual(await send("busy-automatic", automatic), {
+            status: "reusable", message: "Lane capacity unavailable",
+          });
+          assert.equal(mutations().length, 0);
+        } finally {
+          loadAllowsStart = true;
+        }
+      });
+      await context.test("explicit placement uses only its named machine", async () => {
+        assert.partialDeepStrictEqual(await send("named", explicit), { type: "agent.spawn.placement", status: "confirm", offer });
+        assert.partialDeepStrictEqual(await send("missing", { ...explicit, nodeId: "missing-node" }),
+          { type: "agent.spawn.placement", status: "reusable" });
+        assert.partialDeepStrictEqual(await send("web-spawn-1", automatic, "Invalid name"), { status: "reusable", message: "No eligible machine" });
+        assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-1".*"outcome":"validation-failed"/mu);
+      });
+      await context.test("a changed route revision requires confirmation", async () => {
+        assert.partialDeepStrictEqual(await send("changed", { ...automatic, confirmation: { ...offer, route: { ...route, revision: "b".repeat(64) } } }), { type: "agent.spawn.placement", status: "confirm", offer });
+        assert.equal(mutations().length, 0);
+      });
+      const start = { ...automatic, confirmation: offer };
+      await context.test("a bound create refusal releases the slot and consumes the start ID", async () => {
+        const consumed = await send("refused-create", start);
+        assert.partialDeepStrictEqual(consumed, { type: "error", code: "spawn-failed" });
+        const replay = await send("retry-refused-create", start);
+        assert.deepEqual(replay, { ...consumed, requestId: "retry-refused-create" });
+        assert.equal(mutations().length, 1);
+        assert.equal(daemon.requestsFor("workspace.create").length, 0);
+      });
+      refuseCreate = false;
+      await context.test("the destination refuses live route drift under the original label", async () => {
+        activeRoute = { ...route, revision: "c".repeat(64) };
+        const startId = "af205d8a-0160-4022-ad29-25c1dda38475";
+        const drifted = await send("destination-drift", { ...start, startId, confirmation: { ...offer, startId } });
+        assert.partialDeepStrictEqual(drifted, { type: "error", code: "spawn-failed" });
+        assert.deepEqual(await send("retry-destination-drift", { ...start, startId, confirmation: { ...offer, startId } }),
+          { ...drifted, requestId: "retry-destination-drift" });
+        assert.equal(daemon.requestsFor("agent.start").length, 0);
+        assert.equal(daemon.requestsFor("pane.close").length, 1);
+      });
+      activeRoute = route;
+      const startId = "19574df5-2ff3-4c01-8475-6b66ecd881e4";
+      const fresh = { ...start, startId, confirmation: { ...offer, startId } };
+      await context.test("the sidecar confirms one automatic launch after herdr refuses busy", async () => {
+        const started = await send("confirmed", fresh);
+        assert.ok(started?.type === "agent.spawned" && started.nodeId === LOCAL_NODE_ID, JSON.stringify(started));
+        assert.equal(mutations().length, 5);
+        assert.equal(daemon.requestsFor("agent.start").length, 2);
+        assert.equal(daemon.requestsFor("workspace.create").at(-1)?.params?.cwd, join(await realpath(world.root), "workspace"));
+      });
+      await context.test("a source hold arriving during a directory probe excludes both placement modes", async () => {
+        const heldOffer = { ...offer, startId: "75dd7620-7135-4e56-925b-070757ba43bb" };
+        nextDirectory = Promise.withResolvers();
+        const confirming = { ...automatic, startId: heldOffer.startId, confirmation: heldOffer };
+        const starting = send("web-spawn-5", confirming);
+        const deliver = await withTestDeadline(nextDirectory.promise, "managed directory probe");
+        const duplicate = await openBrowser(sidecar.address.port, "duplicate-before-reserve", protocols);
+        try {
+          assert.partialDeepStrictEqual(await send("web-spawn-5", confirming, "lane-placed", duplicate), { status: "consumed" });
+        } finally { await duplicate.close(); }
+        assert.partialDeepStrictEqual(await sidecar.bulkMoves!.begin({ principal: "operator", requestId: "hold-placement",
+          sourceNodeId: LOCAL_NODE_ID, destinations: [], assignments: {} }), { kind: "accepted" });
+        nextDirectory = undefined;
+        deliver();
+        assert.partialDeepStrictEqual(await starting, { status: "reusable", nodeId: LOCAL_NODE_ID, message: "Source held for move (not dispatched)" });
+        const ids = world.diagnostics.map(String).filter(line => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn .*"requestId":"web-spawn-5"/u.test(line))
+          .map(line => /"connectionId":"([^"]+)"/u.exec(line)?.[1]);
+        assert.ok(ids[0] && ids[1] && ids[0] !== ids[1], "expected distinct connection IDs");
+        assert.deepEqual(ids, [ids[0], ids[1], ids[1], ids[0]]);
+        assert.equal(mutations().length, 5);
+        const next = { ...automatic, startId: "4f95bb07-9663-4d8c-aa5a-37d095531a99" };
+        assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: "No eligible machine" });
+        assert.partialDeepStrictEqual(await send("held-explicit", { ...explicit, startId: next.startId }), { status: "reusable", message: "Source held for move" });
+        assert.partialDeepStrictEqual(await capable.relaySpawn({ relay: 1, name: "held-relay", kind: "codex", workingDirectory: ".", keepOpen: false, firstPrompt: "Check placement", placement: next }),
+          { outcome: "placement", status: "reusable", message: "No eligible machine" });
+      });
+      await context.test("a retry under a fresh correlation sends no new mutation", async () => {
+        assert.partialDeepStrictEqual(await send("retry", { ...automatic, startId: fresh.startId }),
+          { type: "agent.spawn.placement", requestId: "retry", status: "replay", nodeId: LOCAL_NODE_ID,
+            result: { agentId: "spawned-local-terminal", sessionId: "spawned-local-session" } });
+        assert.equal(mutations().length, 5);
+        assert.equal(daemon.requestsFor("agent.start").length, 2);
+      });
+    } finally {
+      await Promise.all([browser.close(), capable.stop(), older.stop(), unreadable.stop()]);
+      await sidecar.close();
+      await daemon.close();
+    }
+  });
+});
+
+void test("a managed relay reread returns the recorded parent after a started reply", async () => {
+  await assertRelayedParent("direct");
+});
+
+void test("the managed relay confirms a lane parent under a leader on a third machine", async () => {
+  await assertRelayedParent("remote");
+});
+
+void test("the managed relay accepts a nested Director whose name lacks an orch segment", async () => {
+  await assertRelayedParent("director");
+});
+
+void test("an unmanaged relay start under a lane groups under its leader", async () => {
+  await assertRelayedParent("unmanaged");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged"): Promise<void> {
+  await withLocalWorld(async world => {
+    const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
+    const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
+    const parentName = mode === "director" ? "cairn-director-gem" : "proof-orch";
+    const parentAgentId = "proof-parent";
+    const sourceNode = "relay-source";
+    const sourceSecret = "relay-source-test-secret";
+    const leaderNode = mode === "remote" ? REMOTE_NODE_ID : LOCAL_NODE_ID;
+    const selectedName = mode === "remote" || mode === "unmanaged" ? "parent-lane" : parentName;
+    const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    const identityPath = resolveAgentIdentitiesPath(rosterPath);
+    const entries = selectedName !== parentName ? { [selectedName]: { parentName, parentNode: leaderNode } }
+      : mode === "director" ? { [parentName]: { parentName: "above-orch", parentNode: LOCAL_NODE_ID } } : {};
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: entries }));
+    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple }, [])).kind, "recorded");
+    const leader = { terminal_id: parentAgentId, name: parentName, agent: "codex", agent_status: "working",
+      pane_id: "parent-pane", workspace_id: "parent-workspace", role: mode === "director" ? "lane" as const : "orchestrator" as const,
+      agent_session: { ...tuple, value: "leader-session" } };
+    const sourceCredential = join(world.root, "relay-source.json");
+    await writeFile(sourceCredential, JSON.stringify({ nodeId: sourceNode, secret: sourceSecret }), { mode: 0o600 });
+    if (mode === "director") {
+      const roles = new SenderIdentityStore({ path: `${world.statePath}.sender-identity.sqlite` });
+      try { roles.setRole({ kind: "session", node: LOCAL_NODE_ID, value: JSON.stringify(["codex", "leader-session"]) }, "director"); }
+      finally { roles.close(); }
+    }
+    await withUplinkFixture(async register => {
+      const daemon = new CompositionFeedServer(world.daemonSocketPath, {
+        agents: [
+          ...(mode === "remote" ? [] : [leader]),
+          ...(mode === "director" ? [{ ...leader, terminal_id: "above-terminal", name: "above-orch", pane_id: "above-pane", role: "orchestrator",
+            agent_session: { ...tuple, value: "above-session" } }] : []),
+          ...(selectedName === parentName ? [] : [{ ...leader, terminal_id: "selected-terminal", name: selectedName,
+            pane_id: "selected-pane", role: "lane", agent_session: { ...tuple, value: "named-lane-session" } }]),
+        ],
+        paneText: CODEX_EMPTY_PROMPT_SCREEN,
+        promptPaneText: CODEX_EMPTY_PROMPT_SCREEN.replace(
+          "13.13 cell 2 case 2. Reply with only this word: CASE2-MACCODEX-2250",
+          `Relay proof brief DONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`,
+        ),
+        startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true }),
+      });
+      register(() => daemon.close());
+      await daemon.ready();
+      const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential }] : [world.localRow];
+      const base = world.configWith(rows);
+      const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
+        daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
+        sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+      }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      register(() => sidecar.close());
+      const agentIdentities = createAgentIdentities({ path: identityPath, herdrSession: "compose",
+        startCodexThreadServer: () => assert.fail("Resume uses the existing thread"),
+        startMuseSessionServer: () => assert.fail("Resume is Codex"),
+        timer: new ManualSourceTimer(), onDiagnostic: () => undefined });
+      const route = { label: "Own login", revision: "a".repeat(64) };
+      const connector = localActionConnector(world, rosterPath, undefined, [], undefined, {
+        find: () => Promise.resolve(true),
+        list: () => Promise.resolve({ entries: [], olderCount: 0, complete: true, unreadable: 0 }),
+      }, deliver => deliver(), undefined, { agentIdentities, managedRoutes: () => ({ codex: route }),
+        launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }) });
+      register(async () => { await connector.stop(); await agentIdentities.hintWriter.idle(); });
+      const browser = await openBrowser(sidecar.address.port, "relay-proof", [SIDECAR_AUTH_SUBPROTOCOL], register);
+      return { connector, sidecar, browser, daemon };
+    }, async ({ connector, sidecar, browser, daemon }) => {
+      connector.start();
+      await waitForLocalActionCapability(sidecar, "agent.start.attempt");
+      if (mode === "remote") {
+        const remote = await openRawControlLeg(sidecar, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "relay-leader");
+        try {
+          remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [leader] } }));
+          await assertRelayWithRemoteSource(sidecar, world.lastUplinkPort, sourceNode, sourceSecret, run);
+        } finally { remote.socket.terminate(); }
+        return;
+      }
+      await run(request => connector.relaySpawn(request));
+
+      async function run(send: (request: SpawnRelayRequest) => ReturnType<FleetConnector["relaySpawn"]>) {
+        browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "relay-proof-feed" }));
+        await waitForCondition(() => [parentName, selectedName].every(name => browser.messages.some(message =>
+          message.type === "agent.state" && (message.agentName ?? message.name) === name)), "relay parent and leader");
+        const launch = { relay: 1, name: "relay-proof-lane", kind: "codex", workingDirectory: ".", keepOpen: false, parentName: selectedName,
+          firstPrompt: "Relay proof brief", resumeSessionId: sessionId } as const;
+        if (mode === "unmanaged") {
+          assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
+        } else {
+          const request = { ...launch, placement: { mode: "explicit", version: "1",
+            startId: "62382499-d84a-4d1a-b3bd-9d9aba96b612", nodeId: LOCAL_NODE_ID } } as const;
+          const offered = await send(request);
+          assert.ok(offered.outcome === "placement" && offered.status === "confirm" && offered.offer && offered.resumeOfferProof, JSON.stringify(offered));
+          const started = await withTestDeadline(send({ ...request,
+            placement: { ...request.placement, confirmation: offered.offer }, resumeOfferProof: offered.resumeOfferProof }), "relay start");
+          const replay = await send(request);
+          assert.partialDeepStrictEqual(started, { outcome: "started", paneId: "spawned-local-pane" });
+          assert.partialDeepStrictEqual(replay, { outcome: "placement", status: "replay", result: {
+            parentAgentId, parentRef: { kind: "name", node: leaderNode, value: parentName }, groupingStatus: "grouped",
+          } });
+          assert.ok("agentId" in started);
+          assert.partialDeepStrictEqual(replay, { result: { cairnAgentId: started.agentId, occurrenceId: started.occurrenceId } });
+        }
+        assert.equal(daemon.requestsFor("workspace.create").length, 1);
+        assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
+          agents: { [launch.name]: { parentName, parentNode: leaderNode } },
+        });
+        assert.equal(daemon.requestsFor("agent.prompt").at(-1)?.params?.text,
+          `${launch.firstPrompt}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
+      }
+    });
+  });
+}
+
+async function assertRelayWithRemoteSource(sidecar: ComposedSidecar, port: number, node: string, secret: string,
+  run: (send: (request: SpawnRelayRequest) => ReturnType<FleetConnector["relaySpawn"]>) => Promise<void>,
+): Promise<void> {
+  const replies = new Map<string, Awaited<ReturnType<FleetConnector["relaySpawn"]>>>();
+  const source = await openRawControlLeg(sidecar, port, node, secret, "relay-source", {
+    managedPlacement: true, onFrame: frame => {
+      if (frame.type === "connector.agent.spawn.reply") replies.set(frame.requestId, frame.result);
+    },
+  });
+  let sequence = 0;
+  try {
+    source.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [] } }));
+    await run(async ({ relay, ...request }) => {
+      void relay;
+      const requestId = `relay-source-${++sequence}`;
+      source.socket.send(serializeFrame({ ...request, type: "connector.agent.spawn", requestId }));
+      await waitForCondition(() => replies.has(requestId), requestId);
+      return replies.get(requestId)!;
+    });
+  } finally { source.socket.terminate(); }
+}
+
+void test("managed resume recovery waits for a matching provider session across restarts", async () => {
+  for (const loss of ["daemon-reply", "uplink-reply", "replacement", "connector-reset", "refusal"] as const) await withLocalWorld(async world => {
+    const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
+    const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    const identityPath = resolveAgentIdentitiesPath(rosterPath);
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const tuple = { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } as const;
+    assert.equal((await recordAgentIdentity(identityPath, { cairnAgentId: keptId, herdrSession: "compose", agentKind: "codex", tuple }, [])).kind, "recorded");
+    const sample = Promise.withResolvers<unknown>();
+    const sampling = Promise.withResolvers<void>();
+    const agentShown = Promise.withResolvers<Record<string, unknown>>();
+    const replyHeld = Promise.withResolvers<() => void>();
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, {
+      startAgent: agent => {
+        const launched = { ...agent, agent_session: loss === "uplink-reply" ? tuple : null, interactive_ready: true };
+        agentShown.resolve(launched);
+        return launched;
+      },
+      replyToStart: (send, drop) => { if (loss === "daemon-reply") replyHeld.resolve(drop); else send(); },
+    });
+    await daemon.ready();
+    const token = new SecretValue(LOCAL_SECRET);
+    const base = world.configWith([world.localRow]);
+    const config = { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath }, daemon: { ...base.daemon, session: "compose" },
+      paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
+      fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 1 } } } };
+    let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true });
+    const restartConfig = { ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar.fleet,
+      uplink: { ...config.sidecar.fleet.uplink!, port: world.lastUplinkPort } } } };
+    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
+    let browser = await openBrowser(sidecar.address.port, "resume-original", protocols);
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const frames: string[] = [];
+    const sourceTimer = new ManualSourceTimer();
+    const connect = (reader?: AgentProcessReader) => {
+      const agentIdentities = createAgentIdentities({ path: identityPath, herdrSession: "compose",
+        startCodexThreadServer: () => assert.fail("Resume uses the existing thread"),
+        startMuseSessionServer: () => assert.fail("Resume is Codex"),
+        timer: sourceTimer,
+        ...(reader === undefined ? {} : { processReader: reader }), onDiagnostic: () => undefined });
+      const connector = localActionConnector(world, rosterPath, undefined, frames, undefined, {
+        find: () => Promise.resolve(true),
+        list: () => Promise.resolve({ entries: [], olderCount: 0, complete: true, unreadable: 0 }),
+      }, deliver => deliver(), undefined, { agentIdentities,
+        managedRoutes: () => ({ codex: route }), launchRoute: () => ({ accepted: true, flags: [],
+          managedRoute: loss === "refusal" ? { ...route, revision: "b".repeat(64) } : route }),
+      }, (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (frame.type === "connector.action.reply" && frame.action === "agent.start") replyHeld.resolve(send);
+        else send();
+      });
+      return {
+        start: () => connector.start(),
+        stop: async () => {
+          try {
+            await connector.stop();
+          } finally {
+            // Feed writes can still hold the identity store lock after the connector stops.
+            await Promise.all([agentIdentities.hintWriter.idle(), agentIdentities.processes?.writer.idle(), agentIdentities.processes?.rotations.idle()]);
+          }
+        },
+      };
+    };
+    let connector = connect(loss === "replacement" || loss === "connector-reset" ? new AgentProcessReader({
+      readProcessInfo: async () => { sampling.resolve(); return await sample.promise; },
+      readStartedAtMs: () => Promise.resolve(123),
+    }) : undefined);
+    const startId = "62382499-d84a-4d1a-b3bd-9d9aba96b612";
+    const confirmation = { nodeId: LOCAL_NODE_ID, startId, kind: "codex", route };
+    const send = (requestId: string, confirm = false, logicalId = startId) => browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId,
+      placement: { version: "1", mode: "explicit", nodeId: LOCAL_NODE_ID, startId: logicalId, ...(confirm ? { confirmation } : {}) },
+      name: "orch-resumed-conversation", kind: "codex", resumeSessionId: sessionId, workingDirectory: ".", parentAgentId: null }));
+    const reply = async (id: string, logicalId?: string) => {
+      send(id, false, logicalId);
+      await waitForCondition(() => browser.messages.some(frame => settlesSpawn(frame, id)), id);
+      return browser.messages.find(frame => settlesSpawn(frame, id));
+    };
+    const reading = () => sidecar.readFleetOccupancy().nodes[LOCAL_NODE_ID];
+    const enroll = async (occupancy?: number) => {
+      await waitForLocalActionCapability(sidecar, "agent.start.attempt");
+      await waitForCondition(() => occupancy === undefined ? reading()?.slotOccupancy != null
+        : reading()?.slotOccupancy === occupancy, "known slot occupancy");
+    };
+    const publish = (agent: Record<string, unknown>) => {
+      daemon.setAgents([agent]);
+      daemon.emitEvent({ event: "pane.agent_detected", data: { pane_id: agent.pane_id, workspace_id: agent.workspace_id, agent: "codex" } });
+    };
+    try {
+      connector.start();
+      await enroll(0);
+      send("original", true);
+      const releaseReply = await withTestDeadline(replyHeld.promise, "original reply held");
+      const agent = loss === "refusal" ? undefined : await withTestDeadline(agentShown.promise, "sessionless resume reached daemon");
+      if (loss === "replacement" || loss === "connector-reset") await withTestDeadline(sampling.promise, "foreground read pending");
+      if (loss === "replacement" && agent !== undefined) {
+        publish({ ...agent, title: "Replacement process" });
+        sample.resolve({ shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ pid: 200 }] });
+      }
+      assert.deepEqual(reading()?.launchCredits, []);
+      if (loss === "uplink-reply") {
+        const original = browser;
+        browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", protocols);
+        try {
+          assert.partialDeepStrictEqual(await reply("active"), { status: "replay" });
+          assert.equal(daemon.requestsFor("agent.start").length, 1);
+        } finally { await browser.close(); browser = original; }
+      }
+      await browser.close();
+      await sidecar.close();
+      if (loss === "connector-reset") {
+        await connector.stop();
+        sample.resolve(undefined);
+        connector = connect();
+      }
+      sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      if (loss === "daemon-reply") releaseReply();
+      if (loss === "connector-reset") connector.start();
+      browser = await openBrowser(sidecar.address.port, "resume-retry", protocols);
+      await enroll();
+      const pending = await reply("web-spawn-2");
+      if (loss === "refusal") {
+        assert.deepEqual(pending, { type: "error", requestId: "web-spawn-2", code: "spawn-failed", message: "Start refused (invalid-payload)", dispatch: "dispatch unconfirmed" });
+        assert.deepEqual(await reply("recorded-refusal"), { ...pending, requestId: "recorded-refusal" });
+        assert.equal(daemon.requestsFor("agent.start").length, 0);
+        assert.equal(daemon.requestsFor("workspace.create").length, 1);
+        return;
+      }
+      if (loss !== "uplink-reply") {
+        assert.deepEqual(pending, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-2".*"outcome":"unknown"/mu);
+        assert.deepEqual(reading()?.launchCredits, []);
+        assert.partialDeepStrictEqual(await reply("capacity", "bc02ac66-b401-4d08-93ad-b9da708b3d54"),
+          { status: "reusable", message: "Machine at lane capacity" });
+      }
+      if (loss !== "replacement" && agent !== undefined) {
+        browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "resumed-feed" }));
+        publish({ ...agent, agent_session: tuple });
+        await waitForCondition(() => browser.messages.some(frame => frame.type === "agent.state" && frame.sessionId === sessionId), "listed resume");
+        const recovered = await reply("recovered");
+        assert.equal(reading()?.slotOccupancy, 1);
+        assert.equal(reading()?.launchCredits.length, 1);
+        if (loss === "uplink-reply") {
+          assert.partialDeepStrictEqual(recovered, { status: "replay", result: { sessionId, cairnAgentId: keptId } });
+          await browser.close();
+          await sidecar.close();
+          sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true });
+          browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", protocols);
+          await enroll(1);
+          assert.equal(reading()?.launchCredits.length, 1);
+          assert.deepEqual(await reply("recorded"), { ...recovered, requestId: "recorded" });
+        } else {
+          assert.deepEqual(recovered, { type: "agent.spawn.placement", requestId: "recovered", status: "replay", nodeId: LOCAL_NODE_ID });
+        }
+      }
+      assert.equal(daemon.requestsFor("workspace.create").length, 1);
+      assert.equal(daemon.requestsFor("agent.start").length, 1);
+      assert.equal(daemon.requestsFor("agent.prompt").length, 0);
+      assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+        && frame.action === "agent.start.attempt" && !frame.payload.revoke));
+    } finally {
+      sample.resolve(undefined);
+      try {
+        try { await browser.close(); }
+        finally { await connector.stop(); }
+      } finally {
+        try { await sidecar.close(); }
+        finally { await daemon.close(); }
+      }
+    }
+  });
+});
+
+void nodeTest("direct Codex starts after publication on a non-macOS connector while managed Codex refuses",
+  { skip: process.platform === "darwin", timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  await withLocalWorld(async world => {
+    const authoringRoot = join(world.root, "profiles");
+    const publisher = join(world.root, "publisher.json");
+    const profileEnvironment = { ...process.env, AIDB_CORPUS_CONFIG: publisher,
+      CAIRN_CORPUS_WRITE_LOCK_DB: join(world.root, "lock", "profile.db") };
+    await mkdir(authoringRoot, { mode: 0o700 });
+    await writeFile(publisher, JSON.stringify({ corpusHome: world.root, fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+      canonical: { host: shortHostname(), authoringRoot } }));
+    const store = new AgentProfileStore({ hostId: LOCAL_NODE_ID, authoringRoot, env: profileEnvironment,
+      ...(process.platform === "win32" ? { privacy: createProfileStoragePrivacy() } : {}) });
+    const draft = await store.submitProposal((await store.approved()).head, { author: "operator",
+      files: [{ kind: "markdown", path: "AGENTS.md", content: "Review the lane.\n" }] });
+    const identity = await store.publish(draft.base, draft.digest, () => true);
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    await withUplinkFixture(async register => {
+      const daemon = new CompositionFeedServer(world.daemonSocketPath);
+      register(() => daemon.close());
+      const base = world.configWith([world.localRow]);
+      const authToken = new SecretValue(VALID_TOKEN);
+      const composed = await composeSidecar(world, { ...base,
+        sidecar: { ...base.sidecar, authToken, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+        corpus: { ...base.corpus, authoringRoot, canonicalNodeId: LOCAL_NODE_ID },
+      }, { profileEnvironment, laneLoadAllowsStart: () => true });
+      register(() => composed.close());
+      const frames: string[] = [];
+      const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, frames, undefined, undefined,
+        deliver => deliver(), undefined, {
+          managedRoutes: () => ({ codex: route }),
+          launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
+        });
+      register(() => connector.stop());
+      const browser = await openBrowser(composed.address.port, "profile-direct-hello",
+        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(authToken)], register);
+      return { daemon, composed, frames, connector, browser };
+    }, async ({ daemon, composed, frames, connector, browser }) => {
+      connector.start();
+      await waitForLocalActionCapability(composed, "agent.start.attempt");
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy != null, "local occupancy");
+      const send = async (requestId: string, request: Record<string, unknown>) => {
+        browser.socket.send(JSON.stringify({ requestId, kind: "codex", workingDirectory: ".", parentAgentId: null, ...request }));
+        const reply = () => browser.messages.find(message => settlesSpawn(message, requestId));
+        await waitForCondition(() => reply() !== undefined, requestId);
+        return reply();
+      };
+      const placement = { version: "1", mode: "explicit", nodeId: LOCAL_NODE_ID, startId: "62382499-d84a-4d1a-b3bd-9d9aba96b612" };
+      const managed = { type: "agent.spawn.managed", name: "managed-codex", placement };
+      const offer = await send("managed-offer", managed);
+      assert.ok(offer?.type === "agent.spawn.placement" && offer.offer !== undefined, JSON.stringify(offer));
+      assert.partialDeepStrictEqual(await send("managed-confirm", { ...managed, placement: { ...placement, confirmation: offer.offer } }),
+        { type: "error", message: "profile-unsupported" });
+      const direct = await send("direct", { type: "agent.spawn", nodeId: LOCAL_NODE_ID, name: "direct-codex" });
+      assert.partialDeepStrictEqual(direct, { type: "agent.spawned", nodeId: LOCAL_NODE_ID, name: "direct-codex" });
+      const profiles = frames.map(parseSidecarFrame).flatMap(frame =>
+        frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
+      assert.deepEqual(profiles, [{ harness: "codex", identity }, null]);
+      assert.equal(daemon.requestsFor("workspace.create").length, 1);
+      assert.equal(daemon.requestsFor("agent.start").length, 1);
+    });
+  });
+});
+
+void nodeTest("published managed web spawn sends the approved identity and preserves browser resume",
+  { skip: process.platform === "win32", timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  await withLocalWorld(async (world) => {
+    const authoringRoot = join(world.root, "profiles"), publisher = join(world.root, "publisher.json");
+    const profileEnvironment = { ...process.env, AIDB_CORPUS_CONFIG: publisher, CAIRN_CORPUS_WRITE_LOCK_DB: join(world.root, "profile.db") };
+    await mkdir(authoringRoot, { mode: 0o700 });
+    await writeFile(publisher, JSON.stringify({ corpusHome: world.root, fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+      canonical: { host: shortHostname(), authoringRoot } }));
+    const store = new AgentProfileStore({ hostId: LOCAL_NODE_ID, authoringRoot, env: profileEnvironment });
+    const draft = await store.submitProposal((await store.approved()).head, { author: "operator",
+      files: [{ kind: "markdown", path: "AGENTS.md", content: "Review the lane.\n" }] });
+    const identity = await store.publish(draft.base, draft.digest, () => true);
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    let pinEnabled = false;
+    let holdVerification: ((proceed: () => void) => void) | undefined;
+    let holdGrant: ((deliver: () => void) => void) | undefined;
+    const pinHome = (profile: { epoch: string | null; revision: string | null }) =>
+      join(world.root, "pinned", String(profile.epoch), String(profile.revision));
+    await withUplinkFixture(async register => {
+      const base = world.configWith([world.localRow]);
+      const daemon = new CompositionFeedServer(world.daemonSocketPath);
+      register(() => daemon.close());
+      const authToken = new SecretValue(VALID_TOKEN);
+      const composed = await composeSidecar(world, { ...base,
+        sidecar: { ...base.sidecar, authToken, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 50 } } },
+        corpus: { ...base.corpus, authoringRoot, canonicalNodeId: LOCAL_NODE_ID },
+      }, { profileEnvironment, laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      register(() => composed.close());
+      const frames: string[] = [];
+      const connector = localActionConnector(world, join(world.root, "roster.json"), undefined, frames, undefined, {
+        find: () => Promise.resolve(false), list: () => Promise.resolve({ entries: [], olderCount: 0, complete: true, unreadable: 0 }),
+      }, undefined, {
+        holdGrant: deliver => holdGrant === undefined ? deliver() : holdGrant(deliver),
+        verify: async expected => {
+          if (!pinEnabled || "sessionId" in expected) return undefined;
+          if (holdVerification !== undefined) await new Promise<void>(holdVerification);
+          return { identity: expected, environment: { CODEX_HOME: pinHome(expected), CODEX_SQLITE_HOME: world.root },
+            configArgs: [], executable: "codex", probeDigest: "a".repeat(64), verify: () => undefined,
+            journal: () => assert.fail("the fixture refuses at pane verification") };
+        },
+      }, {
+        managedRoutes: () => ({ codex: route }),
+        launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
+      });
+      register(() => connector.stop());
+      const passphrase = credentialSubprotocol(authToken);
+      const browser = await openBrowser(composed.address.port, "profile-hello", [SIDECAR_AUTH_SUBPROTOCOL, passphrase], register);
+      const host = await openBrowser(composed.address.port, "setup-hello", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      const secondHost = await openBrowser(composed.address.port, "setup-second", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      return { daemon, composed, frames, connector, browser, host, secondHost };
+    }, async ({ daemon, composed, frames, connector, browser, host, secondHost }) => {
+      connector.start();
+      await waitForLocalActionCapability(composed, "workspace.create");
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[LOCAL_NODE_ID]?.slotOccupancy != null, "local occupancy");
+      const sendSpawn = async (name: string, request: Record<string, unknown>, client = browser, requestId = name) => {
+        const previousMessageCount = client.messages.length;
+        client.socket.send(JSON.stringify({ requestId, name, kind: "codex", workingDirectory: ".", parentAgentId: null, ...request }));
+        const reply = () => client.messages.find((message, index) => index >= previousMessageCount && settlesSpawn(message, requestId));
+        await waitForCondition(() => reply() !== undefined, name);
+        return reply();
+      };
+      const spawn = (name: string, extra: Record<string, unknown>, client = browser, requestId = name) =>
+        sendSpawn(name, { type: "agent.spawn", nodeId: LOCAL_NODE_ID, ...extra }, client, requestId);
+      const managedSpawn = async (name: string) => {
+        const placement = { version: "1", mode: "explicit", nodeId: LOCAL_NODE_ID, startId: crypto.randomUUID() };
+        const request = { type: "agent.spawn.managed", placement };
+        const offer = await sendSpawn(name, request, browser, `${name}-offer`);
+        assert.ok(offer?.type === "agent.spawn.placement" && offer.offer !== undefined, JSON.stringify(offer));
+        return sendSpawn(name, { ...request, placement: { ...placement, confirmation: offer.offer } });
+      };
+      assert.equal((await managedSpawn("managed"))?.type, "error");
+      for (const [id, extra, code] of [["setup-check-0123456789abcdefabcd", { setupCheck: true, workingDirectory: ".cairn/setup-check" }, "unauthorized"], ["malformed", { attachments: [] }, "validation-failed"]] as const) {
+        assert.partialDeepStrictEqual(await spawn(id, { ...extra, kind: "Bearer fake-token-material" }, browser, "web-spawn-" + "1".repeat(33)), { type: "error", code });
+        assert.deepEqual(world.diagnostics.map(String).filter(line => /(?:^| )web spawn (?:request|outcome) /u.test(line)).slice(-2)
+          .map(line => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (web spawn .*)$/u.exec(line)?.[1]?.replace(/,"connectionId":"[a-f0-9-]{36}"/u, "")), [
+          `web spawn request ${JSON.stringify({ requestId: "unrecognized", nodeId: LOCAL_NODE_ID, kind: null, name: id })}`,
+          `web spawn outcome ${JSON.stringify({ requestId: "unrecognized", outcome: code })}`]);
+      }
+      const missingResume = await spawn("resume", { resumeSessionId: "2186538d-088b-422f-986e-e12c20b01aaf" });
+      assert.equal(missingResume?.type, "error");
+      assert.match(missingResume.message, /^Conversation not found on node-compose\. \(request=[a-f0-9-]{36}\)$/u);
+      await mkdir(join(world.root, ".cairn", "setup-check"), { recursive: true });
+      const setupName = "setup-check-abcdef0123456789abcd";
+      const setupOptions = { setupCheck: true, workingDirectory: ".cairn/setup-check" };
+      const setup = await spawn(setupName, setupOptions, host);
+      assert.equal(setup?.type, "agent.spawned");
+      assert.partialDeepStrictEqual(await spawn(setupName, setupOptions, secondHost),
+        { type: "error", message: "Start ID already used" });
+      const sendSetup = async (request: { type: string; requestId: string } & Record<string, unknown>) => {
+        host.socket.send(JSON.stringify({ nodeId: LOCAL_NODE_ID, ...request }));
+        const reply = () => host.messages.find(message => "requestId" in message && message.requestId === request.requestId);
+        await waitForCondition(() => reply() !== undefined, request.requestId);
+        return reply();
+      };
+      assert.partialDeepStrictEqual(await sendSetup({ type: "lease.claim", requestId: "foreign-setup", sessionId: "other-session" }),
+        { type: "error", code: "unauthorized" });
+      const key = setup.sessionId === null ? { occurrenceId: setup.occurrenceId } : { sessionId: setup.sessionId };
+      const claim = await sendSetup({ type: "lease.claim", requestId: "setup-claim", ...key });
+      assert.equal(claim?.type, "lease.granted");
+      assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "stale-setup", ...key, epoch: claim.epoch + 1 }),
+        { type: "lease.rejected" });
+      assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "setup-release", ...key, epoch: claim.epoch }),
+        { type: "lease.released", epoch: claim.epoch });
+      const creates = frames.map(parseSidecarFrame).flatMap(frame =>
+        frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
+      assert.deepEqual(creates, [{ harness: "codex", identity }, null, null]);
+      assert.equal(daemon.requestsFor("workspace.create").length, 2);
+      if (process.platform !== "darwin") return context.diagnostic("Managed Codex ordering requires macOS.");
+      pinEnabled = true;
+      let head = identity;
+      const homes = () => daemon.requestsFor("workspace.create").slice(2).map(request =>
+        (request.params?.env as Record<string, string> | undefined)?.CODEX_HOME);
+      const expectedHomes: string[] = [];
+      for (const action of ["publish", "restore"]) {
+        const change = async (content: string) => {
+          if (action === "publish") {
+            const next = await store.submitProposal(head, { author: "operator",
+              files: [{ kind: "markdown", path: "AGENTS.md", content }] });
+            return store.publish(next.base, next.digest, () => true);
+          }
+          const bytes = await readFile(join(authoringRoot, AGENT_PROFILE_DIRECTORY, "approved.json"));
+          const restored = await store.restore(head, store.verifyBackup(bytes).digest, bytes, () => true);
+          assert.equal(restored.revision, head.revision);
+          assert.notEqual(restored.epoch, head.epoch);
+          return restored;
+        };
+        const verified = Promise.withResolvers<() => void>();
+        holdVerification = verified.resolve;
+        const stale = managedSpawn(`${action}-before-grant`);
+        const proceed = await Promise.race([withTestDeadline(verified.promise, `${action} before grant`),
+          stale.then(result => assert.fail(`Spawn settled before verification: ${JSON.stringify(result)}`))]);
+        head = await change("Profile B.\n");
+        holdVerification = undefined;
+        proceed();
+        assert.partialDeepStrictEqual(await stale, { type: "error", message: "profile-unverified" });
+        assert.deepEqual(homes(), expectedHomes);
+        const grant = Promise.withResolvers<() => void>();
+        holdGrant = grant.resolve;
+        const authorized = managedSpawn(`${action}-after-grant`);
+        const deliver = await Promise.race([withTestDeadline(grant.promise, `${action} after grant`),
+          authorized.then(result => assert.fail(`Spawn settled before grant: ${JSON.stringify(result)}`))]);
+        expectedHomes.push(pinHome(head));
+        head = await change("Profile C.\n");
+        holdGrant = undefined;
+        deliver();
+        await authorized;
+        await managedSpawn(`${action}-fresh`);
+        expectedHomes.push(pinHome(head));
+        assert.deepEqual(homes(), expectedHomes);
+      }
+    });
+  });
+});
+
+void test("removing the local row revokes its credential without tearing down the sidecar's own feed", async () => {
+  await withLocalWorld(async (world) => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, {
+      agents: [
+        {
+          terminal_id: "local-terminal",
+          agent_status: "working",
+          agent: "codex",
+          name: "local-lane",
+          pane_id: LOCAL_PANE_ID,
+          workspace_id: "local-workspace",
+          agent_session: {
+            source: "herdr:claude",
+            agent: "claude",
+            kind: "id",
+            value: LOCAL_SESSION_ID,
+          },
+        },
+      ],
+    });
+    await inPhase("daemon.ready", async () => (daemon.ready()));
+    const observations = fakeObservations();
+    const closeEvents: ObservedClose[] = [];
+    const composed = await inPhase("composeWith", async () => (composeWith(world, [world.localRow, world.remoteRow])));
+    const connector = localConnector(
+      world.lastUplinkPort,
+      LOCAL_SECRET,
+      world.daemonSocketPath,
+      world.daemonSocketUrl,
+      observations,
+      closeEvents,
+    );
+    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-removal-hello")));
+    let remoteLeg: RawControlLeg | undefined;
+    try {
+      await inPhase("daemon.waitForRequest", async () => (daemon.waitForRequest("agent.list")));
+      await inPhase("daemon.waitForRequest", async () => (daemon.waitForRequest("events.subscribe")));
+      connector.start();
+      const observation = await inPhase("openLiveLocalObservation", async () => (openLiveLocalObservation(
+        composed,
+        browser,
+        observations,
+        "local-removal",
+      )));
+      remoteLeg = await inPhase("openRawControlLeg", async () => (openRawControlLeg(
+        composed,
+        world.lastUplinkPort,
+        REMOTE_NODE_ID,
+        REMOTE_SECRET,
+        "remote-survivor",
+      )));
+      const nextConfig = world.configWith([world.remoteRow]);
+      const removal = await composed.reloadFleet({ ...nextConfig, sidecar: { ...nextConfig.sidecar,
+        fleet: { ...nextConfig.sidecar.fleet!, laneCapacityMode: "measured" } } });
+      assert.equal(removal.kind, "applied");
+      await waitForCondition(
+        () => closeEvents.some(
+          (close) => close.code === CONNECTOR_CLOSE_REVOKED_CODE
+            && close.reason === CONNECTOR_CLOSE_REVOKED_REASON,
+        ),
+        "the existing local connector leg to receive the typed revoked close",
+      );
+      await waitForCondition(
+        () => observation.closed,
+        "the existing local daemon observation to stop after removal",
+      );
+      assert.equal(observation.closed, true);
+      assert.equal(
+        closeEvents.some(
+          (close) => close.code === CONNECTOR_CLOSE_REVOKED_CODE
+            && close.reason === CONNECTOR_CLOSE_REVOKED_REASON,
+        ),
+        true,
+      );
+      assert.equal(
+        composed.connectorUplink?.open(
+          {
+            nodeId: REMOTE_NODE_ID,
+            sessionId: "remote-survivor-session",
+            paneId: "remote-survivor-pane",
+          },
+          1_024,
+        ).kind,
+        "opened",
+        "the unaffected remote leg stays usable",
+      );
+      assert.deepEqual(remoteLeg.closes, [], "the unaffected remote leg stays open");
+      assert.equal(remoteLeg.socket.readyState, WebSocket.OPEN);
+      await assertLocalFeedDeliversAfterReload(daemon, browser, "removal");
+      const refusal = await inPhase("upgradeRefusal", async () => (upgradeRefusal(world.lastUplinkPort, machineSubprotocols(LOCAL_SECRET))));
+      assert.equal(refusal.statusCode, 403);
+      assert.equal(refusal.headers[FLEET_REFUSAL_HEADER], FLEET_REFUSAL_REVOKED);
+      const nodeIds = await feedNodeIds(composed.address.port, "local-removal");
+      assert.equal(nodeIds.has(LOCAL_NODE_ID), true);
+      assert.deepEqual(duplicateFeedDiagnostics(world), []);
+    } finally {
+      await inPhase("connector.stop", async () => (connector.stop()));
+      remoteLeg?.socket.close();
+      await inPhase("browser.close", async () => (browser.close()));
+      await inPhase("composed.close", async () => (composed.close()));
+      await inPhase("daemon.close", async () => (daemon.close()));
+    }
+  });
+});
+
+void test("a restart with the local row still present admits it from the store with no second feed", async () => {
+  await withLocalWorld(async (world) => {
+    const first = await inPhase("composeWith", async () => (composeWith(world, [world.localRow])));
+    await inPhase("first.close", async () => (first.close()));
+    world.diagnostics.length = 0;
+    const afterRestart = await inPhase("composeWith", async () => (composeWith(world, [world.localRow])));
+    try {
+      assert.deepEqual(duplicateFeedDiagnostics(world), []);
+      assert.equal(
+        await inPhase("dialOutcome", async () => (dialOutcome(world.lastUplinkPort, machineSubprotocols(LOCAL_SECRET)))),
+        "opened",
+        "the local machine must stay admitted across a restart",
+      );
+      assert.deepEqual(
+        [...await feedNodeIds(afterRestart.address.port, "local-restart")],
+        [LOCAL_NODE_ID],
+      );
+    } finally {
+      await inPhase("afterRestart.close", async () => (afterRestart.close()));
+    }
+  });
+});
+
+// The delivered stage arrives first; only the frame after it settles the spawn (CAI-2037).
+function settlesSpawn(message: Readonly<{ type: string; requestId?: string }>, requestId: string): boolean {
+  return message.requestId === requestId && message.type !== "agent.spawn.delivered";
+}

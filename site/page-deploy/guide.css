@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 48rem; margin: auto; padding: 1.5rem 1rem; }
+a { color: light-dark(#0969da, #6cb6ff); overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.25; overflow-wrap: anywhere; }
+p, li, td { overflow-wrap: anywhere; }
+nav, footer { font-size: .9rem; }
+footer { border-top: 1px solid; margin-top: 2rem; padding-top: 1rem; }
+pre { overflow-x: auto; padding: 1rem; background: light-dark(#f3f4f6, #161b22); }
+code { font-size: .9em; }
+table { display: block; overflow-x: auto; border-collapse: collapse; }
+th, td { border: 1px solid; padding: .5rem; text-align: left; }
+img { max-width: 100%; }

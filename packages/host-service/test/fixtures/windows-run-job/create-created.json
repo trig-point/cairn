@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: create a fresh run job and duplicate its handle into the capturing process",
+  "capturedAt": "2026-09-29T07:24:54.331Z",
+  "operation": "run-job-create",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"created\",\"handle\":764}\r\n",
+  "stderr": ""
+}

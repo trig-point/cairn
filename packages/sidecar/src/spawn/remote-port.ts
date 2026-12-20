@@ -1,0 +1,1312 @@
+import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
+import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { ReservationRefused, rowMatchesReadySettlement, type RecoveredAttempt } from "./reservations.ts";
+import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
+import { randomBytes, randomUUID } from "node:crypto";
+import { Deadline } from "@cairn/herdr-client";
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
+import { isProfileSpawnRefusal,
+  type AgentStartActionResult, type UplinkActionName, type WorkspaceCreateActionPayload } from "@cairn/contract/fleet";
+import { agentKindForSnapshot, usableSessionId } from "../feed/index.ts";
+import { checkSpawnProfile, type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
+import type {
+  FeedSubscription,
+  RawAgentSnapshot,
+  RawRecordObservation,
+  RawRecordSource,
+} from "../feed/index.ts";
+import { isActionMutation } from "../connector-uplink/machine-authority.ts";
+import type {
+  AuthorityOutcome,
+  AuthorityCaller,
+  DispatchedSettlement,
+  MachineAuthorityRegistry,
+  PaneEvidence,
+} from "../connector-uplink/machine-authority.ts";
+import {
+  withCurrentFenceReadiness,
+  type FenceReadinessTimer,
+} from "../connector-uplink/fence-readiness.ts";
+import {
+  dispatchForFailure,
+  NOT_DISPATCHED,
+  SpawnAdapterFailure,
+  SpawnCapabilityAbsent,
+  SpawnProfileFailure,
+  SpawnStartUnobserved,
+  SpawnLaunchFenced,
+  withDeadline,
+  type CreatedPane,
+  type DaemonSpawnPort,
+  type PaneOccupancy,
+  type PaneReadiness,
+  type SpawnClock,
+  type SpawnRequester,
+  type SpawnTimer,
+  type StartAgentOptions,
+  type StartedAgent,
+  type StartedAgentState,
+} from "./index.ts";
+
+const REQUIRED_CAPABILITIES = [
+  "workspace.create",
+  "agent.start",
+  "pane.readiness",
+  "pane.occupancy",
+  "pane.close",
+] as const satisfies readonly UplinkActionName[];
+const MAX_TRACKED_WORKSPACES = 256;
+/** How soon a start reads the connector's ready settlement again after a miss. */
+export const READY_SETTLEMENT_RETRY_MS = 250;
+
+type RemoteLifecycle = "created" | "starting" | "started" | "settled" | "orphaned";
+
+type RemoteEntry = {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly terminalId: string;
+  readonly workspaceId: string;
+  readonly marker: string;
+  readonly profileReceipt?: string;
+  readonly feedGeneration: number;
+  readonly evidence: PaneEvidence;
+  readonly createRequestId: string;
+  readonly createdDeadlineMs: number;
+  readonly ownership: string;
+  readonly caller: AuthorityCaller;
+  readonly claudeProfilePinned: true | undefined;
+  lifecycle: RemoteLifecycle;
+};
+
+/** One start's view while it waits: the reservation id is set only when the connector's ready settlement may be read. */
+type StartWatch = Readonly<{
+  nodeId: string;
+  entry: RemoteEntry;
+  options: StartAgentOptions;
+  acknowledged: AgentStartActionResult | undefined;
+  dispatch: string;
+  forbidden: ReadonlySet<string>;
+  deadline: Deadline;
+  reservationId: string | undefined;
+}>;
+type SettlementState = {
+  open: boolean;
+  retryAtMs: number;
+  held?: RawRecordObservation | undefined;
+  readFor?: RawRecordObservation | undefined;
+  reading?: Promise<RecoveredAttempt | undefined> | undefined;
+  /** The one pending candidate wait, kept across iterations because the candidate pump is single-shot. */
+  waiting?: Promise<RawRecordObservation | undefined> | undefined;
+};
+
+export type RemoteSpawnDiagnostic = Readonly<{
+  kind: "retained-orphan";
+  nodeId: string;
+  marker: string;
+  paneId?: string;
+  detail: string;
+}> | Readonly<{
+  /** A start confirmed by the connector's ready settlement rather than herdr's interactive_ready (CAI-4511). */
+  kind: "start-ready-settlement";
+  nodeId: string;
+  paneId: string;
+  occurrenceId: string;
+  sequence: number;
+}>;
+
+/**
+ * How long a created entry stays owned: the spawn's start limit plus the bounded occupancy read
+ * and close that follow a readiness timeout. The handler settles every spawn within this bound, so
+ * a timeout at the start limit can still read and close its own pane.
+ */
+export function remoteSpawnOwnershipLifetimeMs(
+  spawn: Readonly<{ startTimeoutMilliseconds: number; daemonCallTimeoutMilliseconds: number }>,
+): number {
+  return spawn.startTimeoutMilliseconds + (2 * spawn.daemonCallTimeoutMilliseconds);
+}
+
+export type RemoteSpawnPortOptions = Readonly<{
+  authority: MachineAuthorityRegistry;
+  records: RawRecordSource;
+  managedRouteFor?: (nodeId: string, kind: string) => ManagedRoute | undefined;
+  capabilitiesFor(nodeId: string): readonly UplinkActionName[];
+  /** What the leg offered, unfiltered by a pending fence raise; capabilitiesFor stands in when absent. */
+  offeredCapabilitiesFor?(nodeId: string): readonly string[];
+  protocolFor?(nodeId: string): number | undefined;
+  readSpawnProfile?: ReadSpawnProfile;
+  feedGenerationFor(nodeId: string): number | undefined;
+  callDeadlineMs: number;
+  createdEntryLifetimeMs: number;
+  clock?: SpawnClock;
+  timer: SpawnTimer;
+  fenceReadinessClock?: SpawnClock | undefined;
+  fenceReadinessTimer?: FenceReadinessTimer | undefined;
+  markerFactory?: () => string;
+  onDiagnostic?: (diagnostic: RemoteSpawnDiagnostic) => void;
+}>;
+
+export class RemoteSpawnPort implements DaemonSpawnPort {
+  readonly #authority: MachineAuthorityRegistry;
+  readonly #records: RawRecordSource;
+  readonly #managedRouteFor: RemoteSpawnPortOptions["managedRouteFor"];
+  readonly #capabilitiesFor: RemoteSpawnPortOptions["capabilitiesFor"];
+  readonly #offeredCapabilitiesFor: (nodeId: string) => readonly string[];
+  readonly #protocolFor: RemoteSpawnPortOptions["protocolFor"];
+  readonly #readSpawnProfile: RemoteSpawnPortOptions["readSpawnProfile"];
+  readonly #feedGenerationFor: RemoteSpawnPortOptions["feedGenerationFor"];
+  readonly #callDeadlineMs: number;
+  readonly #createdEntryLifetimeMs: number;
+  readonly #clock: SpawnClock;
+  readonly #timer: SpawnTimer;
+  readonly #fenceReadinessClock: SpawnClock;
+  readonly #fenceReadinessTimer: FenceReadinessTimer;
+  readonly #markerFactory: () => string;
+  readonly #onDiagnostic: ((diagnostic: RemoteSpawnDiagnostic) => void) | undefined;
+  readonly #entries = new Map<string, RemoteEntry>();
+  #reservedCreates = 0;
+  #createTail: Promise<void> = Promise.resolve();
+
+  public constructor(options: RemoteSpawnPortOptions) {
+    if (!Number.isFinite(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
+      throw new RangeError("callDeadlineMs must be a positive finite number");
+    }
+    if (!Number.isFinite(options.createdEntryLifetimeMs) || options.createdEntryLifetimeMs <= 0) {
+      throw new RangeError("createdEntryLifetimeMs must be a positive finite number");
+    }
+    this.#authority = options.authority;
+    this.#records = options.records;
+    this.#capabilitiesFor = options.capabilitiesFor;
+    this.#offeredCapabilitiesFor = options.offeredCapabilitiesFor ?? options.capabilitiesFor;
+    this.#managedRouteFor = options.managedRouteFor;
+    this.#protocolFor = options.protocolFor;
+    this.#readSpawnProfile = options.readSpawnProfile;
+    this.#feedGenerationFor = options.feedGenerationFor;
+    this.#callDeadlineMs = options.callDeadlineMs;
+    this.#createdEntryLifetimeMs = options.createdEntryLifetimeMs;
+    this.#clock = options.clock ?? (() => performance.now());
+    this.#timer = options.timer;
+    this.#fenceReadinessClock = options.fenceReadinessClock ?? this.#clock;
+    this.#fenceReadinessTimer = options.fenceReadinessTimer ?? options.timer;
+    this.#markerFactory = options.markerFactory
+      ?? (() => `cairn-spawn ${randomBytes(16).toString("hex")}`);
+    this.#onDiagnostic = options.onDiagnostic;
+  }
+
+  public async createPane(
+    nodeId: string,
+    workingDirectory: string,
+    requester: SpawnRequester,
+  ): Promise<CreatedPane> {
+    this.reserveTrackingSlot();
+    try {
+      if (requester.recheckWorkspace !== undefined) await recheckSpawnWorkspace(requester.recheckWorkspace);
+      return await this.withCreateTurn(async () => {
+        type ReadyCreateOutcome =
+          | Readonly<{ kind: "dispatched"; marker: string; caller: AuthorityCaller; feedGeneration: number; needsReceipt: boolean; outcome: AuthorityOutcome<"workspace.create"> }>
+          | Readonly<{ kind: "retry-fence" }>
+          | Readonly<{ kind: "timed-out" }>
+          | Readonly<{ kind: "wait-rejected"; error: unknown }>;
+        const readinessDeadline = Deadline.after(this.#callDeadlineMs, this.#fenceReadinessClock);
+        let sent = false;
+        const dispatchWhenReady = () => withCurrentFenceReadiness<ReadyCreateOutcome | Promise<ReadyCreateOutcome>>({
+          authority: this.#authority,
+          nodeId,
+          deadline: readinessDeadline,
+          timer: this.#fenceReadinessTimer,
+          runReady: async () => {
+            if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
+            this.requireCapabilities(nodeId);
+            const profile = requester.profile;
+            if (this.#readSpawnProfile !== undefined) await requireSpawnProfile(requester, this.#readSpawnProfile);
+            if (readinessDeadline.expired()) return { kind: "timed-out" };
+            if (requester.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
+            const readiness = this.#authority.controlReadiness(nodeId);
+            if (readiness.leg !== undefined && readiness.acknowledgedFence === undefined) return { kind: "retry-fence" };
+            const version = this.#protocolFor?.(nodeId);
+            const resumeSessionId = requester.codexResumeSessionId;
+            if (resumeSessionId !== undefined && (readiness.leg === undefined || version === undefined)) {
+              throw new SpawnProfileFailure("profile-unsupported");
+            }
+            if (profile != null && version === undefined) {
+              throw new SpawnProfileFailure("profile-unsupported");
+            }
+            laneTicketField(requester, nodeId, version ?? 0);
+            const marker = this.#markerFactory();
+            const caller = spawnCaller(nodeId, requester);
+            const feedGeneration = this.#feedGenerationFor(nodeId);
+            if (feedGeneration === undefined) {
+              throw new SpawnAdapterFailure(`Remote feed generation is unavailable for ${nodeId}`, { dispatch: "not dispatched" });
+            }
+            const reservation = requester.reservation;
+            if (reservation !== undefined && !this.#capabilitiesFor(nodeId).includes("agent.start.attempt")) {
+              throw new SpawnCapabilityAbsent("agent.start.attempt");
+            }
+            const outcome = this.#authority.dispatch(
+              nodeId,
+              caller,
+              "workspace.create",
+              {
+                workingDirectory, label: marker,
+                ...claudeResumeCreatePayload(version, requester),
+                ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
+                ...(version !== undefined ? { profile: profile ?? null } : {}),
+                ...(reservation === undefined ? {} : { attemptId: reservation.id }),
+              },
+              {
+                deadline: this.callDeadline(), mutation: true, onSent: () => { sent = true; },
+                beforeDispatch: () => {
+                  requester.checkPlacement?.();
+                  this.requireManagedRoute(nodeId, requester.expectedRoute);
+                  reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.keepOpen);
+                },
+              },
+            );
+            if (outcome.kind === "refused") reservation?.createNotSent();
+            return { kind: "dispatched" as const, marker, caller, feedGeneration, outcome,
+              needsReceipt: profile != null };
+          },
+          onTimedOut: () => ({ kind: "timed-out" }),
+          onWaitRejected: (error) => ({ kind: "wait-rejected", error }),
+        });
+        let readyOutcome = await dispatchWhenReady();
+        while (readyOutcome.kind === "retry-fence") readyOutcome = await dispatchWhenReady();
+        if (readyOutcome.kind !== "dispatched") {
+          if (readyOutcome.kind === "timed-out") {
+            throw new SpawnAdapterFailure("Remote workspace.create timed out waiting for fence readiness", { dispatch: "not dispatched" });
+          }
+          throw new SpawnAdapterFailure(`Remote workspace.create fence readiness failed: ${String(readyOutcome.error)}`, { dispatch: "not dispatched" });
+        }
+        const { marker, caller, feedGeneration, outcome } = readyOutcome;
+        if (outcome.kind === "refused") {
+          if (requester.checkPlacement !== undefined && outcome.reason === "source-held") throw new ReservationRefused("Source held for move");
+          throw new SpawnAdapterFailure(`workspace.create refused: ${outcome.reason}`, { dispatch: "not dispatched" });
+        }
+        const result = await outcome.settled;
+        const settlement = result.settlement;
+        sent ||= reachedWire(settlement);
+        const dispatch = dispatchDetail(settlement, sent);
+        settleCreateRefusal(requester, settlement, result.provenance === "bound", sent);
+        if (result.provenance === "bound" && settlement.outcome === "refused") {
+          throwKnownCreateRefusal(settlement.reason, dispatch);
+        }
+        if (result.settlement.outcome !== "ok" || result.provenance !== "bound") {
+          this.retainOrphan(nodeId, marker, undefined, creationFailure(result));
+          throw new SpawnAdapterFailure(
+            `Remote workspace.create for marker ${marker} is unresolved; no pane id is proven: ${settlementReason(settlement)}`,
+            { dispatch },
+          );
+        }
+        const created = result.settlement.result;
+        persistAcknowledgement(() => requester.reservation?.bind(created), "workspace.create binding", dispatch);
+        if (this.#feedGenerationFor(nodeId) !== feedGeneration) {
+          this.retainOrphan(nodeId, marker, created.paneId, "feed generation moved during create");
+          throw new SpawnAdapterFailure(
+            `Remote workspace.create for marker ${marker} lost its feed generation; no pane id is proven`, { dispatch },
+          );
+        }
+        if (readyOutcome.needsReceipt && created.profileReceipt === undefined) {
+          this.retainOrphan(nodeId, marker, created.paneId, "profile receipt missing");
+          throw new SpawnProfileFailure("profile-unverified", dispatch);
+        }
+        const evidence = this.#authority.evidenceForRequest(nodeId, result.settlement.requestId);
+        if (evidence === undefined) {
+          this.retainOrphan(nodeId, marker, created.paneId, "authority bound no create evidence");
+          throw new SpawnAdapterFailure(
+            `Remote workspace.create for marker ${marker} returned with unknown provenance; no pane id is proven`, { dispatch },
+          );
+        }
+        const entry: RemoteEntry = {
+          nodeId,
+          paneId: created.paneId,
+          terminalId: created.terminalId,
+          workspaceId: created.workspaceId,
+          claudeProfilePinned: created.claudeProfilePinned,
+          marker,
+          ...(created.profileReceipt === undefined ? {} : { profileReceipt: created.profileReceipt }),
+          feedGeneration,
+          evidence,
+          createRequestId: result.settlement.requestId,
+          createdDeadlineMs: this.#clock() + this.#createdEntryLifetimeMs,
+          ownership: randomUUID(),
+          caller,
+          lifecycle: "created",
+        };
+        this.setEntry(entry);
+        return paneFrom(entry);
+      });
+    } finally {
+      this.#reservedCreates -= 1;
+    }
+  }
+
+  public async isPaneReady(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+    onSent?: (requestId: string) => void,
+    readyDeadline?: Deadline,
+  ): Promise<PaneReadiness> {
+    const entry = this.requireEntry(nodeId, pane, requester);
+    const callDeadline = this.callDeadline();
+    const probeDeadline = readyDeadline?.earliest(callDeadline) ?? callDeadline;
+    let sentDispatch = NOT_DISPATCHED;
+    const probe = await withDeadline(this.dispatch(
+      entry, "pane.readiness", { paneId: entry.paneId }, probeDeadline, undefined, undefined,
+      requestId => { sentDispatch = `request=${requestId}`; onSent?.(requestId); },
+    ), probeDeadline.atMs, this.#clock, this.#timer);
+    const deadlineResult = (dispatch: string): PaneReadiness =>
+      ({ kind: readyDeadline?.expired() === true ? "expired" : "probe-timed-out", dispatch });
+    if (probe.kind === "timed-out") return deadlineResult(sentDispatch);
+    if (probe.kind === "rejected") {
+      return { kind: "failed", error: probe.error, dispatch: dispatchForFailure(probe.error, sentDispatch) };
+    }
+    const result = probe.value;
+    if (result.outcome === "ok") return { kind: result.result.ready ? "ready" : "waiting" };
+    const cause = settlementReason(result);
+    if (result.cause === "deadline" || result.cause === "budget-exhausted"
+      || (result.outcome === "refused" && isRefusalCode(result.reason, "budget-expired"))) {
+      return deadlineResult(result.dispatch);
+    }
+    if (staleFenceReply(result) || (result.outcome === "unknown" && result.cause === "reply")) return { kind: "waiting" };
+    const error = new SpawnAdapterFailure(`pane.readiness ${result.outcome}: ${cause}`, { dispatch: result.dispatch });
+    return { kind: "failed", error, dispatch: result.dispatch };
+  }
+
+  public async getPaneOccupancy(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+  ): Promise<PaneOccupancy> {
+    const entry = this.requireEntry(nodeId, pane, requester);
+    const result = await this.dispatch(
+      entry,
+      "pane.occupancy",
+      { paneId: entry.paneId },
+    ).catch((error: unknown) => {
+      this.setTerminalLifecycle(entry);
+      throw error;
+    });
+    if (result.outcome !== "ok") {
+      this.setTerminalLifecycle(entry);
+      return { status: "unknown", detail: `pane.occupancy ${result.outcome}: ${settlementReason(result)} (${result.dispatch})` };
+    }
+    // A pane nothing was started in stays closable, so a readiness timeout can still close it;
+    // a created entry expires on its own, so this holds no tracking slot for long.
+    const closable = result.result.status === "empty"
+      || (result.result.agentRecord === "absent" && entry.lifecycle === "created");
+    if (!closable) {
+      this.setTerminalLifecycle(entry);
+    }
+    return result.result;
+  }
+
+  private requireManagedRoute(nodeId: string, expected: SpawnRequester["expectedRoute"]): void {
+    if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
+      throw new SpawnAdapterFailure("Launch route changed", { agentPresent: false, dispatch: "not dispatched" });
+    }
+  }
+
+  public async startAgent(
+    nodeId: string,
+    pane: CreatedPane,
+    options: StartAgentOptions,
+    requester: SpawnRequester,
+  ): Promise<StartedAgent> {
+    const entry = this.requireEntry(nodeId, pane, requester);
+    this.requireManagedRoute(nodeId, requester.expectedRoute);
+    entry.lifecycle = "starting";
+    const forbiddenOccurrences = new Set<string>();
+    const candidates: RawRecordObservation[] = [];
+    let subscribing = true;
+    let deliverCandidate: ((observation: RawRecordObservation | undefined) => void) | undefined;
+    const removeSubscription: FeedSubscription = this.#records.observeRawRecords(
+      nodeId,
+      (observation) => {
+        if (subscribing) {
+          forbiddenOccurrences.add(observation.occurrenceId);
+          return;
+        }
+        const deliver = deliverCandidate;
+        if (deliver === undefined) {
+          candidates.push(observation);
+          return;
+        }
+        deliverCandidate = undefined;
+        deliver(observation);
+      },
+    );
+    subscribing = false;
+    const handlerDeadline = Deadline.at(options.deadlineMs, this.#clock);
+    const needsSessionProof = startNeedsSessionProof(requester, options);
+    try {
+      await recheckSpawnWorkspace(requester.recheckWorkspace);
+      const result = await this.dispatch(
+        entry,
+        "agent.start",
+        {
+          ...agentStartPayload(entry, options),
+          ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
+          ...expectedRouteField(requester.expectedRoute?.route),
+          ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
+        },
+        // The far machine's agent.start runs the agent's own setup before the herdr call, so it gets
+        // the spawn start budget, capped at the ceiling because the connector refuses a larger budget.
+        handlerDeadline.earliest(Deadline.after(DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, this.#clock)),
+        requester,
+        () => {
+          requester.checkPlacement?.();
+          this.requireManagedRoute(nodeId, requester.expectedRoute);
+          requester.reservation?.beforeStart(options);
+        },
+        options.onSent,
+      );
+      if (result.outcome === "unknown") {
+        const fenced = await this.readFencedStart(entry, requester, handlerDeadline);
+        if (fenced !== undefined) throw new SpawnLaunchFenced(fenced.proof, result.dispatch);
+      }
+      // A legacy resume can settle from the feed. A pinned resume needs the connector's verification.
+      if (result.outcome !== "ok" && !(result.outcome === "unknown" && !needsSessionProof && options.resumeSessionId !== undefined
+        && entry.claudeProfilePinned !== true)) {
+        throw startFailure(result, entry.claudeProfilePinned === true);
+      }
+      const acknowledged = result.outcome === "ok" ? result.result : undefined;
+      requirePinnedClaudeAcknowledgement(entry, options, acknowledged, result.dispatch);
+      if (acknowledged !== undefined && (acknowledged.paneId !== entry.paneId || acknowledged.agentId !== entry.terminalId)) {
+        throw new SpawnAdapterFailure(
+          `agent.start acknowledged paneId=${acknowledged.paneId}, agentId=${acknowledged.agentId}; expected paneId=${entry.paneId}, agentId=${entry.terminalId}`,
+          { dispatch: result.dispatch },
+        );
+      }
+      if (acknowledged !== undefined) {
+        persistAcknowledgement(() => requester.reservation?.delivered(acknowledged), "agent.start receipt", result.dispatch);
+      }
+      options.onDelivered?.();
+      const accept = (observation: RawRecordObservation): StartedAgent | undefined => {
+        if (!this.bindingIsCurrent(entry)) throw new SpawnAdapterFailure("agent.start became unproven because the authority pair changed", { dispatch: result.dispatch });
+        if (
+          observation.generation !== entry.feedGeneration
+          || this.#feedGenerationFor(nodeId) !== entry.feedGeneration
+          || observation.record.terminal_id !== entry.terminalId
+          || observation.record.pane_id !== entry.paneId
+          || observation.record.name !== options.name
+        ) {
+          return undefined;
+        }
+        if (forbiddenOccurrences.has(observation.occurrenceId)) {
+          throw new SpawnAdapterFailure(
+            `agent.start predecessor identity retained occurrenceId=${observation.occurrenceId}`,
+            { dispatch: result.dispatch },
+          );
+        }
+        const verified = acknowledged?.verifiedClaudeResume === true;
+        const sessionId = usableSessionId(observation.record);
+        if (needsSessionProof && !sessionProvesStart(observation.record, entry.workspaceId, options, acknowledged)) return undefined;
+        if (verified && (observation.record.agent !== "claude" || usableSessionId(observation.record) !== acknowledged.sessionId
+          || acknowledged.sessionId !== options.resumeSessionId)) return undefined;
+        const observedStatus = observation.record.agent_status;
+        const startedState = verified && (observedStatus === "blocked" || observedStatus === "working")
+          ? observedStatus : startedStateFor(observation.record) ?? (verified ? "interactive_ready" : undefined);
+        const agentKind = agentKindForSnapshot(observation.record);
+        return startedState === undefined
+          ? undefined
+          : {
+              agentId: observation.record.terminal_id,
+              ...(agentKind === undefined ? {} : { agentKind }),
+              ...(observation.record.role === undefined ? {} : { role: observation.record.role }),
+              startedState,
+              sessionId: sessionId ?? null,
+              paneId: entry.paneId,
+              occurrenceId: observation.occurrenceId,
+              ...acknowledgedFields(acknowledged, options.cairnAgentId),
+            };
+      };
+      const watch: StartWatch = { nodeId, entry, options, acknowledged, dispatch: result.dispatch, forbidden: forbiddenOccurrences, deadline: handlerDeadline,
+        reservationId: this.readsReadySettlement(nodeId, entry, requester, acknowledged) ? requester.reservation?.id : undefined };
+      const started = await this.awaitStarted(watch, accept, candidates, () => this.nextCandidate(deliverCandidateSetter, options.deadlineMs));
+      if (started !== undefined) {
+        entry.lifecycle = "settled";
+        return started;
+      }
+      throw new SpawnStartUnobserved(
+        `Agent ${options.name} was started in pane ${entry.paneId} but no qualifying feed record arrived before the spawn deadline`, result.dispatch,
+      );
+    } catch (cause: unknown) {
+      const error = startDispatchFailure(cause);
+      // A busy pane may be retried and an empty or fence-refused one closed, so the spawn keeps owning them.
+      const stillOwned = error instanceof SpawnAdapterFailure
+        && (error instanceof SpawnLaunchFenced || error.code === "agent_pane_busy" || error.code === "stale-fence" || error.agentPresent === false);
+      entry.lifecycle = stillOwned
+        ? "starting"
+        : this.bindingIsCurrent(entry) ? "settled" : "orphaned";
+      throw error;
+    } finally {
+      removeSubscription();
+      // A start settled by the connector's ready settlement leaves a candidate wait open; ending it cancels its deadline timer.
+      const release = deliverCandidate;
+      deliverCandidate = undefined;
+      release?.(undefined);
+    }
+
+    function deliverCandidateSetter(
+      resolve: (observation: RawRecordObservation | undefined) => void,
+    ): void {
+      deliverCandidate = resolve;
+    }
+  }
+
+  private async readFencedStart(
+    entry: RemoteEntry,
+    requester: SpawnRequester,
+    deadline: Deadline,
+  ): Promise<SpawnLaunchFenced | undefined> {
+    const attemptId = requester.reservation?.id;
+    if (attemptId === undefined || requester.onFencedLaunchClosed === undefined || deadline.expired()
+      || this.#protocolFor?.(entry.nodeId) === undefined) return undefined;
+    const proof = await this.recoverAttempt(entry.nodeId, attemptId, false, deadline.earliest(this.callDeadline()))
+      .catch((error: unknown) => {
+        this.retainOrphan(entry.nodeId, entry.marker, entry.paneId, `Launch fence could not be read: ${String(error)}`);
+        return undefined;
+      });
+    if (proof?.outcome.kind !== "bound" || proof.outcome.settlement?.kind !== "fenced"
+      || !this.bindingIsCurrent(entry)) return undefined;
+    return new SpawnLaunchFenced(proof);
+  }
+
+  public async closePane(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+    requireEmpty = false,
+    onSent?: (requestId: string) => void,
+    closeDeadline?: Deadline,
+  ): Promise<void> {
+    const entry = this.requireEntry(nodeId, pane, requester);
+    const callDeadline = this.callDeadline();
+    const result = await this.dispatch(entry, "pane.close", {
+      paneId: entry.paneId,
+      ...(requireEmpty ? { requireEmpty } : {}),
+    }, closeDeadline?.earliest(callDeadline) ?? callDeadline, undefined, undefined, onSent);
+    entry.lifecycle = result.outcome === "ok" ? "settled" : "orphaned";
+    if (result.outcome !== "ok") {
+      throw new SpawnAdapterFailure(`pane.close ${result.outcome}: ${settlementReason(result)}`, { dispatch: result.dispatch });
+    }
+  }
+
+  /**
+   * A revoke waits within the call deadline for a raised fence to be acknowledged before it is sent;
+   * `waitForFenceAcknowledgement: false` keeps the old immediate miss for callers that must not stall.
+   */
+  public async recoverAttempt(nodeId: string, id: string, revoke = true, deadline?: Deadline,
+    options: Readonly<{ waitForFenceAcknowledgement?: boolean }> = {}): Promise<RecoveredAttempt | undefined> {
+    const payload = { attemptId: id, revoke };
+    const mutation = isActionMutation("agent.start.attempt", payload);
+    const callDeadline = deadline ?? this.callDeadline();
+    const send = () => this.sendAttemptRead(nodeId, payload, mutation, callDeadline);
+    const sent = !mutation || options.waitForFenceAcknowledgement === false ? send()
+      : this.#offeredCapabilitiesFor(nodeId).includes("agent.start.attempt") ? await this.whenFenceReady(nodeId, callDeadline, send)
+        : undefined;
+    if (sent === undefined) return undefined;
+    const { outcome, protocolKnown, caller, isCurrent } = sent;
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok" || !isCurrent()) return undefined;
+    const reply = settlement.result;
+    let result = reply;
+    if (reply.kind === "bound" && reply.launchProof !== undefined && (revoke || reply.launchProof.attemptId !== id)) {
+      const ordinary = { ...reply };
+      delete ordinary.launchProof;
+      result = ordinary;
+    }
+    if (result.kind === "bound" && result.settlement !== undefined && !protocolKnown) {
+      return undefined;
+    }
+    if (!revoke || result.kind !== "bound" || result.start !== "revoked" || result.settlement?.kind === "no-write") {
+      return { outcome: result, isCurrent };
+    }
+    const occupancy = this.#authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: result.pane.paneId },
+      { deadline: callDeadline, mutation: false });
+    if (occupancy.kind === "refused") return { outcome: result, isCurrent };
+    const proof = (await occupancy.settled).settlement;
+    if (!isCurrent()) return undefined;
+    if (proof.outcome === "refused" && typeof proof.reason === "object" && proof.reason !== null
+      && "code" in proof.reason && proof.reason.code === "not-found") return { outcome: result, isCurrent, startRevokedAndPaneEmpty: true };
+    if (result.start === "revoked" && proof.outcome === "ok" && proof.result.status === "empty") {
+      this.retainOrphan(nodeId, id, result.pane.paneId, "Reserved start was revoked");
+      return { outcome: result, isCurrent, startRevokedAndPaneEmpty: true };
+    }
+    return { outcome: result, isCurrent };
+  }
+
+  // Every exit other than an acknowledged fence on the same leg is a miss, never a throw.
+  private async whenFenceReady<TValue>(nodeId: string, deadline: Deadline, run: () => TValue | undefined): Promise<TValue | undefined> {
+    const leg = this.#authority.controlReadiness(nodeId).leg;
+    return await withCurrentFenceReadiness<TValue | undefined>({
+      authority: this.#authority, nodeId, deadline, timer: this.#timer,
+      runReady: () => this.#authority.controlReadiness(nodeId).leg === leg ? run() : undefined,
+      onTimedOut: () => undefined,
+      onWaitRejected: () => undefined,
+    });
+  }
+
+  // Synchronous from the capability check to the dispatch, so the leg and generation both describe the send.
+  private sendAttemptRead(nodeId: string, payload: Readonly<{ attemptId: string; revoke: boolean }>, mutation: boolean, deadline: Deadline) {
+    const capabilities = mutation ? this.#capabilitiesFor(nodeId) : this.#offeredCapabilitiesFor(nodeId);
+    if (!capabilities.includes("agent.start.attempt")) return undefined;
+    const protocolKnown = this.#protocolFor?.(nodeId) !== undefined;
+    if (!payload.revoke && !protocolKnown) return undefined;
+    const leg = this.#authority.controlReadiness(nodeId).leg;
+    const generation = this.#authority.inspect(nodeId).remoteGeneration;
+    const caller = spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: payload.attemptId });
+    const outcome = this.#authority.dispatch(nodeId, caller, "agent.start.attempt", payload, { deadline, mutation });
+    if (outcome.kind === "refused") return undefined;
+    const isCurrent = () => this.#authority.controlReadiness(nodeId).leg === leg
+      && this.#authority.inspect(nodeId).remoteGeneration === generation;
+    return { outcome, protocolKnown, caller, isCurrent };
+  }
+
+  public trackedCount(): number {
+    return this.entryCount() + this.#reservedCreates;
+  }
+
+  private async dispatch<TAction extends UplinkActionName>(
+    entry: RemoteEntry,
+    action: TAction,
+    payload: Extract<Parameters<MachineAuthorityRegistry["dispatch"]>[3], object>,
+    deadline: Deadline = this.callDeadline(),
+    requester?: SpawnRequester,
+    beforeSend?: () => void,
+    onSent?: (requestId: string) => void,
+  ) {
+    const mutation = isActionMutation(action, payload);
+    const closing = action === "pane.close";
+    let sent = false;
+    const runReady = () => {
+      if (closing && deadline.expired()) throw new SpawnAdapterFailure("pane.close deadline expired", { dispatch: "not dispatched" });
+      if (requester?.isCurrent?.() === false) throw new SpawnAdapterFailure("Source disconnected", { dispatch: "not dispatched" });
+      if (mutation) this.requireCapabilities(entry.nodeId);
+      else if (!this.#offeredCapabilitiesFor(entry.nodeId).includes(action)) throw new SpawnCapabilityAbsent(action);
+      if (!this.bindingIsCurrent(entry)) {
+        entry.lifecycle = "orphaned";
+        throw new SpawnAdapterFailure(`ownership cannot be proven for pane ${entry.paneId}`, { dispatch: "not dispatched" });
+      }
+      sent = false;
+      return this.#authority.dispatch(entry.nodeId, entry.caller, action, payload as never, {
+        deadline, mutation, ...(beforeSend === undefined ? {} : { beforeDispatch: beforeSend }),
+        onSent: (requestId) => { sent = true; onSent?.(requestId); },
+      });
+    };
+    const outcome = mutation
+      ? await withCurrentFenceReadiness({
+        authority: this.#authority,
+        nodeId: entry.nodeId,
+        deadline: closing ? deadline : Deadline.after(this.#callDeadlineMs, this.#fenceReadinessClock),
+        timer: closing ? this.#timer : this.#fenceReadinessTimer,
+        runReady,
+        onTimedOut: () => {
+          throw new SpawnAdapterFailure(`${action} timed out waiting for fence readiness`, { dispatch: "not dispatched" });
+        },
+        onWaitRejected: (error) => {
+          throw new SpawnAdapterFailure(`${action} fence readiness failed: ${String(error)}`, { dispatch: "not dispatched" });
+        },
+      })
+      : runReady();
+    let settlement = await this.settleDispatch(entry, action, outcome, () => sent);
+    if ((action === "pane.readiness" || action === "pane.occupancy") && staleFenceReply(settlement)) {
+      const retry = await withCurrentFenceReadiness({
+        authority: this.#authority, nodeId: entry.nodeId, deadline, timer: this.#fenceReadinessTimer,
+        runReady: () => deadline.expired() ? undefined : runReady(),
+        onTimedOut: () => undefined,
+        onWaitRejected: () => undefined,
+      });
+      if (retry !== undefined) settlement = await this.settleDispatch(entry, action, retry, () => sent);
+    }
+    return settlement;
+  }
+
+  private async settleDispatch<TAction extends UplinkActionName>(
+    entry: RemoteEntry, action: TAction, outcome: AuthorityOutcome<TAction>, sent: () => boolean,
+  ) {
+    if (outcome.kind === "refused") {
+      throw new SpawnAdapterFailure(`${action} refused: ${outcome.reason}`,
+        { dispatch: "not dispatched", ...(outcome.reason === "source-held" ? { agentPresent: false } : {}) });
+    }
+    const { settlement } = await outcome.settled;
+    const dispatch = dispatchDetail(settlement, sent());
+    if (action !== "pane.close" && !this.bindingIsCurrent(entry)) {
+      entry.lifecycle = "orphaned";
+      throw new SpawnAdapterFailure(`${action} became unproven because the authority binding changed`, { dispatch });
+    }
+    return { ...settlement, dispatch };
+  }
+
+  private requireCapabilities(nodeId: string): void {
+    const missing = REQUIRED_CAPABILITIES.find(action => !this.#capabilitiesFor(nodeId).includes(action));
+    if (missing !== undefined) throw new SpawnCapabilityAbsent(missing);
+  }
+
+  public missingSpawnCapability(nodeId: string): UplinkActionName | undefined {
+    const published = this.#offeredCapabilitiesFor(nodeId);
+    return REQUIRED_CAPABILITIES.find(action => !published.includes(action));
+  }
+
+  private requireEntry(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+  ): RemoteEntry {
+    this.retireInvalidEntries();
+    const live = this.allEntries().filter((entry) =>
+      entry.nodeId === nodeId
+      && entry.paneId === pane.paneId
+      && entry.lifecycle !== "settled"
+      && entry.lifecycle !== "orphaned"
+      && this.bindingIsCurrent(entry));
+    if (live.length !== 1 || live[0]?.ownership !== pane.ownership) {
+      throw new SpawnAdapterFailure(`ownership cannot be proven for pane ${pane.paneId}`, { dispatch: "not dispatched" });
+    }
+    const entry = live[0];
+    if (entry.caller.ownerId !== requester.ownerId) {
+      throw new SpawnAdapterFailure(`ownership token for pane ${pane.paneId} belongs to another spawn`, { dispatch: "not dispatched" });
+    }
+    return entry;
+  }
+
+  private bindingIsCurrent(entry: RemoteEntry): boolean {
+    const paneEvidence = this.#authority.evidenceForPane(entry.nodeId, entry.paneId);
+    return this.#authority.evidenceForRequest(entry.nodeId, entry.createRequestId) === entry.evidence
+      && paneEvidence?.leg === entry.evidence.leg
+      && paneEvidence.remoteGeneration === entry.evidence.remoteGeneration
+      && paneEvidence.createRequestId === entry.createRequestId;
+  }
+
+  private reserveTrackingSlot(): void {
+    this.evictSettled();
+    if (this.entryCount() + this.#reservedCreates >= MAX_TRACKED_WORKSPACES) {
+      throw new SpawnAdapterFailure(`Remote spawn ownership is full at ${MAX_TRACKED_WORKSPACES} entries`, { dispatch: "not dispatched" });
+    }
+    this.#reservedCreates += 1;
+  }
+
+  private evictSettled(): void {
+    this.retireInvalidEntries();
+    while (this.entryCount() + this.#reservedCreates >= MAX_TRACKED_WORKSPACES) {
+      const settled = this.allEntries().find((entry) =>
+        entry.lifecycle === "settled" || entry.lifecycle === "orphaned");
+      if (settled === undefined) {
+        return;
+      }
+      this.deleteEntry(settled);
+    }
+  }
+
+  private retireInvalidEntries(): void {
+    for (const entry of this.allEntries()) {
+      if (
+        entry.lifecycle !== "settled"
+        && entry.lifecycle !== "orphaned"
+        && (
+          !this.bindingIsCurrent(entry)
+          || (entry.lifecycle === "created" && this.#clock() >= entry.createdDeadlineMs)
+        )
+      ) {
+        entry.lifecycle = this.bindingIsCurrent(entry) ? "settled" : "orphaned";
+      }
+    }
+  }
+
+  private allEntries(): RemoteEntry[] {
+    return [...this.#entries.values()];
+  }
+
+  private entryCount(): number {
+    return this.#entries.size;
+  }
+
+  private setEntry(entry: RemoteEntry): void {
+    this.#entries.set(entryKey(entry), entry);
+  }
+
+  private deleteEntry(entry: RemoteEntry): void {
+    this.#entries.delete(entryKey(entry));
+  }
+
+  private setTerminalLifecycle(entry: RemoteEntry): void {
+    entry.lifecycle = this.bindingIsCurrent(entry) ? "settled" : "orphaned";
+  }
+
+  private async withCreateTurn<TValue>(operation: () => Promise<TValue>): Promise<TValue> {
+    const turn = this.#createTail.then(operation);
+    this.#createTail = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return await turn;
+  }
+
+  private callDeadline(): Deadline {
+    return Deadline.after(this.#callDeadlineMs, this.#clock);
+  }
+
+  /**
+   * A marked launch (macOS, Linux) is never promoted to interactive_ready by herdr, so a managed start reads the
+   * connector's ready settlement instead (CAI-4511). Pinned Claude stays on the verified resume rule.
+   */
+  private readsReadySettlement(nodeId: string, entry: RemoteEntry, requester: SpawnRequester, acknowledged: AgentStartActionResult | undefined): boolean {
+    return requester.reservation !== undefined && acknowledged !== undefined && entry.claudeProfilePinned !== true
+      && this.#protocolFor?.(nodeId) !== undefined && this.#offeredCapabilitiesFor(nodeId).includes("agent.start.attempt");
+  }
+
+  /** An idle or done record of this start's own pane, name and session, which only the settlement can confirm. */
+  private settlementCandidate(watch: StartWatch, observation: RawRecordObservation): boolean {
+    const { entry, options, record } = { ...watch, record: observation.record };
+    return watch.reservationId !== undefined && observation.generation === entry.feedGeneration
+      && this.#feedGenerationFor(watch.nodeId) === entry.feedGeneration && record.terminal_id === entry.terminalId
+      && record.pane_id === entry.paneId && record.name === options.name && !watch.forbidden.has(observation.occurrenceId)
+      && (record.agent_status === "idle" || record.agent_status === "done")
+      && sessionProvesStart(record, entry.workspaceId, options, watch.acknowledged);
+  }
+
+  /**
+   * The start the settlement proves, if it does: bound and consumed on this pane and attempt, ready with a running
+   * process, and the feed's current row still the occurrence the read was for at exactly the settlement's sequence.
+   * "stop" means the settlement can never prove it.
+   */
+  private settledByConnector(watch: StartWatch, read: RecoveredAttempt | undefined, readFor: RawRecordObservation,
+    stillHeld: boolean): StartedAgent | "stop" | undefined {
+    const { entry, options, nodeId } = watch;
+    if (!this.bindingIsCurrent(entry) || (read !== undefined && read.isCurrent?.() !== true)) throw new SpawnAdapterFailure("agent.start became unproven because the authority pair changed", { dispatch: watch.dispatch });
+    if (read === undefined) return undefined;
+    const { outcome } = read;
+    if (outcome.kind !== "bound" || outcome.pane.paneId !== entry.paneId
+      || outcome.pane.terminalId !== entry.terminalId || outcome.pane.workspaceId !== entry.workspaceId
+      || outcome.settlement === undefined || outcome.settlement.attemptId !== watch.reservationId) return undefined;
+    const { settlement } = outcome;
+    // fenced, no-write and exited are final for this attempt, whatever its start state.
+    if (settlement.kind !== "ready" || settlement.process !== "running") return "stop";
+    // Only the occurrence the read was for can be confirmed; a replacement since then is a miss.
+    if (outcome.start !== "consumed" || !stillHeld) return undefined;
+    const current = this.currentFeedRecord(watch);
+    if (current === undefined || current.occurrenceId !== readFor.occurrenceId || !this.settlementCandidate(watch, current)) return undefined;
+    const { record } = current;
+    const row = { kind: agentKindForSnapshot(record) ?? "", name: record.name ? record.name : null, sequence: record.state_change_seq,
+      terminalId: record.terminal_id, workspaceId: record.workspace_id };
+    if (!rowMatchesReadySettlement(row, entry, settlement, options, true)) return undefined;
+    this.#onDiagnostic?.({ kind: "start-ready-settlement", nodeId, paneId: entry.paneId, occurrenceId: current.occurrenceId, sequence: settlement.sequence });
+    const agentKind = agentKindForSnapshot(record);
+    return { agentId: record.terminal_id, ...(agentKind === undefined ? {} : { agentKind }), startedState: "interactive_ready",
+      ...(record.role === undefined ? {} : { role: record.role }),
+      sessionId: usableSessionId(record) ?? null, paneId: entry.paneId, occurrenceId: current.occurrenceId,
+      ...acknowledgedFields(watch.acknowledged, options.cairnAgentId) };
+  }
+
+  /** Starts a settlement read when one is due; a refused, failed or timed-out read resolves as a miss. */
+  private startSettlementRead(watch: StartWatch, state: SettlementState): void {
+    if (watch.reservationId === undefined || !state.open || state.held === undefined || state.reading !== undefined
+      || this.#clock() < state.retryAtMs) return;
+    // This read does not revoke, so it checks the offered capabilities and a raised fence never delays it.
+    if (this.#protocolFor?.(watch.nodeId) === undefined) {
+      state.open = false;
+      return;
+    }
+    state.readFor = state.held;
+    state.reading = this.recoverAttempt(watch.nodeId, watch.reservationId, false, watch.deadline.earliest(this.callDeadline()))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Waits for the start's first qualifying feed record or, for a managed start, the connector's ready settlement.
+   * The read runs beside the feed with at most one in flight, so a feed record still settles the start meanwhile.
+   */
+  private async awaitStarted(watch: StartWatch, accept: (observation: RawRecordObservation) => StartedAgent | undefined,
+    candidates: RawRecordObservation[], next: () => Promise<RawRecordObservation | undefined>): Promise<StartedAgent | undefined> {
+    const state: SettlementState = { open: watch.reservationId !== undefined, retryAtMs: 0 };
+    while (!watch.deadline.expired()) {
+      // The queue fills only behind a resolved wait, so the wait is consumed first to keep feed order.
+      const queued = state.waiting === undefined ? candidates.shift() : undefined;
+      const step = queued === undefined ? await this.nextWatchStep(watch, state, next) : { kind: "candidate" as const, value: queued };
+      if (step.kind === "read") {
+        const settled = this.afterSettlementRead(watch, state, step.value);
+        if (settled !== undefined) return settled;
+        continue;
+      }
+      if (step.kind === "retry") continue;
+      if (step.value === undefined) return undefined;
+      const accepted = accept(step.value);
+      if (accepted !== undefined) return accepted;
+      this.holdLatest(watch, state, step.value);
+    }
+    return undefined;
+  }
+
+  /** The latest record of this terminal decides what a read may confirm; anything else clears it. */
+  private holdLatest(watch: StartWatch, state: SettlementState, observation: RawRecordObservation): void {
+    if (observation.record.terminal_id === watch.entry.terminalId) {
+      state.held = this.settlementCandidate(watch, observation) ? observation : undefined;
+    }
+  }
+
+  private async nextWatchStep(watch: StartWatch, state: SettlementState, next: () => Promise<RawRecordObservation | undefined>) {
+    state.waiting ??= next();
+    this.startSettlementRead(watch, state);
+    const retry = state.open && state.held !== undefined && state.reading === undefined ? state.retryAtMs : undefined;
+    const step = await this.nextStartStep(state.waiting, state.reading, retry);
+    if (step.kind === "candidate") state.waiting = undefined;
+    return step;
+  }
+
+  private afterSettlementRead(watch: StartWatch, state: SettlementState, read: RecoveredAttempt | undefined): StartedAgent | undefined {
+    state.reading = undefined;
+    state.retryAtMs = this.#clock() + READY_SETTLEMENT_RETRY_MS;
+    // The handler reports a start as timed out at its deadline, so a reply landing then confirms nothing.
+    if (watch.deadline.expired()) return undefined;
+    const settled = state.readFor === undefined ? undefined
+      : this.settledByConnector(watch, read, state.readFor, state.held?.occurrenceId === state.readFor.occurrenceId);
+    if (settled === "stop") state.open = false;
+    // Raw observers see no removal, so a held row that has left the feed is dropped here rather than read again.
+    if (settled === undefined && state.held !== undefined && this.currentFeedRecord(watch)?.occurrenceId !== state.held.occurrenceId) state.held = undefined;
+    return settled === "stop" ? undefined : settled;
+  }
+
+  /** The feed's current row for this start's terminal, or nothing once the machine's feed generation moved on. */
+  private currentFeedRecord(watch: StartWatch): RawRecordObservation | undefined {
+    return this.#feedGenerationFor(watch.nodeId) === watch.entry.feedGeneration ? this.currentRecord(watch.nodeId, watch.entry.terminalId) : undefined;
+  }
+
+  /** The feed's retained record for a terminal now: subscribing replays the retained records synchronously. */
+  private currentRecord(nodeId: string, terminalId: string): RawRecordObservation | undefined {
+    const rows: RawRecordObservation[] = [];
+    let replaying = true;
+    const stop = this.#records.observeRawRecords(nodeId, (observation) => {
+      if (replaying && observation.record.terminal_id === terminalId) rows.push(observation);
+    });
+    replaying = false;
+    stop();
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+
+  /** Whichever comes first: the next feed record, the settlement read, or the time to read again. */
+  private async nextStartStep(
+    waiting: Promise<RawRecordObservation | undefined>,
+    reading: Promise<RecoveredAttempt | undefined> | undefined,
+    retryAtMs: number | undefined,
+  ): Promise<{ kind: "candidate"; value: RawRecordObservation | undefined } | { kind: "read"; value: RecoveredAttempt | undefined } | { kind: "retry" }> {
+    let cancel: (() => void) | undefined;
+    const steps: Array<Promise<{ kind: "candidate"; value: RawRecordObservation | undefined } | { kind: "read"; value: RecoveredAttempt | undefined } | { kind: "retry" }>> = [
+      waiting.then(value => ({ kind: "candidate" as const, value })),
+    ];
+    if (reading !== undefined) steps.push(reading.then(value => ({ kind: "read" as const, value })));
+    if (retryAtMs !== undefined) {
+      steps.push(new Promise(resolve => { cancel = this.#timer(() => resolve({ kind: "retry" }), Math.max(0, retryAtMs - this.#clock())); }));
+    }
+    try { return await Promise.race(steps); } finally { cancel?.(); }
+  }
+
+  private async nextCandidate(
+    setResolver: (resolve: (observation: RawRecordObservation | undefined) => void) => void,
+    deadlineMs: number,
+  ): Promise<RawRecordObservation | undefined> {
+    const nextCandidate = new Promise<RawRecordObservation | undefined>((resolve) => {
+      setResolver(resolve);
+    });
+    const observed = await withDeadline(nextCandidate, deadlineMs, this.#clock, this.#timer);
+    return observed.kind === "resolved" ? observed.value : undefined;
+  }
+
+  private retainOrphan(
+    nodeId: string,
+    marker: string,
+    paneId: string | undefined,
+    detail: string,
+  ): void {
+    this.#onDiagnostic?.({
+      kind: "retained-orphan",
+      nodeId,
+      marker,
+      ...(paneId === undefined ? {} : { paneId }),
+      detail,
+    });
+  }
+}
+
+function spawnCaller(nodeId: string, requester: SpawnRequester): AuthorityCaller {
+  const requestId = requester.reservation?.id ?? requester.requestId ?? randomUUID();
+  return {
+    sessionKey: { nodeId, sessionId: `spawn:${requester.ownerId}:${requestId}` },
+    ownerId: requester.ownerId,
+    epoch: 0,
+  };
+}
+
+function paneFrom(entry: RemoteEntry): CreatedPane {
+  return {
+    paneId: entry.paneId,
+    terminalId: entry.terminalId,
+    workspaceId: entry.workspaceId,
+    ownership: entry.ownership,
+  };
+}
+
+function claudeResumeCreatePayload(
+  protocol: number | undefined, requester: SpawnRequester,
+): Pick<WorkspaceCreateActionPayload, "claudeResume"> {
+  return protocol !== undefined && requester.claudeResume !== undefined
+    ? { claudeResume: requester.claudeResume } : {};
+}
+
+function requirePinnedClaudeAcknowledgement(
+  entry: RemoteEntry, options: StartAgentOptions, acknowledged: AgentStartActionResult | undefined, dispatch: string,
+): void {
+  if (entry.claudeProfilePinned === true && (acknowledged?.verifiedClaudeResume !== true
+    || acknowledged.sessionId !== options.resumeSessionId)) {
+    throw new SpawnAdapterFailure("Pinned Claude resume acknowledgement is missing.", { dispatch });
+  }
+}
+
+function entryKey(entry: RemoteEntry): string {
+  return entry.createRequestId;
+}
+
+async function requireSpawnProfile(requester: SpawnRequester, read: ReadSpawnProfile): Promise<void> {
+  if (requester.profile === undefined) throw new SpawnProfileFailure("profile-missing");
+  // An unmanaged mark that arrives with a profile is still checked against the head.
+  if (requester.profileException === "unmanaged" ? requester.profile === null : requester.profileException !== undefined) return;
+  const refusal = checkSpawnProfile(requester.profile?.identity ?? null, await read());
+  if (refusal !== undefined) throw new SpawnProfileFailure(refusal);
+}
+
+function expectedRouteField(expectedRoute: ManagedRoute | undefined) {
+  return expectedRoute === undefined ? {} : { expectedRoute };
+}
+
+function settleCreateRefusal(requester: SpawnRequester, settlement: DispatchedSettlement<"workspace.create">,
+  bound: boolean, sent: boolean): void {
+  if (!sent || (bound && settlement.outcome === "refused" && requester.expectedRoute === undefined)) {
+    requester.reservation?.createNotSent();
+  } else if (bound && settlement.outcome === "refused") requester.reservation?.closed();
+}
+
+function reachedWire(settlement: DispatchedSettlement<UplinkActionName>): boolean {
+  return settlement.cause === "reply" || settlement.outcome === "unknown";
+}
+
+function persistAcknowledgement(write: () => void, description: string, dispatch: string): void {
+  try {
+    write();
+  } catch (error: unknown) {
+    throw new SpawnAdapterFailure(`Could not record ${description}: ${String(error)}`, { dispatch });
+  }
+}
+
+function dispatchDetail(settlement: DispatchedSettlement<UplinkActionName>, sent: boolean): string {
+  return sent || reachedWire(settlement) ? `request=${settlement.requestId}` : "not dispatched";
+}
+
+function actionRefusalCode(reason: unknown): string | undefined {
+  return typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string"
+    ? reason.code : undefined;
+}
+
+function isRefusalCode(reason: unknown, code: string): boolean {
+  return reason === code || actionRefusalCode(reason) === code;
+}
+
+function staleFenceReply(settlement: DispatchedSettlement<UplinkActionName>): boolean {
+  return settlement.outcome === "refused" && settlement.cause === "reply" && isRefusalCode(settlement.reason, "stale-fence");
+}
+
+function creationFailure(result: Readonly<{
+  provenance: string;
+  settlement: Readonly<{ outcome: string; cause: string }>;
+}>): string {
+  return `outcome=${result.settlement.outcome}, cause=${result.settlement.cause}, provenance=${result.provenance}`;
+}
+
+/** What the connector's reply adds to a started agent; a resume whose reply was lost adds nothing. */
+function acknowledgedFields(
+  result: AgentStartActionResult | undefined,
+  mintedId: string | undefined,
+): Partial<StartedAgent> {
+  if (result === undefined) {
+    return {};
+  }
+  return {
+    ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
+    ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
+    ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...identityFields(result, mintedId),
+  };
+}
+
+// A kept ID is the resumed conversation's own, recorded before; the browser reads it as recorded.
+function identityFields(result: AgentStartActionResult, mintedId: string | undefined): Partial<StartedAgent> {
+  if (result.identity === "kept") {
+    return result.cairnAgentId === undefined ? {} : { cairnAgentId: result.cairnAgentId, cairnAgentIdStatus: "recorded" };
+  }
+  if (mintedId === undefined || result.identity === undefined) {
+    return {};
+  }
+  return {
+    cairnAgentId: mintedId,
+    cairnAgentIdStatus: result.identity,
+    ...(result.identityReason === undefined ? {} : { cairnAgentIdReason: result.identityReason }),
+  };
+}
+
+function throwKnownCreateRefusal(reason: unknown, dispatch: string): void {
+  if (typeof reason !== "object" || reason === null || !("code" in reason)) return;
+  if (reason.code === "source-held") throw new SpawnAdapterFailure("Source held for move", { dispatch });
+  if (isProfileSpawnRefusal(reason.code)) throw new SpawnProfileFailure(reason.code, dispatch);
+  if (reason.code === "node-pin-unavailable") throw new SpawnAdapterFailure("Repository Node pin is unavailable", { dispatch });
+  if (reason.code === "node-version-unavailable" && "requiredNodeVersion" in reason && typeof reason.requiredNodeVersion === "string") {
+    throw new SpawnAdapterFailure(`Node ${reason.requiredNodeVersion} is not installed`, { dispatch });
+  }
+}
+
+// A member below 59 would drop a key from another team.
+function laneTicketField(requester: SpawnRequester, nodeId: string, version: number): { ticket?: string } {
+  const { ticket } = requester;
+  if (ticket === undefined) return {};
+  if (ticket.startsWith("CAI-")) return version === 0 ? {} : { ticket };
+  if (version < ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION) {
+    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
+  }
+  return { ticket };
+}
+
+function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
+  return {
+    paneId: entry.paneId,
+    ...(entry.profileReceipt === undefined ? {} : { profileHandoff: { marker: entry.marker, receipt: entry.profileReceipt } }),
+    name: options.name,
+    kind: options.kind,
+    args: [...options.args],
+    ...(options.workingDirectory === undefined
+      ? {}
+      : { workingDirectory: options.workingDirectory }),
+    ...(options.parentName === undefined ? {} : { parentName: options.parentName }),
+    ...(options.parentNode === undefined ? {} : { parentNode: options.parentNode }),
+    ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
+    ...(options.cairnAgentId === undefined ? {} : { cairnAgentId: options.cairnAgentId }),
+    ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
+    ...(options.resumeSessionId === undefined ? {} : { resumeSessionId: options.resumeSessionId }),
+  };
+}
+
+function settlementReason(settlement: Readonly<{
+  cause: string;
+  reason?: unknown;
+}>): string {
+  return settlement.reason === undefined
+    ? settlement.cause
+    : `${settlement.cause}: ${JSON.stringify(settlement.reason)}`;
+}
+
+// These refusals occur before the launch write. Pane cleanup still checks occupancy.
+const PRE_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "source-held",
+  "invalid-payload",
+  "bypass-not-allowed",
+  "bypass-unrecorded",
+  "launch-precondition-failed",
+  "gateway-unreachable",
+  ...AGENT_CLI_START_REFUSAL_CODES,
+  "session-live",
+  "session-not-found",
+  "reader-unavailable",
+]);
+// Each needs its own short line, so the code travels with the failure.
+const RESUME_REFUSAL_CODES: ReadonlySet<string> = new Set(["session-live", "session-not-found"]);
+
+async function recheckSpawnWorkspace(recheck: SpawnRequester["recheckWorkspace"]): Promise<void> {
+  try {
+    await recheck?.();
+  } catch (error: unknown) {
+    if (error instanceof ReservationRefused) throw error;
+    throw new SpawnAdapterFailure(error instanceof Error ? error.message : String(error), { dispatch: "not dispatched" });
+  }
+}
+
+function startDispatchFailure(cause: unknown): unknown {
+  return cause instanceof ReservationRefused
+    ? new SpawnAdapterFailure(cause.message, { agentPresent: false, dispatch: "not dispatched" }) : cause;
+}
+
+function mcpListStartFailure(reason: unknown, dispatch: string): SpawnAdapterFailure {
+  const cause = typeof reason === "object" && reason !== null && "cause" in reason
+    ? Object.values(MCP_LIST_REFUSAL_CAUSES).find(candidate => candidate === reason.cause) : undefined;
+  return new SpawnAdapterFailure(cause ?? MCP_LIST_REFUSAL_CAUSES.unavailable,
+    { code: "mcp-list-unavailable", agentPresent: false, dispatch });
+}
+
+function codexVersionStartFailure(reason: unknown, dispatch: string): SpawnAdapterFailure | undefined {
+  if (typeof reason !== "object" || reason === null || !("code" in reason) || reason.code !== "codex-version-mismatch"
+    || !("requiredVersion" in reason) || !("found" in reason) || typeof reason.requiredVersion !== "string" || typeof reason.found !== "string") {
+    return undefined;
+  }
+  return new SpawnAdapterFailure(codexVersionRefusalLine(reason.requiredVersion, reason.found),
+    { code: "codex-version-mismatch", agentPresent: false, dispatch });
+}
+
+const START_FAILURE_CODES: ReadonlyMap<string, string> = new Map([
+  ["busy", "agent_pane_busy"], ["name-taken", "agent_name_taken"], ["invalid-name", "invalid_agent_name"], ["stale-fence", "stale-fence"],
+]);
+
+function startFailure(settlement: Readonly<{
+  outcome: string;
+  cause: string;
+  reason?: unknown;
+  dispatch: string;
+}>, pinnedClaude: boolean): SpawnAdapterFailure {
+  const reason = settlement.reason;
+  const refusalCode = actionRefusalCode(reason);
+  if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
+  const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);
+  if (codexVersion !== undefined) return codexVersion;
+  if (refusalCode !== undefined && (PRE_START_REFUSAL_CODES.has(refusalCode)
+    || (pinnedClaude && refusalCode === "profile-unverified"))) {
+    return new SpawnAdapterFailure(
+      `agent.start ${settlement.outcome}: ${settlementReason(settlement)}`,
+      refusalCode === "gateway-unreachable"
+        ? { code: "gateway_unreachable", agentPresent: false, dispatch: settlement.dispatch }
+        : { agentPresent: false, dispatch: settlement.dispatch, ...(AGENT_CLI_START_REFUSAL_CODES.has(refusalCode) ? { code: refusalCode } : {}), ...(RESUME_REFUSAL_CODES.has(refusalCode) ? { code: refusalCode } : {}) },
+    );
+  }
+  const code = refusalCode === undefined ? undefined : START_FAILURE_CODES.get(refusalCode);
+  return new SpawnAdapterFailure(
+    `agent.start ${settlement.outcome}: ${settlementReason(settlement)}`,
+    { dispatch: settlement.dispatch, ...(code === undefined ? {} : { code }) },
+  );
+}
+
+function startNeedsSessionProof(requester: SpawnRequester, options: StartAgentOptions): boolean {
+  return requester.expectedRoute !== undefined || (requester.reservation !== undefined && options.resumeSessionId !== undefined);
+}
+
+function sessionProvesStart(record: RawAgentSnapshot, workspaceId: string, options: StartAgentOptions,
+  acknowledged: AgentStartActionResult | undefined): boolean {
+  const sessionId = usableSessionId(record);
+  const supportedKind = supportedAgentKindFor(options.kind);
+  if (supportedKind === undefined || record.workspace_id !== workspaceId || sessionId === undefined) return false;
+  const expectedAgent = herdrAgentKindFor(supportedKind);
+  if (record.agent !== expectedAgent || record.agent_session?.agent !== expectedAgent
+    || record.agent_session.source !== herdrSessionSourceFor(supportedKind)) return false;
+  const expected = options.resumeSessionId ?? acknowledged?.sessionId;
+  return expected != null ? sessionId === expected
+    : acknowledged?.identity === "recorded" && record.cairn_agent_id_status === "bound" && record.cairn_agent_id === options.cairnAgentId;
+}
+
+function startedStateFor(record: RawAgentSnapshot): StartedAgentState | undefined {
+  if (record.interactive_ready === true) {
+    return "interactive_ready";
+  }
+  if (record.agent_status === "blocked") {
+    return "blocked";
+  }
+  if (usableSessionId(record) === undefined) {
+    return undefined;
+  }
+  if (record.agent_status === "working") {
+    return "working";
+  }
+  return undefined;
+}

@@ -1,0 +1,39 @@
+/* A plain class, like the rail's handle, so the global button style cannot win. */
+.composer-resize-handle {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(var(--spacing-2) * -0.75);
+  z-index: 10;
+  height: calc(var(--spacing-2) * 1.5);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+/* A 44 px strip on the composer's top border would cover the text box or the terminal key row,
+   so on touch the strip keeps its drawn height (it is exempt from the touch floor), and where the
+   browser can size the box to its content the strip is not shown at all. */
+@media (pointer: coarse) {
+  .composer-resize-handle {
+    min-height: 0;
+  }
+
+  @supports (field-sizing: content) {
+    .composer-resize-handle {
+      display: none;
+    }
+  }
+}
+
+.composer-resize-handle:hover,
+.composer-resize-handle:focus-visible {
+  /* A 2px line on the composer's top border, centred in the taller grab area. */
+  background: linear-gradient(var(--color-accent), var(--color-accent)) center / 100% 2px no-repeat;
+}
+
+.composer-resize-handle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}

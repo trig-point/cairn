@@ -1,0 +1,94 @@
+{
+  "source": "Captured 2026-10-08 read only: Claude Code user records from the operator smoke session (image bytes removed) and one Codex rollout user message from a plane-sent image prompt on 2026-10-06. Each sent field is the text the composer sent.",
+  "claude": [
+    {
+      "type": "user",
+      "uuid": "4b5cd5e1-f2b3-4aaf-a0e2-780501943d62",
+      "timestamp": "2026-10-08T04:46:58.552Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "[Image #180]pass\nAttached image:"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": ""
+            }
+          }
+        ]
+      },
+      "sent": "pass"
+    },
+    {
+      "type": "user",
+      "uuid": "0e017a0c-17d3-4427-8f85-669d4bad6cf5",
+      "timestamp": "2026-10-08T05:06:12.059Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "[Image #184]All right, new bug that's been happening a little bit, just starting this evening. I would assume it might have something to do with the fixes that you did for Wispr Flow. I'll send a message in the chat view. It shows in the chat view. I go over to terminal. It's just sitting in the box in the terminal, not having been sent. If I go back to the chat view, the message I sent is gone. If I retype the message in chat and then send it again, then it sends both messages at once in the terminal view\nAttached image:"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": ""
+            }
+          }
+        ]
+      },
+      "sent": "All right, new bug that's been happening a little bit, just starting this evening. I would assume it might have something to do with the fixes that you did for Wispr Flow. I'll send a message in the chat view. It shows in the chat view. I go over to terminal. It's just sitting in the box in the terminal, not having been sent. If I go back to the chat view, the message I sent is gone. If I retype the message in chat and then send it again, then it sends both messages at once in the terminal view"
+    },
+    {
+      "type": "user",
+      "uuid": "d222d009-abd2-44a0-a0f6-f62407bfaa79",
+      "timestamp": "2026-10-08T05:07:55.427Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "[Image #186] [Image #187]just did it again\nAttached image:\nAttached image:"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": ""
+            }
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": ""
+            }
+          }
+        ]
+      },
+      "sent": "just did it again"
+    }
+  ],
+  "codex": [
+    {
+      "timestamp": "2026-10-06T05:35:29.775Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "Describe the attached image in one sentence. Read only the image; run no other tools.\n\nAttached image: /var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cai-2351-plane-G5Zi4H/attachments/pane-dzJXVjpwMQ/7cd6468e-13e6-470e-8e93-905b116df912.png"
+        }
+      ],
+      "sent": "Describe the attached image in one sentence. Read only the image; run no other tools."
+    }
+  ]
+}

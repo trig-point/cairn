@@ -1,0 +1,528 @@
+# Installation reference
+
+[Install overview](../onboarding.md)
+
+This page lists the parts of setup, gateway sign-in, bootstrap options, what `cairn install`
+accepts, and what it prints. The install pages link here for details.
+
+## The parts of setup
+
+`cairn setup` runs setup's parts in order. If setup stops during bootstrap, rerun the same installer command from the unpacked bundle. After the installer succeeds, you can use `cairn setup` from a new terminal. You can also run one part on its own, such as `cairn setup connect`, and it tells you which part to run first if an earlier one hasn't finished.
+
+- `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md).
+- `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
+- `agents` adds Cairn's MCP server to the agents you chose for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to Claude Code and Codex yourself on every machine before you run the final check.
+- `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
+
+## Gateway sign-in
+
+Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
+
+- At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
+- At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
+- For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
+- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints a `Bootstrap token:` line and four steps:
+  1. Set your own dashboard password, using the bootstrap token to get into codex-lb.
+  2. Open Accounts at the top.
+  3. Click Add account and sign in with your ChatGPT account.
+  4. Come back and answer `y` at `Finished codex-lb sign-in? [Y/n]`.
+
+  If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
+
+You'll see `Gateway sign-in complete.` when it's done.
+
+If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
+
+## Bootstrap downloads
+
+The [installer bundle](https://cairn-downloads.pages.dev) already names the public download site. It downloads the runtime archive and its checksum without the GitHub CLI or a sign-in. The bundle's filename names the build it installs.
+
+To use another public download base, pass `--downloads`. Use the HTTPS base before `build-<commit>/`, not an archive URL:
+
+```bash
+sh install.sh --downloads <https-base-url>
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url>
+```
+
+The archive is `build-<commit>/cairn-<commit>.tar.gz` under that base, and its checksum has the same name with `.sha256` added. The bootstrap compares the archive's SHA-256 with that file before unpacking. A mismatch stops it with both the expected and actual values. A missing or malformed checksum also stops it.
+
+On a Mac without Cairn installed, run `sh install.sh --cli-only` to install the
+CLI without running setup. Put `--cli-only` first. It accepts only the download
+selectors `--ref` and `--downloads`.
+
+## Bootstrap commit selector
+
+To install another public build, give both the base and `--ref`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url> --ref <full-commit-SHA>
+```
+
+On macOS:
+
+```bash
+sh install.sh --downloads <https-base-url> --ref <full-commit-SHA>
+```
+
+Replace `<full-commit-SHA>` with all 40 lowercase hexadecimal characters of the commit SHA.
+Branch names, tags, and shortened SHAs are rejected. This option applies only to `install.ps1` and
+`install.sh`; `cairn install` does not accept it.
+
+If the archive is missing or has expired, download the current installer bundle and run again.
+Local source edits and the source checkout's current commit do not restrict `--ref`.
+
+On Windows, use a newer release if the installer says the selected release cannot defer host launcher updates. To join as a member on an older release, pass `--join` without `--answers` and answer the prompts. Setup uses `--join` to keep the role set to member.
+
+Without `--ref`, a downloaded bundle uses its own commit. A source checkout uses its HEAD, but has no public download default: pass `--downloads` or it stops with `Source checkout: pass --downloads <url> or --ref <sha>.` Passing `--ref` alone, even from a downloaded bundle, selects the private GitHub release and requires GitHub access and the GitHub CLI. Give both flags to stay on the public route. See [Upgrade](day-two.md#upgrade).
+
+## Install flags
+
+`cairn --help` prints the same list in short form. A rerun reuses what the first install
+saved, so you can leave out most flags you already gave. A host rerun keeps its saved node ID,
+and the gateway member repeats `--model-gateway`.
+
+| Flag | Role | What it does |
+| --- | --- | --- |
+| `--role host` or `--role member` | both | Required. |
+| `--node-id <id>` | both | This machine's name in the fleet. A host uses the short host name on first install and keeps its saved node ID on reruns; an explicit `--node-id` must match it. A member has to give it on its first install. |
+| `--browser-origin <https origin>` | both | The browser approval address. Required on a host's first install; optional on a member. |
+| `--print-admit-line` | member | Print the terminal `cairn admit` fallback command. |
+| `--uplink-hostname <host>` | host | The hostname members connect to. Required on the first install. |
+| `--review-research-host <node>` | both | The machine that serves review and research. Required on the first install. |
+| `--uplink-url <wss url>` | member | The host's uplink, `wss://<uplink hostname>/connector`. Required on the first install. |
+| `--tunnel-name <name>` | host | The Cloudflare tunnel name. Defaults to `cairn`. |
+| `--tunnel-id <uuid>` and `--tunnel-credentials-file <absolute path>` | host | The tunnel you created, given together. |
+| `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
+| `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
+| `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
+| `--model-gateway-kinds <kinds>` | host | `claude`, `codex` or `claude,codex`, and only with `--model-gateway-machine`. `gemini` is refused for now. Without it, an install in an interactive terminal asks. Any other run uses the saved kinds, or on a first install the kinds installed on the host. |
+| `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
+| `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
+| `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
+| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. |
+| `--register-claude-corpus` | host | Register the corpus MCP server in Claude Code on an Apple Silicon Mac host. With this flag, use `--claude-executable <absolute path>` if Claude is outside PATH. |
+| `--allow-bypass` or `--no-allow-bypass` | both | Whether agents on this machine may start in bypass. See [Bypass](#bypass). |
+| `--session <name>` | both | Use a different herdr session. Windows accepts only `default`. |
+| `--herdr <absolute path>` | both | Use a different herdr binary. |
+| `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
+| `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Adding a gateway to a host that has none doesn't need it. |
+
+A member refuses host flags with `host options cannot be given to a member; a member runs no
+tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
+`--scheduled-review-repository` and `--review-data-host`.
+
+## Bypass
+
+New installs allow bypass. That only puts bypass on the menu: an agent starts with the normal
+permission prompts unless someone picks bypass for it. Install or rerun with `--no-allow-bypass`
+to take it off a machine, and with `--allow-bypass` to put it back. A machine with no saved bypass choice stays protected until you rerun it with `--allow-bypass`. A rerun with
+neither flag keeps what the machine has.
+
+## Admission from a macOS host
+
+The member asks for browser approval by default. Open the host's Cairn web app and approve the
+pending machine whose comparison code matches the member's screen. For a host without browser
+access, press Ctrl+C on the waiting member. Rerun `sh install.sh` or `install.ps1`
+on the member with the same options plus `--print-admit-line`. Run the printed
+command in a private terminal on the Mac. If the host is still in setup,
+replace `cairn admit` with the staged command the host printed and keep the
+arguments from the member. Keep the reusable machine credential out of messages, shared files
+and logs. The terminal fallback prints `admitted: <member node>` once the member joins the fleet.
+
+## Host checklist
+
+The host install prints this on a Mac:
+
+```text
+Sidecar passphrase: <printed once>
+1. Run cloudflared tunnel login on your own Cloudflare account.
+2. Run cloudflared tunnel create cairn; keep the printed tunnel id and credentials path.
+3. Rerun cairn install --role host --tunnel-id <uuid> --tunnel-credentials-file '<absolute path>'.
+4. Run cloudflared tunnel route dns <tunnel-id> <browser hostname> and cloudflared tunnel route dns <tunnel-id> <uplink hostname>.
+5. Create one Access application on <browser hostname> only, with one Allow policy for only your own email address. Do not allow a domain, group or everyone. Create no Access application on <uplink hostname>. Every admitted identity can control every fleet agent. Optionally rerun with --access-team-domain and --access-audience-tag.
+7. Members join using --uplink-url wss://<uplink hostname>/connector.
+7a. Run cloudflared tunnel route dns <tunnel-id> <relay hostname> for the model relay. Create no Access application on it.
+8. Run cairn corpus init.
+8b. Rerun cairn install --role host after corpus init.
+10. Review and research MCP host: <mcp host node>.
+Recovery: config <config path>; corpus folder <corpus folder>.
+```
+
+For the Access flags in step 5, also pass `--access-operator-email <email>` with the address from your Access policy. See [Operator access](operator-access.md).
+
+Step 7a appears only with a model gateway. On a rerun, the first line reads
+`Sidecar passphrase was set earlier; stored in <config path> (owner only).`
+
+## Listening ports
+
+A host install takes three optional port flags. Leave them out to keep the ports the fleet already runs.
+
+| Flag | Default | What it sets |
+| --- | --- | --- |
+| `--sidecar-port <port>` | `8420` | The sidecar's loopback port, which the browser hostname's tunnel ingress serves. |
+| `--uplink-port <port>` | `8422` | The loopback port the members' uplink hostname reaches. |
+| `--relay-port <port>` | `8424` | The model relay's loopback port. Gateway fleets only: an own-logins host refuses the flag. |
+
+Ports must be from 1024 to 65535, and no two can be the same. In a gateway fleet they also can't be
+a port the model gateway can hold on this machine, whichever kinds you chose: on the gateway machine,
+the balancer ports 3456 (Claude), 2455 and 1455 (Codex). On a client host, the client ports default
+to 13456 and 12455. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
+Members take none of the flags in the table.
+
+The install writes each port into the host config and the tunnel ingress. A rerun without a flag
+keeps the saved port, with or without `--overwrite`, including a port you edited by hand. A flag
+that changes a saved port needs `--overwrite`.
+
+## Other gateway machines
+
+To put the gateway on a different machine, give the host install these flags:
+
+```bash
+  --model-gateway-machine <gateway node> \
+  --relay-hostname <relay hostname>
+```
+
+## Member model routes
+
+When the host admits a member, it tells the member how the fleet reaches models, and the member
+follows that. If the fleet uses its own logins, the member writes no gateway route. If the fleet
+uses a gateway, the member writes routes only for the balancers the host declared, then restarts
+its connector. The gateway machine's member install needs `--model-gateway`, and no other member
+takes it. With that flag the install checks for Docker and runs the declared balancers. A gateway that runs
+only Codex needs no Claude CA. You never type or copy a gateway client key, because each machine
+gets its own from the plane after admission.
+
+Gateway Claude agents don't need a local Claude login. Claude Code may ask you to choose a
+theme, read its security notes, set up the terminal, trust the project folder or approve its
+MCP servers. Answer those in the agent's pane. If the agent inherits `ANTHROPIC_API_KEY` from
+its environment, Claude Code may ask whether to use that key.
+
+Gateway Claude agents can't use your Claude account's connectors, `/schedule` or Remote Control.
+If managed settings require a login method or organization, the spawn refuses.
+Claude Code's
+[authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)
+and [login restrictions](https://code.claude.com/docs/en/authentication#restrict-login-to-your-organization)
+explain those limits. A `claude` started inside a gateway agent uses the same gateway.
+
+Install the gateway machine before the other members. If the gateway runs Claude and a member
+joins before the gateway machine has connected, the member stops with `<gateway node> has not reported its gateway certificate yet; rerun once it is connected.`
+Once the gateway machine is connected, rerun the same member install.
+
+Each member keeps its route in `fleet-mode.json` in its connector's state directory, and the
+connector reads that file before every spawn. On a member's first install, spawns wait until
+admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
+keeps refusing spawns until a rerun writes the route. Only an install changes that file; nothing
+the host says while the fleet is running does.
+
+To add an agent kind, rerun the host install with every kind you want in
+`--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
+hostname flags. If the gateway is a member, rerun its install with `--model-gateway` next. The
+balancers you already have keep their containers, account volumes and logins. Members don't pick
+up the new kind on their own, so rerun each member's install after that.
+
+Removing a kind needs `--overwrite`. The installer leaves that kind's balancer container as it is
+and names each one it left. A running container keeps running, and keeps its account volume.
+
+If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
+to start before anything launches on the member. The member install prints
+`Gateway lacks <kind>; rerun the gateway install with <kind>.` and finishes for the kinds the
+gateway does run. To fix it, add the kind in the order above.
+
+If a member's flags don't match the host's choice, see
+[Model gateway flags](troubleshooting.md#model-gateway-flags).
+
+A route on disk doesn't prove a model answers. A spawn refuses when the gateway can't be
+reached, so spawn one agent of each kind to check.
+
+## Linux limitation
+
+Host installation on Linux is unavailable. The command refuses before writing anything. Use a
+macOS or Windows host.
+
+## Windows host with own logins
+
+For a manual Windows host install with local agent logins, run the following:
+
+```powershell
+cairn install --role host `
+  --node-id <host node> `
+  --browser-origin https://<browser hostname> `
+  --uplink-hostname <uplink hostname> `
+  --review-research-host <mcp host node>
+```
+
+## Windows host checklist
+
+A Windows host prints the same checklist as a Mac, plus a step 9 that a Mac doesn't print:
+
+```text
+9. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
+```
+
+## Windows WSL gateway
+
+If Docker on Windows itself is missing or not running, Cairn runs `wsl.exe --exec docker` instead, so
+Docker inside WSL works too. The default WSL distro stops unless something on the Windows side
+keeps it running. Run `cairn setup` on the gateway machine: its readiness step installs the
+`cairn-wsl-holder` task when Docker runs in WSL. Don't create the task by hand: setup can't read a
+hand-made task and stops with `Cannot check WSL holder`. If you made one from an earlier version of
+this page, delete it first with `Unregister-ScheduledTask -TaskName cairn-wsl-holder`, then run
+`cairn setup` again. The holder restarts WSL on its own after a restart such as `wsl --shutdown`.
+
+To check, run `Get-ScheduledTask -TaskName 'cairn-wsl-holder' | Select-Object TaskName, State`
+and `wsl.exe --exec docker info`. The task's State should be `Running`, and Docker should show a
+Server section. That shows only that WSL is staying up.
+
+## Host install output
+
+Registering services and waiting for readiness and admission can take minutes. The install names
+each step on stderr as `cairn: <step>`, and each wait counts the seconds, for example
+`cairn: waiting for services to start (42s)`. As long as the count goes up the install is still
+waiting, and the last line says whether the wait worked. The full checklist is in
+[Host checklist](#host-checklist).
+
+A finished install prints `wrote the host config for node <node> to <config path> (mode 0600,
+owner only)` and exits 0. Exit 1 is a refusal, printed as `cairn: <reason>`, and exit 2 is a
+mistake in the command. Exit 3 prints `Plane applied and ready. Notifications unconfirmed.` and
+a `Retry record:` path. The fleet is up but the notification service didn't confirm, so rerun the
+install to try again.
+
+Exit 4 means the config was written but Claude corpus registration failed. If notifications are
+also unconfirmed, it keeps exit 3 and the retry record.
+
+The installer can't create the tunnel, the DNS records or the Access application for you. Those
+are checklist steps you do yourself.
+
+With a model gateway, the host writes the model relay, sends its own agents through the gateway,
+and prints step 7a. When the gateway is the host itself, the install also checks for Docker,
+starts the declared balancers and prints only their account login steps. A rerun without the
+gateway flags keeps the saved choice. Adding the gateway flags to a host installed without them
+adds the gateway; moving it to another machine or relay hostname needs `--overwrite`. To add a
+gateway through setup, see [Add a model gateway](day-two.md#add-a-model-gateway). If you installed
+with `cairn setup`, add it that way rather than with these flags: the flags leave setup's saved
+answers without a relay hostname, and the next upgrade stops. On a member, rerun `cairn setup`
+rather than `cairn install` after the gateway sign-in finishes. With a Claude gateway, a member run
+earlier refuses and stops that member's new agents until a later rerun; with a Codex-only gateway,
+it switches to a gateway that isn't ready yet.
+
+## Member install output
+
+```text
+Review host: <mcp host node>
+Approve this machine at <origin>
+Code: <comparison code>
+```
+
+Without a browser address, the instruction is `Approve this machine in the host's Cairn web app.`
+The member keeps checking for approval for ten minutes from the first pending acknowledgment,
+showing progress. Once admission is confirmed, it prints
+`admitted: the sidecar acknowledged this member; feed and spawn readiness are separate checks`.
+On Windows, the line after the review host line is `Keep this Windows user signed in; Cairn's tasks run only in that session.`
+
+With `--print-admit-line`, the member prints the credential warning and one `cairn admit`
+command for a private terminal on the host instead of the browser approval lines. This terminal
+fallback waits up to ten minutes, like the browser path.
+If the host refuses a browser join, the default path prints
+`Rerun with --print-admit-line for terminal approval.`
+
+## Corpus init output
+
+`cairn corpus init` prints one line once the corpus is ready:
+
+```text
+Corpus ready: <corpus folder>
+```
+
+## Prerequisite versions
+
+Cairn requires Node `22.23.4` in `.nvmrc` and pnpm `11.2.2` in `package.json`. Use pnpm for
+this workspace. The installer refuses every other Node version, the current LTS included, and
+prints `cairn install refuses to run under Node <version>; this repository pins Node <pin>
+(.nvmrc). Nothing was written.` Use the Node that the bootstrap installs.
+
+On Windows, if you switch Node installations, keep the Node path that Cairn recorded working.
+Setup installs cloudflared in Cairn's tools folder if it isn't already installed, and adds it to
+PATH for new shells.
+
+## Optional CLI telemetry
+
+CLI command telemetry is off unless both `OTEL_EXPORTER_OTLP_ENDPOINT` and
+`OTEL_EXPORTER_OTLP_HEADERS` are nonempty in the command's environment. Set the endpoint to
+your collector's base URL. Cairn posts OTLP HTTP/JSON logs to its `/v1/logs` path. Headers use
+comma-separated `name=value` pairs with percent-encoded values, such as `%20` for a space.
+
+Telemetry sends the command or helper name, duration, exit code, machine name, repository name
+and available lane identifiers. The repository name comes from the Git origin URL, without
+the `.git` suffix; a checkout with no origin sends `unset`. Cairn never prints the headers.
+Delivery has a two-second limit; a failure leaves the command's output and exit code unchanged.
+There is no local telemetry spool.
+
+## Rollback
+
+Downgrade the members before the host. A newer connector may not connect to an older host.
+
+Before changing a member's config, install saves a private copy beside it as
+`config.json.<UTC time>.<id>.member-backup` and prints `Saved previous config: <path>`.
+The copy has the same owner-only access and secrets as the config. To roll back, stop the
+services, restore the copy over `config.json` and start the matching release. Delete copies
+when you no longer need them. Uninstall removes them, so copy one elsewhere first if needed.
+
+When you roll the host back, stop the sidecar and delete every `<statePath>.turn-completions.sqlite*` file, where `<statePath>` is `sidecar.fleet.statePath`, before you start the older release. By default that is `fleet-revocation.json.turn-completions.sqlite*` in the `cairn` state folder. Otherwise a later upgrade can repeat one finished notice per lane.
+
+If a member config contains `agentRuntimeCredentials`, leave it in place for rollback.
+Install preserves it and ignores its value; the release you roll back to may need it.
+
+A release from before the version 2 tracked work store refuses it, so tracked work reads
+stay off. Before installing a newer release, stop the sidecar and run
+`cairn tracked-work backup <new absolute folder>`. It copies the tracked work store and the
+operator asks database into that folder, along with `operator-rulings` if present. It prints each file's SHA-256 and the tracked work
+store's version (the asks database has no version and shows `version 0`). If
+`backup` prints the usage list, the installed release predates it: use the steps below instead. To roll back,
+stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
+Both commands refuse with `A sidecar holds the stores. Stop it first.` while the sidecar runs.
+
+Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
+`cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
+`sidecar.fleet.statePath` if you set that), then start the older release. It creates an empty
+store, so register your tracked projects again; reads come back on their own. Nothing reads the
+moved file back. Each future store migration adds its own line here.
+
+A release that keeps a member's history after a cancellation stores it while the store stays at version 2. An older
+release still opens that store, but a read of any project that kept such history then fails, and the page shows
+`Could not read tracked work` until you restore the backup. Other projects still read. Take the backup above
+before upgrading.
+
+A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
+read of that project, with no store migration. An older release then fails every project's page and summary with
+`Could not read tracked work` until you restore the backup taken before the upgrade.
+
+A release that records state names on each tracked member's moves adds them on its first read of each project,
+with no store migration. Once any tracked project has recorded moves, an older release fails every project's page
+and summary with `Could not read tracked work` until you restore the backup taken before the upgrade.
+
+A release that stores each tracked project's Linear project ID moves the store to version 5. An older release
+refuses a version 5 store, so tracked work reads stay off until you restore the backup above. A restored store has
+no project IDs; the next poll of each project fills them again.
+
+## Uninstall details
+
+[Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
+Linux uninstall refuses before changing anything. Without a terminal, the preview exits 1
+with `Uninstall requires --yes; no changes made.`
+
+Cairn removes its services, config, setup answers, rollback copies, credentials, keys, logs,
+locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
+It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
+
+It removes a recorded Cloudflare tunnel only when the receipt names its ID and an available
+cloudflared. If tunnel deletion fails, it stops before removing anything else.
+It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global
+Git credential helpers only if they haven't changed. It names protected files or edits it
+can't check and leaves them alone.
+
+On macOS, uninstall removes the `cairn-corpus` registration setup added to Claude Code or Codex.
+If the herdr binary is still the one Cairn signed, uninstall restores the original copy.
+For older GitHub-backed corpus installs, uninstall also removes recorded sync and
+snapshot jobs and their state. It removes a deploy key only if setup created
+it and no checkout still uses it. It removes the GitHub host line that setup
+added to SSH `known_hosts` and removes empty SSH files or folders only if
+setup created them.
+
+### What to remove yourself
+
+The output names each item it leaves and tells you how to remove it:
+
+- Git checkouts, worktrees, the corpus folder and agent logins stay.
+- herdr's own folder and GitHub CLI's sign-in stay because other tools use them.
+- Windows agent MCP registrations stay, with the `mcp remove` command to run. A registration
+  that doesn't match the one setup added stays on any platform.
+- On macOS, the `herdr local code signing` keychain identity, Screen Recording permission and
+  any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
+- Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
+- Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
+- On older GitHub-backed corpus installs, a member?s snapshot key stays if it belongs to another machine.
+- Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
+  stay. The tunnel stays unless uninstall says it deleted it.
+
+### Agent CLIs
+
+Uninstall keeps your agent CLIs and their logins. For a CLI recorded as installed by setup,
+it asks whether to remove it. Without a terminal, it keeps it and says so. To remove those
+recorded CLIs without a question:
+
+```text
+cairn uninstall --yes --remove-agent-clis
+```
+
+It never removes a CLI that existed before setup or a login.
+
+### When cleanup is incomplete
+
+If uninstall can't inspect an agent config or login keychain, or a removal doesn't read back
+as done, it continues with the other removals, then prints
+`Cairn uninstall finished with problems; see the lines above.` and exits 1.
+
+A changed or foreign service definition or a missing Windows launcher task
+can stop uninstall earlier. On older GitHub-backed corpus installs, an
+unexpected snapshot job can also stop it. If the old corpus records and
+checkouts disagree, Cairn keeps the corpus deploy key. The install record
+stays for a rerun. Fix what the output names and rerun uninstall.
+
+On a member, a confirmed revoke prints `Registry revoked: <node>` and
+`On the host: cairn revoke <node> --restart-sidecar`. Run that host command to check teardown.
+If the host refuses or doesn't answer, local removal proceeds, exits 1 and prints
+`On the host: cairn revoke <node>`. With a gateway key, it also warns that host cleanup is
+unconfirmed. Follow [Revoke recovery](troubleshooting.md#revoke-recovery).
+
+A rerun with nothing left prints `Nothing to remove.` If only manual cleanup remains, it
+prints `Nothing else to remove; remove the items above by hand.`
+
+## Lane options and recovery
+
+The [lane command](day-two.md#start-an-agent-on-another-machine) needs `--model <model>` and
+`--effort <effort>`, unless a `--template` sets both or `--resume` continues a session. Without
+them it prints `cairn: lane start needs --model and --effort (pass both, or a --template that sets both)`
+and exits 2. It also accepts `--bypass`, which works only if the target machine allows it.
+`--parent <name>` names an agent on the machine running the command. Without it, a command
+inside herdr follows your parent chain to your orchestrator; outside herdr it has no parent.
+
+Success prints these lines, then exits 0:
+
+```text
+started <name> on <node> in <pane> under <parent>
+Cairn agent ID <id>
+workspace trust: <outcome>
+brief submitted
+```
+
+An unparented lane prints `standalone` in place of `under <parent>` and adds a `No parent orchestrator` line. `unreported` means the
+reply has no trust outcome. For a Claude lane, check for a trust question unless the outcome
+is `seeded` or `already-trusted`.
+
+`started-not-delivered` means the agent started without its brief. `delivery-unconfirmed`
+means Cairn couldn't confirm delivery. Both exit non-zero and say `do not retry`.
+Check the named pane and answer any first-run question before sending the brief yourself.
+If the spawn relay is unavailable, upgrade the host before its members; downgrade members
+before the host when rolling back.
+
+## Claude corpus registration on macOS
+
+Run `cairn mcp install` to save the `cairn-corpus` user registration through mcp-mux.
+It finds Claude Code in your login shell and requires version 2.1.302 or newer.
+Use `--claude-executable <absolute path>` to select another copy. Rerunning repairs interrupted
+writes. An existing registration with no Cairn ownership record needs
+`--adopt-claude-registration` to replace it; adoption can't restore its unknown definition.
+
+`cairn install` registers these tools only with `--register-claude-corpus`.
+`Registration saved` confirms it was saved. Check an active session separately;
+project or local registrations can override user scope.
+If registration fails after config is written, install exits 4 and says so.
+Run `cairn mcp install` to try again. If install also prints `Notifications unconfirmed.`,
+it exits 3 instead; rerun `cairn install` to retry notifications.
+
+The `cairn` alias can coexist with `cairn-corpus`. Remove the alias only when you choose to,
+with `claude mcp remove cairn --scope user`.

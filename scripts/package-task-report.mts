@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { appendFile, readFile } from "node:fs/promises";
+import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
+import { touchedNightlyPackageLaunches } from "./ci-nightly-selection.mts";
+import { TOUCHED_NIGHTLY_PROGRESS_SCOPE } from "./test-file-progress.mts";
+import { isMainModule } from "./main-module.mts";
+
+/**
+ * Runs packages with individual ceilings (--task) or one shared budget (--touched-nightly-only) and
+ * writes a per-package results table. CI's Windows job uses it so a hung suite costs one row
+ * instead of the whole report (CAI-1982).
+ *
+ *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--exclude <package>]... [--allow-empty]
+ *   node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
+ *
+ * Exits 1 when a package fails, times out, misses the shared deadline, or counts no tests in test mode.
+ * An empty selection also exits 1 unless --allow-empty applies. Usage and selection errors exit 2.
+ */
+
+/** A count the output never printed stays undefined rather than reading as zero. */
+export type TestCounts = Readonly<{ tests: number; pass: number | undefined; fail: number | undefined; cancelled: number | undefined; skipped: number | undefined }>;
+export type PackageOutcome = "passed" | "failed" | "timed out" | "no tests" | "not started";
+export type PackageResult = Readonly<{
+  packageName: string;
+  outcome: PackageOutcome;
+  exitCode: number | null;
+  seconds: number;
+  counts: TestCounts | undefined;
+}>;
+export type RunOutput = Readonly<{ exitCode: number | null; timedOut: boolean; output: string; counts?: TestCounts | undefined }>;
+export type RunPackage = (packageName: string, started: number) => Promise<RunOutput | undefined>;
+
+const NONEXISTENT_COMMAND = "<NONEXISTENT>";
+const OUTPUT_TAIL_CHARACTERS = 65_536;
+
+/** Packages with a real command for the task in turbo's --dry=json selection, sorted. */
+export function packagesFromSelection(selectionJson: string, task: string, excluded: ReadonlySet<string>): readonly string[] {
+  const selection = JSON.parse(selectionJson) as { tasks?: unknown };
+  if (!Array.isArray(selection.tasks)) throw new Error("the selection has no tasks list");
+  const packages = new Set<string>();
+  for (const entry of selection.tasks as { task?: unknown; package?: unknown; command?: unknown }[]) {
+    if (typeof entry.task !== "string" || typeof entry.package !== "string" || typeof entry.command !== "string") {
+      throw new Error("the selection has a task without task, package and command strings");
+    }
+    if (entry.task === task && entry.command !== NONEXISTENT_COMMAND && !excluded.has(entry.package)) packages.add(entry.package);
+  }
+  return [...packages].sort();
+}
+
+const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, "gu");
+const VITEST_TESTS = /^\s*Tests\s+(.+?)\s+\((\d+)\)\r?$/u;
+const NODE_COUNT_LINE = /^\S* ?(?:tests|pass|fail|cancelled|skipped) \d+\r?$/u;
+
+function testSummaries(output: string): TestCounts[] {
+  const plain = output.replaceAll(ANSI_COLOR, "");
+  const sources: TestCounts[] = [];
+  const nodeSummaries = [...plain.matchAll(/^\S* ?tests (\d+)\r?$/gmu)];
+  for (const [index, summary] of nodeSummaries.entries()) {
+    const section = plain.slice(summary.index + summary[0].length, nodeSummaries[index + 1]?.index);
+    const count = (name: string): number | undefined => {
+      const value = new RegExp(`^\\S* ?${name} (\\d+)\\r?$`, "mu").exec(section)?.[1];
+      return value === undefined ? undefined : Number(value);
+    };
+    sources.push({ tests: Number(summary[1]), pass: count("pass"), fail: count("fail"), cancelled: count("cancelled"), skipped: count("skipped") });
+  }
+  for (const match of plain.matchAll(new RegExp(VITEST_TESTS, "gmu"))) {
+    // Vitest omits zero counts, so "30 passed (30)" means nothing failed or was skipped.
+    const part = (name: string): number => Number(new RegExp(`(\\d+) ${name}`, "u").exec(match[1] ?? "")?.[1] ?? 0);
+    sources.push({ tests: Number(match[2]), pass: part("passed"), fail: part("failed"), cancelled: undefined, skipped: part("skipped") });
+  }
+  return sources;
+}
+
+function sumTestCounts(sources: TestCounts[]): TestCounts | undefined {
+  if (sources.length === 0) return undefined;
+  const sum = (field: "pass" | "fail" | "cancelled" | "skipped"): number | undefined => {
+    const values = sources.map((source) => source[field]).filter((value) => value !== undefined);
+    return values.length === 0 ? undefined : values.reduce((total, value) => total + value, 0);
+  };
+  return {
+    tests: sources.reduce((total, source) => total + source.tests, 0),
+    pass: sum("pass"),
+    fail: sum("fail"),
+    cancelled: sum("cancelled"),
+    skipped: sum("skipped"),
+  };
+}
+
+/** Sums the closing counts of each node:test spec or Vitest run in a package's output. */
+export function parseTestCounts(output: string): TestCounts | undefined {
+  return sumTestCounts(testSummaries(output));
+}
+
+function outcomeOf(run: RunOutput, counts: TestCounts | undefined, requireTests: boolean): PackageOutcome {
+  if (run.timedOut) return "timed out";
+  if (run.exitCode !== 0) return "failed";
+  // An exit 0 that ran nothing (a glob that matched no files, a script that skipped its runner) is not a pass.
+  if (requireTests && (counts === undefined || counts.tests === 0)) return "no tests";
+  return "passed";
+}
+
+export type RunOptions = Readonly<{ requireTests: boolean; onResult?: (result: PackageResult) => Promise<void>; clock?: () => number }>;
+
+export async function runPackages(packages: readonly string[], runPackage: RunPackage, options: RunOptions): Promise<PackageResult[]> {
+  const clock = options.clock ?? Date.now;
+  const results: PackageResult[] = [];
+  for (const packageName of packages) {
+    const started = clock();
+    const run = await runPackage(packageName, started);
+    const counts = run === undefined ? undefined : "counts" in run ? run.counts : parseTestCounts(run.output);
+    const result: PackageResult = run === undefined ? {
+      packageName, outcome: "not started", exitCode: null, seconds: 0, counts,
+    } : {
+      packageName,
+      outcome: outcomeOf(run, counts, options.requireTests),
+      exitCode: run.exitCode,
+      seconds: Math.round((clock() - started) / 1000),
+      counts,
+    };
+    results.push(result);
+    await options.onResult?.(result);
+  }
+  return results;
+}
+
+export function renderEmpty(task: string): string {
+  return `### ${task} by package\n\nNo package has a ${task} task in the selection.\n`;
+}
+
+export function renderHeader(task: string): string {
+  return [`### ${task} by package`, "", "| Package | Result | Tests | Pass | Fail | Cancelled | Skipped | Seconds |", "| --- | --- | --- | --- | --- | --- | --- | --- |", ""].join("\n");
+}
+
+export function renderRow(result: PackageResult): string {
+  const cell = (value: number | undefined): string => (value === undefined ? "" : String(value));
+  const counts = result.counts;
+  const outcome = result.outcome === "failed" ? `failed (exit ${String(result.exitCode)})` : result.outcome;
+  return `| ${result.packageName} | ${outcome} | ${cell(counts?.tests)} | ${cell(counts?.pass)} | ${cell(counts?.fail)} | ${cell(counts?.cancelled)} | ${cell(counts?.skipped)} | ${String(result.seconds)} |\n`;
+}
+
+export function renderClosing(results: readonly PackageResult[]): string {
+  const passed = results.filter((result) => result.outcome === "passed").length;
+  return `\n${String(passed)} of ${String(results.length)} passed.\n`;
+}
+
+export type Launch = Readonly<{ command: string; args: readonly string[]; shell: boolean; cwd?: string; env?: NodeJS.ProcessEnv }>;
+export type Ceiling = (expire: () => void) => () => void;
+
+function readLines(accept: (line: string) => void): (chunk: string) => void {
+  let partial: string | undefined = "";
+  return (chunk) => {
+    const lines = chunk.split("\n");
+    const remainder = lines.pop()!;
+    for (const line of lines) {
+      if (partial !== undefined && partial.length + line.length <= OUTPUT_TAIL_CHARACTERS) accept(partial + line);
+      partial = "";
+    }
+    if (partial !== undefined) {
+      partial = partial.length + remainder.length <= OUTPUT_TAIL_CHARACTERS ? partial + remainder : undefined;
+    }
+  };
+}
+
+function captureSummaries() {
+  const summaries: string[] = [];
+  const read = readLines(line => {
+    const plain = line.replaceAll(ANSI_COLOR, "");
+    if (NODE_COUNT_LINE.test(plain) || VITEST_TESTS.test(plain)) summaries.push(plain);
+  });
+  return { read, finish: () => { read("\n"); return testSummaries(summaries.join("\n")); } };
+}
+
+/** Runs one launch, streaming its output, and kills its whole process tree when the ceiling expires. */
+export function runLaunch(launch: Launch, ceiling: Ceiling, onOutput: (chunk: string) => void = (chunk) => process.stdout.write(chunk)): Promise<RunOutput> {
+  return new Promise((resolve) => {
+    const isWindows = process.platform === "win32";
+    const child = spawn(launch.command, [...launch.args], {
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: launch.shell,
+      cwd: launch.cwd,
+      env: launch.env,
+      detached: !isWindows,
+      windowsHide: true,
+    });
+    let output = "";
+    let timedOut = false;
+    const capture = (read: (chunk: string) => void) => (chunk: string): void => {
+      read(chunk);
+      output = (output + chunk).slice(-OUTPUT_TAIL_CHARACTERS);
+      onOutput(chunk);
+    };
+    const stdout = captureSummaries();
+    const stderr = captureSummaries();
+    child.stdout.setEncoding("utf8").on("data", capture(stdout.read));
+    child.stderr.setEncoding("utf8").on("data", capture(stderr.read));
+    const cancel = ceiling(() => {
+      timedOut = true;
+      if (child.pid === undefined) return;
+      if (isWindows) {
+        spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => undefined);
+      } else {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // The group already exited between the ceiling firing and the kill.
+        }
+      }
+    });
+    let launchError: Error | undefined;
+    child.on("error", (error) => { launchError = error; });
+    child.on("close", (code) => {
+      cancel();
+      if (launchError !== undefined) output = `${output}\n${launchError.message}\n`.slice(-OUTPUT_TAIL_CHARACTERS);
+      const counts = sumTestCounts([...stdout.finish(), ...stderr.finish()]);
+      resolve({ exitCode: launchError === undefined ? code : null, timedOut, output, counts });
+    });
+  });
+}
+
+function timerCeiling(milliseconds: number): Ceiling {
+  return (expire) => {
+    const timer = setTimeout(expire, milliseconds);
+    return () => clearTimeout(timer);
+  };
+}
+
+type Timing = Readonly<{ budgetMinutes: number } | { ceilingMinutes: number }>;
+
+type ReportOptions = RunOptions & Readonly<{
+  ceilingFactory?: (milliseconds: number) => Ceiling;
+  launch?: typeof runLaunch;
+  write?: (text: string) => void;
+  finish?: (text: string) => Promise<void>;
+}>;
+
+export async function reportPackages(launches: ReadonlyMap<string, Launch>, task: string, timing: Timing, options: ReportOptions): Promise<number> {
+  const clock = options.clock ?? (() => performance.now());
+  const ceilingFactory = options.ceilingFactory ?? timerCeiling;
+  const launch = options.launch ?? runLaunch;
+  const write = options.write ?? ((text: string) => { process.stdout.write(text); });
+  const shared = "budgetMinutes" in timing;
+  const minutes = shared ? timing.budgetMinutes : timing.ceilingMinutes;
+  const milliseconds = minutes * 60_000;
+  const deadline = shared ? clock() + milliseconds : undefined;
+  const budgetLabel = `shared ${String(minutes)}-minute budget`;
+  const runPackage: RunPackage = async (packageName, started) => {
+    const remaining = deadline === undefined ? milliseconds : deadline - started;
+    if (remaining <= 0) {
+      write(`${packageName} ${task}: not started (${budgetLabel} expired)\n`);
+      return undefined;
+    }
+    write(`::group::${packageName} ${task}\n`);
+    const run = await launch(launches.get(packageName)!, ceilingFactory(remaining), write);
+    const timeout = shared ? `timed out at the ${budgetLabel}` : `timed out after ${String(minutes)} minutes`;
+    const status = run.timedOut ? timeout : `exit ${String(run.exitCode)}`;
+    write(`::endgroup::\n${packageName} ${task}: ${status}\n`);
+    return run;
+  };
+  const results = await runPackages([...launches.keys()], runPackage, { ...options, clock });
+  write(`\n${renderHeader(task)}${results.map(renderRow).join("")}${renderClosing(results)}`);
+  if (options.finish) await options.finish(renderClosing(results));
+  return results.every((result) => result.outcome === "passed") ? 0 : 1;
+}
+
+type Arguments = Readonly<
+  { touchedNightlyOnly: true; budgetMinutes: number }
+  | { touchedNightlyOnly: false; ceilingMinutes: number; task: string; selection: string; excluded: ReadonlySet<string>; allowEmpty: boolean }
+>;
+
+export function parseArguments(argv: readonly string[]): Arguments {
+  let task: string | undefined;
+  let selection: string | undefined;
+  let ceilingMinutes: number | undefined;
+  let budgetMinutes: number | undefined;
+  let allowEmpty = false;
+  let touchedNightlyOnly = false;
+  const excluded = new Set<string>();
+  let index = 0;
+  while (index < argv.length) {
+    const flag = argv[index];
+    switch (flag) {
+      case "--allow-empty":
+        allowEmpty = true;
+        index += 1;
+        continue;
+      case "--touched-nightly-only":
+        touchedNightlyOnly = true;
+        index += 1;
+        continue;
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${String(flag)} needs a value`);
+    if (flag === "--task") task = value;
+    else if (flag === "--selection") selection = value;
+    else if (flag === "--ceiling-minutes" && /^[1-9]\d*$/u.test(value)) ceilingMinutes = Number(value);
+    else if (flag === "--budget-minutes" && /^[1-9]\d*$/u.test(value) && Number(value) * 60_000 <= 2_147_483_647) budgetMinutes = Number(value);
+    else if (flag === "--exclude") excluded.add(value);
+    else throw new Error(`unknown or malformed argument ${String(flag)} ${value}`);
+    index += 2;
+  }
+  if (touchedNightlyOnly) {
+    if (budgetMinutes === undefined || ceilingMinutes !== undefined || task !== undefined || selection !== undefined || allowEmpty || excluded.size > 0) {
+      throw new Error("usage: --touched-nightly-only --budget-minutes <positive integer>");
+    }
+    return { touchedNightlyOnly, budgetMinutes };
+  }
+  if (budgetMinutes !== undefined) {
+    throw new Error("--budget-minutes requires --touched-nightly-only");
+  }
+  if (task === undefined || selection === undefined || ceilingMinutes === undefined) {
+    throw new Error("--task, --selection and --ceiling-minutes are required");
+  }
+  return { touchedNightlyOnly, task, selection, ceilingMinutes, excluded, allowEmpty };
+}
+
+async function packageLaunches(parsed: Arguments): Promise<Map<string, Launch>> {
+  if (parsed.touchedNightlyOnly) {
+    const launches = touchedNightlyPackageLaunches(process.env.CAIRN_TOUCHED_NIGHTLY_TESTS);
+    if (launches.size === 0) throw new Error("No touched nightly-only test files selected");
+    return new Map([...launches].map(([name, launch]) => [name, {
+      ...launch, env: { ...launch.env, CAIRN_TEST_FILE_PROGRESS_SCOPE: TOUCHED_NIGHTLY_PROGRESS_SCOPE },
+    }]));
+  }
+  const packages = packagesFromSelection(await readFile(parsed.selection, "utf8"), parsed.task, parsed.excluded);
+  return new Map(packages.map(name => [name, {
+    // pnpm is a .cmd shim on Windows, which Node starts only through a shell.
+    command: "pnpm", args: ["--filter", name, "run", parsed.task], shell: process.platform === "win32",
+  }]));
+}
+
+async function main(): Promise<number> {
+  let parsed: Arguments;
+  let launches: Map<string, Launch>;
+  try {
+    parsed = parseArguments(process.argv.slice(2));
+    launches = await packageLaunches(parsed);
+  } catch (error) {
+    process.stderr.write(`package-task-report: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  }
+  const task = parsed.touchedNightlyOnly ? "Touched nightly-only tests" : parsed.task;
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  const summarize = async (text: string): Promise<void> => {
+    if (summaryPath !== undefined && summaryPath !== "") await appendFile(summaryPath, text);
+  };
+  if (launches.size === 0) {
+    process.stdout.write(renderEmpty(task));
+    await summarize(`${renderEmpty(task)}\n`);
+    return !parsed.touchedNightlyOnly && parsed.allowEmpty ? 0 : 1;
+  }
+  await summarize(renderHeader(task));
+  return reportPackages(launches, task, parsed, {
+    requireTests: parsed.touchedNightlyOnly || task === "test",
+    onResult: (result) => summarize(renderRow(result)),
+    finish: (closing) => summarize(`${closing}\n`),
+  });
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
+  const started = process.hrtime.bigint();
+  try { process.exitCode = await main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
+  await emitHelperRun("package-task-report.mts", started, Number(process.exitCode), process.env);
+}

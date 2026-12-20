@@ -1,0 +1,18 @@
+{
+  "pin": "b86e568e32b09d814bced5e26683ff984d39d2cd",
+  "parserSha256": "eaf15e9a5577fa6109ec9c3bcf256f2464f83799f9db6ff8d65512149c76c11a",
+  "good": "_global/scorecard-v3-preview.md",
+  "previous": "_global/scorecard-v2-preview.md",
+  "invalid": "_global/invalid-preview.md",
+  "redacted": "_global/redacted-preview.md",
+  "cases": [
+    {"sourcePaths": ["_global/scorecard-v3-preview.md"]},
+    {"sourcePaths": ["_global/scorecard-v3-preview.md", "./_global/scorecard-v2-preview.md"]},
+    {},
+    {"sourcePaths": ["_global/invalid-preview.md"]},
+    {"sourcePaths": ["_global/scorecard-v3-preview.md"], "supersede": 4292},
+    {"sourcePaths": ["_global/scorecard-v3-preview.md"], "supersede": 4291, "acceptWidening": ["gemini"], "acceptShortfall": [{"seat": "gemini", "reason": "synthetic fixture"}]},
+    {"sourcePaths": ["_global/invalid-preview.md"], "supersede": 4292},
+    {"sourcePaths": ["_global/redacted-preview.md"], "supersede": 4292}
+  ]
+}

@@ -1,0 +1,1 @@
+export const LOCAL_TOOL_HANG_CEILING_MS = 300_000;

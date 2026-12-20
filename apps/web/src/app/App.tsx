@@ -1,0 +1,595 @@
+import { MachineNameSaveContext } from "../features/settings/fleet/FleetSettingsSection.tsx";
+import type { SaveMachineName } from "../shared/fleet/model.ts";
+import { RailGroupsContext } from "../features/fleet/state/useRailGroups.ts";
+import { RailGroupsStore } from "../features/fleet/state/railGroupsStore.ts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { RouterProvider } from "@tanstack/react-router";
+import { useCallback, useMemo, useState } from "react";
+
+import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
+import { useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
+import { OperatorAskProvider } from "./operator-asks.tsx";
+import { StuckStartsProvider } from "../features/fleet/index.ts";
+import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
+import {
+  LeaseProvider,
+  LeaseStateStore,
+  type LeaseKey,
+  type LeaseTransportContextValue,
+} from "../features/lease/index.ts";
+import {
+  SendProvider,
+  SendStateStore,
+  type SendTransportContextValue,
+} from "../features/send/index.ts";
+import { KeyboardStateStore } from "../features/keyboard/index.ts";
+import {
+  AnswerProvider,
+  AnswerStateStore,
+  type AnswerTransportContextValue,
+} from "../features/answer/index.ts";
+import {
+  SpawnProvider,
+  SpawnStateStore,
+  DirectoryProvider,
+  DirectoryListingStore,
+  DirectoryResolveStore,
+  PastConversationsStore,
+  type SessionListKind,
+  type SpawnTransportContextValue,
+} from "../features/spawn/index.ts";
+import {
+  KillProvider,
+  KillStateStore,
+  type KillTransportContextValue,
+} from "../features/kill/index.ts";
+import {
+  ForgetProvider,
+  ForgetStateStore,
+  type ForgetTransportContextValue,
+} from "../features/forget/index.ts";
+import {
+  RenameProvider,
+  RenameStateStore,
+  type RenameTransportContextValue,
+} from "../features/rename/index.ts";
+import {
+  RestartProvider,
+  RestartStateStore,
+  type RestartTransportContextValue,
+} from "../features/restart/index.ts";
+import {
+  CorpusInboxProvider,
+  CorpusProvider,
+  CorpusStateStore,
+  createOfflineInboxTransport,
+  type CorpusInboxTransport,
+  type CorpusTransportContextValue,
+} from "../features/corpus/index.ts";
+import {
+  PaneRecentProvider,
+  PaneRecentStore,
+  unconnectedRecentReader,
+  type PaneRecentTransportContextValue,
+} from "../features/recent-history/index.ts";
+import { ChatTranscriptProvider, resetChatTranscriptCaches } from "../features/chat/index.ts";
+import { GlossaryProvider } from "../features/chat/GlossaryPopover.tsx";
+import { FleetSourceProvider } from "../shared/fleet/source.js";
+import { ComposerDraftReleaser } from "../features/agent/index.ts";
+import type { FleetSource } from "../shared/fleet/source.js";
+import { BuildRevisionProvider } from "./BuildRevisionProvider.tsx";
+import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx";
+import { ExpiredSignInBanner } from "./components/RouteStates.tsx";
+import { createSignInExpiryGuard } from "../features/transport/hello.ts";
+import { JoinDialog } from "./components/JoinDialog.tsx";
+import {
+  AuthProvider,
+  clearStoredAuthToken,
+  storeAuthToken,
+} from "./auth.ts";
+import { router } from "./router.tsx";
+import { resetAppSessionState } from "./session.js";
+import type { AuthContext } from "./auth.ts";
+
+const queryClient = new QueryClient();
+const emptyAuthContext: AuthContext = {};
+
+export interface AppProps {
+  auth?: AuthContext;
+  fleetSource?: FleetSource;
+  // A story or test drives the shell with its own lease transport; the live app builds its own
+  // from the socket.
+  leaseStore?: LeaseStateStore;
+  claimLease?: (key: LeaseKey) => boolean;
+  renewLease?: (key: LeaseKey, epoch: number) => boolean;
+  releaseLease?: (key: LeaseKey, epoch: number) => boolean;
+}
+
+export function App({
+  auth = emptyAuthContext,
+  fleetSource,
+  leaseStore,
+  claimLease,
+  renewLease,
+  releaseLease,
+}: AppProps): React.JSX.Element {
+  const [token, setToken] = useState(auth.token);
+  const [signInExpired, setSignInExpired] = useState(false);
+  const signInExpiry = useMemo(() => createSignInExpiryGuard(setSignInExpired), []);
+  const setManagedToken = useCallback((nextToken: string): void => {
+    storeAuthToken(nextToken);
+    setToken(nextToken);
+  }, []);
+  const forgetManagedToken = useCallback((): void => {
+    clearStoredAuthToken();
+    setToken(undefined);
+  }, []);
+  const accessSession = auth.accessSession === true;
+  const managedAuth = useMemo<AuthContext>(() => ({
+    ...(token === undefined ? {} : { token }),
+    ...(accessSession ? { accessSession: true, signInExpiry, signInExpired } : {}),
+    setToken: setManagedToken,
+    forgetToken: forgetManagedToken,
+  }), [accessSession, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
+
+  if (fleetSource === undefined) {
+    return (
+      <>
+        {signInExpired ? <ExpiredSignInBanner /> : null}
+        <LiveApp auth={managedAuth} />
+      </>
+    );
+  }
+
+  return (
+    <AppContent
+      auth={managedAuth}
+      fleetSource={fleetSource}
+      {...(leaseStore === undefined ? {} : { leaseStore })}
+      {...(claimLease === undefined ? {} : { claimLease })}
+      {...(renewLease === undefined ? {} : { renewLease })}
+      {...(releaseLease === undefined ? {} : { releaseLease })}
+    />
+  );
+}
+
+function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
+  const railGroups = useMemo(() => new RailGroupsStore(), []);
+  const {
+    answerJoin,
+    source,
+    usage,
+    trackedWork,
+    operatorAsks,
+    stuckStarts,
+    saveMachineName,
+    fleetHealth,
+    publishApproval,
+    nodeId: sidecarNodeId,
+    leaseStore,
+    claimLease,
+    renewLease,
+    releaseLease,
+    sendStore,
+    keyboardStore,
+    answerStore,
+    spawnStore,
+    killStore,
+    forgetStore,
+    renameStore,
+    parentStore,
+    restartStore,
+    directoryStore,
+    directoryResolveStore,
+    corpusStore,
+    status,
+    requestCorpusStatus,
+    requestCorpusListing,
+    readCorpus,
+    cancelCorpus,
+    inboxStore,
+    requestInbox,
+    promoteInbox,
+    discardInbox,
+    sendInput,
+    sendKeys,
+    sendTerminalReply,
+    takeoverAvailable,
+    effortKeysAvailable,
+    sendPrompt,
+    attachmentsNegotiated,
+    sendAnswer,
+    spawnAgent,
+    sendKill,
+    killTakeoverAvailable,
+    sendForget,
+    sendRename,
+    sendParent,
+    sendRestart,
+    restartAvailable,
+    listDirectory,
+    resolveDirectory,
+    pastConversationsStore,
+    listSessions,
+    paneRecentStore,
+    readPaneRecent,
+    chatTranscript,
+    glossary,
+    close,
+  } = useLiveFleetSource(auth, railGroups);
+  const resetFleetSource = useCallback((): void => {
+    source.reset();
+  }, [source]);
+  const inboxTransport = useMemo<CorpusInboxTransport>(() => ({
+    store: inboxStore,
+    ready: status === "authenticated",
+    requestInbox,
+    promote: promoteInbox,
+    discard: discardInbox,
+  }), [discardInbox, inboxStore, promoteInbox, requestInbox, status]);
+  return (
+    <BuildRevisionProvider connectionStatus={status}>
+      <JoinDialog source={source} answerJoin={answerJoin} />
+      <ChatTranscriptProvider value={chatTranscript}>
+      <GlossaryProvider source={glossary}>
+      <AppContent
+        auth={auth}
+        corpusHostNodeId={sidecarNodeId}
+        inboxTransport={inboxTransport}
+        claimLease={claimLease}
+        fleetSource={source}
+        usage={usage}
+        trackedWork={trackedWork}
+        operatorAsks={operatorAsks}
+        railGroups={railGroups}
+        stuckStarts={stuckStarts}
+        saveMachineName={saveMachineName}
+        fleetHealth={fleetHealth}
+        publishApproval={publishApproval}
+        leaseStore={leaseStore}
+        sendStore={sendStore}
+        keyboardStore={keyboardStore}
+        answerStore={answerStore}
+        spawnStore={spawnStore}
+        killStore={killStore}
+        forgetStore={forgetStore}
+        renameStore={renameStore}
+        parentStore={parentStore}
+        restartStore={restartStore}
+        directoryStore={directoryStore}
+        directoryResolveStore={directoryResolveStore}
+        renewLease={renewLease}
+        releaseLease={releaseLease}
+        sendInput={sendInput}
+        sendKeys={sendKeys}
+        sendTerminalReply={sendTerminalReply}
+        takeoverAvailable={takeoverAvailable}
+        effortKeysAvailable={effortKeysAvailable}
+        sendPrompt={sendPrompt}
+        attachmentsNegotiated={attachmentsNegotiated}
+        sendAnswer={sendAnswer}
+        spawnAgent={spawnAgent}
+        sendKill={sendKill}
+        killTakeoverAvailable={killTakeoverAvailable}
+        sendForget={sendForget}
+        sendRename={sendRename}
+        sendParent={sendParent}
+        sendRestart={sendRestart}
+        restartAvailable={restartAvailable}
+        listDirectory={listDirectory}
+        resolveDirectory={resolveDirectory}
+        pastConversationsStore={pastConversationsStore}
+        listSessions={listSessions}
+        paneRecentStore={paneRecentStore}
+        readPaneRecent={readPaneRecent}
+        corpusStore={corpusStore}
+        corpusReady={status === "authenticated"}
+        requestCorpusStatus={requestCorpusStatus}
+        requestCorpusListing={requestCorpusListing}
+        readCorpus={readCorpus}
+        cancelCorpus={cancelCorpus}
+        closeSocket={close}
+        resetFleetSource={resetFleetSource}
+      />
+      </GlossaryProvider>
+      </ChatTranscriptProvider>
+    </BuildRevisionProvider>
+  );
+}
+
+function AppContent({
+  auth,
+  corpusHostNodeId,
+  inboxTransport,
+  fleetSource,
+  usage,
+  trackedWork,
+  operatorAsks,
+  railGroups,
+  stuckStarts,
+  saveMachineName,
+  fleetHealth,
+  publishApproval,
+  leaseStore,
+  sendStore,
+  keyboardStore,
+  answerStore,
+  spawnStore,
+  killStore,
+  forgetStore,
+  renameStore,
+  parentStore,
+  restartStore,
+  claimLease,
+  renewLease,
+  releaseLease,
+  sendInput,
+  sendKeys,
+  sendTerminalReply,
+  takeoverAvailable,
+  effortKeysAvailable,
+  sendPrompt,
+  attachmentsNegotiated,
+  sendAnswer,
+  spawnAgent,
+  sendKill,
+  killTakeoverAvailable,
+  sendForget,
+  sendRename,
+  sendParent,
+  sendRestart,
+  restartAvailable,
+  directoryStore,
+  directoryResolveStore,
+  corpusStore,
+  corpusReady,
+  requestCorpusStatus,
+  requestCorpusListing,
+  readCorpus,
+  cancelCorpus,
+  listDirectory,
+  resolveDirectory,
+  pastConversationsStore,
+  listSessions,
+  paneRecentStore,
+  readPaneRecent,
+  closeSocket,
+  resetFleetSource,
+}: {
+  auth: AuthContext;
+  corpusHostNodeId?: string | undefined;
+  inboxTransport?: CorpusInboxTransport;
+  fleetSource: FleetSource;
+  usage?: UsageReader;
+  trackedWork?: TrackedWorkReader;
+  operatorAsks?: OperatorAskClient;
+  railGroups?: RailGroupsStore;
+  stuckStarts?: StuckStartsClient | undefined;
+  saveMachineName?: SaveMachineName | undefined;
+  fleetHealth?: FleetHealthReader;
+  publishApproval?: PublishApprovalControl;
+  leaseStore?: LeaseStateStore;
+  sendStore?: SendStateStore;
+  keyboardStore?: KeyboardStateStore;
+  answerStore?: AnswerStateStore;
+  spawnStore?: SpawnStateStore;
+  killStore?: KillStateStore;
+  forgetStore?: ForgetStateStore;
+  renameStore?: RenameStateStore;
+  parentStore?: ParentStateStore;
+  restartStore?: RestartStateStore;
+  directoryStore?: import("../features/spawn/directory.ts").DirectoryListingStore;
+  directoryResolveStore?: import("../features/spawn/directory.ts").DirectoryResolveStore;
+  corpusStore?: CorpusStateStore;
+  corpusReady?: boolean;
+  claimLease?: (key: LeaseKey) => boolean;
+  renewLease?: (key: LeaseKey, epoch: number) => boolean;
+  releaseLease?: (key: LeaseKey, epoch: number) => boolean;
+  sendInput?: SendTransportContextValue["sendInput"];
+  sendKeys?: SendTransportContextValue["sendKeys"];
+  sendTerminalReply?: SendTransportContextValue["sendTerminalReply"];
+  takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
+  effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
+  sendPrompt?: SendTransportContextValue["sendPrompt"];
+  attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
+  sendAnswer?: AnswerTransportContextValue["sendAnswer"];
+  spawnAgent?: SpawnTransportContextValue["spawnAgent"];
+  sendKill?: KillTransportContextValue["sendKill"];
+  killTakeoverAvailable?: KillTransportContextValue["takeoverAvailable"];
+  sendForget?: ForgetTransportContextValue["sendForget"];
+  sendRename?: RenameTransportContextValue["sendRename"];
+  sendParent?: ParentTransport["sendParent"];
+  sendRestart?: RestartTransportContextValue["sendRestart"];
+  restartAvailable?: RestartTransportContextValue["restartAvailable"];
+  listDirectory?: (nodeId: string, relativePath: string) => string | null;
+  resolveDirectory?: (nodeId: string, path: string) => string | null;
+  pastConversationsStore?: PastConversationsStore;
+  listSessions?: (nodeId: string, kind: SessionListKind, workingDirectory: string) => string | null;
+  paneRecentStore?: PaneRecentStore;
+  readPaneRecent?: PaneRecentTransportContextValue["readRecent"];
+  requestCorpusStatus?: CorpusTransportContextValue["requestStatus"];
+  requestCorpusListing?: CorpusTransportContextValue["requestListing"];
+  readCorpus?: CorpusTransportContextValue["readDocument"];
+  cancelCorpus?: NonNullable<CorpusTransportContextValue["cancelDocument"]>;
+  closeSocket?: () => void;
+  resetFleetSource?: () => void;
+}): React.JSX.Element {
+  const fallbackLeaseStore = useMemo(() => new LeaseStateStore(), []);
+  const fallbackSendStore = useMemo(() => new SendStateStore(), []);
+  const fallbackKeyboardStore = useMemo(() => new KeyboardStateStore(), []);
+  const fallbackAnswerStore = useMemo(() => new AnswerStateStore(), []);
+  const fallbackSpawnStore = useMemo(() => new SpawnStateStore(), []);
+  const fallbackKillStore = useMemo(() => new KillStateStore(), []);
+  const activeLeaseStore = leaseStore ?? fallbackLeaseStore;
+  const activeSendStore = sendStore ?? fallbackSendStore;
+  const activeKeyboardStore = keyboardStore ?? fallbackKeyboardStore;
+  const activeAnswerStore = answerStore ?? fallbackAnswerStore;
+  const activeSpawnStore = spawnStore ?? fallbackSpawnStore;
+  const activeKillStore = killStore ?? fallbackKillStore;
+  const fallbackForgetStore = useMemo(() => new ForgetStateStore(), []);
+  const activeForgetStore = forgetStore ?? fallbackForgetStore;
+  const fallbackParentStore = useMemo(() => new ParentStateStore(), []);
+  const parentTransport = useMemo<ParentTransport>(() => ({ store: parentStore ?? fallbackParentStore, sendParent: sendParent ?? (() => false) }), [fallbackParentStore, parentStore, sendParent]);
+  const fallbackRenameStore = useMemo(() => new RenameStateStore(), []);
+  const activeRenameStore = renameStore ?? fallbackRenameStore;
+  const fallbackRestartStore = useMemo(() => new RestartStateStore(), []);
+  const activeRestartStore = restartStore ?? fallbackRestartStore;
+  const fallbackDirectoryStore = useMemo(() => new DirectoryListingStore(), []);
+  const fallbackDirectoryResolveStore = useMemo(() => new DirectoryResolveStore(), []);
+  const fallbackInboxTransport = useMemo(createOfflineInboxTransport, []);
+  const activeDirectoryStore = directoryStore ?? fallbackDirectoryStore;
+  const activeDirectoryResolveStore = directoryResolveStore ?? fallbackDirectoryResolveStore;
+  const fallbackPastConversationsStore = useMemo(() => new PastConversationsStore(), []);
+  const activePastConversationsStore = pastConversationsStore ?? fallbackPastConversationsStore;
+  const fallbackCorpusStore = useMemo(() => new CorpusStateStore(), []);
+  const activeCorpusStore = corpusStore ?? fallbackCorpusStore;
+  const fallbackPaneRecentStore = useMemo(() => new PaneRecentStore(), []);
+  const activePaneRecentStore = paneRecentStore ?? fallbackPaneRecentStore;
+  const forgetToken = useCallback((): void => {
+    closeSocket?.();
+    resetAppSessionState({
+      queryClient,
+      leaseStore: activeLeaseStore,
+      sendStore: activeSendStore,
+      keyboardStore: activeKeyboardStore,
+      spawnStore: activeSpawnStore,
+      killStore: activeKillStore,
+      directoryStore: activeDirectoryStore,
+      paneRecentStore: activePaneRecentStore,
+      resetFleetSource,
+      resetChatTranscripts: resetChatTranscriptCaches,
+    });
+    activeCorpusStore.clear();
+    activeForgetStore.reset();
+    auth.forgetToken?.();
+  }, [
+    activeForgetStore,
+    activeKillStore,
+    activeLeaseStore,
+    activeDirectoryStore,
+    activeCorpusStore,
+    activePaneRecentStore,
+    activeSendStore,
+    activeKeyboardStore,
+    activeSpawnStore,
+    auth,
+    closeSocket,
+    resetFleetSource,
+  ]);
+  const contentAuth = useMemo<AuthContext>(() => ({
+    ...auth,
+    forgetToken,
+  }), [auth, forgetToken]);
+  const leaseTransport = useMemo<LeaseTransportContextValue>(() => ({
+    store: activeLeaseStore,
+    claimLease: claimLease ?? (() => false),
+    releaseLease: releaseLease ?? (() => false),
+    ...(renewLease === undefined ? {} : { renewLease }),
+  }), [activeLeaseStore, claimLease, releaseLease, renewLease]);
+  const sendTransport = useMemo<SendTransportContextValue>(() => ({
+    store: activeSendStore,
+    keyboardStore: activeKeyboardStore,
+    sendInput: sendInput ?? (() => false),
+    sendKeys: sendKeys ?? (() => false),
+    ...(sendTerminalReply === undefined ? {} : { sendTerminalReply }),
+    ...(takeoverAvailable === undefined ? {} : { takeoverAvailable }),
+    ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
+    sendPrompt: sendPrompt ?? (() => false),
+    attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
+  }), [
+    activeKeyboardStore,
+    activeSendStore,
+    attachmentsNegotiated,
+    sendInput,
+    sendKeys,
+    sendPrompt,
+    sendTerminalReply,
+    takeoverAvailable,
+    effortKeysAvailable,
+  ]);
+  const answerTransport = useMemo<AnswerTransportContextValue>(() => ({
+    store: activeAnswerStore,
+    sendAnswer: sendAnswer ?? (() => null),
+  }), [activeAnswerStore, sendAnswer]);
+  const spawnTransport = useMemo<SpawnTransportContextValue>(() => ({
+    store: activeSpawnStore,
+    spawnAgent: spawnAgent ?? (() => null),
+  }), [activeSpawnStore, spawnAgent]);
+  const killTransport = useMemo<KillTransportContextValue>(() => ({
+    store: activeKillStore,
+    sendKill: sendKill ?? (() => false),
+    ...(killTakeoverAvailable === undefined ? {} : { takeoverAvailable: killTakeoverAvailable }),
+  }), [activeKillStore, killTakeoverAvailable, sendKill]);
+  const forgetTransport = useMemo<ForgetTransportContextValue>(() => ({
+    store: activeForgetStore,
+    sendForget: sendForget ?? (() => false),
+  }), [activeForgetStore, sendForget]);
+  const renameTransport = useMemo<RenameTransportContextValue>(() => ({
+    store: activeRenameStore,
+    sendRename: sendRename ?? (() => false),
+  }), [activeRenameStore, sendRename]);
+  const restartTransport = useMemo<RestartTransportContextValue>(() => ({
+    store: activeRestartStore,
+    sendRestart: sendRestart ?? (() => false),
+    restartAvailable: restartAvailable ?? (() => false),
+  }), [activeRestartStore, restartAvailable, sendRestart]);
+  const corpusTransport = useMemo<CorpusTransportContextValue>(() => ({
+    store: activeCorpusStore,
+    hostNodeId: corpusHostNodeId,
+    ready: corpusReady ?? false,
+    requestStatus: requestCorpusStatus ?? (() => null),
+    requestListing: requestCorpusListing ?? (() => null),
+    readDocument: readCorpus ?? (() => null),
+    cancelDocument: cancelCorpus ?? (() => undefined),
+  }), [activeCorpusStore, cancelCorpus, corpusHostNodeId, corpusReady, readCorpus, requestCorpusListing, requestCorpusStatus]);
+  const paneRecentTransport = useMemo<PaneRecentTransportContextValue>(() => ({
+    store: activePaneRecentStore,
+    readRecent: readPaneRecent ?? unconnectedRecentReader(activePaneRecentStore),
+  }), [activePaneRecentStore, readPaneRecent]);
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider value={contentAuth}>
+        <LeaseProvider value={leaseTransport}>
+            <SendProvider value={sendTransport}>
+              <AnswerProvider value={answerTransport}>
+                <SpawnProvider value={spawnTransport}>
+                  <DirectoryProvider value={{ store: activeDirectoryStore, resolveStore: activeDirectoryResolveStore, listDirectory: listDirectory ?? (() => null), resolveDirectory: resolveDirectory ?? (() => null), pastConversationsStore: activePastConversationsStore, listSessions: listSessions ?? (() => null) }}>
+                    <PaneRecentProvider value={paneRecentTransport}>
+                    <KillProvider value={killTransport}>
+                      <ForgetProvider value={forgetTransport}>
+                        <RenameProvider value={renameTransport}>
+                        <ParentContext.Provider value={parentTransport}>
+                        <RestartProvider value={restartTransport}>
+                        <CorpusProvider value={corpusTransport}>
+                          <CorpusInboxProvider value={inboxTransport ?? fallbackInboxTransport}>
+                            <FleetSourceProvider source={fleetSource}>
+                              <ComposerDraftReleaser />
+                              <ChatTranscriptPrefetch />
+                              <OperatorAskProvider client={operatorAsks}>
+                                <StuckStartsProvider value={stuckStarts}>
+                                  <RailGroupsContext.Provider value={railGroups}>
+                                    <MachineNameSaveContext.Provider value={saveMachineName}>
+                                      <RouterProvider router={router} context={{ auth: contentAuth, corpus: corpusTransport, usage, trackedWork, fleetHealth, publishApproval }} />
+                                    </MachineNameSaveContext.Provider>
+                                  </RailGroupsContext.Provider>
+                                </StuckStartsProvider>
+                              </OperatorAskProvider>
+                            </FleetSourceProvider>
+                          </CorpusInboxProvider>
+                        </CorpusProvider>
+                        </RestartProvider>
+                        </ParentContext.Provider>
+                        </RenameProvider>
+                      </ForgetProvider>
+                    </KillProvider>
+                    </PaneRecentProvider>
+                  </DirectoryProvider>
+                </SpawnProvider>
+              </AnswerProvider>
+            </SendProvider>
+        </LeaseProvider>
+      </AuthProvider>
+    </QueryClientProvider>
+  );
+}

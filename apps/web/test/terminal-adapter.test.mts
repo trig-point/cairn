@@ -1,0 +1,352 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  createTerminalAdapter,
+  writeTerminalFrame,
+  type FitAddonAdapter,
+  type TerminalAdapterTerminal,
+} from "../src/features/terminal/adapter.ts";
+import {
+  createPaneReducerState,
+  reducePaneFrame,
+} from "../src/features/terminal/reducer.ts";
+
+function encodeBytes(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
+class RecordingFitAddon implements FitAddonAdapter {
+  public readonly calls: string[];
+  private proposedDimensions: { readonly cols: number; readonly rows: number } | undefined;
+
+  public constructor(
+    calls: string[],
+    proposedDimensions: { readonly cols: number; readonly rows: number } | undefined,
+  ) {
+    this.calls = calls;
+    this.proposedDimensions = proposedDimensions;
+  }
+
+  public fit(): void {
+    this.calls.push("fit");
+  }
+
+  public proposeDimensions(): { readonly cols: number; readonly rows: number } | undefined {
+    this.calls.push("fit.propose");
+    return this.proposedDimensions;
+  }
+
+  public setProposedDimensions(
+    proposedDimensions: { readonly cols: number; readonly rows: number },
+  ): void {
+    this.proposedDimensions = proposedDimensions;
+  }
+
+  public dispose(): void {
+    this.calls.push("fit.dispose");
+  }
+}
+
+
+class RecordingTerminal implements TerminalAdapterTerminal {
+  public readonly calls: string[];
+  public readonly cols = 80;
+  public readonly options = { fontSize: 15 };
+  private readonly dataListeners = new Set<(input: string) => void>();
+  private readonly renderListeners = new Set<() => void>();
+
+  public constructor(calls: string[]) {
+    this.calls = calls;
+  }
+
+  public open(): void {
+    this.calls.push("terminal.open");
+  }
+
+  public loadAddon(): void {
+    this.calls.push("terminal.loadAddon");
+  }
+
+  public onData(listener: (input: string) => void): { dispose(): void } {
+    this.calls.push("terminal.onData");
+    this.dataListeners.add(listener);
+    let active = true;
+    return {
+      dispose: (): void => {
+        if (!active) {
+          return;
+        }
+        active = false;
+        this.dataListeners.delete(listener);
+        this.calls.push("terminal.onData.dispose");
+      },
+    };
+  }
+
+  public onRender(listener: () => void): { dispose(): void } {
+    this.renderListeners.add(listener);
+    return {
+      dispose: (): void => {
+        this.renderListeners.delete(listener);
+      },
+    };
+  }
+
+  public emitData(input: string): void {
+    for (const listener of this.dataListeners) {
+      listener(input);
+    }
+  }
+
+  public resize(columns: number, rows: number): void {
+    this.calls.push(`terminal.resize:${columns}x${rows}`);
+  }
+
+  public reset(): void {
+    this.calls.push("terminal.reset");
+  }
+
+  public write(bytes: Uint8Array, callback?: () => void): void {
+    this.calls.push(`terminal.write:${bytes.byteLength}`);
+    callback?.();
+  }
+
+  public dispose(): void {
+    this.renderListeners.clear();
+    this.calls.push("terminal.dispose");
+  }
+}
+
+void test("forwards terminal data to subscribed listeners and disposes the input seam", () => {
+  const calls: string[] = [];
+  const terminal = new RecordingTerminal(calls);
+  const adapter = createTerminalAdapter(
+    {} as HTMLElement,
+    {
+      createTerminal: () => terminal,
+      createFitAddon: () => new RecordingFitAddon(calls, undefined),
+    },
+    {
+      addResizeListener: () => undefined,
+      removeResizeListener: () => undefined,
+    },
+  );
+  const receivedInputs: string[] = [];
+  const subscription = adapter.onData((input) => receivedInputs.push(input));
+
+  terminal.emitData("\r");
+  terminal.emitData("\x1b[B");
+  subscription.dispose();
+  terminal.emitData("\x03");
+  adapter.dispose();
+
+  assert.deepEqual(receivedInputs, ["\r", "\x1b[B"]);
+  assert.deepEqual(calls, [
+    "terminal.loadAddon",
+    "terminal.open",
+    "fit",
+    "fit.propose",
+    "terminal.onData",
+    "terminal.onData.dispose",
+    "fit.dispose",
+    "terminal.dispose",
+  ]);
+});
+
+void test("requests the native row count when it exceeds the rows that fit", () => {
+  const calls: string[] = [];
+  const observedGeometries: unknown[] = [];
+  const adapter = createTerminalAdapter(
+    {} as HTMLElement,
+    {
+      createTerminal: () => new RecordingTerminal(calls),
+      createFitAddon: () => new RecordingFitAddon(calls, { cols: 97, rows: 30 }),
+    },
+    {
+      addResizeListener: () => undefined,
+      removeResizeListener: () => undefined,
+    },
+    (reportedGeometry?: unknown) => observedGeometries.push(reportedGeometry),
+    61,
+  );
+
+  assert.deepEqual(observedGeometries, [{ width: 97, height: 61 }]);
+  adapter.dispose();
+});
+
+void test("opening scrolls once and writes preserve a reader unless already near the bottom", () => {
+  const scrollHost = {
+    clientHeight: 400,
+    scrollHeight: 1_000,
+    scrollTop: 0,
+  };
+  const host = scrollHost as HTMLElement;
+  const adapter = createTerminalAdapter(
+    host,
+    {
+      createTerminal: () => new RecordingTerminal([]),
+      createFitAddon: () => new RecordingFitAddon([], { cols: 80, rows: 24 }),
+    },
+    {
+      addResizeListener: () => undefined,
+      removeResizeListener: () => undefined,
+    },
+  );
+
+  assert.equal(host.scrollTop, 1_000);
+  adapter.resize(80, 61);
+  scrollHost.scrollHeight = 1_400;
+  adapter.write(Uint8Array.from([0]));
+  assert.equal(host.scrollTop, 1_400);
+  host.scrollTop = 300;
+  adapter.resize(80, 61);
+  assert.equal(host.scrollTop, 300);
+  adapter.write(Uint8Array.from([1]));
+  assert.equal(host.scrollTop, 300);
+  host.scrollTop = 985;
+  adapter.write(Uint8Array.from([2]));
+  assert.equal(host.scrollTop, 1_400);
+  adapter.dispose();
+});
+
+void test("resets the terminal before writing a replacement snapshot", () => {
+  const calls: string[] = [];
+  const terminal = new RecordingTerminal(calls);
+  const adapter = createTerminalAdapter(
+    {} as HTMLElement,
+    {
+      createTerminal: () => terminal,
+      createFitAddon: () => new RecordingFitAddon(calls, undefined),
+    },
+    {
+      addResizeListener: () => undefined,
+      removeResizeListener: () => undefined,
+    },
+  );
+  let state = createPaneReducerState("pane-1");
+  const firstSnapshot = {
+    type: "pane.snapshot" as const,
+    requestId: "attach-1",
+    paneId: "pane-1",
+    epoch: 1,
+    sequence: 0,
+    truncated: false,
+    full: true as const,
+    geometry: { width: 80, height: 24 },
+    epochReason: "resubscribe" as const,
+    data: encodeBytes(new TextEncoder().encode("old pane\n")),
+  };
+  const firstReduction = reducePaneFrame(state, firstSnapshot);
+  state = firstReduction.state;
+  writeTerminalFrame(adapter, firstReduction);
+
+  const firstOutput = reducePaneFrame(state, {
+    type: "pane.output",
+    full: false,
+    geometry: { width: 80, height: 24 },
+    epochReason: "resubscribe",
+    paneId: "pane-1",
+    epoch: 1,
+    sequence: 1,
+    data: encodeBytes(new TextEncoder().encode("old output\n")),
+  });
+  state = firstOutput.state;
+  writeTerminalFrame(adapter, firstOutput);
+
+  const secondSnapshot = reducePaneFrame(state, {
+    ...firstSnapshot,
+    requestId: "attach-2",
+    epoch: 2,
+    sequence: 0,
+    data: encodeBytes(new TextEncoder().encode("fresh pane\n")),
+  });
+  assert.equal(secondSnapshot.outcome, "applied");
+  writeTerminalFrame(adapter, secondSnapshot);
+
+  assert.deepEqual(
+    calls.filter((call) => (
+      call === "terminal.reset"
+      || call.startsWith("terminal.write")
+      || call.startsWith("terminal.resize")
+    )),
+    [
+      "terminal.resize:80x24",
+      "terminal.reset",
+      "terminal.write:9",
+      "terminal.write:11",
+      "terminal.resize:80x24",
+      "terminal.reset",
+      "terminal.write:11",
+    ],
+  );
+  adapter.dispose();
+});
+
+type ReportedGeometry = { readonly width: number; readonly height: number };
+
+/** `reported` holds each frame request and `resizeTargets` the pty size sent with it. */
+function geometryReporter(): Readonly<{
+  reported: Array<{ width: number; height: number } | undefined>;
+  resizeTargets: Array<{ width: number; height: number } | undefined>;
+  onResize: (geometry?: ReportedGeometry, resizeTarget?: ReportedGeometry) => void;
+}> {
+  const reported: Array<{ width: number; height: number } | undefined> = [];
+  const resizeTargets: Array<{ width: number; height: number } | undefined> = [];
+  return {
+    reported,
+    resizeTargets,
+    onResize: (geometry, resizeTarget) => {
+      reported.push(geometry === undefined ? undefined : { ...geometry });
+      resizeTargets.push(resizeTarget === undefined ? undefined : { ...resizeTarget });
+    },
+  };
+}
+
+void test("asks the resize for each injected fit count while the frame keeps the pane's rows", () => {
+  const calls: string[] = [];
+  const fitAddon = new RecordingFitAddon(calls, { cols: 120, rows: 61 });
+  const reporter = geometryReporter();
+  const fitRows: number[] = [];
+  const diagnosticsWindow = globalThis as typeof globalThis & { __cairnPaneFitRows?: number[] };
+  const previousFitRows = diagnosticsWindow.__cairnPaneFitRows;
+  diagnosticsWindow.__cairnPaneFitRows = fitRows;
+  const adapter = createTerminalAdapter(
+    {} as HTMLElement,
+    {
+      createTerminal: () => new RecordingTerminal(calls),
+      createFitAddon: () => fitAddon,
+    },
+    { addResizeListener: () => undefined, removeResizeListener: () => undefined },
+    reporter.onResize,
+    61,
+  );
+
+  adapter.setFontSize(14);
+  fitAddon.setProposedDimensions({ cols: 120, rows: 65 });
+  adapter.setFontSize(13);
+  fitAddon.setProposedDimensions({ cols: 120, rows: 70 });
+  adapter.setFontSize(12);
+  fitAddon.setProposedDimensions({ cols: 120, rows: 65 });
+  adapter.setFontSize(13);
+
+  assert.deepEqual(fitRows, [61, 61, 65, 70, 65]);
+  assert.deepEqual(reporter.reported, [
+    { width: 120, height: 61 },
+    { width: 120, height: 61 },
+    { width: 120, height: 61 },
+    { width: 120, height: 61 },
+  ]);
+  assert.deepEqual(reporter.resizeTargets, [
+    { width: 120, height: 61 },
+    { width: 120, height: 65 },
+    { width: 120, height: 70 },
+    { width: 120, height: 65 },
+  ]);
+  adapter.dispose();
+  if (previousFitRows === undefined) {
+    delete diagnosticsWindow.__cairnPaneFitRows;
+  } else {
+    diagnosticsWindow.__cairnPaneFitRows = previousFitRows;
+  }
+});

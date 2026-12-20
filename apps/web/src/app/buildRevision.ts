@@ -1,0 +1,86 @@
+import type { AgentSocketStatus } from "../features/transport/index.ts";
+
+export type BuildRevisionCheckResult =
+  | { readonly kind: "disabled" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "match"; readonly revision: string }
+  | { readonly kind: "update"; readonly revision: string };
+
+export type BuildRevisionFetcher = (
+  requestPath: string,
+  options: RequestInit,
+) => Promise<Pick<Response, "ok" | "text">>;
+
+export type BuildRevisionNoticeState = Readonly<{
+  revision: string;
+  dismissed: boolean;
+}> | null;
+
+export async function checkServedBuildRevision(
+  currentRevision: string,
+  sourcePath: string,
+  fetcher: BuildRevisionFetcher = (requestPath, options) => fetch(requestPath, options),
+): Promise<BuildRevisionCheckResult> {
+  if (currentRevision.length === 0) {
+    return { kind: "disabled" };
+  }
+
+  try {
+    const response = await fetcher(sourcePath, { cache: "no-store" });
+    if (!response.ok) {
+      return { kind: "unavailable" };
+    }
+
+    const servedRevision = (await response.text()).trim();
+    if (servedRevision.length === 0) {
+      return { kind: "unavailable" };
+    }
+
+    return servedRevision === currentRevision
+      ? { kind: "match", revision: servedRevision }
+      : { kind: "update", revision: servedRevision };
+  } catch {
+    return { kind: "unavailable" };
+  }
+}
+
+export function createReconnectBuildCheck(
+  onCheck: () => void,
+): (status: AgentSocketStatus) => void {
+  let reconnecting = false;
+
+  return (status: AgentSocketStatus): void => {
+    if (status === "reconnecting") {
+      reconnecting = true;
+      return;
+    }
+    if (status === "authenticated" && reconnecting) {
+      reconnecting = false;
+      onCheck();
+    }
+  };
+}
+
+export function applyBuildRevisionResult(
+  currentNotice: BuildRevisionNoticeState,
+  result: BuildRevisionCheckResult,
+): BuildRevisionNoticeState {
+  if (result.kind === "match") {
+    return null;
+  }
+  if (result.kind !== "update") {
+    return currentNotice;
+  }
+  if (currentNotice?.revision === result.revision) {
+    return currentNotice;
+  }
+  return { revision: result.revision, dismissed: false };
+}
+
+export function dismissBuildRevisionNotice(
+  notice: BuildRevisionNoticeState,
+): BuildRevisionNoticeState {
+  return notice === null || notice.dismissed
+    ? notice
+    : { ...notice, dismissed: true };
+}

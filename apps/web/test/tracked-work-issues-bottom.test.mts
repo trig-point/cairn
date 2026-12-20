@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import test, { before } from "node:test";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ProjectDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+type SectionProps = { detail: ProjectDetail; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: unknown };
+let sections!: Record<"OtherOpenIssues" | "CompletedIssues" | "BlockedBy" | "PullRequests", ComponentType<SectionProps>>;
+let links!: { AskLink: unknown };
+let mergeWords!: Readonly<Record<string, string>>;
+let stageWords!: Readonly<Record<string, string>>;
+let outsideKeel!: (detail: ProjectDetail) => { openUnassigned: readonly { identifier: string }[] };
+
+before(async function loadSections() {
+  let model: { MERGE_WORDS: typeof mergeWords; STAGE_WORDS: typeof stageWords; outsideKeel: typeof outsideKeel };
+  [sections, links, model] = await loadWebSsrModules([
+    "/src/features/tracked-work/IssuesBottom.tsx", "/src/features/tracked-work/issues/links.tsx", "/src/features/tracked-work/issuesBottomModel.ts",
+  ]) as [typeof sections, typeof links, typeof model];
+  mergeWords = model.MERGE_WORDS;
+  stageWords = model.STAGE_WORDS;
+  outsideKeel = model.outsideKeel;
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+function selected(page: TrackedWorkPage): ProjectDetail {
+  assert.equal(page.selection.kind, "project");
+  return page.selection.detail;
+}
+
+const text = (component: ComponentType<SectionProps>, props: SectionProps) =>
+  renderToStaticMarkup(createElement(component, props)).replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ");
+
+void test("CAI-5413: the open and completed summaries count keel tasks and name the latest completion in Eastern time", () => {
+  const worst = selected(webV1WorstCasePage);
+  assert.match(text(sections.OtherOpenIssues, { detail: worst }), /^ Other open issues 297 100 ready · 81 waiting · 116 outside Ready 100 /u);
+  assert.match(text(sections.CompletedIssues, { detail: worst }), /^ Completed issues 109 \d+\. /u);
+  const installer = text(sections.CompletedIssues, { detail: selected(trackedWorkSamplePage("installer")) });
+  assert.match(installer, /^ Completed issues 1 Latest CAI-5302, Dec 6, 9:00 AM ET CAI-5302 Installer final check names the failing step Merged $/u);
+  const noKeel = selected(trackedWorkSamplePage("tracker"));
+  assert.match(text(sections.OtherOpenIssues, { detail: noKeel }), /^ Other open issues 1 No keel · 1 outside CAI-5412 Issues view top half No lane $/u);
+  const openMarkup = renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail: noKeel }));
+  assert.match(openMarkup, /<\/summary><ul class="tw-rows"><li>(?:(?!<\/details>).)*CAI-5412/u, "with no keel the rows sit straight in the list");
+  assert.doesNotMatch(openMarkup, /Outside the keel/u);
+  assert.match(text(sections.CompletedIssues, { detail: noKeel }), /^ Completed issues 0 $/u);
+  const unlaned = text(sections.OtherOpenIssues, { detail: { ...noKeel, assignments: [] } });
+  assert.match(unlaned, /^ Other open issues 1 No keel · 1 outside CAI-5412 /u, "started tickets with no lane stay in the lanes above");
+  const laned = { ...noKeel, assignments: [...noKeel.assignments, { ...noKeel.assignments[0]!, issueRef: { connectionId: "linear-personal", externalId: "CAI-5412" } }] };
+  assert.match(text(sections.OtherOpenIssues, { detail: laned }), /^ Other open issues 0 No keel $/u, "a ticket with a lane stays in its lane above");
+  const notRead = selected(trackedWorkSamplePage("muse"));
+  assert.match(text(sections.OtherOpenIssues, { detail: notRead }), /^ Other open issues 0 No keel · Not read yet $/u);
+  assert.match(text(sections.CompletedIssues, { detail: notRead }), /^ Completed issues 0 Not read yet $/u);
+});
+
+void test("CAI-5413: blockers list the project asks and an unread outside blocker as Other project", () => {
+  const worst = text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) });
+  assert.match(worst, /Approve round 4 for cairn #1907\? CAI-2029 · lane-b · Dec 5, 5:40 PM ET/u);
+  assert.match(worst, /Which machine hosts the gateway for the replica run\?/u);
+  assert.match(worst, /81 tasks waiting on prerequisites/u);
+  const small = text(sections.BlockedBy, { detail: selected(trackedWorkSamplePage("tracker")) });
+  assert.match(small, /Approve the rail layout\? CAI-5411 · build-cai-5411 · Dec 6, 9:00 AM ET/u);
+  assert.match(small, /CAI-5411 · build-cai-5411 waits for CAI-5126 Other project/u);
+  assert.match(text(sections.BlockedBy, { detail: selected(trackedWorkSamplePage("muse")) }), /Blocked tickets Not read yet/u);
+});
+
+void test("CAI-5554: Blocked tickets lists every open ticket with an open blocker, with or without a lane", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first, second] = tracker.members ?? [];
+  assert.ok(first && second);
+  const closed = { ...first, category: "completed", blockedBy: second.blockedBy } as const;
+  const unlaned = text(sections.BlockedBy, { detail: { ...tracker, assignments: [], members: [closed, ...(tracker.members ?? []).slice(1)] } });
+  assert.match(unlaned, /Blocked tickets 1 CAI-5411 waits for CAI-5126 Other project/u);
+});
+
+void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
+  assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
+});
+
+void test("CAI-5413: an ask opens through the app's ask link, not a page load", () => {
+  const askIds: unknown[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (node === null || typeof node !== "object" || !("props" in node)) return;
+    const { type, props } = node as { type: unknown; props: { askId?: unknown; children?: unknown } };
+    if (type === links.AskLink) askIds.push(props.askId);
+    walk(props.children);
+  };
+  walk((sections.BlockedBy as (props: SectionProps) => unknown)({ detail: selected(trackedWorkSamplePage("tracker")) }));
+  assert.deepEqual(askIds, ["ask_sample"]);
+});
+
+void test("CAI-5413: each PR row shows its merge state and review round, Not found for a missing PR and Not read yet before a merge read", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const small = text(sections.PullRequests, { detail: tracker });
+  assert.match(small, /cairn #2650 CAI-5410 Open Round 1 cairn #2650 CAI-5411 Open None cairn #2651 No link CAI-5411 Not found None/u);
+  assert.match(small, /^ Pull requests 2 PRs /u, "#2650 links two tickets and counts once");
+  const [first, ...rest] = tracker.pullRequests;
+  assert.ok(first);
+  const unread = text(sections.PullRequests, { detail: { ...tracker, pullRequests: [{ ...first, merge: null }, ...rest] } });
+  assert.match(unread, /cairn #2650 CAI-5410 Not read yet Round 1 /u);
+  assert.match(text(sections.PullRequests, { detail: selected(trackedWorkSamplePage("muse")) }), /^ Pull requests Not read yet $/u, "no confirmed membership");
+  assert.match(text(sections.PullRequests, { detail: { ...tracker, pullRequests: [] } }), /^ Pull requests 0 PRs No pull requests $/u, "a confirmed empty list");
+});
+
+void test("CAI-5565: a PR row shows its title, and the section names an owner it has no access to", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first, ...rest] = tracker.pullRequests;
+  assert.ok(first);
+  const shown = text(sections.PullRequests, { detail: { ...tracker, noAccess: ["acme"], pullRequests: [{ ...first, title: "Wire the merge phase" }, ...rest] } });
+  assert.match(shown, /^ Pull requests 2 PRs No access: acme /u);
+  assert.match(shown, /cairn #2650 Wire the merge phase CAI-5410/u);
+});
+
+void test("CAI-5554: while merge state is not set up, the Merge column is left out instead of reading Not read yet on every row", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const unread = { ...tracker, pullRequests: tracker.pullRequests.map((row) => ({ ...row, merge: null })) };
+  const shown = text(sections.PullRequests, { detail: unread, notSetUp: new Set(["merge"]) });
+  assert.match(shown, /^ Pull requests 2 PRs Pull request Task or ticket Review cairn #2650 CAI-5410 Round 1 /u);
+  assert.doesNotMatch(shown, /Merge|Not read yet/u);
+});
+
+void test("CAI-5481: every merge state has exactly one word, written out here by hand", () => {
+  assert.deepStrictEqual({ ...mergeWords }, {
+    open: "Open", merged: "Merged", "closed-unmerged": "Closed", "superseded-unmerged": "Superseded", missing: "Not found",
+  });
+});
+
+void test("CAI-5636: with a keel, open and completed tickets outside it sit under Outside the keel", () => {
+  const worst = selected(webV1WorstCasePage);
+  assert.ok(worst.keel !== null);
+  assert.match(text(sections.OtherOpenIssues, { detail: worst }), / Outside the keel 116 /u);
+  const [first] = worst.members ?? [];
+  assert.ok(first);
+  const done = { ...first, issueRef: { ...first.issueRef, externalId: "CAI-5636" }, identifier: "CAI-5636", category: "completed" as const };
+  const completed = { ...worst, members: [...worst.members ?? [], done] };
+  assert.match(text(sections.CompletedIssues, { detail: completed }), / Outside the keel \d+ /u);
+
+  const crossProject = { ...first, identifier: "CAI-6187", issueRef: { ...first.issueRef, externalId: "CAI-6187" },
+    category: "unstarted", inAnotherKeel: true } as const;
+  const stillOutside = { ...crossProject, identifier: "CAI-6188", issueRef: { ...crossProject.issueRef, externalId: "CAI-6188" }, inAnotherKeel: undefined };
+  const summary = { members: [crossProject, stillOutside], keelNotes: { notInKeel: 1 } };
+  const owner = { ...worst, members: summary.members, taskMapping: [], assignments: [], keelNotes: { notInKeel: [] } };
+  assert.deepEqual(outsideKeel(owner).openUnassigned.map(({ identifier }) => identifier), [stillOutside.identifier]);
+  assert.equal(outsideKeel(owner).openUnassigned.length, summary.keelNotes.notInKeel);
+});
+
+void test("CAI-5636: with no keel, a loaded empty completed list reads No completed issues", () => {
+  const noKeel = selected(trackedWorkSamplePage("tracker"));
+  const control = { rows: [], open: true, ready: true, loaded: true, fetching: false, failed: false, more: false, show: () => undefined, hide: () => undefined, load: () => undefined };
+  const paging = { summary: { completed: null }, completed: control };
+  assert.match(text(sections.CompletedIssues, { detail: noKeel, paging }), /No completed issues $/u);
+  assert.match(text(sections.CompletedIssues, { detail: selected(webV1WorstCasePage), paging }), /No completed issues outside the keel $/u);
+});
+
+void test("CAI-5714: an asked Todo ticket or keel task reads Needs you with its ask, a closed one shows only under Asks, and Asks says not set up until read", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const todo = tracker.members?.find((member) => member.identifier === "CAI-5412") ?? assert.fail("the tracker sample has CAI-5412");
+  const closed = { ...todo, identifier: "CAI-5413", issueRef: { ...todo.issueRef, externalId: "CAI-5413" }, category: "completed" as const };
+  const ask = (askId: string, issueRef: ProjectDetail["asks"][number]["issueRef"]) => ({ askId, title: "Start it?", issueRef, createdAt: "2026-12-06T14:00:00.000Z" });
+  const asked = { ...tracker, members: [...tracker.members ?? [], closed], asks: [ask("ask_todo", todo.issueRef), ask("ask_closed", closed.issueRef)] };
+  const chips = (detail: ProjectDetail) => [...renderToStaticMarkup(createElement(sections.OtherOpenIssues, { detail }))
+    .matchAll(/href="\/operator-asks\/([^"]+)"[^>]*><span[^>]*data-row-state="needs-you"/gu)].map((match) => match[1]);
+  assert.deepEqual(chips(asked), ["ask_todo"]);
+  const worst = selected(webV1WorstCasePage);
+  const members = new Map((worst.members ?? []).map((member) => [member.issueRef.externalId, member]));
+  const ready = worst.keel?.tasks.find((task) => task.state === "ready" && worst.taskMapping.some(({ task: mapped, issueRef }) => mapped === task.task && members.has(issueRef.externalId)));
+  const readyRef = worst.taskMapping.find(({ task }) => task === ready?.task)?.issueRef ?? assert.fail("the worst case maps a ready task to a member");
+  assert.deepEqual(chips({ ...worst, asks: [ask("ask_ready", readyRef)] }), ["ask_ready"]);
+  assert.match(text(sections.BlockedBy, { detail: asked }), / Asks 2 Start it\? CAI-5412 · Dec 6, 9:00 AM ET Start it\? CAI-5413 · /u);
+  assert.match(text(sections.BlockedBy, { detail: asked, notSetUp: new Set(["asks"]) }), / Asks Asks not set up Blocked tickets/u);
+  assert.match(text(sections.BlockedBy, { detail: { ...tracker, asks: [] } }), / Asks 0 No asks Blocked tickets/u);
+});
+
+void test("CAI-5716: the stage words table holds exactly the five stages a finished ticket can have, each in its plain words", () => {
+  assert.deepEqual(stageWords, { "completed-not-merged": "Completed, not merged", merged: "Merged", "done-without-pr": "Done without a PR", pending: "Coming soon", unknown: "Unknown" });
+});

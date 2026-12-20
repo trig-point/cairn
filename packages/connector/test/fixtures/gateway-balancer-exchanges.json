@@ -1,0 +1,1343 @@
+{
+  "capturedAt": "2026-10-07T11:58:44.998Z",
+  "images": {
+    "claude": {
+      "reference": "ghcr.io/karpeleslab/teamclaude:1.1.21",
+      "repoDigest": "ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+    },
+    "codex": {
+      "reference": "ghcr.io/soju06/codex-lb:1.25.0-beta.9",
+      "repoDigest": "ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+    }
+  },
+  "exchanges": [
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-6c422c4a8932\\\",\\\"key\\\":\\\"fixture-key:0001:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"key\":\"fixture-key:0001:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-beta-6001df536e43\\\",\\\"key\\\":\\\"fixture-key:0002:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-beta-6001df536e43\",\"key\":\"fixture-key:0002:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"fingerprint\":\"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\"},{\"name\":\"cairn-smoke-beta-6001df536e43\",\"fingerprint\":\"6001df536e431faeb21eb07061a115e852a62ac0783e525e33ded7043791f84a\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-beta-6001df536e43\", \"fingerprint\": \"6001df536e431faeb21eb07061a115e852a62ac0783e525e33ded7043791f84a\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-6c422c4a8932\", \"fingerprint\": \"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-dae3323e9277\\\",\\\"key\\\":\\\"fixture-key:0003:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-dae3323e9277\",\"key\":\"fixture-key:0003:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"fingerprint\":\"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\"},{\"name\":\"cairn-smoke-beta-6001df536e43\",\"fingerprint\":\"6001df536e431faeb21eb07061a115e852a62ac0783e525e33ded7043791f84a\"},{\"name\":\"cairn-smoke-alpha-dae3323e9277\",\"fingerprint\":\"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-alpha-dae3323e9277\", \"fingerprint\": \"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\", \"accepted\": true}, {\"name\": \"cairn-smoke-beta-6001df536e43\", \"fingerprint\": \"6001df536e431faeb21eb07061a115e852a62ac0783e525e33ded7043791f84a\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-6c422c4a8932\", \"fingerprint\": \"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"delete\",\"names\":[\"cairn-smoke-beta-6001df536e43\"]};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"delete\\\",\\\"names\\\":[\\\"cairn-smoke-beta-6001df536e43\\\"]}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-016dde3562e8\\\",\\\"key\\\":\\\"fixture-key:0004:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-016dde3562e8\",\"key\":\"fixture-key:0004:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-7b38dfd9b37a\\\",\\\"key\\\":\\\"fixture-key:0005:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-7b38dfd9b37a\",\"key\":\"fixture-key:0005:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-bfae01ca2386\\\",\\\"key\\\":\\\"fixture-key:0006:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-bfae01ca2386\",\"key\":\"fixture-key:0006:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-alpha-f1f03808ede6\\\",\\\"key\\\":\\\"fixture-key:0007:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-alpha-f1f03808ede6\",\"key\":\"fixture-key:0007:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"fingerprint\":\"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\"},{\"name\":\"cairn-smoke-alpha-dae3323e9277\",\"fingerprint\":\"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\"},{\"name\":\"cairn-smoke-alpha-016dde3562e8\",\"fingerprint\":\"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\"},{\"name\":\"cairn-smoke-alpha-7b38dfd9b37a\",\"fingerprint\":\"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\"},{\"name\":\"cairn-smoke-alpha-bfae01ca2386\",\"fingerprint\":\"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\"},{\"name\":\"cairn-smoke-alpha-f1f03808ede6\",\"fingerprint\":\"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-alpha-f1f03808ede6\", \"fingerprint\": \"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-bfae01ca2386\", \"fingerprint\": \"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-7b38dfd9b37a\", \"fingerprint\": \"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-016dde3562e8\", \"fingerprint\": \"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-dae3323e9277\", \"fingerprint\": \"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-6c422c4a8932\", \"fingerprint\": \"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"fingerprint\":\"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\"},{\"name\":\"cairn-smoke-alpha-dae3323e9277\",\"fingerprint\":\"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\"},{\"name\":\"cairn-smoke-alpha-016dde3562e8\",\"fingerprint\":\"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\"},{\"name\":\"cairn-smoke-alpha-7b38dfd9b37a\",\"fingerprint\":\"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\"},{\"name\":\"cairn-smoke-alpha-bfae01ca2386\",\"fingerprint\":\"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\"},{\"name\":\"cairn-smoke-alpha-f1f03808ede6\",\"fingerprint\":\"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-alpha-f1f03808ede6\", \"fingerprint\": \"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-bfae01ca2386\", \"fingerprint\": \"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-7b38dfd9b37a\", \"fingerprint\": \"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-016dde3562e8\", \"fingerprint\": \"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-dae3323e9277\", \"fingerprint\": \"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-6c422c4a8932\", \"fingerprint\": \"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-alpha-6c422c4a8932\",\"fingerprint\":\"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\"},{\"name\":\"cairn-smoke-alpha-dae3323e9277\",\"fingerprint\":\"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\"},{\"name\":\"cairn-smoke-alpha-016dde3562e8\",\"fingerprint\":\"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\"},{\"name\":\"cairn-smoke-alpha-7b38dfd9b37a\",\"fingerprint\":\"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\"},{\"name\":\"cairn-smoke-alpha-bfae01ca2386\",\"fingerprint\":\"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\"},{\"name\":\"cairn-smoke-alpha-f1f03808ede6\",\"fingerprint\":\"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-alpha-f1f03808ede6\", \"fingerprint\": \"f1f03808ede6ed4cbd1c5ab3fb6c32bb79f8aefb25eb890dba5becd0c01b6fb1\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-bfae01ca2386\", \"fingerprint\": \"bfae01ca2386275dd107ff506f272118df6c1efe8826126797db68d75e38d212\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-7b38dfd9b37a\", \"fingerprint\": \"7b38dfd9b37aed491d66de44ce21186f242ec5890a57051f40f62ba7418d0af9\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-016dde3562e8\", \"fingerprint\": \"016dde3562e82877bde6e413c476e7866f77e5b3ba7c80310c75636efbb9961b\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-dae3323e9277\", \"fingerprint\": \"dae3323e927797881e1bfb61c3617ba9f4113410be8e9ee7d33c13da4713477c\", \"accepted\": true}, {\"name\": \"cairn-smoke-alpha-6c422c4a8932\", \"fingerprint\": \"6c422c4a89323e5ced0357267f032b5add0639fe7f051fc9ff25b489d080a665\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"delete\",\"names\":[\"cairn-smoke-alpha-6c422c4a8932\",\"cairn-smoke-alpha-dae3323e9277\",\"cairn-smoke-alpha-016dde3562e8\",\"cairn-smoke-alpha-7b38dfd9b37a\",\"cairn-smoke-alpha-bfae01ca2386\",\"cairn-smoke-alpha-f1f03808ede6\"]};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"delete\\\",\\\"names\\\":[\\\"cairn-smoke-alpha-f1f03808ede6\\\",\\\"cairn-smoke-alpha-bfae01ca2386\\\",\\\"cairn-smoke-alpha-7b38dfd9b37a\\\",\\\"cairn-smoke-alpha-016dde3562e8\\\",\\\"cairn-smoke-alpha-dae3323e9277\\\",\\\"cairn-smoke-alpha-6c422c4a8932\\\"]}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-codex-91015694ea88\\\",\\\"key\\\":\\\"fixture-key:0009:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-codex-91015694ea88\",\"key\":\"fixture-key:0009:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-codex-419eba5403e4\\\",\\\"key\\\":\\\"fixture-key:0010:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-codex-419eba5403e4\",\"key\":\"fixture-key:0010:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-codex-91015694ea88\",\"fingerprint\":\"91015694ea88212f20482da41f0f9850aa12aef28395eb85297c566c3be04932\"},{\"name\":\"cairn-smoke-codex-419eba5403e4\",\"fingerprint\":\"419eba5403e4c7197d5857d8c6df33cc6de8cfe6188489674918c353e14ed0e2\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-codex-419eba5403e4\", \"fingerprint\": \"419eba5403e4c7197d5857d8c6df33cc6de8cfe6188489674918c353e14ed0e2\", \"accepted\": true}, {\"name\": \"cairn-smoke-codex-91015694ea88\", \"fingerprint\": \"91015694ea88212f20482da41f0f9850aa12aef28395eb85297c566c3be04932\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"list\"};",
+      "exitCode": 0,
+      "stdout": "{\"entries\":[{\"name\":\"cairn-smoke-codex-91015694ea88\",\"fingerprint\":\"91015694ea88212f20482da41f0f9850aa12aef28395eb85297c566c3be04932\"},{\"name\":\"cairn-smoke-codex-419eba5403e4\",\"fingerprint\":\"419eba5403e4c7197d5857d8c6df33cc6de8cfe6188489674918c353e14ed0e2\"}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"list\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"entries\": [{\"name\": \"cairn-smoke-codex-419eba5403e4\", \"fingerprint\": \"419eba5403e4c7197d5857d8c6df33cc6de8cfe6188489674918c353e14ed0e2\", \"accepted\": true}, {\"name\": \"cairn-smoke-codex-91015694ea88\", \"fingerprint\": \"91015694ea88212f20482da41f0f9850aa12aef28395eb85297c566c3be04932\", \"accepted\": true}]}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"delete\",\"names\":[\"cairn-smoke-codex-91015694ea88\",\"cairn-smoke-codex-419eba5403e4\"]};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"delete\\\",\\\"names\\\":[\\\"cairn-smoke-codex-419eba5403e4\\\",\\\"cairn-smoke-codex-91015694ea88\\\"]}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-teamclaude"
+      ],
+      "exitCode": 0,
+      "stdout": "\"a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9\" true \"ghcr.io/karpeleslab/teamclaude:1.1.21\" \"sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/karpeleslab/teamclaude@sha256:8c2cb9857831c4b87406b73487b214294f0cf916e177850814ef3ffd0dcdc038\"]\n"
+    },
+    {
+      "argv": [
+        "container",
+        "inspect",
+        "--format",
+        "{{json .Id}} {{json .State.Running}} {{json .Config.Image}} {{json .Image}}",
+        "cairn-gw-smoke-c25bd151cdaf4f9d-codex-lb"
+      ],
+      "exitCode": 0,
+      "stdout": "\"3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0\" true \"ghcr.io/soju06/codex-lb:1.25.0-beta.9\" \"sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"\n"
+    },
+    {
+      "argv": [
+        "image",
+        "inspect",
+        "--format",
+        "{{json .RepoDigests}}",
+        "sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832"
+      ],
+      "exitCode": 0,
+      "stdout": "[\"ghcr.io/soju06/codex-lb@sha256:093344377e618acab906a36a4ed23d23e4b2f0fd2882e38df545b170d4278832\"]\n"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        "3f28daee0262ac8bce3807cd4dade3c05e2510f1fdec111d3e9e9cb42f9f91a0",
+        "python3",
+        "-"
+      ],
+      "input": "INPUT = _json.loads(\"{\\\"op\\\":\\\"add\\\",\\\"name\\\":\\\"cairn-smoke-codex-44515cee4357\\\",\\\"key\\\":\\\"fixture-key:0011:placeholder\\\"}\")",
+      "exitCode": 0,
+      "stdout": "{\"done\": true}"
+    },
+    {
+      "argv": [
+        "exec",
+        "-i",
+        "--user",
+        "1000:1000",
+        "a4aa51dddd0c10e9f6e0e8e7d17b3ea1cc32fb22d31d99106820e55c94fe92f9",
+        "node",
+        "--input-type=module",
+        "-"
+      ],
+      "input": "const INPUT = {\"op\":\"add\",\"name\":\"cairn-smoke-codex-44515cee4357\",\"key\":\"fixture-key:0011:placeholder\"};",
+      "exitCode": 0,
+      "stdout": "{\"done\":true}"
+    }
+  ]
+}

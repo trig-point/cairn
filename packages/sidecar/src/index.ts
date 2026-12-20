@@ -1,0 +1,60 @@
+export {
+  composeSidecar,
+  type ComposeSidecarOptions,
+  type ComposedSidecar,
+} from "./compose.ts";
+export {
+  CONNECTOR_UPLINK_PATH,
+  ConnectorUplinkServer,
+  ObservationUnavailableError,
+  StaticMachineRegistry,
+  type ConnectorUplinkServerOptions,
+  type MachineCredentialVerifier,
+} from "./connector-uplink/index.ts";
+export {
+  attachPane,
+  PaneBaselineTimeoutError,
+  PaneFrameRing,
+  PaneFrameTooLargeError,
+  type PaneAttachClient,
+  type PaneAttachHandle,
+  type PaneAttachOptions,
+  type PaneBaselineReason,
+  type PaneFrame,
+  type PaneFrameAdmission,
+  type PaneFrameChain,
+  type PaneFrameListener,
+  type PaneFrameSource,
+  type PaneStreamMessage,
+} from "./attach/index.ts";
+export {
+  UnavailablePaneSourceProvider,
+  type PaneSourceOpenResult,
+  type PaneSourceProvider,
+  type PaneSourceTarget,
+} from "./attach/pane-sources.ts";
+export * from "./daemon/index.ts";
+export * from "./directory/index.ts";
+export * from "./feed/index.ts";
+export {
+  runClientHello,
+  runServerHello,
+  type ClientHelloOptions,
+  type HelloResult,
+  type ServerHelloOptions,
+} from "./handshake/hello.ts";
+export * from "./lease/index.ts";
+export * from "./router/index.ts";
+export {
+  SIDECAR_VERSION,
+  startSidecar,
+  type SidecarAddress,
+  type SidecarConfig,
+  type SidecarHandle,
+  type SidecarConnection,
+  type StartSidecarOptions,
+} from "./sidecar.ts";
+export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError } from "./connector-uplink/revocation-store.ts";
+export { openAsks, operatorAskDisposition } from "./operator-asks.ts";
+export { openOperatorRulings } from "./operator-rulings.ts";
+export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";

@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: create again under a name the capturing process still holds",
+  "capturedAt": "2026-09-29T07:24:54.331Z",
+  "operation": "run-job-create",
+  "exitCode": 1,
+  "stdout": "cairn-task-result:{\"status\":\"failed\",\"message\":\"job Global\\\\cairn-backup-run-538008c590af2f580c048b48850c5bd9 already exists\",\"step\":\"create\"}\r\n",
+  "stderr": ""
+}

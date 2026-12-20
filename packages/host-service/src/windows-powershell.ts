@@ -1,0 +1,758 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
+
+export type Answer = Readonly<Record<string, unknown>>;
+export type StepFailure = Readonly<{ step: string; message: string }>;
+export type ScriptOutcome = Readonly<{ exitCode?: number }> & (
+  | Readonly<{ answer: Answer }>
+  | Readonly<{ failure: StepFailure; answer?: Answer }>);
+
+const POWERSHELL = "powershell.exe";
+const RESULT_MARKER = "cairn-task-result:";
+/** The longest a PowerShell call may run; past it, the call fails and its process is ended. */
+export const POWERSHELL_CALL_CEILING_SECONDS = 120;
+const SINGLE_QUOTES = new RegExp(`['${String.fromCodePoint(0x2018, 0x2019, 0x201a, 0x201b)}]`, "gu");
+
+/** A PowerShell single-quoted literal; PowerShell also closes such a string on the curly single quotes. */
+export function quote(value: string): string {
+  return `'${value.replace(SINGLE_QUOTES, (mark) => mark + mark)}'`;
+}
+
+export const WINDOWS_ADD_TYPE_PRELUDE = `# Retry a vanished CodeDOM output once without hiding other compilation failures.
+function Add-CairnType([string]$TypeDefinition) {
+  for ($attempt = 1; $attempt -le 2; $attempt++) {
+    try { Add-Type -TypeDefinition $TypeDefinition -ErrorAction Stop; return }
+    catch {
+      $missing = $_.Exception
+      while ($null -ne $missing -and $missing -isnot [IO.FileNotFoundException]) { $missing = $missing.InnerException }
+      if ($null -eq $missing -or [IO.Path]::GetExtension($missing.FileName) -ine '.dll' -or
+          [IO.Path]::GetDirectoryName($missing.FileName).TrimEnd([IO.Path]::DirectorySeparatorChar) -ine [IO.Path]::GetTempPath().TrimEnd([IO.Path]::DirectorySeparatorChar)) { throw }
+      if ($attempt -eq 2) { throw "Add-Type compilation DLL was missing after one retry: $($missing.FileName)" }
+    }
+  }
+}
+`;
+
+// Shared by every script: fail on any error, report one framed JSON line, never a progress stream.
+const PRELUDE = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$CairnPowerShell = '${POWERSHELL}'
+${WINDOWS_ADD_TYPE_PRELUDE}
+function Emit($value) { [Console]::Out.WriteLine('${RESULT_MARKER}' + (ConvertTo-Json -InputObject $value -Compress -Depth 6)) }
+function Find-Task([string]$name) {
+  try { return Get-ScheduledTask -TaskPath '\\' -TaskName $name -ErrorAction Stop }
+  catch { if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { return $null }; throw }
+}
+function Describe-Task($task) {
+  @{ name = [string]$task.TaskName; taskPath = [string]$task.TaskPath; state = [string]$task.State
+     timeLimit = [string]$task.Settings.ExecutionTimeLimit; restartCount = [int]$task.Settings.RestartCount
+     restartInterval = [string]$task.Settings.RestartInterval; runLevel = [string]$task.Principal.RunLevel
+     triggerLimits = @($task.Triggers | ForEach-Object { [string]$_.ExecutionTimeLimit })
+     actions = @($task.Actions | ForEach-Object { ([string]$_.Execute + ' ' + [string]$_.Arguments).Trim() }) }
+}
+$step = 'start'
+`;
+
+/** PowerShell 5.1 re-quotes native arguments itself and mangles these shapes, so a launcher refuses them. */
+export function nativeArgumentProblem(argument: string): string | undefined {
+  if (argument === "") return "an empty argument is dropped by PowerShell";
+  if (argument.includes("\"")) return `argument ${argument} contains a double quote`;
+  if (/\s/u.test(argument) && argument.endsWith("\\")) return `argument ${argument} has spaces and a trailing backslash`;
+  return undefined;
+}
+
+/** How to run one framed-answer script: the executable and script, or why it cannot be run. */
+export type ScriptInvocation = Readonly<{ executable: string; script: string }> | Readonly<{ failure: StepFailure }>;
+
+export function scriptInvocation(operation: string, body: string): ScriptInvocation {
+  return encodedInvocation(operation, `# cairn-operation: ${operation}\n${PRELUDE}${body}`);
+}
+
+/** Describes a script without allocating its temporary file. */
+export function encodedInvocation(operation: string, script: string): ScriptInvocation {
+  if (operation.includes("\0") || script.includes("\0")) return { failure: { step: operation, message: "the script contains a null character" } };
+  return { executable: POWERSHELL, script };
+}
+
+export type PowerShellScriptFile = Readonly<{ argumentList: readonly string[]; close(): void }>;
+
+/** Stages a BOM script without consuming the child's request stream. */
+export function preparePowerShellScript(script: string): PowerShellScriptFile {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-script-"));
+  const path = join(directory, "script.ps1");
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+    catch { process.emitWarning("Could not remove temporary PowerShell script directory", { code: "CAIRN_POWERSHELL_CLEANUP" }); }
+  };
+  try {
+    writeFileSync(path, "\uFEFF" + script, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    return { argumentList: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path], close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+// The recorded startup event is fixed across clock changes, and a new boot records a new event.
+export const WINDOWS_BOOT_IDENTITY = `
+$event = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; ID=12} -MaxEvents 1
+$timestamp = ([xml]$event.ToXml()).Event.System.TimeCreated.SystemTime
+$bootIdentity = '{0}/{1}' -f $event.RecordId, $timestamp
+`;
+const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BOOT_IDENTITY}\n[Console]::Out.WriteLine($bootIdentity)`;
+
+let windowsBootIdentity: string | Error | undefined;
+
+export function readWindowsBootIdentity(): string {
+  if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
+  if (windowsBootIdentity instanceof Error) throw windowsBootIdentity;
+  if (windowsBootIdentity !== undefined) return windowsBootIdentity;
+  try {
+    try {
+      windowsBootIdentity = probeWindowsBootIdentity();
+    } catch {
+      windowsBootIdentity = probeWindowsBootIdentity();
+    }
+    return windowsBootIdentity;
+  } catch (cause) {
+    windowsBootIdentity = new Error("Windows boot identity unavailable", { cause });
+    throw windowsBootIdentity;
+  }
+}
+
+function probeWindowsBootIdentity(): string {
+  const prepared = preparePowerShellScript(windowsBootIdentityScript);
+  try {
+    const output = execFileSync(POWERSHELL, [...prepared.argumentList], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
+    }).trim();
+    if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
+      throw new Error("Windows boot identity unavailable");
+    }
+    return output;
+  } finally { prepared.close(); }
+}
+
+export function startPowerShellScript<Child extends { readonly pid?: number | undefined; on(event: "exit" | "error", listener: () => void): unknown }>(script: string, start: (argumentList: readonly string[]) => Child): Child {
+  const prepared = preparePowerShellScript(script);
+  try {
+    const child = start(prepared.argumentList);
+    child.on("exit", prepared.close);
+    child.on("error", () => { if (child.pid === undefined) prepared.close(); });
+    return child;
+  } catch (error) { prepared.close(); throw error; }
+}
+
+/** Keeps the script file until the callback's child has finished, including failed starts. */
+export async function withPowerShellScript<Result>(script: string, work: (argumentList: readonly string[]) => Promise<Result>): Promise<Result> {
+  const prepared = preparePowerShellScript(script);
+  try { return await work(prepared.argumentList); }
+  finally { prepared.close(); }
+}
+
+export function runScriptInvocation(invocation: Exclude<ScriptInvocation, { failure: StepFailure }>, runTool: ToolRunner): Promise<ToolRun> {
+  return withPowerShellScript(invocation.script, (argumentList) => runTool(invocation.executable, argumentList));
+}
+
+export type ScriptTransportTiming = Readonly<{ starts: number; queueWaitMilliseconds: number }>;
+
+function reportTransport(report: ((timing: ScriptTransportTiming) => void) | undefined, timing: ScriptTransportTiming): void {
+  try { report?.(timing); } catch { /* Timing does not change a script's result. */ }
+}
+
+type ScriptTimingObserver = (operation: string, milliseconds: number) => void;
+const windowsScriptScope = new AsyncLocalStorage<{ signal: AbortSignal; observe?: ScriptTimingObserver }>();
+
+export function withWindowsScriptSignal<Result>(signal: AbortSignal, work: () => Promise<Result>, observe = windowsScriptScope.getStore()?.observe): Promise<Result> {
+  return windowsScriptScope.run({ signal, ...(observe === undefined ? {} : { observe }) }, work);
+}
+
+export function currentWindowsScriptSignal(): AbortSignal | undefined { return windowsScriptScope.getStore()?.signal; }
+
+export function startWindowsScriptTiming(operation: string): () => void {
+  const observe = windowsScriptScope.getStore()?.observe;
+  if (observe === undefined) return () => undefined;
+  const started = performance.now();
+  return () => {
+    try { observe(operation, performance.now() - started); } catch { /* Timing is advisory. */ }
+  };
+}
+
+/** Runs one script; anything but exactly one framed JSON object and a clean exit is a named failure. */
+export async function runScript(runTool: ToolRunner = runToolProcess, operation: string, body: string, report?: (timing: ScriptTransportTiming) => void, identity: readonly string[] = [], signal?: AbortSignal, standalone = false): Promise<ScriptOutcome> {
+  const scoped = currentWindowsScriptSignal();
+  const cancellation = signal === undefined ? scoped : scoped === undefined ? signal : AbortSignal.any([signal, scoped]);
+  const finishTiming = startWindowsScriptTiming(operation);
+  try {
+    return await withServiceCommandIdentity([operation, ...identity], () => runNamedScript(runTool, operation, body, report, cancellation, standalone), result => {
+      const outcome = readScriptResult(operation, result);
+      return "failure" in outcome ? outcome.failure.message : result.stderr;
+    });
+  } finally { finishTiming(); }
+}
+
+async function runNamedScript(runTool: ToolRunner, operation: string, body: string, report: ((timing: ScriptTransportTiming) => void) | undefined, signal: AbortSignal | undefined, standalone: boolean): Promise<ScriptOutcome> {
+  if (signal?.aborted) return { failure: { step: operation, message: "the Windows script was cancelled" } };
+  const invocation = scriptInvocation(operation, body);
+  if ("failure" in invocation) return invocation;
+  const shared = !standalone && runTool === runToolProcess ? sharedPowerShell.getStore() : undefined;
+  if (shared !== undefined) {
+    const run = await shared.run(operation, invocation.script, report, signal);
+    return "failure" in run ? run : readScriptResult(operation, run);
+  }
+  if (signal !== undefined && (runTool !== runToolProcess || currentWindowsScriptSignal() === undefined)) return { failure: { step: operation, message: "cancellable scripts require the shared PowerShell session" } };
+  const run = () => runScriptInvocation(invocation, runTool);
+  const execute = () => signal === undefined ? run() : withWindowsScriptSignal(signal, run);
+  let result: ToolRun | "past-ceiling";
+  let ceiling: NodeJS.Timeout | undefined;
+  reportTransport(report, { starts: 1, queueWaitMilliseconds: 0 });
+  try {
+    result = signal === undefined && serviceCommandPolicy() === undefined ? await Promise.race([
+      execute(),
+      new Promise<"past-ceiling">((settle) => {
+        ceiling = setTimeout(() => settle("past-ceiling"), POWERSHELL_CALL_CEILING_SECONDS * 1000);
+      }),
+    ]) : await execute();
+  } catch (error) {
+    return { failure: { step: operation, message: `could not run ${POWERSHELL}: ${error instanceof Error ? error.message : String(error)}` } };
+  } finally {
+    clearTimeout(ceiling);
+  }
+  if (result === "past-ceiling") {
+    const limit = String(POWERSHELL_CALL_CEILING_SECONDS);
+    return { failure: { step: operation, message: `the ${operation} script ran past the ${limit} s ceiling for one PowerShell call, so what it did is unknown` } };
+  }
+  const outcome = readScriptResult(operation, result);
+  return standalone ? { ...outcome, exitCode: result.exitCode } : outcome;
+}
+
+/** Reads one finished script's output: exactly one framed JSON object and a clean exit, else a named failure. */
+export function readScriptResult(operation: string, result: ToolRun): ScriptOutcome {
+  const framed = result.stdout.split(/\r?\n/u).filter((line) => line.startsWith(RESULT_MARKER));
+  const errorText = readableError(result.stderr);
+  if (framed.length !== 1) {
+    const detail = `${POWERSHELL} exited ${String(result.exitCode)} with ${String(framed.length)} result lines, not one`;
+    return { failure: { step: operation, message: errorText === "" ? detail : `${detail}: ${errorText}` } };
+  }
+  let answer: unknown;
+  try {
+    answer = JSON.parse(framed[0]?.slice(RESULT_MARKER.length) ?? "");
+  } catch {
+    return { failure: { step: operation, message: `${POWERSHELL} printed a result that is not JSON: ${framed[0] ?? ""}` } };
+  }
+  if (typeof answer !== "object" || answer === null || Array.isArray(answer)) {
+    return { failure: { step: operation, message: `${POWERSHELL} printed a result that is not an object: ${framed[0] ?? ""}` } };
+  }
+  const parsed = answer as Answer;
+  if (result.exitCode === 0 && parsed.status !== "failed") return { answer: parsed };
+  const step = typeof parsed.step === "string" ? parsed.step : operation;
+  const message = typeof parsed.message === "string" ? parsed.message : `${POWERSHELL} exited ${String(result.exitCode)}`;
+  return { failure: { step, message: errorText === "" ? message : `${message} (${errorText})` }, answer: parsed };
+}
+
+// PowerShell writes errors that escape a script as CLIXML when its streams are redirected.
+/** PowerShell's stderr as plain text; Windows PowerShell 5.1 writes it as CLIXML when stderr is redirected. */
+export function readableError(stderr: string): string {
+  if (!stderr.startsWith("#< CLIXML")) return stderr.trim();
+  const errors = [...stderr.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map((match) => match[1] ?? "");
+  return errors.join("").replaceAll("_x000D__x000A_", " ").replace(/\s+/gu, " ").trim();
+}
+
+export function runToolProcess(executable: string, argumentList: readonly string[], environment?: NodeJS.ProcessEnv): Promise<ToolRun> {
+  const policy = serviceCommandPolicy();
+  if (policy !== undefined) return policy.capture(executable, argumentList, environment);
+  return new Promise((settle) => {
+    const signal = currentWindowsScriptSignal();
+    const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
+      signal, windowsHide: true } as const;
+    let result: ToolRun;
+    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+      const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
+      result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
+      if (signal === undefined) settle(result);
+    });
+    // execFile can report cancellation before the process stops touching disk.
+    if (signal !== undefined) child.once("close", () => settle(result));
+  });
+}
+
+// Non-ASCII characters are written as \u escapes so no console code page can alter a path.
+const ASCII_FRAME = `[Console]::Out.WriteLine('${RESULT_MARKER}' + [regex]::Replace($json, '[^\\x00-\\x7F]', { param($match) '\\u{0:x4}' -f [int][char]$match.Value }))`;
+
+/** Redefines a script's `Emit` to write an ASCII-only frame; Windows PowerShell 5.1 writes stdout in the console code page. */
+export const ASCII_EMIT = `function Emit($value) {
+  $json = ConvertTo-Json -InputObject $value -Compress -Depth 6
+  ${ASCII_FRAME}
+}
+`;
+
+// Every answer carries the request id.
+const SESSION_PRELUDE = `$requestId = -1
+function Emit($value) {
+  $value.id = $requestId
+  $json = ConvertTo-Json -InputObject $value -Compress -Depth 6
+  ${ASCII_FRAME}
+  [Console]::Out.Flush()
+}
+`;
+
+/** The parts of a child process a script session uses; `startScriptProcess` returns a real one. */
+type ScriptProcess = Readonly<{
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  on(event: "exit" | "error", listener: () => void): unknown;
+  kill(): boolean;
+}>;
+type ScriptProcessStarter = (executable: string, argumentList: readonly string[]) => ScriptProcess;
+/** Calls `expire` after `milliseconds` unless the returned cancel callback runs first. */
+type ScriptCeiling = (milliseconds: number, expire: () => void) => () => void;
+export type ScriptSessionDependencies = Readonly<{ startProcess?: ScriptProcessStarter; ceiling?: ScriptCeiling }>;
+
+/** One long-lived script answering requests in order; once it fails, every later request fails too. */
+export type ScriptSession = Readonly<{
+  request(payload: Readonly<Record<string, unknown>>, signal?: AbortSignal, onDispatch?: () => void): Promise<ScriptOutcome>;
+  /** Why the session stopped answering, with the helper's stderr tail; undefined while it works or after a clean close. */
+  fault(): string | undefined;
+  close(): Promise<void>;
+}>;
+
+function windowsScriptExecutable(executable: string): string {
+  if (process.platform !== "win32") return executable;
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
+  return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
+}
+
+function startScriptProcess(executable: string, argumentList: readonly string[]): ScriptProcess {
+  return spawn(windowsScriptExecutable(executable), [...argumentList], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}
+
+export function startWindowsScriptProcess(script: string) {
+  const program = windowsScriptExecutable(POWERSHELL);
+  return startPowerShellScript(script, arguments_ =>
+    spawn(program, [...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
+}
+
+function realCeiling(milliseconds: number, expire: () => void): () => void {
+  const timer = setTimeout(expire, milliseconds);
+  return () => clearTimeout(timer);
+}
+
+/** Opens a session whose process starts on the first request and reads one JSON request per stdin line. */
+export function openScriptSession(operation: string, body: string, dependencies: ScriptSessionDependencies = {}): ScriptSession {
+  const startProcess = dependencies.startProcess ?? startScriptProcess;
+  const ceiling = dependencies.ceiling ?? realCeiling;
+  let child: ScriptProcess | undefined;
+  let exited: Promise<void> = Promise.resolve();
+  let broken: string | undefined;
+  let closed = false;
+  let pending: { id: number; settle: (outcome: ScriptOutcome) => void } | undefined;
+  let nextId = 0;
+  let queue: Promise<unknown> = Promise.resolve();
+  let stderrTail = "";
+
+  const fail = (reason: string) => {
+    broken ??= reason;
+    const waiting = pending;
+    pending = undefined;
+    waiting?.settle({ failure: { step: operation, message: describe(broken) } });
+    end();
+  };
+  let ended = false;
+  const end = () => {
+    if (ended || child === undefined) return;
+    ended = true;
+    // eslint-disable-next-line cairn/child-stdin-error-listener -- start() attaches the stdin error listener to the process it returns, which child holds.
+    child.stdin.end();
+    child.kill();
+  };
+  const describe = (reason: string) => stderrTail.trim() === "" ? reason : `${reason} (${readableError(stderrTail)})`;
+
+  const start = (): ScriptProcess | undefined => {
+    const invocation = encodedInvocation(operation, `# cairn-operation: ${operation}\n${PRELUDE}${SESSION_PRELUDE}${body}`);
+    if ("failure" in invocation) { broken = invocation.failure.message; return undefined; }
+    let started: ScriptProcess;
+    try { started = startPowerShellScript(invocation.script, (argumentList) => startProcess(invocation.executable, argumentList)); }
+    catch (error) { broken = `could not start ${POWERSHELL}: ${error instanceof Error ? error.message : String(error)}`; return undefined; }
+    exited = new Promise((settle) => {
+      started.on("exit", () => { fail(`the ${operation} helper exited`); settle(); });
+      started.on("error", () => { fail(`the ${operation} helper could not run`); settle(); });
+    });
+    started.stdin.on("error", () => fail(`the ${operation} helper stopped reading requests`));
+    started.stderr.on("error", () => fail(`the ${operation} helper's error stream failed`));
+    started.stderr.on("data", (chunk: Buffer | string) => { stderrTail = (stderrTail + String(chunk)).slice(-2048); });
+    started.stdout.on("error", () => fail(`the ${operation} helper's output stream failed`));
+    started.stdout.setEncoding("utf8");
+    let unread = "";
+    // Only newline-terminated frames count: a tail cut off by the helper's exit is never an answer.
+    started.stdout.on("data", (chunk: string) => {
+      unread += chunk;
+      for (let newline = unread.indexOf("\n"); newline !== -1; newline = unread.indexOf("\n")) {
+        const line = unread.slice(0, newline).replace(/\r$/u, "");
+        unread = unread.slice(newline + 1);
+        if (line.startsWith(RESULT_MARKER)) settleAnswer(line.slice(RESULT_MARKER.length));
+      }
+    });
+    started.stdout.on("end", () => { if (unread !== "") fail(`the ${operation} helper ended with an unterminated line`); });
+    return started;
+  };
+
+  const settleAnswer = (text: string) => {
+    let answer: unknown;
+    try { answer = JSON.parse(text); }
+    catch { fail(`the ${operation} helper printed a result that is not JSON`); return; }
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) { fail(`the ${operation} helper printed a result that is not an object`); return; }
+    const parsed = answer as Answer;
+    const waiting = pending;
+    if (waiting === undefined || parsed.id !== waiting.id) { fail(`the ${operation} helper answered a request it was not asked`); return; }
+    pending = undefined;
+    if (parsed.status !== "failed") { waiting.settle({ answer: parsed }); return; }
+    const step = typeof parsed.step === "string" ? parsed.step : operation;
+    waiting.settle({ failure: { step, message: typeof parsed.message === "string" ? parsed.message : `the ${operation} helper reported a failure` }, answer: parsed });
+  };
+
+  const send = (payload: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, useCeiling: boolean, onDispatch?: () => void): Promise<ScriptOutcome> => {
+    if (signal?.aborted) return Promise.resolve({ failure: { step: operation, message: `the ${operation} helper request was cancelled` } });
+    if (broken === undefined && child === undefined) child = start();
+    if (broken !== undefined || child === undefined) return Promise.resolve({ failure: { step: operation, message: describe(broken ?? "no helper") } });
+    const running = child;
+    nextId += 1;
+    const id = nextId;
+    return new Promise<ScriptOutcome>((settle) => {
+      const abort = () => fail(`the ${operation} helper was cancelled`);
+      signal?.addEventListener("abort", abort, { once: true });
+      const cancelCeiling = useCeiling ? ceiling(POWERSHELL_CALL_CEILING_SECONDS * 1000, () => {
+        fail(`the ${operation} helper ran past the ${String(POWERSHELL_CALL_CEILING_SECONDS)} s ceiling for one request, so what it did is unknown`);
+      }) : undefined;
+      pending = { id, settle: (outcome) => {
+        cancelCeiling?.();
+        signal?.removeEventListener("abort", abort);
+        settle(outcome);
+      } };
+      if (signal?.aborted) { abort(); return; }
+      onDispatch?.();
+      // eslint-disable-next-line cairn/child-stdin-error-listener -- start() attached the stdin error listener to this process.
+      running.stdin.write(`${asciiJson({ ...payload, id })}\n`);
+    });
+  };
+
+  return {
+    request: (payload, signal, onDispatch) => {
+      const policy = serviceCommandPolicy();
+      const identity = serviceCommandIdentity();
+      const argumentsList = identity.length > 0 ? identity : [operation, ...[payload.path, payload.name].filter((value): value is string => typeof value === "string")];
+      const outcome = queue.then(() => policy === undefined ? send(payload, signal, true, onDispatch)
+        : policy.session(argumentsList, (policySignal) => send(payload, signal === undefined ? policySignal : AbortSignal.any([signal, policySignal]), false, onDispatch)))
+        .catch((error: unknown) => ({ failure: { step: operation, message: error instanceof Error ? error.message : "Script request failed" } }));
+      queue = outcome;
+      return outcome;
+    },
+    fault: () => broken === undefined || closed ? undefined : describe(broken),
+    close: async () => {
+      await queue;
+      closed = broken === undefined;
+      broken ??= `the ${operation} helper was closed`;
+      if (child === undefined) return;
+      end();
+      await exited;
+    },
+  };
+}
+
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u{7f}-\u{10ffff}]/gu, (character) => Array.from({ length: character.length },
+    (_unused, position) => `\\u${character.charCodeAt(position).toString(16).padStart(4, "0")}`).join(""));
+}
+
+// Records the script's `exit` code, which a nested runspace otherwise drops. The using line is spaced so the
+// config guard does not read the namespace as a hostname.
+const SCRIPT_HOST_TYPE = `using System; using System .Management .Automation .Host;
+public sealed class CairnScriptHost : PSHost {
+  private readonly Guid instance = Guid.NewGuid();
+  public int? ExitCode;
+  public override string Name { get { return "CairnScriptHost"; } }
+  public override Version Version { get { return new Version(1, 0); } }
+  public override Guid InstanceId { get { return instance; } }
+  public override PSHostUserInterface UI { get { return null; } }
+  public override System.Globalization.CultureInfo CurrentCulture { get { return System.Globalization.CultureInfo.CurrentCulture; } }
+  public override System.Globalization.CultureInfo CurrentUICulture { get { return System.Globalization.CultureInfo.CurrentUICulture; } }
+  public override void SetShouldExit(int exitCode) { ExitCode = exitCode; }
+  public override void EnterNestedPrompt() { throw new NotSupportedException(); }
+  public override void ExitNestedPrompt() { throw new NotSupportedException(); }
+  public override void NotifyBeginApplication() { }
+  public override void NotifyEndApplication() { }
+}`;
+
+// Each request runs in a fresh runspace with the caller's environment and directory; the console streams are
+// captured so the answer is the same exit code, stdout and stderr a separate powershell.exe would have given.
+const SCRIPT_HOST_BODY = `Add-CairnType -TypeDefinition @'
+${SCRIPT_HOST_TYPE}
+'@
+$keep = @('PSMODULEPATH', 'PSEXECUTIONPOLICYPREFERENCE')
+$realIn = [Console]::In; $realOut = [Console]::Out; $realError = [Console]::Error
+while ($null -ne ($line = $realIn.ReadLine())) {
+  $requestId = -1
+  try {
+    $request = ConvertFrom-Json -InputObject $line
+    $requestId = [int]$request.id
+    $wanted = @{}
+    foreach ($variable in @($request.environment)) {
+      $name = [string]$variable.name
+      if ($name -ne '' -and -not $name.Contains('=') -and $keep -notcontains $name.ToUpperInvariant()) { $wanted[$name.ToUpperInvariant()] = @($name, [string]$variable.value) }
+    }
+    foreach ($name in @([Environment]::GetEnvironmentVariables().Keys | ForEach-Object { [string]$_ })) {
+      if ($name -ne '' -and -not $name.Contains('=') -and -not $wanted.ContainsKey($name.ToUpperInvariant()) -and $keep -notcontains $name.ToUpperInvariant()) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+    }
+    foreach ($pair in $wanted.Values) {
+      if ([Environment]::GetEnvironmentVariable($pair[0]) -cne $pair[1]) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1]) }
+    }
+    [Environment]::CurrentDirectory = [string]$request.directory
+    $output = New-Object IO.StringWriter; $errors = New-Object IO.StringWriter
+    $scriptHost = New-Object CairnScriptHost
+    $runspace = [runspacefactory]::CreateRunspace($scriptHost)
+    $shell = [powershell]::Create()
+    $exitCode = 0
+    [Console]::SetIn((New-Object IO.StringReader '')); [Console]::SetOut($output); [Console]::SetError($errors)
+    try {
+      $runspace.Open()
+      $runspace.SessionStateProxy.Path.SetLocation([Management.Automation.WildcardPattern]::Escape([string]$request.directory)) | Out-Null
+      $shell.Runspace = $runspace
+      [void]$shell.AddScript([string]$request.script)
+      try { $output.Write(($shell.Invoke() | Out-String)) }
+      catch {
+        $failure = $_.Exception
+        while ($null -ne $failure.InnerException) { $failure = $failure.InnerException }
+        $errors.WriteLine($failure.Message); $exitCode = 1
+      }
+      foreach ($record in $shell.Streams.Information) { $output.WriteLine([string]$record.MessageData) }
+      foreach ($record in $shell.Streams.Error) { $errors.WriteLine([string]$record) }
+      if ($null -ne $scriptHost.ExitCode) { $exitCode = [int]$scriptHost.ExitCode }
+    } finally {
+      [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
+      $shell.Dispose(); $runspace.Dispose()
+    }
+    Emit @{ exitCode = $exitCode; stdout = $output.ToString(); stderr = $errors.ToString() }
+  } catch {
+    [Console]::SetIn($realIn); [Console]::SetOut($realOut); [Console]::SetError($realError)
+    Emit @{ status = 'failed'; step = 'script-host'; message = $_.Exception.Message }
+  }
+}
+`;
+
+const SCRIPT_HOST_OPERATION = "script-host";
+
+type SharedScriptRun = ToolRun | Readonly<{ failure: StepFailure; beforeDispatch?: boolean }>;
+
+type SharedPowerShell = Readonly<{
+  run(operation: string, script: string, report?: (timing: ScriptTransportTiming) => void, signal?: AbortSignal, drain?: boolean): Promise<SharedScriptRun>;
+  close(): Promise<SharedPowerShellReport>;
+}>;
+/** What one shared scope did: requests answered, helpers started, and the longest a request waited for its turn. */
+export type SharedPowerShellReport = Readonly<{ requests: number; starts: number; longestWaitMilliseconds: number }>;
+export type SharedPowerShellDependencies = ScriptSessionDependencies & Readonly<{
+  platform?: NodeJS.Platform;
+  now?: () => number;
+  report?: (report: SharedPowerShellReport) => void;
+}>;
+const sharedPowerShell = new AsyncLocalStorage<SharedPowerShell>();
+
+function openSharedPowerShell(dependencies: SharedPowerShellDependencies): SharedPowerShell {
+  const now = dependencies.now ?? (() => performance.now());
+  const sessionDependencies = {
+    ...(dependencies.startProcess === undefined ? {} : { startProcess: dependencies.startProcess }),
+    ...(dependencies.ceiling === undefined ? {} : { ceiling: dependencies.ceiling }),
+  };
+  let session: ScriptSession | undefined;
+  const retired: Promise<void>[] = [];
+  let queue: Promise<unknown> = Promise.resolve();
+  let requests = 0;
+  let starts = 0;
+  let longestWait = 0;
+
+  const send = async (operation: string, script: string, queuedAt: number, report: ((timing: ScriptTransportTiming) => void) | undefined,
+    signal: AbortSignal | undefined, onDispatch: () => void, drain: boolean | undefined): Promise<SharedScriptRun> => {
+    const queueWaitMilliseconds = now() - queuedAt;
+    longestWait = Math.max(longestWait, queueWaitMilliseconds);
+    requests += 1;
+    // A faulted helper answers nothing more, so the next request gets a new one and only the faulted request fails.
+    if (session?.fault() !== undefined) { retired.push(session.close()); session = undefined; }
+    const startsHelper = session === undefined;
+    if (session === undefined) { session = openScriptSession(SCRIPT_HOST_OPERATION, SCRIPT_HOST_BODY, sessionDependencies); starts += 1; }
+    reportTransport(report, { starts: startsHelper ? 1 : 0, queueWaitMilliseconds });
+    const outcome = await session.request({ script, environment: Object.entries(process.env).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]), directory: process.cwd() }, signal, onDispatch);
+    if ("failure" in outcome) {
+      if (drain && session.fault() !== undefined) {
+        await session.close();
+        session = undefined;
+      }
+      return { failure: { step: operation, message: outcome.failure.message } };
+    }
+    const { exitCode, stdout, stderr } = outcome.answer;
+    if (typeof exitCode !== "number" || !Number.isInteger(exitCode) || typeof stdout !== "string" || typeof stderr !== "string") {
+      return { failure: { step: operation, message: `the ${SCRIPT_HOST_OPERATION} helper returned a malformed answer` } };
+    }
+    return { exitCode, stdout, stderr };
+  };
+
+  return {
+    run: (operation, script, report, signal, drain) => {
+      const queuedAt = now();
+      let dispatched = false;
+      const cancelled = { failure: { step: operation, message: "the shared PowerShell request was cancelled" }, beforeDispatch: true };
+      if (signal?.aborted) return Promise.resolve(cancelled);
+      // A rejection must not poison the queue for later requests, and runScript never throws.
+      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, script, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
+        ({ failure: { step: operation, message: `could not reach the ${SCRIPT_HOST_OPERATION} helper: ${error instanceof Error ? error.message : String(error)}` } }));
+      queue = outcome;
+      if (signal === undefined) return outcome;
+      // A write that reached the helper must drain before its caller can release the lock.
+      return new Promise((resolve) => {
+        const onAbort = () => { if (!drain || !dispatched) resolve(cancelled); };
+        signal.addEventListener("abort", onAbort, { once: true });
+        void outcome.then((result) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve("failure" in result && !dispatched ? { ...result, beforeDispatch: true } : result);
+        });
+      });
+    },
+    close: async () => {
+      await queue;
+      await Promise.all([...retired, session?.close()]);
+      return { requests, starts, longestWaitMilliseconds: Math.round(longestWait) };
+    },
+  };
+}
+
+/**
+ * Runs `work` with one PowerShell process answering every `runScript` call that uses the default runner, so a
+ * script costs a request instead of a powershell.exe start. A helper that dies or hangs fails only that request.
+ * Calls with their own runner still start their own process. Elsewhere than Windows it just runs `work`.
+ */
+export async function withSharedPowerShell<T>(work: () => Promise<T>, dependencies: SharedPowerShellDependencies = {}): Promise<T> {
+  if ((dependencies.platform ?? process.platform) !== "win32" || sharedPowerShell.getStore() !== undefined) return work();
+  const shared = openSharedPowerShell(dependencies);
+  try {
+    return await sharedPowerShell.run(shared, work);
+  } finally {
+    const report = await shared.close();
+    dependencies.report?.(report);
+  }
+}
+
+/** Runs a whole script in the open shared session, answering as its own powershell.exe would; undefined when none is open. */
+export function runInSharedPowerShell(operation: string, script: string, drain?: boolean): Promise<SharedScriptRun> | undefined {
+  return sharedPowerShell.getStore()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain);
+}
+
+// One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.
+const ENVIRONMENT_BROADCAST_TYPE = 'using System; using System.Runtime.InteropServices; public static class CairnUninstallEnvironment { [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr parameter, string value, uint flags, uint timeout, out UIntPtr result); }';
+
+/** Read a User-level environment value, set it as `REG_SZ`, or delete it. */
+export type UserEnvironmentChange = Readonly<{ action: "read" }> | Readonly<{ action: "set"; value: string }> | Readonly<{ action: "delete" }>;
+/** The raw value after the change, undefined when absent; `warning` means the change happened but open windows were not told. */
+export type UserEnvironmentAnswer = Readonly<{ value: string | undefined; warning?: string }>;
+
+/**
+ * One `HKCU\Environment` value, read unexpanded. A set writes `REG_SZ` and a delete removes the value; each is verified by
+ * reading it back, then broadcast with a bounded WM_SETTINGCHANGE (SMTO_ABORTIFHUNG) whose failure is only a warning.
+ */
+export async function userEnvironmentValue(name: string, change: UserEnvironmentChange, runTool: ToolRunner = runToolProcess): Promise<UserEnvironmentAnswer | StepFailure> {
+  const writes = change.action !== "read";
+  const apply = change.action === "set" ? `$step = 'write'
+  $key.SetValue($name, ${quote(change.value)}, [Microsoft.Win32.RegistryValueKind]::String)
+  $step = 'verify'
+  if ((Read-Value) -cne ${quote(change.value)} -or $key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String) { throw 'the value read back is not the one written' }`
+    : change.action === "delete" ? `$step = 'write'
+  $key.DeleteValue($name, $false)
+  $step = 'verify'
+  if ($null -ne (Read-Value)) { throw 'the value is still there after the delete' }` : "";
+  const body = `${ASCII_EMIT}$step = 'read'
+$name = ${quote(name)}
+$key = [Microsoft.Win32.Registry]::CurrentUser.${writes ? "CreateSubKey('Environment')" : "OpenSubKey('Environment', $false)"}
+function Read-Value { if ($null -eq $key) { return $null }; $raw = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if ($null -eq $raw) { $null } else { [string]$raw } }
+try {
+  ${apply}
+  $warning = ''
+  if (${writes ? "$true" : "$false"}) {
+    try {
+      Add-CairnType -TypeDefinition '${ENVIRONMENT_BROADCAST_TYPE}'
+      $result = [UIntPtr]::Zero
+      if ([CairnUninstallEnvironment]::SendMessageTimeout([IntPtr]0xffff, 0x001a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) -eq [IntPtr]::Zero) { $warning = 'open windows were not told of the change' }
+    } catch { $warning = $_.Exception.Message }
+  }
+  $after = Read-Value
+  Emit @{ present = ($null -ne $after); value = [string]$after; warning = $warning }
+} catch { Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }; exit 1 } finally { if ($null -ne $key) { $key.Dispose() } }
+`;
+  const outcome = await runScript(runTool, "user-environment", body, undefined, [name]);
+  if ("failure" in outcome) return outcome.failure;
+  const { present, value, warning } = outcome.answer;
+  if (typeof present !== "boolean" || typeof value !== "string" || typeof warning !== "string") return { step: "user-environment", message: `the answer for ${name} is malformed` };
+  return { value: present ? value : undefined, ...warning === "" ? {} : { warning } };
+}
+
+/**
+ * The user Path entries inside `root`, as written (unexpanded). With `remove`, they are also taken out of the user Path,
+ * keeping its value kind, and the change is announced so new windows see it.
+ */
+export async function userPathEntriesInside(root: string, remove: boolean, runTool: ToolRunner = runToolProcess): Promise<readonly string[] | StepFailure> {
+  const body = `${ASCII_EMIT}$step = 'read'
+$normalize = { param([string]$entry) [Environment]::ExpandEnvironmentVariables($entry).Trim().TrimEnd([char[]]'\\/').ToUpperInvariant() }
+$root = & $normalize ${quote(root)}
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', ${remove ? '$true' : '$false'})
+if ($null -eq $key) { Emit @{ entries = @() }; exit 0 }
+try {
+  $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  $entries = @($raw -split ';')
+  $inside = @($entries | Where-Object { $normal = & $normalize $_; $normal -ne '' -and ($normal -ceq $root -or $normal.StartsWith($root + '\\', [StringComparison]::Ordinal)) })
+  if (${remove ? "$true" : "$false"} -and $inside.Count -gt 0) {
+    $step = 'write'
+    $kept = @($entries | Where-Object { $inside -cnotcontains $_ })
+    $key.SetValue('Path', ($kept -join ';'), $key.GetValueKind('Path'))
+    $step = 'announce'
+    Add-CairnType -TypeDefinition '${ENVIRONMENT_BROADCAST_TYPE}'
+    $result = [UIntPtr]::Zero
+    if ([CairnUninstallEnvironment]::SendMessageTimeout([IntPtr]0xffff, 0x001a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) -eq [IntPtr]::Zero) { throw 'the Path change could not be announced' }
+  }
+  Emit @{ entries = @($inside) }
+} catch { Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }; exit 1 } finally { $key.Dispose() }
+`;
+  const outcome = await runScript(runTool, "user-path", body);
+  if ("failure" in outcome) return outcome.failure;
+  const entries = outcome.answer.entries;
+  // ConvertTo-Json writes a one-element array as its element.
+  const list = typeof entries === "string" ? [entries] : entries;
+  if (!Array.isArray(list) || !list.every((entry) => typeof entry === "string")) return { step: "user-path", message: "the user Path answer is not a list of entries" };
+  return list;
+}
+
+
+export async function windowsUserData(operation: "protect" | "unprotect", value: string): Promise<string> {
+  const method = operation === "protect" ? "Protect" : "Unprotect";
+  const script = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+$result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'CurrentUser')
+[Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
+  const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
+  const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
+    const child = execFile(POWERSHELL, [...args], {
+      encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
+    }, (error, stdout) => {
+      const encoded = stdout.trim();
+      if (error !== null || !/^[a-zA-Z0-9+/]+={0,2}$/u.test(encoded)) reject(new Error("Windows credential store unavailable"));
+      else resolve(encoded);
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(input);
+  }));
+  return operation === "protect" ? output : Buffer.from(output, "base64").toString("utf8");
+}

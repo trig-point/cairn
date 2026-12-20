@@ -1,0 +1,277 @@
+name: Windows member install chain
+
+on:
+  workflow_call:
+    outputs:
+      fixture-clean: { value: "${{ jobs.windows-member-guest-restore.outputs.fixture-clean }}" }
+      member-error: { value: "${{ jobs.windows-member.outputs.member-error }}" }
+      not-tested:
+        value: ${{ jobs.not-tested-result.outputs.not-tested }}
+    secrets:
+      CAIRN_INSTALL_HANDOFF_KEY:
+        required: true
+    inputs:
+      install-build:
+        type: string
+        required: true
+      downloads:
+        type: string
+        required: true
+      machines:
+        type: string
+        default: home
+        required: false
+      pair-started:
+        type: string
+        default: ''
+        required: false
+      product-pair:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CAIRN_TEST_SELECTION: nightly
+  CAIRN_TELEMETRY_HELPER: ${{ vars.CAIRN_TELEMETRY_HELPER || '' }}
+
+jobs:
+  windows-member-guest-reset:
+    if: ${{ inputs.machines != 'cloud' && (inputs.product-pair == false || github.run_attempt == '1') }}
+    runs-on: [self-hosted, Windows, replica]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CAIRN_WINDOWS_GUEST_TOOL: ${{ vars.CAIRN_WINDOWS_GUEST_TOOL }}
+      CAIRN_WINDOWS_MEMBER_GUEST_CONFIG: ${{ vars.CAIRN_WINDOWS_MEMBER_GUEST_CONFIG }}
+      CAIRN_WINDOWS_MEMBER_CHECKPOINT: clean-20261109
+      PRODUCT_PAIR: ${{ inputs.product-pair }}
+    steps:
+      - name: Restore the Windows member guest from its clean checkpoint
+        timeout-minutes: 22
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Write-Summary([string]$line) { Write-Output $line; [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $line + "`n") }
+          $missing = $false
+          foreach ($name in 'CAIRN_WINDOWS_GUEST_TOOL', 'CAIRN_WINDOWS_MEMBER_GUEST_CONFIG') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              Write-Summary "harness blocked: missing $name"
+              $missing = $true
+            }
+          }
+          if ($missing) { exit 1 }
+          $output = @(node $env:CAIRN_WINDOWS_GUEST_TOOL windows prepare $env:CAIRN_WINDOWS_MEMBER_GUEST_CONFIG --checkpoint $env:CAIRN_WINDOWS_MEMBER_CHECKPOINT 2>&1)
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          if ($code -ne 0) {
+            if ($env:PRODUCT_PAIR -ne 'true') { $output | ForEach-Object { Write-Summary "harness blocked: member restore: $_" } }
+            Write-Summary "harness blocked: member checkpoint restore, carry-in or runner readiness (install-guests exit $code)"
+            exit 1
+          }
+          Write-Summary "Windows member guest restored from $env:CAIRN_WINDOWS_MEMBER_CHECKPOINT; GitHub sign-in carried in; guest runner listening."
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Pause maintenance on the restored Windows guest
+        timeout-minutes: 5
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-preflight.mjs" maintenance member pause
+
+  windows-member:
+    needs: windows-member-guest-reset
+    if: ${{ !cancelled() && (inputs.product-pair == false || github.run_attempt == '1') && (needs.windows-member-guest-reset.result == 'success' || needs.windows-member-guest-reset.result == 'skipped' && inputs.machines == 'cloud') }}
+    # A cloud run stops in harness-preflight when the label variable is missing or names a home runner, so the fallback only serves home runs.
+    runs-on: >-
+      ${{ fromJSON(inputs.machines == 'cloud'
+      && vars.CAIRN_CLOUD_WINDOWS_MEMBER_LABELS
+      || '["self-hosted","Windows","cairn-windows-member-guest"]') }}
+    timeout-minutes: 285
+    outputs:
+      member-error: ${{ steps.finish-member.outputs.member-error }}
+      not-tested: ${{ steps.not-tested.outcome == 'failure' && (steps.evidence-upload.outcome == 'success' || steps.evidence-upload.outcome == 'skipped') }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CAIRN_WINDOWS_MEMBER_INPUT: ${{ vars.CAIRN_WINDOWS_MEMBER_INPUT }}
+      CAIRN_MEMBER_MACHINE: ${{ vars.NIGHTLY_WINDOWS_MEMBER_MACHINE }}
+      CAIRN_INSTALL_BUILD: ${{ inputs.install-build }}
+      CAIRN_INSTALL_DOWNLOADS: ${{ inputs.downloads }}
+      CAIRN_PRODUCT_PAIR: ${{ inputs.product-pair }}
+      CAIRN_PAIR_STARTED: ${{ inputs.pair-started }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Download the install drivers built for this commit
+        uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Check the Windows member inputs, session and inventory
+        id: readiness
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-member.mjs" preflight
+      - name: Publish Windows member readiness
+        id: ready
+        if: ${{ inputs.pair-started != '' && steps.readiness.outputs.ready == 'true' }}
+        run: Write-Output "Windows member inventory is clean"
+      - name: Wait for the Mac host to release both installers
+        id: wait-release
+        if: ${{ steps.ready.outcome == 'success' }}
+        timeout-minutes: 46
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-member.mjs" wait-release
+      - name: Acknowledge the Mac host release
+        id: acknowledge-release
+        if: ${{ steps.wait-release.outputs.ready == 'true' }}
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-member.mjs" acknowledge-release
+      - name: Start the Windows member and encrypt its terminal admit line
+        id: start-member
+        if: ${{ steps.readiness.outputs.ready == 'true' && (inputs.pair-started == '' || steps.acknowledge-release.outcome == 'success') }}
+        timeout-minutes: 210
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAIRN_INSTALL_HANDOFF_KEY: ${{ secrets.CAIRN_INSTALL_HANDOFF_KEY }}
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-member.mjs" start
+      - name: Share the encrypted admit line
+        if: ${{ steps.start-member.outputs.worker_started == 'true' }}
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 2
+        with:
+          name: windows-member-approval-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cairn-windows-member-${{ github.run_id }}-${{ github.run_attempt }}/cairn-member-${{ github.run_id }}-${{ github.run_attempt }}.enc
+          retention-days: 1
+          if-no-files-found: error
+      - name: Wait for the Windows member and check uninstall
+        id: finish-member
+        if: ${{ !cancelled() && steps.start-member.outputs.worker_started == 'true' }}
+        timeout-minutes: 111
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-member.mjs" finish
+      - name: Report machine not tested
+        id: report-not-tested
+        if: ${{ steps.readiness.outputs.not_tested == 'true' || steps.wait-release.outputs.not_tested == 'true' || steps.start-member.outputs.not_tested == 'true' }}
+        run: Write-Output "Windows member readiness check stopped the install"
+      - name: Fail when the Windows member was not tested
+        id: not-tested
+        if: ${{ steps.report-not-tested.outcome == 'success' }}
+        run: |
+          Write-Output '::error::Windows member was not tested'
+          exit 1
+      - name: Export Windows member evidence
+        id: member-evidence
+        if: ${{ always() && inputs.machines == 'cloud' && steps.start-member.outputs.worker_started == 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$env:RUNNER_TEMP\cairn-drivers\install-windows-evidence-export.mjs" cloud-member
+      - uses: actions/upload-artifact@v4
+        id: evidence-upload
+        if: ${{ always() && steps.member-evidence.outcome == 'success' }}
+        timeout-minutes: 3
+        with:
+          name: windows-member-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cairn-windows-member-evidence-${{ github.run_id }}-${{ github.run_attempt }}/
+          retention-days: 7
+          if-no-files-found: warn
+
+
+  not-tested-result:
+    if: ${{ always() }}
+    needs: [windows-member, windows-member-guest-reset, windows-member-guest-restore]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      not-tested: ${{ steps.result.outputs.not-tested }}
+    steps:
+      - id: result
+        env:
+          NOT_TESTED: >-
+            ${{ needs.windows-member.result == 'failure' && needs.windows-member.outputs.not-tested == 'true'
+            && (needs.windows-member-guest-reset.result == 'success' || needs.windows-member-guest-reset.result == 'skipped')
+            && (needs.windows-member-guest-restore.result == 'success' || needs.windows-member-guest-restore.result == 'skipped') }}
+        run: echo "not-tested=$NOT_TESTED" >> "$GITHUB_OUTPUT"
+
+  windows-member-guest-restore:
+    if: ${{ always() && (inputs.product-pair == false || github.run_attempt == '1') && needs.windows-member-guest-reset.result != 'skipped' }}
+    needs: [windows-member-guest-reset, windows-member]
+    runs-on: [self-hosted, Windows, replica]
+    timeout-minutes: 20
+    outputs: { fixture-clean: "${{ steps.restore.outcome == 'success' }}" }
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CAIRN_WINDOWS_GUEST_TOOL: ${{ vars.CAIRN_WINDOWS_GUEST_TOOL }}
+      CAIRN_WINDOWS_MEMBER_GUEST_CONFIG: ${{ vars.CAIRN_WINDOWS_MEMBER_GUEST_CONFIG }}
+      CAIRN_WINDOWS_MEMBER_CHECKPOINT: clean-20261109
+      PRODUCT_PAIR: ${{ inputs.product-pair }}
+      MEMBER_RESULT: ${{ needs.windows-member.result == 'failure' && needs.windows-member.outputs.not-tested == 'true' && 'success' || needs.windows-member.result }}
+    steps:
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 2
+        with:
+          name: install-drivers-${{ github.sha }}
+          path: ${{ runner.temp }}/cairn-drivers
+      - name: Stop the Windows member guest and restore its clean checkpoint
+        id: restore
+        if: always()
+        timeout-minutes: 17
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Write-Summary([string]$line) { Write-Output $line; [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $line + "`n") }
+          foreach ($name in 'CAIRN_WINDOWS_GUEST_TOOL', 'CAIRN_WINDOWS_MEMBER_GUEST_CONFIG') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              Write-Summary "Infrastructure skip: missing $name"
+              exit 1
+            }
+          }
+          try {
+            $config = Get-Content -Raw -LiteralPath $env:CAIRN_WINDOWS_MEMBER_GUEST_CONFIG -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($config.vm -isnot [string] -or $config.vm -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$') {
+              throw 'The Windows member guest VM name is invalid'
+            }
+          } catch {
+            Write-Summary 'The Windows member guest configuration could not be validated; no guest was stopped.'
+            exit 1
+          }
+          if ($env:MEMBER_RESULT -ne 'success') {
+            try {
+              node "$env:RUNNER_TEMP\cairn-drivers\install-windows-evidence-export.mjs" member 2>$null
+              if ($LASTEXITCODE -ne 0) { throw 'Capture export failed' }
+            } catch {
+              $missing = 'Missing Windows member capture export: desktop.png, panes.txt, trust.json, cpu.txt.'
+              Write-Warning $missing
+              try { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $missing + "`n") } catch { Write-Warning 'Capture summary unavailable.' }
+            }
+          }
+          $maintenanceCode = 1
+          try {
+            node "$env:RUNNER_TEMP\cairn-drivers\install-preflight.mjs" maintenance member restore
+            $maintenanceCode = $LASTEXITCODE
+          } catch { Write-Warning "Windows maintenance restore failed: $_" }
+          node $env:CAIRN_WINDOWS_GUEST_TOOL windows stop $config.vm
+          if ($LASTEXITCODE -ne 0) {
+            Write-Summary "The Windows member guest did not stop (install-guests exit $LASTEXITCODE); the next run's reset restores it."
+            exit 1
+          }
+          if ($env:MEMBER_RESULT -ne 'success' -and $env:PRODUCT_PAIR -ne 'true') {
+            Write-Summary "Windows member guest stopped without restoring its checkpoint."
+            exit $maintenanceCode
+          }
+          node $env:CAIRN_WINDOWS_GUEST_TOOL windows reset $config.vm $config.secrets --checkpoint $env:CAIRN_WINDOWS_MEMBER_CHECKPOINT
+          if ($LASTEXITCODE -ne 0) {
+            Write-Summary "The Windows member guest was not restored (install-guests exit $LASTEXITCODE); the next run's reset restores it."
+            exit 1
+          }
+          Write-Summary "Windows member guest stopped and restored to $env:CAIRN_WINDOWS_MEMBER_CHECKPOINT."
+          exit $maintenanceCode

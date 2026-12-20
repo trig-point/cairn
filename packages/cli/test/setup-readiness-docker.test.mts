@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test, { mock } from "node:test";
+import type { ReadinessResult } from "../src/setup-readiness-spec.ts";
+import type { SetupToolContext } from "../src/setup-tool-spec.ts";
+
+const contexts = new Map([["default", "npipe:////./pipe/docker_engine"], ["local", "unix:///var/run/docker.sock"], ["remote", "ssh://remote.example"]]);
+let fixture: { native: string; wsl: string; fail?: string | undefined; wslLocal?: boolean; calls: string[] };
+const answer = (exitCode: number, stdout = ""): ReadinessResult => ({ exitCode, stdout, stderr: "" });
+function dockerAnswer(status: string, args: readonly string[], environment: NodeJS.ProcessEnv): ReadinessResult {
+  if (args[0] === "context") {
+    if (status === "empty-endpoint" || status === "invalid-endpoint") return answer(0, status === "empty-endpoint" ? "" : "invalid endpoint");
+    const selected = args[2] === "--format" ? undefined : args[2];
+    return answer(0, selected ? contexts.get(selected) : environment.DOCKER_HOST || contexts.get(environment.DOCKER_CONTEXT || "local"));
+  }
+  return answer(status === "stopped" ? 1 : 0, status === "malformed" ? "not a version" : "29.8.2");
+}
+mock.module("../src/setup-tool-process.ts", { namedExports: {
+  runToolProcess: () => assert.fail("No installer process"),
+  captureLoggedToolProcess: (context: SetupToolContext, program: string, argumentsList: readonly string[]) => {
+    const wsl = program === "wsl.exe";
+    const args = wsl ? argumentsList.slice(2) : argumentsList;
+    const status = wsl ? fixture.wsl : fixture.native;
+    const environment = wsl && fixture.wslLocal ? { ...context.environment, DOCKER_HOST: undefined, DOCKER_CONTEXT: "local" } : context.environment;
+    fixture.calls.push(`${wsl ? "wsl" : "native"}:${args[0]}`);
+    if (!wsl && fixture.fail === args[0]) return Promise.reject(new Error("fixture capture failed"));
+    if (status === "missing" || status === "no-distro") return Promise.resolve(answer(wsl ? 1 : 127));
+    if (status === "no-docker") return Promise.resolve(answer(127));
+    return Promise.resolve(dockerAnswer(status, args, environment));
+  },
+} });
+const { createSetupReadinessRuntime } = await import("../src/setup-readiness-runtime.ts");
+const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
+
+void test("Docker endpoint table covers all host/context combinations in native and WSL", { skip: process.platform === "win32" }, async (testContext) => {
+  const hosts = [
+    [undefined, undefined, undefined], ["", undefined, undefined], ["unix:///fixture/docker.sock", true, true],
+    ["npipe:////./pipe/docker_engine", true, false], ["tcp://localhost:2375", true, true],
+    ["tcp://127.0.0.1:2375", true, true], ["tcp://127.1.2.3:2375", true, true], ["tcp://[::1]:2375", true, true],
+    ["tcp://remote.example:2375", false, false], ["ssh://remote.example", false, false],
+  ] as const;
+  const selections = [[undefined, true, true], ["", true, true], ["default", true, false], ["local", true, true], ["remote", false, false]] as const;
+  for (const backend of ["native", "wsl"] as const) for (const [DOCKER_HOST, nativeLocal, wslLocal] of hosts) for (const [DOCKER_CONTEXT, nativeContextLocal, wslContextLocal] of selections) {
+    await testContext.test(`${backend} host=${String(DOCKER_HOST)} context=${String(DOCKER_CONTEXT)}`, async () => {
+      fixture = { native: backend === "native" ? "running" : "missing", wsl: backend === "wsl" ? "running" : "no-distro", calls: [] };
+      const reading = await createSetupReadinessRuntime({ ...context, environment: { ...context.environment, DOCKER_HOST, DOCKER_CONTEXT } }).docker();
+      const local = backend === "native" ? nativeLocal ?? nativeContextLocal : wslLocal ?? wslContextLocal;
+      assert.equal(reading.state, local ? "done-and-ours" : "conflicting");
+      if (local) assert.equal(reading.backend, backend);
+      if (backend === "native" && !local) assert.ok(fixture.calls.every((call) => !call.startsWith("wsl:")));
+    });
+  }
+});
+
+void test("Docker backend outcome table distinguishes negative answers from failed observations", async (testContext) => {
+  for (const [native, wsl, fail, expected, platform] of [
+    ["running", "running", undefined, "done-and-ours"], ["missing", "no-distro", undefined, "absent"],
+    ["stopped", "no-docker", undefined, "absent"], ["stopped", "stopped", undefined, "absent"],
+    ["missing", "running", undefined, "done-and-ours"], ["stopped", "running", undefined, "done-and-ours"],
+    ["malformed", "running", undefined, "unknown"], ["empty-endpoint", "running", undefined, "unknown"], ["invalid-endpoint", "running", undefined, "unknown"],
+    ["missing", "running", undefined, "absent", "darwin"], ["stopped", "running", undefined, "absent", "darwin"], ["running", "running", "context", "unknown"], ["running", "running", "info", "unknown"],
+  ]) await testContext.test(`${native}/${wsl}/${String(fail)}`, async () => {
+    fixture = { native: native!, wsl: wsl!, fail, calls: [] };
+    assert.equal((await createSetupReadinessRuntime({ ...context, platform: (platform ?? "win32") as NodeJS.Platform }).docker()).state, expected);
+    if (fail) assert.ok(fixture.calls.every((call) => !call.startsWith("wsl:")));
+  });
+});
+
+void test("a configured gateway endpoint is the only engine setup readiness asks, even when local Docker and WSL answer", async () => {
+  for (const [native, expected] of [["running", "done-and-ours"], ["stopped", "absent"]] as const) {
+    fixture = { native, wsl: "running", calls: [] };
+    const reading = await createSetupReadinessRuntime({ ...context, environment: { ...context.environment, DOCKER_CONTEXT: "remote" } },
+      undefined, () => "ssh://cairn@gateway-guest").docker();
+    assert.equal(reading.state, expected);
+    assert.deepEqual(fixture.calls, ["native:--host"]);
+  }
+});

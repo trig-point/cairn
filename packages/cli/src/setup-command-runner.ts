@@ -1,0 +1,98 @@
+import { createAgentCliResolver, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
+import { captureLoggedToolProcess } from "./setup-tool-process.ts";
+import { hasCode } from "./setup-tool-platform.ts";
+import type { SetupToolContext } from "./setup-tool-spec.ts";
+import { runOutsideCommand, withOutsideCommandStep, LOCAL_TOOL_HANG_CEILING_MS, withOutsideCommandStepFallback } from "./outside-command.ts";
+import { createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput } from "./model-gateway-install.ts";
+import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
+import { createMacToolRunner, type ToolRunner as MacToolRunner } from "./herdr-signing/mac-tools.ts";
+import { BROWSER_OPEN_CEILING_MILLISECONDS, createDashboardBrowser, type BrowserStart } from "./dashboard-browser.ts";
+import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
+
+export function createSetupCommandRunner(context: SetupToolContext): ToolRunner {
+  if (context.platform === "win32" && serviceCommandPolicy()?.environment === context.environment) return runWindowsServiceTool;
+  return (program, argumentsList, signal?: AbortSignal, input?: string) => captureServiceCommand(
+    signal === undefined ? context : { ...context, signal: AbortSignal.any([context.signal, signal]) }, program, argumentsList, undefined, input);
+}
+
+async function captureServiceCommand(context: SetupToolContext, program: string, argumentsList: readonly string[], environment = { ...process.env, ...context.environment }, input?: string) {
+  if (context.platform === "win32" && environment.PATH !== undefined) environment = withWindowsAgentPath(environment, environment.PATH);
+  // macOS sudo validates the timestamp from the caller's terminal.
+  const sudoTerminal = context.platform === "darwin" && program === "/usr/bin/sudo" ? { detached: false } : {};
+  try { return await captureLoggedToolProcess({ ...context, platform: process.platform }, program, argumentsList, environment,
+    { ...(input === undefined ? { closeStdin: process.platform === "win32" } : { input }), ...sudoTerminal,
+      identity: serviceCommandIdentity(), reading: serviceCommandReading }); }
+  catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+    return { exitCode: 127, stdout: "", stderr: "Tool not found" };
+  }
+}
+
+export function createSetupCliResolver(context: SetupToolContext, agents?: readonly ("claude" | "codex")[], transport: "service" | "direct" = "service") {
+  const runTool: ServiceCommandPolicy["capture"] = async (program, argumentsList, environment) => {
+    const executable = context.platform === "win32" ? windowsAgentPowerShell(context.environment) : program;
+    try { return await captureLoggedToolProcess(context, executable, argumentsList,
+      environment ?? context.environment, { stderr: "bytes" }); }
+    catch (error) { if (!hasCode(error, "ENOENT")) throw error; return { exitCode: 127, stdout: "", stderr: "Tool not found" }; }
+  };
+  return (command: string, loginEnvironment = context.environment): Promise<AgentCliResolution> => {
+    if (agents !== undefined && (command === "claude" || command === "codex") && !agents.includes(command)) {
+      return Promise.resolve({ found: false, command, detail: "Not selected", deselected: true });
+    }
+    const resolveCli = createAgentCliResolver(context.platform, context.platform === "win32" && transport === "service" ? createSetupCommandRunner(context) : runTool, loginEnvironment);
+    return context.platform === "win32"
+      ? withOutsideCommandStepFallback(WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, () => resolveCli(command))
+      : resolveCli(command);
+  };
+}
+
+export function withLoggedServiceCommands<Value>(context: SetupToolContext, work: () => Promise<Value>): Promise<Value> {
+  return withServiceCommandPolicy({
+    environment: context.environment,
+    capture: (program, args, environment, input) => captureServiceCommand(context, program, args, environment, input),
+    session: async (argumentsList, run) => (await runOutsideCommand(context, { tool: "powershell.exe", arguments: argumentsList, kind: "local" },
+      async (signal, record) => {
+        const value = await run(signal);
+        const failure = value !== null && typeof value === "object" && "failure" in value ? value.failure as { message?: string } : undefined;
+        const answer = value !== null && typeof value === "object" && "answer" in value ? value.answer as Record<string, unknown> : undefined;
+        const reading = { exitCode: failure !== undefined ? 1 : typeof answer?.exitCode === "number" ? answer.exitCode : 0,
+          stdout: typeof answer?.stdout === "string" ? answer.stdout : "", stderr: failure?.message ?? (typeof answer?.stderr === "string" ? answer.stderr : "") };
+        record(failure === undefined ? serviceCommandReading(reading) : reading);
+        return value;
+      })).value,
+  }, work);
+}
+
+export function createLoggedDockerAdapter(context: SetupToolContext, runners = { run: runDockerProgram, withInput: runDockerProgramWithInput }) {
+  return createModelGatewayDockerAdapter(context.platform, async (program, args, mode, caller) =>
+    (await runOutsideCommand({ ...context, signal: caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]) },
+      // Container logs can carry secrets such as codex-lb's bootstrap token, so only their size is logged.
+      { tool: program, arguments: args, kind: "local", ...(args.includes("logs") ? { stderr: "bytes" as const } : {}) },
+      (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value,
+    undefined, (program, args, input, caller, output) => runners.withInput(program, args, input, caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]), output),
+    (program, args, mode, cleanup) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
+      (await runOutsideCommand({ ...context, signal: cleanup }, { tool: program, arguments: args, kind: "local" },
+        (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value),
+    () => configuredGatewayDockerEndpoint(context.environment));
+}
+
+export function createLoggedMacToolRunner(context: SetupToolContext): MacToolRunner {
+  return async request => (await runOutsideCommand(context, { tool: request.program, arguments: request.arguments, kind: "local" },
+    async (signal, record, clock) => {
+      const result = await createMacToolRunner(clock)({ ...request, signal, outsideLimit: true, onResult: result => { record(result); request.onResult?.(result); } });
+      record({ exitCode: result.code, stderr: result.stderr });
+      return result;
+    })).value;
+}
+
+export function createLoggedSetupBrowser(context: Omit<SetupToolContext, "signal" | "architecture">, isTerminal: boolean, dependencies: { start?: BrowserStart; clock?: ToolClock } = {}) {
+  return createDashboardBrowser({ ...context, ...dependencies, isTerminal, openCommand: async (program, argumentsList, signal, launch) => {
+    try {
+      return (await runOutsideCommand({ ...context, signal }, { tool: program, arguments: argumentsList, kind: "local", limitMs: BROWSER_OPEN_CEILING_MILLISECONDS, clock: dependencies.clock },
+        async (innerSignal, record) => launch(innerSignal, record))).value;
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : "Cannot open browser."}\n`);
+      return false;
+    }
+  } });
+}

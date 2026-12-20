@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "declarationMap": true,
+    "noEmit": false,
+    "noEmitOnError": true,
+    "outDir": "dist",
+    "paths": {
+      "@cairn/agent-environment": ["../agent-environment/dist/index.d.ts"],
+      "@cairn/contract/config": ["../contract/dist/config.d.ts"],
+      "@cairn/contract/config-writer": ["../contract/dist/config-writer.d.ts"]
+    },
+    "rootDir": "src",
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["dist"]
+}

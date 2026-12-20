@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
+
+import {
+  restartDetail,
+  restartNotice,
+  RestartStateStore,
+} from "../src/features/restart/state.ts";
+import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
+import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
+
+const target = { nodeId: "office-mac", agentId: "term_1", occurrenceId: "occurrence-1" } as const;
+const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
+
+function bridgeFixture(restartStore: RestartStateStore) {
+  const sentPayloads: string[] = [];
+  const bridge = createLiveFleetSocketBridge(
+    new LiveFleetSource(),
+    { sendRef: { current: (payload: string): boolean => { sentPayloads.push(payload); return true; } }, closeForReconnectRef: { current: (): void => undefined } },
+    // The nineteen stores and callbacks before restartStore take their defaults.
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    restartStore,
+  );
+  const deliver = (message: Record<string, unknown>): void => {
+    bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
+  };
+  const hello = (protocolVersion: number): void => {
+    bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
+    const sentHello = JSON.parse(sentPayloads.at(-1) ?? "null") as { type: string; requestId: string };
+    assert.equal(sentHello.type, "hello");
+    deliver({
+      type: "hello.ack", requestId: sentHello.requestId, protocolVersion, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: protocolVersion },
+      capabilities: [], ownerId: "owner-test", nodeId: "office-mac",
+    });
+  };
+  return { bridge, sentPayloads, deliver, hello };
+}
+
+void test("the switch goes out with the launch, the epoch and the mode, and shows Restarting", () => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  assert.equal(fixture.bridge.restartAvailable(), true);
+  assert.equal(store.begin(target, "bypass", "claude", "scratch-lane"), true);
+  assert.equal(store.begin(target, "default", "claude", "scratch-lane"), false, "one switch per agent at a time");
+  assert.equal(fixture.bridge.sendRestart(target, 2, "bypass"), true);
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+  assert.deepEqual({ ...sent, requestId: "fixed" }, { type: "agent.restart", requestId: "fixed", ...target, epoch: 2, permissionMode: "bypass" });
+  assert.equal(restartNotice(store.get(target)), "Restarting");
+
+  fixture.deliver({
+    type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass",
+    outcome: "restarted", sessionId: SESSION_ID, droppedFlags: [],
+  });
+  assert.equal(store.get(target)?.status, "restarted");
+  assert.equal(restartNotice(store.get(target)), null, "a clean switch leaves the row as it was");
+});
+
+void test("a failure after the stop says so and tells how to resume by hand", () => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  fixture.bridge.sendRestart(target, 2, "bypass");
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+  fixture.deliver({
+    type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass",
+    outcome: "start-failed", sessionId: SESSION_ID, startCode: "bypass-unrecorded",
+  });
+  assert.equal(restartNotice(store.get(target)), "Stopped, not relaunched");
+  assert.equal(restartDetail(store.get(target)), `Resume by hand: claude --resume ${SESSION_ID} (bypass-unrecorded)`);
+});
+
+void test("a result or error settles only the switch it answers", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  assert.equal(store.receive({ type: "error", requestId: "someone-else", code: "internal", message: "no" }), false);
+  assert.equal(store.get(target)?.status, "sending");
+  assert.equal(store.receive({ type: "error", requestId: "restart-1", code: "no-lease", message: "no" }), true);
+  assert.equal(restartNotice(store.get(target)), "Input held elsewhere");
+  store.clear(target);
+  assert.equal(store.get(target), undefined);
+});
+
+void test("a lost socket marks an unsent switch not sent, and a sent one's outcome unknown", () => {
+  const unsent = new RestartStateStore();
+  unsent.begin(target, "bypass", "claude", "scratch-lane");
+  unsent.markConnectionLost();
+  assert.equal(restartNotice(unsent.get(target)), "Restart not sent");
+  const sent = new RestartStateStore();
+  sent.begin(target, "bypass", "claude", "scratch-lane");
+  sent.markSending(target, "restart-1");
+  sent.markConnectionLost();
+  assert.equal(restartNotice(sent.get(target)), "Restart outcome unknown");
+});
+
+void test("a switch that fails on an expired lease says Restart failed, not that the input is held", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.fail(target, "stale-owner");
+  assert.equal(restartNotice(store.get(target)), "Restart failed");
+});
+
+void test("the lease is claimed back once, and only after the page lists the relaunch as a new launch", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  const relaunch = { occurrenceId: "occurrence-2", sessionId: SESSION_ID };
+  assert.equal(store.takeLeaseToReclaim(target, relaunch), undefined, "nothing before the switch worked");
+  store.receive({
+    type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
+    outcome: "restarted", sessionId: SESSION_ID, droppedFlags: [],
+  });
+  assert.equal(store.takeLeaseToReclaim(target, { ...relaunch, occurrenceId: target.occurrenceId }), undefined, "the departed launch is still listed");
+  assert.equal(store.takeLeaseToReclaim(target, { ...relaunch, sessionId: null }), undefined, "the relaunch is listed before its session");
+  assert.deepEqual(store.takeLeaseToReclaim(target, relaunch), { nodeId: target.nodeId, sessionId: SESSION_ID });
+  assert.equal(store.takeLeaseToReclaim(target, relaunch), undefined, "a second render claims nothing");
+});

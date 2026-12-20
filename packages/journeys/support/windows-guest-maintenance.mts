@@ -1,0 +1,91 @@
+// The run disk retains the original settings so release can undo a partially applied pause.
+export const windowsMaintenance = String.raw`
+param([string]$mode, [string]$run)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+$backup = 'HKLM:\SOFTWARE\CairnInstallHarness'
+$store = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'
+$services = 'UsoSvc', 'wuauserv'
+$scanTask = @{ TaskPath = '\Microsoft\Windows\Windows Defender\'; TaskName = 'Windows Defender Scheduled Scan' }
+$rows = [Collections.Generic.List[string]]::new()
+function Check($name, $expected, $actual) {
+  if ($null -eq $actual -or $actual -cne $expected) { $rows.Add("FAIL: $name expected [$expected], read [$actual]"); return }
+  $rows.Add("OK: $name expected [$expected], read [$actual]")
+}
+function StoreValue {
+  if (!(Test-Path -LiteralPath $store)) { return $null }
+  return (Get-Item -LiteralPath $store).GetValue('AutoDownload')
+}
+function ServiceMode($name) {
+  $modeName = (Get-Service -Name $name).StartType.ToString()
+  if ($modeName -eq 'Automatic' -and (Get-Item "HKLM:\SYSTEM\CurrentControlSet\Services\$name").GetValue('DelayedAutoStart') -eq 1) { return 'DelayedAutomatic' }
+  return $modeName
+}
+function SavedSettings {
+  $prefs = Get-MpPreference
+  $state = @{ store = (StoreValue); scheduled = (Get-ScheduledTask @scanTask).Settings.Enabled;
+    quick = $prefs.DisableCatchupQuickScan; full = $prefs.DisableCatchupFullScan }
+  foreach ($name in $services) {
+    $state[$name] = @{ mode = (ServiceMode $name); status = (Get-Service -Name $name).Status.ToString() }
+    if ($state[$name].status -notin 'Stopped','Running') { throw "$name is changing state" }
+  }
+  return $state
+}
+if ($run -notmatch '^\d+-\d+$' -or $mode -notin 'pause','restore') { throw 'Invalid maintenance request' }
+$saved = if (Test-Path -LiteralPath $backup) { (Get-Item -LiteralPath $backup).GetValue($run) }
+if ($mode -eq 'pause' -and (Get-MpComputerStatus).RealTimeProtectionEnabled -ne $true) { throw 'Defender real-time protection must be on before install' }
+if ($null -eq $saved) {
+  if ($mode -eq 'restore') { return 'OK: no maintenance settings were saved for this run' }
+  $saved = (SavedSettings) | ConvertTo-Json -Compress
+  if (!(Test-Path -LiteralPath $backup)) { New-Item -Path $backup | Out-Null }
+  New-ItemProperty -LiteralPath $backup -Name $run -Value $saved -PropertyType String | Out-Null
+  if ((Get-Item -LiteralPath $backup).GetValue($run) -cne $saved) { throw "Maintenance settings backup failed" }
+}
+$prior = $saved | ConvertFrom-Json
+$pause = $mode -eq 'pause'
+foreach ($name in $services) {
+  try {
+    $startup = if ($pause) { 'Disabled' } else { $prior.$name.mode }
+    $status = if ($pause) { 'Stopped' } else { $prior.$name.status }
+    if ((ServiceMode $name) -ne $startup) {
+      if ($startup -eq 'DelayedAutomatic') {
+        & sc.exe config $name start= delayed-auto | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "restore delayed start failed ($LASTEXITCODE)" }
+      } else { Set-Service -Name $name -StartupType $startup }
+    }
+    if ((Get-Service -Name $name).Status -ne $status) {
+      if ($status -eq 'Running') { Start-Service -Name $name } else { Stop-Service -Name $name }
+    }
+    Check $name "$startup/$status" "$(ServiceMode $name)/$((Get-Service -Name $name).Status)"
+  } catch { $rows.Add("FAIL: $($name): $($_.Exception.Message)") }
+}
+try {
+  $value = if ($pause) { 2 } else { $prior.store }
+  if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
+  if ($null -eq $value) {
+    if ($null -ne (StoreValue)) { Remove-ItemProperty -LiteralPath $store -Name AutoDownload }
+  } else {
+    if (!(Test-Path -LiteralPath $store)) { New-Item -Path $store -Force | Out-Null }
+    New-ItemProperty -LiteralPath $store -Name AutoDownload -PropertyType DWord -Value $value -Force | Out-Null
+  }
+  Check 'Store AutoDownload' "[$value]" "[$(StoreValue)]"
+} catch { $rows.Add("FAIL: Store AutoDownload: $($_.Exception.Message)") }
+try {
+  $enabled = !$pause -and $prior.scheduled
+  if ((Get-ScheduledTask @scanTask).Settings.Enabled -ne $enabled) {
+    if ($enabled) { Enable-ScheduledTask @scanTask | Out-Null } else { Disable-ScheduledTask @scanTask | Out-Null }
+  }
+  Check 'Defender scheduled scan enabled' $enabled (Get-ScheduledTask @scanTask).Settings.Enabled
+} catch { $rows.Add("FAIL: Defender scheduled scan: $($_.Exception.Message)") }
+try {
+  $quick = $pause -or $prior.quick
+  $full = $pause -or $prior.full
+  Set-MpPreference -DisableCatchupQuickScan $quick -DisableCatchupFullScan $full
+  $prefs = Get-MpPreference
+  Check 'Defender catch-up scans disabled (quick/full)' "$quick/$full" "$($prefs.DisableCatchupQuickScan)/$($prefs.DisableCatchupFullScan)"
+} catch { $rows.Add("FAIL: Defender schedule: $($_.Exception.Message)") }
+try { Check 'Defender real-time protection' $true (Get-MpComputerStatus).RealTimeProtectionEnabled }
+catch { $rows.Add("FAIL: Defender real-time protection: $($_.Exception.Message)") }
+if (!$pause -and !($rows -like 'FAIL:*')) { Remove-ItemProperty -LiteralPath $backup -Name $run }
+return ($rows -join [Environment]::NewLine)
+`;

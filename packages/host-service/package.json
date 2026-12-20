@@ -1,0 +1,69 @@
+{
+  "name": "@cairn/host-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./cliproxy-install": {
+      "types": "./dist/cliproxy-install.d.ts",
+      "import": "./dist/cliproxy-install.js"
+    },
+    "./cliproxy-management": {
+      "types": "./dist/cliproxy-management.d.ts",
+      "import": "./dist/cliproxy-management.js"
+    },
+    "./native-file": {
+      "types": "./dist/native-file.d.ts",
+      "import": "./dist/native-file.js"
+    },
+    "./windows-powershell": {
+      "types": "./dist/windows-powershell.d.ts",
+      "import": "./dist/windows-powershell.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./access-assertion": {
+      "types": "./dist/access-assertion.d.ts",
+      "import": "./dist/access-assertion.js"
+    },
+    "./agent-cli-lookup": {
+      "types": "./dist/agent-cli-lookup.d.ts",
+      "import": "./dist/agent-cli-lookup.js"
+    },
+    "./native-file/testing": {
+      "types": "./dist/native-file.testing.d.ts",
+      "import": "./dist/native-file.testing.js"
+    },
+    "./windows-job-tool": {
+      "types": "./dist/windows-job-tool.d.ts",
+      "import": "./dist/windows-job-tool.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
+    "assets:verify": "node scripts/windows-atomic-assets.mts verify",
+    "assets:rebuild": "node scripts/windows-atomic-assets.mts rebuild",
+    "assets:check": "node scripts/windows-atomic-assets.mts check",
+    "assets:package": "node scripts/windows-atomic-package-smoke.mts",
+    "assets:smoke": "node smoke/windows-atomic-package.mts",
+    "assets:session:smoke": "node smoke/windows-atomic-session.mts",
+    "assets:host-package": "node scripts/windows-task-host-package-smoke.mts",
+    "assets:host-smoke": "node smoke/windows-task-host.mts",
+    "assets:antigravity-smoke": "node --test --test-reporter=tap smoke/windows-antigravity.mts",
+    "assets:filesystem:smoke": "node smoke/windows-atomic-directory.mts",
+    "assets:staging:smoke": "node smoke/windows-atomic-staging.mts",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "test:session:relay:remaining": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-concurrency=1 --test-name-pattern=\"^C1 (whole-script|request cutoff|backpressure:|RED )\" test/windows-atomic-relay-native.test.mts",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@cairn/agent-environment": "workspace:*",
+    "@cairn/contract": "workspace:*",
+    "bcryptjs": "3.0.3",
+    "jose": "6.2.12",
+    "yaml": "2.9.0"
+  }
+}

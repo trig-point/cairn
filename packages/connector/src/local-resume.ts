@@ -1,0 +1,80 @@
+import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
+import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
+import { isAbsolute } from "node:path";
+import { readLocalLine } from "./local-socket.ts";
+import { withSpawnRelayConnection } from "./spawn-relay-client.ts";
+
+export type LocalResume = Readonly<{
+  type: "session.resume";
+  kind: "claude" | "codex" | "gemini";
+  name: string;
+  paneId: string;
+  terminalId: string;
+  cwd: string;
+  sessionId: string;
+  duringUpgrade?: true;
+  priorTerminalId?: string;
+  legacySettings?: SavedLaunchSettings;
+  priorProcess?: ProcessIdentity;
+}>;
+
+export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defaulted" | "bypass-denied";
+
+export const LOCAL_RESUME_BUDGET_MS = 60_000;
+
+export class UnwrittenResumeFenceError extends Error {
+  public constructor() { super("Session resume refused (stale-fence)."); }
+}
+
+export const LOCAL_RESUME_READY = "session.resume.ready";
+
+export function parseLocalResume(value: unknown): LocalResume | undefined {
+  if (typeof value !== "object" || value === null || !("type" in value) || value.type !== "session.resume") return undefined;
+  const { kind, name, paneId, terminalId, cwd, sessionId, duringUpgrade, priorTerminalId, legacySettings, priorProcess } = value as Partial<LocalResume>;
+  if (Object.keys(value).length !== (7 + Number(duringUpgrade === true) + Number(priorTerminalId !== undefined) + Number(legacySettings !== undefined) + Number(priorProcess !== undefined))
+    || (priorProcess !== undefined && priorTerminalId === undefined)
+    || (legacySettings !== undefined && priorTerminalId === undefined)
+    || (priorTerminalId !== undefined && (duringUpgrade !== true || typeof priorTerminalId !== "string"
+      || priorTerminalId.length === 0 || priorTerminalId === terminalId))
+    || (duringUpgrade !== undefined && duringUpgrade !== true) || (kind !== "claude" && kind !== "codex" && kind !== "gemini")
+    || typeof name !== "string" || !isValidAgentName(name)
+    || typeof paneId !== "string" || paneId.length === 0 || typeof terminalId !== "string" || terminalId.length === 0
+    || typeof cwd !== "string" || !isAbsolute(cwd) || !isResumeSessionId(sessionId)) {
+    throw new Error("Invalid session resume request.");
+  }
+  const settings = parseSavedLaunchSettings(legacySettings, kind);
+  const process = parseProcessIdentity(priorProcess);
+  return { type: "session.resume", kind, name, paneId, terminalId, cwd, sessionId,
+    ...(duringUpgrade === true ? { duringUpgrade } : {}), ...(priorTerminalId === undefined ? {} : { priorTerminalId }),
+    ...(settings === undefined ? {} : { legacySettings: settings }), ...(process === undefined ? {} : { priorProcess: process }) };
+}
+
+export async function requestLocalResume(socketPath: string, key: Buffer, request: LocalResume, signal: AbortSignal): Promise<LocalResumeNotice | void> {
+  let sent = false;
+  const refusal = await withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    sent = true;
+    socket.write(`${JSON.stringify(request)}\n`);
+    const result: unknown = JSON.parse(await readLocalLine(socket, 4096, signal));
+    if (typeof result === "object" && result !== null && "resumed" in result) {
+      if (result.resumed === true) {
+        return "notice" in result && (result.notice === "launch-settings-unavailable" || result.notice === "permission-defaulted" || result.notice === "bypass-denied")
+          ? result.notice : undefined;
+      }
+      if (result.resumed === false && "message" in result && typeof result.message === "string" && result.message.length > 0) {
+        return "unwrittenStaleFence" in result && result.unwrittenStaleFence === true
+          ? new UnwrittenResumeFenceError() : new Error(result.message);
+      }
+    }
+    throw new Error("Invalid resume reply.");
+  }).catch(() => { throw new Error(sent ? "Session resume is unconfirmed." : "Connector resume socket unavailable."); });
+  if (refusal instanceof Error) throw refusal;
+  return refusal;
+}
+
+export async function localResumeReady(socketPath: string, key: Buffer, signal: AbortSignal): Promise<boolean> {
+  return await withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    socket.write(`${JSON.stringify({ type: LOCAL_RESUME_READY })}\n`);
+    const reply: unknown = JSON.parse(await readLocalLine(socket, 4096, signal));
+    return typeof reply === "object" && reply !== null && "ready" in reply && reply.ready === true;
+  }).catch(() => false);
+}

@@ -1,0 +1,115 @@
+{
+  "name": "@cairn/contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./operator-ruling": {
+      "types": "./dist/operator-ruling.d.ts",
+      "import": "./dist/operator-ruling.js"
+    },
+    "./agent-report": {
+      "types": "./dist/fleet/agent-report-wire.d.ts",
+      "import": "./dist/fleet/agent-report-wire.js"
+    },
+    "./machine-credential": {
+      "types": "./dist/fleet/credential.d.ts",
+      "import": "./dist/fleet/credential.js"
+    },
+    "./judge-history": {
+      "types": "./dist/judge-history.d.ts",
+      "import": "./dist/judge-history.js"
+    },
+    "./review-history-tools": {
+      "types": "./dist/review-tool-input.d.ts",
+      "import": "./dist/review-tool-input.js"
+    },
+    "./review-panel": {
+      "types": "./dist/review-panel.d.ts",
+      "import": "./dist/review-panel.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    },
+    "./config-writer": {
+      "types": "./dist/config-writer.d.ts",
+      "import": "./dist/config-writer.js"
+    },
+    "./install-config": {
+      "types": "./dist/install-config.d.ts",
+      "import": "./dist/install-config.js"
+    },
+    "./config-values": {
+      "types": "./dist/config-values.d.ts",
+      "import": "./dist/config-values.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./connect-retry": {
+      "types": "./dist/connect-retry.d.ts",
+      "import": "./dist/connect-retry.js"
+    },
+    "./fleet": {
+      "types": "./dist/fleet.d.ts",
+      "import": "./dist/fleet.js"
+    },
+    "./fleet-revocation": {
+      "types": "./dist/fleet-revocation.d.ts",
+      "import": "./dist/fleet-revocation.js"
+    },
+    "./corpus-home-policy": {
+      "types": "./dist/corpus-home-policy.d.ts",
+      "import": "./dist/corpus-home-policy.js"
+    },
+    "./install-receipt": {
+      "types": "./dist/install-receipt.d.ts",
+      "import": "./dist/install-receipt.js"
+    },
+    "./notification-event": {
+      "types": "./dist/notification-event.d.ts",
+      "import": "./dist/notification-event.js"
+    },
+    "./tracked-work": {
+      "types": "./dist/tracked-work.d.ts",
+      "import": "./dist/tracked-work.js"
+    },
+    "./keel": {
+      "types": "./dist/keel.d.ts",
+      "import": "./dist/keel.js"
+    },
+    "./tracked-work-page": {
+      "types": "./dist/tracked-work-page.d.ts",
+      "import": "./dist/tracked-work-page.js"
+    },
+    "./tracked-work-page/testing": {
+      "types": "./dist/tracked-work-page.testing.d.ts",
+      "import": "./dist/tracked-work-page.testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "generate": "node scripts/generate.mts",
+    "check:generated": "node scripts/generate.mts --check",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout \"test/*.test.mts\"",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "mdast-util-from-markdown": "2.0.3",
+    "yaml": "2.9.0",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@cairn/fleet-settings": "workspace:*",
+    "fast-check": "4.8.0"
+  }
+}

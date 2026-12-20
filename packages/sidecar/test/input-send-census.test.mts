@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+/**
+ * Every production call that can put bytes into an agent's pane, found by the TypeScript parser and
+ * compared for exact equality with the inventory below (CAI-2040). A new writer fails this test
+ * until someone decides which origin it is and whether the unknown-input veto must cover it.
+ */
+const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const SOURCE_ROOTS = ["packages/sidecar/src", "packages/connector/src"];
+const PORT_WRITE_METHODS = new Set(["sendKeys", "sendText", "submitPrompt"]);
+const UPLINK_WRITE_ACTIONS = new Set(["pane.input", "pane.keys", "agent.prompt"]);
+const DAEMON_WRITE_METHODS = new Set(["pane.send_text", "pane.send_keys", "pane.send_input", "agent.prompt"]);
+
+type SiteRole =
+  | "automatic answer, vetoed unless the feed shows a parsed question"
+  | "automatic first-prompt Enter, sessionless only"
+  | "operator input under the session lease"
+  | "operator input under the occurrence lease"
+  | "sidecar to connector forwarder"
+  | "connector to daemon write"
+  | "pinned Claude launch into the attempt's verified empty shell"
+  | "environment probe into the throwaway workspace it created, never an agent's pane"
+  | "operator's permission switch under the session lease, typed only at an empty input box"
+  | "operator's permission switch under the session lease, one Escape per question";
+
+/**
+ * Written by hand from the approach's pinned lines (input/index.ts 815, 999, 1003, 1203, 1308, 1369;
+ * answer/index.ts's two fenced writes; the remote forwarders; executor.ts 695 to 718; the
+ * environment probe's send_input), keyed as
+ * file :: enclosing function :: callee :: literal so a moved line does not break the pin.
+ */
+const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
+  "packages/sidecar/src/answer/index.ts :: deliverAnswer :: port.submitPrompt :: ":
+    "automatic answer, vetoed unless the feed shows a parsed question",
+  "packages/sidecar/src/answer/index.ts :: deliverAnswer :: port.sendKeys :: ":
+    "automatic answer, vetoed unless the feed shows a parsed question",
+  // Test contract corrected because: CAI-2416 adds the free-text answer's text and key writes,
+  // fenced like the option answer's; CAI-2689 moves the key write into the helper both answers share.
+  "packages/sidecar/src/answer/index.ts :: keyWriter :: port.sendKeys :: ":
+    "automatic answer, vetoed unless the feed shows a parsed question",
+  "packages/sidecar/src/answer/index.ts :: deliverFreeTextAnswer :: port.sendText :: ":
+    "automatic answer, vetoed unless the feed shows a parsed question",
+  "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendKeys :: ":
+    "operator input under the session lease",
+  "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendText :: ":
+    "operator input under the session lease",
+  "packages/sidecar/src/input/index.ts :: #writeOccurrenceData :: this.#port.submitPrompt :: ":
+    "operator input under the occurrence lease",
+  "packages/sidecar/src/input/index.ts :: #writeOccurrenceData :: this.#port.sendKeys :: ":
+    "operator input under the occurrence lease",
+  "packages/sidecar/src/input/index.ts :: #writeOccurrenceData :: this.#port.sendText :: ":
+    "operator input under the occurrence lease",
+  "packages/sidecar/src/input/index.ts :: #confirmOccurrencePromptSubmission :: this.#port.sendKeys :: ":
+    "automatic first-prompt Enter, sessionless only",
+  "packages/sidecar/src/input/index.ts :: #handleValidatedMessage :: this.#port.sendText :: ":
+    "operator input under the session lease",
+  "packages/sidecar/src/input/index.ts :: #deliverPrompt :: this.#port.submitPrompt :: ":
+    "operator input under the session lease",
+  "packages/sidecar/src/input/remote-port.ts :: sendText :: this.#dispatch :: pane.input":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/input/remote-port.ts :: sendKeys :: this.#dispatch :: pane.keys":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/input/remote-port.ts :: submitPrompt :: this.#dispatch :: agent.prompt":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/answer/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/answer/remote-port.ts :: sendText :: this.#write :: pane.input":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/answer/remote-port.ts :: submitPrompt :: this.#write :: agent.prompt":
+    "sidecar to connector forwarder",
+  "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_text":
+    "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: executePrompt :: this.requestDaemon :: agent.prompt":
+    "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
+    "connector to daemon write",
+  // Test contract corrected because: CAI-2506 adds the Enter agent.prompt presses again while
+  // Claude Code's composer still holds an image prompt, inside the same admitted action.
+  "packages/connector/src/actions/executor.ts :: enterIfStillHeld :: this.requestDaemon :: pane.send_keys":
+    "connector to daemon write",
+  // Test contract corrected because: CAI-2354 adds the permission switch, which writes its wrap-up
+  // prompt, its exit command and Enter only after a read proves the input box empty, and declines a
+  // blocked agent's question with one Escape; all under the session lease the operator holds.
+  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.submitPrompt :: ":
+    "operator's permission switch under the session lease, typed only at an empty input box",
+  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.sendKeys :: ":
+    "operator's permission switch under the session lease, one Escape per question",
+  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendText :: ":
+    "operator's permission switch under the session lease, typed only at an empty input box",
+  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendKeys :: ":
+    "operator's permission switch under the session lease, typed only at an empty input box",
+  "packages/sidecar/src/restart/remote-port.ts :: submitPrompt :: this.#write :: agent.prompt":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/restart/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/restart/remote-port.ts :: sendText :: this.#write :: pane.input":
+    "sidecar to connector forwarder",
+  "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
+    "environment probe into the throwaway workspace it created, never an agent's pane",
+  "packages/connector/src/actions/executor.ts :: verifyCodexPane :: this.requestDaemon :: pane.send_input":
+    "nonce check into the new managed workspace's verified shell before the agent starts",
+  "packages/connector/src/actions/executor.ts :: startPinnedClaude :: this.writeManagedStart :: pane.send_input":
+    "pinned Claude launch into the attempt's verified empty shell",
+  "packages/connector/src/actions/executor.ts :: resolvePaneExecutable :: this.requestDaemon :: pane.send_input":
+    "executable lookup into the reserved launch shell",
+  "packages/connector/src/actions/executor.ts :: checkCodexVersion :: this.requestDaemon :: pane.send_input":
+    "Codex version read into the bound launch shell once it is idle",
+  "packages/connector/src/actions/executor.ts :: checkCodexVersion :: this.requestDaemon :: pane.send_keys":
+    "interrupt of a Codex version read still running at its deadline",
+  "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
+    "GitHub command setup in the verified launch shell",
+  "packages/connector/src/actions/executor.ts :: submitMarkedLaunch :: this.writeManagedStart :: pane.send_input":
+    "marked launch into the reserved and checked empty shell",
+};
+
+function productionSources(root: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(join(REPOSITORY_ROOT, root), { withFileTypes: true, recursive: true })) {
+    if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+      files.push(join(entry.parentPath, entry.name));
+    }
+  }
+  return files.sort();
+}
+
+function enclosingName(node: ts.Node): string {
+  for (let current: ts.Node | undefined = node.parent; current !== undefined; current = current.parent) {
+    if ((ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)) && current.name !== undefined) {
+      return current.name.getText();
+    }
+    if (ts.isVariableDeclaration(current) && (ts.isArrowFunction(current.initializer ?? current) || ts.isFunctionExpression(current.initializer ?? current))) {
+      return current.name.getText();
+    }
+  }
+  return "<module>";
+}
+
+function stringArguments(call: ts.CallExpression): string[] {
+  return call.arguments.filter(ts.isStringLiteral).map((literal) => literal.text);
+}
+
+function siteKey(file: string, call: ts.CallExpression, literal: string): string {
+  return `${relative(REPOSITORY_ROOT, file).split(sep).join("/")} :: ${enclosingName(call)} :: ${call.expression.getText()} :: ${literal}`;
+}
+
+/** Each write site, counted, so two identical calls in one function cannot hide behind one key. */
+function census(files: readonly string[]): Map<string, number> {
+  const sites = new Map<string, number>();
+  const count = (key: string): void => {
+    sites.set(key, (sites.get(key) ?? 0) + 1);
+  };
+  for (const file of files) {
+    const sourceFile = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const method = node.expression.name.getText();
+        const receiver = node.expression.expression.getText();
+        const literals = stringArguments(node);
+        if (PORT_WRITE_METHODS.has(method) && /(?:^|\.)#?port$/u.test(receiver)) {
+          count(siteKey(file, node, ""));
+        }
+        const action = literals.find((literal) => UPLINK_WRITE_ACTIONS.has(literal));
+        const daemonMethod = literals.find((literal) => DAEMON_WRITE_METHODS.has(literal));
+        if ((method === "#dispatch" || method === "#write") && action !== undefined) {
+          count(siteKey(file, node, action));
+        } else if (daemonMethod !== undefined) {
+          // A daemon write method named in any other call counts, whatever the receiver is called.
+          count(siteKey(file, node, daemonMethod));
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return sites;
+}
+
+function expectedCensus(): Map<string, number> {
+  return new Map(Object.keys(EXPECTED_SITES).map((key) => [key, 1]));
+}
+
+const sources = SOURCE_ROOTS.flatMap(productionSources);
+
+void test("every production write into a pane is one of the inventoried sites, each exactly once", () => {
+  const actual = census(sources);
+  assert.deepEqual(
+    [...actual.entries()].sort(),
+    [...expectedCensus().entries()].sort(),
+  );
+});
+
+void test("the census fails on an empty walk, a missing site and an extra site", () => {
+  const actual = census(sources);
+  const expected = expectedCensus();
+  assert.equal(isDeepStrictEqual(census([]), expected), false, "an empty walk");
+  const missing = new Map(actual);
+  missing.delete([...missing.keys()][0] ?? "");
+  assert.equal(isDeepStrictEqual(missing, expected), false, "one site missing");
+  const extra = new Map(actual).set("packages/sidecar/src/new-writer.ts :: write :: port.sendKeys :: ", 1);
+  assert.equal(isDeepStrictEqual(extra, expected), false, "one site extra");
+  assert.equal(isDeepStrictEqual(actual, expected), true, "the real walk");
+});

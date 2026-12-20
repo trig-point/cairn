@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+
+const packages: WorkspacePackage[] = [
+  { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
+  { name: "@cairn/connector", directory: "packages/connector", dependencies: ["@cairn/contract"] },
+  { name: "@cairn/web", directory: "apps/web", dependencies: ["@cairn/contract"] },
+  { name: "@cairn/journeys", directory: "packages/journeys", dependencies: ["@cairn/connector", "@cairn/web"] },
+];
+const all = ["@cairn/connector", "@cairn/contract", "@cairn/journeys", "@cairn/web"];
+void test("root data diff selects no package tests", () => { for (const [paths, reason] of [[["scripts/lane-allowlist.json"], ""], [["docs/setup.md", "openspec/change.md", "README.md"], "docs-only"]] as [string[], string][]) assert.deepEqual(selectPackages(paths, packages), { mode: "affected", packages: [], reason }); });
+void test("package test and root data select the package and its dependents", () => assert.deepEqual(selectPackages(["packages/connector/test/client.test.mts", "scripts/lane-allowlist.json"], packages).packages, ["@cairn/connector", "@cairn/journeys"]));
+for (const [name, paths] of [
+  ["config", ["apps/web/tsconfig.json"]], ["fixtures", ["packages/connector/test/fixtures/data.json"]],
+  ["toolchain", [".nvmrc"]], ["lockfile", ["pnpm-lock.yaml"]], ["workflow", [".github/workflows/ci.yml"]],
+  ["nightly", ["ci/nightly-only.json"]], ["boundary", ["scripts/web-boundary-inventory.json"]], ["launcher", ["scripts/command-launch.mts"]], ["lint runner", ["scripts/ci-lint.mts"]], ["unknown", ["unclassified/file.ts"]], ["unresolved base", null], ["empty diff", []],
+] as [string, string[] | null][]) {
+  void test(`${name} selects everything`, () => assert.deepEqual(selectPackages(paths, packages).packages, all));
+}
+void test("real manifests select journeys for every driven package", () => {
+  const real = readPackages(process.cwd());
+  for (const name of ["cli", "connector", "contract", "corpus-core", "host-service", "mcp", "sidecar", "web"]) {
+    const entry = real.find((candidate) => candidate.name === `@cairn/${name}`)!;
+    assert.ok(selectPackages([`${entry.directory}/src/index.ts`], real).packages.includes("@cairn/journeys"), name);
+  }
+});
+void test("each package belongs to exactly one build-test job", () => {
+  const docs = selectionOutputs(["docs/setup.md"], selectPackages(["docs/setup.md"], packages));
+  assert.equal(docs.cli_reason, "docs-only");
+  assert.equal(docs.sidecar_reason, "docs-only");
+  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
+  const real = readPackages(process.cwd()).map((entry) => entry.name).sort();
+  assert.deepEqual(Object.values(owners).flat().map((name) => `@cairn/${name}`).sort(), real);
+  for (const [job, names] of Object.entries(owners)) {
+    for (const name of names) assert.equal(packageJob(`@cairn/${name}`), job, name);
+    for (const selected of [[], real, ["@cairn/cli"], ["@cairn/sidecar"], ["@cairn/notify"]]) {
+      const outputs = selectionOutputs(null, { mode: "full", packages: selected, reason: "" });
+      if (job !== "rest") {
+        assert.equal(outputs[`${job}_test`], String(names.some((name) => selected.includes(`@cairn/${name}`))));
+        assert.equal(outputs[`${job}_reason`], names.some((name) => selected.includes(`@cairn/${name}`)) ? "" : "not-affected");
+      }
+      assert.equal(Object.hasOwn(outputs, "selection"), false);
+      assert.deepEqual((JSON.parse(outputs[`selection_${job}`]!) as { packages: string[] }).packages, names.map((name) => `@cairn/${name}`).filter((name) => selected.includes(name)).sort());
+    }
+  }
+});
+void test("Windows CI selects changes to its workflow or router and skips unrelated scripts", () => {
+  const selected = [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/ci-timing-report.mts"].map(path => {
+    const paths = [path];
+    return selectionOutputs(paths, selectPackages(paths, packages)).windows;
+  });
+  assert.deepEqual(selected, ["true", "true", "false"]);
+});
+
+for (const path of [
+  "packages/connector/src/index.ts",
+  "packages/connector/test/uplink-socket.test.mts",
+  "packages/herdr-client/src/index.ts",
+  "packages/herdr-client/test/daemon-socket-client.test.mts",
+]) {
+  void test(`${path} alone selects Windows CI`, () => {
+    const paths = [path];
+    assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "true");
+  });
+}
+
+void test("a diff that touches only a CLI file with a Windows branch skips Windows CI", () => {
+  const paths = ["packages/cli/src/release-link.ts"];
+  assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
+});
+
+void test("an unrelated web diff skips Windows CI", () => {
+  const paths = ["apps/web/src/features/fleet/dashboard/FleetDashboard.tsx"];
+  assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");
+});
+
+void test("a touched nightly-only test turns the Windows job on and names the file for it", () => {
+  const paths = ["packages/cli/src/install-host.ts"];
+  const touched = selectionOutputs(paths, selectPackages(paths, packages), ["packages/connector/test/client.test.mts"]);
+  assert.equal(touched.windows, "true");
+  assert.equal(touched.nightly_touched, `["packages/connector/test/client.test.mts"]`);
+  const untouched = selectionOutputs(paths, selectPackages(paths, packages));
+  assert.equal(untouched.windows, "false");
+  assert.equal(untouched.nightly_touched, "[]");
+});
+void test("the route job's import scanner is the TypeScript version package.json pins", () => {
+  const pinned = (JSON.parse(readFileSync("package.json", "utf8")) as { devDependencies: Record<string, string> }).devDependencies.typescript;
+  assert.match(readFileSync(".github/workflows/ci.yml", "utf8"), new RegExp(`--prefix "\\$RUNNER_TEMP/selector" typescript@${pinned!.replaceAll(".", "\\.")}\\n`, "u"));
+});
+void test("Fast CI skips the nightly scan by name, and a push, an empty diff and an unreadable diff stay distinct", async () => {
+  const entries = [{ file: "packages/cli/test/setup.test.mts", prCheck: "build-test-cli", platform: "win32" as const }];
+  const read = () => `import { setup } from "../src/setup.ts";`;
+  const noScanner = () => Promise.reject(new Error("scanner loaded")), setupScanner = () => Promise.resolve(() => ["../src/setup.ts"]);
+  assert.equal(await selectNightlyTouched("pull_request", ["packages/cli/src/setup.ts"], entries, read, { CAIRN_NIGHTLY_SCAN: "skip" }, noScanner), "skipped");
+  assert.deepEqual(await selectNightlyTouched("push", null, entries, read, {}, noScanner), []);
+  assert.deepEqual(await selectNightlyTouched("pull_request", [], entries, read, {}, noScanner), []);
+  await assert.rejects(selectNightlyTouched("pull_request", null, entries, read, {}, noScanner), /Cannot read the PR's Git diff/u);
+  assert.equal(await selectNightlyTouched("pull_request", null, entries, read, { CAIRN_NIGHTLY_SCAN: "skip" }, noScanner), "skipped");
+  assert.deepEqual(selectPackages(null, packages).mode, "full");
+  assert.deepEqual(await selectNightlyTouched("pull_request", ["packages/cli/src/setup.ts"], entries, read, {}, setupScanner),["packages/cli/test/setup.test.mts"]);
+  const paths = ["packages/cli/src/install-host.ts"];
+  const skipped = selectionOutputs(paths, selectPackages(paths, packages), "skipped");
+  assert.equal(skipped.nightly_touched, "skipped");
+  assert.equal(skipped.windows, "false");
+});

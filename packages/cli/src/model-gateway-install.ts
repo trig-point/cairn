@@ -1,0 +1,2260 @@
+import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import { spawn } from "node:child_process";
+import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
+import { randomUUID, X509Certificate } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
+import type { InstallRecord } from "./install-shared-types.ts";
+import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
+import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
+import { CAIRN_CREATED_LABEL, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
+import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
+import { installWait, type InstallProgress } from "./install-progress.ts";
+import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
+import { discardTypedAhead } from "./terminal-typed-ahead.ts";
+import { desktopPasteFiles, readPastedValue, type PasteFiles } from "./setup-handoffs.ts";
+import { readHiddenPassword } from "./herdr-signing/password.ts";
+import { publicSetupFailureReason, SetupCancelled } from "./setup-types.ts";
+import { companyAccountFailures, companyApiKey, companyModelMap, companyName, companyOrder, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT, type CompanyAccount } from "./teamclaude-company-account.ts";
+export type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+
+export const TEAMCLAUDE_IMAGE = MODEL_GATEWAY_IMAGES.claude.reference;
+export const CODEX_LB_IMAGE = MODEL_GATEWAY_IMAGES.codex.reference;
+export { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+
+export function teamClaudeCaPath(stateDirectory: string): string {
+  return join(stateDirectory, "model-gateway", "teamclaude-ca.pem");
+}
+
+type PortMapping = Readonly<{ hostPort: number; containerPort: number }>;
+type ContainerPlan = Readonly<{
+  kind: "teamclaude" | "codex-lb" | "cliproxyapi";
+  name: string;
+  image: string;
+  volume: string;
+  mountPath: string;
+  ports: readonly PortMapping[];
+  command: readonly string[];
+  restartPolicy: "no" | "always";
+  entrypoint?: string;
+  readOnlyVolume?: boolean;
+}>;
+type PinnedImageDefaults = Readonly<{ command: readonly string[] | null; entrypoint: readonly string[] | null }>;
+type ModelGatewayPlan = Readonly<{
+  balancers: readonly ModelBalancerId[];
+  teamClaude: ContainerPlan;
+  teamClaudeLogin: ContainerPlan;
+  codexLb: ContainerPlan;
+  cliproxy: ContainerPlan;
+  publicCaPath: string;
+}>;
+type ModelGatewayResourceInputs = Readonly<{
+  adapter: ModelGatewayDockerAdapter;
+  signal?: AbortSignal;
+  balancers?: readonly ModelBalancerId[];
+  sidecarPort?: number;
+  stateDirectory: string;
+  rerunCommand: string;
+  platform: NodeJS.Platform;
+  record: InstallRecord;
+  persist: () => Promise<void>;
+  print: (line: string) => void;
+  planOverride?: ModelGatewayPlanOverride;
+  healthPolling?: ModelGatewayHealthPolling;
+  clock?: AdmissionClock;
+  progress?: InstallProgress;
+  confirmTeamClaudeLogin?: () => Promise<boolean>;
+  confirmTeamClaudeCompany?: () => Promise<boolean>;
+  confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
+  onLoginIncomplete?: () => void;
+  stdoutIsTerminal?: boolean;
+  dashboardSessionTransport?: DashboardSessionTransport;
+  dashboardBrowser?: DashboardBrowser;
+  /** Where the TeamClaude code is pasted when the adapter can supply stdin; defaults to the desktop editor when there is one. */
+  pasteFiles?: PasteFiles;
+  /** Reads the TeamClaude code when no editor opens; defaults to a hidden terminal prompt. */
+  readCode?: (prompt: string, signal: AbortSignal) => Promise<string>;
+  /** Makes the CA folder private on Windows; a test injects a replacement instead of calling PowerShell. */
+  createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;
+  /** Where each Docker object Cairn creates is recorded for uninstall; production callers always pass it. */
+  receipt?: ReceiptSite;
+}>;
+type ExistingContainer = Readonly<{ exists: false }> | Readonly<{ exists: true; id: string; running: boolean; restarting: boolean }>;
+type EnsuredContainer = Readonly<{ id: string; created: boolean; needsStart?: boolean; restartPolicyChanged?: boolean }>;
+type VolumeInventory = Readonly<{ exists: boolean }>;
+type TeamClaudeCaResult = Readonly<{ certificate: string; initializedCa: boolean }> | Readonly<{ reason: string; initializedCa: boolean }>;
+type TeamClaudeAccountPreflight = Readonly<{
+  accountState: "configured" | "missing" | undefined;
+  certificate?: string;
+  initializeCaInContainerId?: string;
+  needsVolumeProbe?: boolean;
+}>;
+type TeamClaudeAccountPreflightResult = TeamClaudeAccountPreflight | Readonly<{ reason: string }>;
+type ModelGatewayInstallPreflight = Readonly<{
+  plan: ModelGatewayPlan;
+  existingContainers: ReadonlyMap<string, ExistingContainer>;
+  accountState: "configured" | "missing" | undefined;
+  certificate?: string;
+  initializeCaInContainerId?: string;
+}>;
+type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "record" | "healthPolling" | "clock" | "progress" | "signal">;
+
+export type ModelGatewayHealthPolling = Readonly<{
+  now: () => number;
+  wait: (milliseconds: number) => Promise<void>;
+}>;
+
+const CONTAINER_INSPECT_FORMAT = "{{.Id}}|{{.Config.Image}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}|{{json .Mounts}}|{{.State.Running}}|{{.State.Restarting}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .HostConfig.PortBindings}}";
+const PINNED_IMAGE_INSPECT_FORMAT = "{{json .Config.Entrypoint}}|{{json .Config.Cmd}}";
+const TEAMCLAUDE_HEALTH_INSPECT_FORMAT = "{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}";
+const TEAMCLAUDE_CA_IN_CONTAINER = "/data/teamclaude-ca.pem";
+const TEAMCLAUDE_ACCOUNT_STATE_IN_CONTAINER = "/data/teamclaude.json";
+// TeamClaude 1.1.21 resolves only OAuth entries with accessToken or API-key entries with apiKey.
+const TEAMCLAUDE_ACCOUNT_STATE_SCRIPT = String.raw`
+const fs = require("node:fs");
+let state = "unverifiable";
+let descriptor;
+try {
+  descriptor = fs.openSync("${TEAMCLAUDE_ACCOUNT_STATE_IN_CONTAINER}", fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  const details = fs.fstatSync(descriptor);
+  const limit = 1048576;
+  if (!details.isFile() || details.size > limit) throw new Error();
+  const buffer = Buffer.alloc(limit + 1);
+  let size = 0;
+  while (size <= limit) {
+    const count = fs.readSync(descriptor, buffer, size, buffer.length - size, size);
+    if (count === 0) break;
+    size += count;
+  }
+  if (size > limit) throw new Error();
+  const bytes = buffer.subarray(0, size);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error();
+  const config = JSON.parse(text);
+  if (config === null || typeof config !== "object" || Array.isArray(config) || !Array.isArray(config.accounts)) throw new Error();
+  const accounts = config.accounts;
+  if (accounts.some((account) => account === null || typeof account !== "object" || Array.isArray(account)
+    || !["oauth", "apikey"].includes(account.type))) throw new Error();
+  const configured = accounts.some((account) => {
+    const credential = account.type === "oauth" ? account.accessToken : account.apiKey;
+    return typeof credential === "string" && credential.trim().length > 0 && !account.importFrom;
+  });
+  state = configured ? "configured" : accounts.some((account) => account.importFrom) ? "unverifiable" : "missing";
+} catch (error) {
+  if (descriptor === undefined && error.code === "ENOENT") state = "missing";
+} finally {
+  if (descriptor !== undefined) {
+    try { fs.closeSync(descriptor); } catch { state = "unverifiable"; }
+  }
+}
+process.stdout.write(state + "\n");
+`;
+const TEAMCLAUDE_LOGIN_ENTRYPOINT = "/usr/local/bin/docker-entrypoint.sh";
+const TEAMCLAUDE_CA_EXPORT_SCRIPT = String.raw`
+const fs = require("node:fs");
+const { X509Certificate } = require("node:crypto");
+try {
+  const sourceBytes = fs.readFileSync("/data/teamclaude-ca.pem");
+  const sourceText = sourceBytes.toString("utf8");
+  if (!Buffer.from(sourceText, "utf8").equals(sourceBytes)) process.exit(2);
+  const certificatePattern = new RegExp(
+    ["-----BEGIN", "CERTIFICATE-----"].join(" ") + "\\r?\\n([A-Za-z0-9+/=\\r\\n]+?)"
+      + ["-----END", "CERTIFICATE-----"].join(" ") + "\\r?\\n?", "y");
+  const normalizedCertificates = [];
+  let offset = 0;
+  while (offset < sourceText.length) {
+    certificatePattern.lastIndex = offset;
+    const match = certificatePattern.exec(sourceText);
+    if (match === null || match.index !== offset) process.exit(2);
+    const encodedDer = match[1].replace(/\r?\n/gu, "");
+    const der = Buffer.from(encodedDer, "base64");
+    if (encodedDer.length === 0 || der.toString("base64") !== encodedDer) process.exit(2);
+    const certificate = new X509Certificate(der);
+    if (!certificate.raw.equals(der)) process.exit(2);
+    normalizedCertificates.push(certificate.toString().replace(/\r?\n$/u, ""));
+    offset = certificatePattern.lastIndex;
+  }
+  if (normalizedCertificates.length === 0) process.exit(2);
+  process.stdout.write(normalizedCertificates.join("\n") + "\n");
+} catch {
+  process.exit(2);
+}
+`;
+const TEAMCLAUDE_CA_CERTIFICATE_PATTERN = new RegExp(
+  ["-----BEGIN", "CERTIFICATE-----"].join(" ") + "\\r?\\n([A-Za-z0-9+/=\\r\\n]+?)"
+    + ["-----END", "CERTIFICATE-----"].join(" ") + "\\r?\\n?", "y");
+const TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS = 60_000;
+const TEAMCLAUDE_CODE_ACCEPTANCE_MILLISECONDS = 60_000;
+const TEAMCLAUDE_HEALTH_POLL_MILLISECONDS = 500;
+const GATEWAY_LOGIN_ATTEMPTS = 3;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
+  now: () => Number(process.hrtime.bigint()) / 1_000_000,
+  wait: (milliseconds) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)),
+};
+
+export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runner: DockerProgramRunner = runDockerProgram,
+  host: Readonly<{ homeDirectory: string; exists: (path: string) => boolean; username?: () => string }> = { homeDirectory: homedir(), exists: existsSync, username: () => userInfo().username },
+  inputRunner: typeof runDockerProgramWithInput = runDockerProgramWithInput, cleanupRunner: (program: string, argumentsList: readonly string[], mode: DockerOutputMode, signal: AbortSignal) => Promise<DockerCommandResult> = runner,
+  configuredEndpoint: () => string | undefined = () => undefined): ModelGatewayDockerAdapter {
+  let endpoint: string | undefined;
+  try { endpoint = configuredEndpoint(); }
+  catch (error) { return unreadableEndpointAdapter(error); }
+  if (endpoint !== undefined) return endpointDockerAdapter(endpoint, runner, inputRunner, cleanupRunner);
+  let backend: "native" | "wsl" | undefined;
+  let selection: Promise<DockerCommandResult> | undefined;
+  let unavailableReason: string | undefined;
+  let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
+  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture"));
+  const select = (): Promise<DockerCommandResult> => selection ??= (async () => {
+    const chosen = await chooseBackend();
+    backend = chosen.backend;
+    if (backend === undefined && chosen.wsl !== undefined) {
+      failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
+      unavailableReason = `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
+    }
+    return chosen.result;
+  })();
+  return {
+    get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
+    get unavailableReason() { return unavailableReason; },
+    get failedServerProbes() { return failedServerProbes; },
+    run: async (argumentsList, outputMode = "capture", signal) => {
+      if (platform !== "win32") {
+        const result = await runner("docker", argumentsList, outputMode, signal);
+        if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
+          && argumentsList[2] === "{{.ServerVersion}}") {
+          unavailableReason = dockerGroupHint(result, platform, host.username);
+          // Exit 127 also covers permission failures, so only ENOENT warrants a PATH hint.
+          if (platform === "darwin" && result.spawnErrorCode === "ENOENT") {
+            const dockerPath = join(host.homeDirectory, ".docker", "bin", "docker");
+            if (host.exists(dockerPath)) unavailableReason = `Docker found at ${dockerPath}; add its directory to PATH or open a login shell, then rerun.`;
+          }
+        }
+        return result;
+      }
+      const result = await select();
+      if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
+        && argumentsList[2] === "{{.ServerVersion}}") return result;
+      if (backend === undefined) throw new Error(unavailableReason);
+      return runner(backend === "wsl" ? "wsl.exe" : "docker",
+        backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal);
+    },
+    runWithInput: async (argumentsList, input, signal, output) => {
+      if (platform !== "win32") return inputRunner("docker", argumentsList, input, signal, output);
+      await select();
+      if (backend === undefined) throw new Error(unavailableReason);
+      return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output);
+    },
+    stopLoginHelper: (containerId, signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
+      [...(backend === "wsl" ? ["--exec", "docker"] : []), "container", "stop", containerId, "--time", "0"], "discard", signal),
+    hostPath: async (path) => {
+      if (platform !== "win32") return path;
+      await select();
+      if (backend === undefined) throw new Error(unavailableReason);
+      if (backend === "native") return path;
+      const result = await runner("wsl.exe", ["--exec", "wslpath", "-a", "-u", path], "capture");
+      const translated = result.stdout.trim();
+      if (result.exitCode !== 0 || !translated.startsWith("/")) throw new Error("wslpath failed");
+      return translated;
+    },
+    installed: async () => {
+      if ((await runner("docker", ["--version"], "capture")).exitCode === 0) return true;
+      return platform === "win32" && (await runner("wsl.exe", ["--exec", "docker", "--version"], "capture")).exitCode === 0;
+    },
+  };
+}
+
+/** Every call goes to the configured endpoint through the native CLI; nothing is selected or cached, so WSL is never tried. */
+function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, inputRunner: typeof runDockerProgramWithInput,
+  cleanupRunner: (program: string, argumentsList: readonly string[], mode: DockerOutputMode, signal: AbortSignal) => Promise<DockerCommandResult>): ModelGatewayDockerAdapter {
+  const host = ["--host", endpoint];
+  let unavailableReason: string | undefined;
+  return {
+    commandPrefix: `docker --host ${endpoint}`,
+    get unavailableReason() { return unavailableReason; },
+    run: async (argumentsList, outputMode = "capture", signal) => {
+      const result = await runner("docker", [...host, ...argumentsList], outputMode, signal);
+      if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format" && argumentsList[2] === "{{.ServerVersion}}") {
+        unavailableReason = result.exitCode === 0 && result.stdout.trim().length > 0 ? undefined
+          : `The gateway Docker endpoint ${endpoint} did not answer: ${dockerProbeFailure(result)}.`;
+      }
+      return result;
+    },
+    runWithInput: (argumentsList, input, signal, output) => inputRunner("docker", [...host, ...argumentsList], input, signal, output),
+    stopLoginHelper: (containerId, signal) => cleanupRunner("docker", [...host, "container", "stop", containerId, "--time", "0"], "discard", signal),
+    hostPath: () => Promise.reject(new Error(`The gateway Docker endpoint ${endpoint} cannot mount local paths.`)),
+    installed: async () => (await runner("docker", ["--version"], "capture")).exitCode === 0,
+  };
+}
+
+function unreadableEndpointAdapter(error: unknown): ModelGatewayDockerAdapter {
+  const reason = error instanceof Error ? error.message : "Cannot read the gateway Docker endpoint.";
+  const refuse = () => Promise.reject(new Error(reason));
+  return { unavailableReason: reason, run: refuse, runWithInput: refuse, stopLoginHelper: refuse, hostPath: refuse, installed: () => Promise.resolve(false) };
+}
+
+// Linux reports a socket its user cannot open as permission denied; name the user so the fix is clear. Other systems have no docker group.
+export function dockerGroupHint(result: Pick<DockerCommandResult, "exitCode" | "stderr">, platform: NodeJS.Platform, username: () => string = () => userInfo().username): string | undefined {
+  if (platform !== "linux" || result.exitCode === 0 || !/permission denied while trying to connect to the docker/iu.test(result.stderr ?? "")) return undefined;
+  try {
+    const user = username();
+    return user ? `${user} cannot use Docker. Add ${user} to the docker group, then sign in again.` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function dockerProbeFailure(result: DockerCommandResult): string {
+  const detail = [result.stderr?.trim(), result.stdout.trim()].filter((output) => output !== undefined && output.length > 0).join("; ");
+  return `exit ${result.exitCode} (${detail || "no server version"})`;
+}
+
+export async function dockerAvailable(adapter: ModelGatewayDockerAdapter): Promise<boolean> {
+  try {
+    const result = await adapter.run(["info", "--format", "{{.ServerVersion}}"]);
+    return result.exitCode === 0 && result.stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function installModelGateway(inputs: Readonly<{
+  adapter: ModelGatewayDockerAdapter;
+  signal?: AbortSignal;
+  balancers?: readonly ModelBalancerId[];
+  sidecarPort?: number;
+  stateDirectory: string;
+  rerunCommand: string;
+  platform: NodeJS.Platform;
+  record: InstallRecord;
+  persist: () => Promise<void>;
+  print: (line: string) => void;
+  planOverride?: ModelGatewayPlanOverride;
+  healthPolling?: ModelGatewayHealthPolling;
+  clock?: AdmissionClock;
+  progress?: InstallProgress;
+  telemetry?: (started: bigint, exitCode: number) => Promise<void>;
+  confirmTeamClaudeLogin?: () => Promise<boolean>;
+  confirmTeamClaudeCompany?: () => Promise<boolean>;
+  confirmCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  confirmExistingCodexLogin?: (signal?: AbortSignal) => Promise<boolean>;
+  loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
+  onLoginIncomplete?: () => void;
+  stdoutIsTerminal?: boolean;
+  dashboardSessionTransport?: DashboardSessionTransport;
+  dashboardBrowser?: DashboardBrowser;
+  pasteFiles?: PasteFiles;
+  readCode?: (prompt: string, signal: AbortSignal) => Promise<string>;
+  createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;
+  receipt?: ReceiptSite;
+}>): Promise<string | undefined> {
+  const started = process.hrtime.bigint();
+  let exitCode = 1;
+  try {
+    const clock = inputs.clock ?? admissionClock;
+    const healthPolling = inputs.healthPolling ?? { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, new AbortController().signal) };
+    const problem = await installModelGatewayResources({ ...inputs, clock, healthPolling });
+    exitCode = problem === undefined ? 0 : 1;
+    if (problem === undefined) inputs.print("Gateway sign-in complete.");
+    return problem;
+  } finally {
+    try { await inputs.telemetry?.(started, exitCode); } catch { /* Telemetry cannot fail installation. */ }
+  }
+}
+
+async function installModelGatewayResources(inputs: ModelGatewayResourceInputs): Promise<string | undefined> {
+  if (inputs.receipt !== undefined) inputs = { ...inputs, adapter: recordingDockerAdapter(inputs.adapter, inputs.receipt) };
+  const balancers = inputs.balancers ?? (inputs.record.modelGateway === undefined ? undefined : inputs.record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS);
+  if (balancers === undefined || balancers.length === 0 || new Set(balancers).size !== balancers.length
+    || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
+  const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
+  if (plan === undefined) return "Model gateway settings are invalid; nothing was changed.";
+  const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, () => prepareModelGatewayInstall(inputs, plan));
+  if ("reason" in preflight) return preflight.reason;
+  for (const resource of inputs.record.modelGateway?.resources ?? []) {
+    if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !balancers.includes(kind)
+      && (resource.image === MODEL_GATEWAY_IMAGES[kind].reference || resource.image === MODEL_GATEWAY_IMAGES[kind].repoDigest))) inputs.print(`Left Docker container ${resource.name} unchanged.`);
+  }
+  const persist = inputs.persist;
+  inputs = { ...inputs, balancers, persist: async () => {
+    if (inputs.record.modelGateway !== undefined) inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
+    await persist();
+  } };
+  if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
+  const problem = await provisionModelGatewayInstall(inputs, preflight);
+  if (problem === undefined && inputs.record.modelGateway !== undefined) {
+    inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
+    await inputs.persist();
+  }
+  if (problem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
+  return problem;
+}
+
+/**
+ * Records each Docker object just before the command that creates it; a temporary `--rm` container is never kept. An image is
+ * recorded before its pull and given the ID Docker reports after it, and only an image install found missing is ever pulled.
+ */
+function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite): ModelGatewayDockerAdapter {
+  const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
+    const item = createdDockerObject(argumentsList);
+    if (item !== undefined) await recordInstallWrite(receipt, item, "created");
+    const result = await adapter.run(argumentsList, outputMode, signal);
+    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result) : result;
+  };
+  return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
+}
+
+/**
+ * Uninstall removes an image only by its ID, so a pull whose ID Docker does not report, through a failed or thrown inspect or
+ * malformed output, fails the install; the entry then has no ID and uninstall only names the image.
+ */
+async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult): Promise<DockerCommandResult> {
+  if (pulled.exitCode !== 0) return pulled;
+  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture").catch(() => undefined);
+  const id = inspected?.exitCode === 0 ? inspected.stdout.trim() : "";
+  if (!IMAGE_ID.test(id)) throw new Error(`Docker pulled ${image} but its image ID could not be read; rerun the install, and after an uninstall remove the image by hand.`);
+  await recordInstallWrite(receipt, { kind: "docker", object: "image", name: image, id }, "created");
+  return pulled;
+}
+
+function createdDockerObject(argumentsList: readonly string[]): ReceiptItem | undefined {
+  const [command, subcommand, third] = argumentsList;
+  if (command === "volume" && subcommand === "create" && third !== undefined) return { kind: "docker", object: "volume", name: third };
+  if (command === "pull" && subcommand !== undefined) return { kind: "docker", object: "image", name: subcommand };
+  const name = argumentsList[argumentsList.indexOf("--name") + 1];
+  if ((command === "create" || command === "run" && !argumentsList.includes("--rm")) && argumentsList.includes("--name") && name !== undefined) return { kind: "docker", object: "container", name };
+  return undefined;
+}
+
+/** With `check`, the run writes nothing: it pulls no image and starts no probe container, so absent images pass. */
+async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan, check = false): Promise<ModelGatewayInstallPreflightResult> {
+  const geminiProblem = await checkCliproxyOwnership(inputs, plan);
+  if (geminiProblem !== undefined) return { reason: geminiProblem };
+  if (!plan.balancers.includes("claude")) {
+    const existingContainers = await inspectPlannedContainers(inputs, plan, check);
+    if ("reason" in existingContainers) return existingContainers;
+    for (const container of selectedContainers(plan)) {
+      const digestProblem = await verifyPinnedImageDigest(inputs.adapter, container.image, check);
+      if (digestProblem !== undefined) return { reason: digestProblem };
+    }
+    return { plan, existingContainers, accountState: undefined };
+  }
+  const recordedCaPath = inputs.record.modelGateway?.publicCaPath;
+  if (recordedCaPath !== undefined && recordedCaPath !== plan.publicCaPath) {
+    return { reason: "Model gateway install record names a different TeamClaude CA path." };
+  }
+  const caPathProblem = await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath);
+  if (caPathProblem !== undefined) return { reason: caPathProblem };
+
+  const existingContainers = await inspectPlannedContainers(inputs, plan, check);
+  if ("reason" in existingContainers) return { reason: existingContainers.reason };
+  const loginOwnershipProblem = unownedLoginHelperProblem(inputs.record, plan.teamClaudeLogin,
+    existingContainers.get(plan.teamClaudeLogin.name));
+  if (loginOwnershipProblem !== undefined) return { reason: loginOwnershipProblem };
+  const volumes = await inspectPlannedVolumes(inputs.adapter, plan);
+  if ("reason" in volumes) return { reason: volumes.reason };
+  const accountPreflight = await prepareTeamClaudeBeforeProvisioning(inputs, plan, existingContainers,
+    volumes.get(plan.teamClaude.volume) === true, check);
+  if ("reason" in accountPreflight) return { reason: accountPreflight.reason };
+  return { plan, existingContainers, ...accountPreflight };
+}
+
+async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
+  if (!plan.balancers.includes("gemini")) return undefined;
+  const { assertCliproxyDebugSafe, cliproxyDeadline, CLIPROXY_DEBUG_REFUSAL } = await import("@cairn/host-service/cliproxy-management");
+  try { assertCliproxyDebugSafe(); } catch { return CLIPROXY_DEBUG_REFUSAL; }
+  const { adapter, record, signal } = inputs;
+  const target = plan.cliproxy;
+  const digest = await verifyPinnedImageDigest(adapter, target.image, true);
+  if (digest !== undefined) return digest;
+  const volume = await inspectVolume(adapter, target.volume);
+  if ("reason" in volume) return volume.reason;
+  if (volume.exists && !await volumeCarriesLabel(adapter, target.volume)) return "CLIProxyAPI volume is not Cairn-owned.";
+  const container = await inspectContainer(adapter, target);
+  if ("reason" in container) return container.reason;
+  if (container.exists) {
+    if (!await resolveInstalledGemini(record.modelGateway, adapter, cliproxyDeadline(signal), target.name)) {
+      return "CLIProxyAPI container is not recorded as Cairn-owned.";
+    }
+  }
+  return undefined;
+}
+
+async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
+  preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  const { plan, existingContainers } = preflight;
+  const initializeCaInContainerId = preflight.initializeCaInContainerId;
+  if (initializeCaInContainerId !== undefined) {
+    const caResult = await installWait(inputs, "preparing TeamClaude certificate", inputs.clock ?? admissionClock, () => readTeamClaudeCa(inputs.adapter, initializeCaInContainerId, undefined, true));
+    if ("reason" in caResult) {
+      const removeProblem = caResult.initializedCa
+        ? await installWait(inputs, "removing incomplete TeamClaude certificate", inputs.clock ?? admissionClock, () => removeNewTeamClaudeCa(inputs.adapter, initializeCaInContainerId))
+        : undefined;
+      return removeProblem ?? caResult.reason;
+    }
+    preflight = { ...preflight, certificate: caResult.certificate };
+  }
+  const volumeProblem = await installWait(inputs, "preparing gateway volumes", inputs.clock ?? admissionClock, () => ensureGatewayVolumes(inputs, plan));
+  if (volumeProblem !== undefined) return volumeProblem;
+  const codexContainer = plan.balancers.includes("codex")
+    ? await installWait(inputs, "starting codex-lb", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.codexLb, existingContainers.get(plan.codexLb.name), plan.publicCaPath, endLine)) : undefined;
+  if (codexContainer !== undefined && "reason" in codexContainer) return codexContainer.reason;
+  if (plan.balancers.includes("claude")) {
+    const problem = await provisionTeamClaude(inputs, preflight);
+    if (problem !== undefined) return problem;
+    inputs.print("TeamClaude is serving.");
+  }
+  const codexProblem = codexContainer === undefined ? undefined : await guideCodexLogin(inputs, plan, codexContainer.id);
+  if (codexProblem !== undefined || !plan.balancers.includes("gemini")) return codexProblem;
+  return installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
+    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
+}
+
+async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
+  const { adapter, record, signal } = inputs;
+  const target = plan.cliproxy;
+  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, retryCliproxyReadiness } =
+    await import("./cliproxy-install.ts");
+  const { assertCliproxyDebugSafe, cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
+  let lastRetry: unknown;
+  try {
+    assertCliproxyDebugSafe();
+    const digest = await verifyPinnedImageDigest(adapter, target.image);
+    if (digest !== undefined) return digest;
+    if (existing?.exists && !await resolveInstalledGemini(record.modelGateway, adapter, cliproxyDeadline(signal), target.name)) {
+      return "CLIProxyAPI container is not recorded as Cairn-owned.";
+    }
+    await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
+    await ensureCliproxyHelperImage(adapter, signal);
+    const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
+    if ("reason" in container) return container.reason;
+    const clock = inputs.clock ?? admissionClock;
+    await withinGatewayReadiness(clock, clock.now() + 25_000, async readiness => {
+      while (!readiness.aborted) {
+        try {
+          const pool = await openInstalledGeminiPool(adapter, record.modelGateway, readiness, target.name);
+          await pool.list(readiness);
+          return;
+        }
+        catch (error) {
+          readiness.throwIfAborted();
+          if (!retryCliproxyReadiness(error)) throw error;
+          lastRetry = error;
+          await clock.wait(200, readiness);
+        }
+      }
+      readiness.throwIfAborted();
+    }, true, signal);
+    return undefined;
+  } catch (error) {
+    if (error instanceof ConfigPublicationError) throw error;
+    return cliproxyDiagnostic(error, cliproxyDiagnostic(lastRetry, "CLIProxyAPI setup incomplete."));
+  }
+}
+
+async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  const { plan, existingContainers } = preflight;
+  const server = existingContainers.get(plan.teamClaude.name);
+  const addCompany = await confirmCompanySetup(inputs);
+  if (preflight.certificate !== undefined && server?.exists && server.running && !server.restarting
+    && !existingContainers.get(plan.teamClaudeLogin.name)?.exists) {
+    const ensured = await installWait(inputs, "checking TeamClaude container", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, server, plan.publicCaPath, endLine));
+    if ("reason" in ensured) return ensured.reason;
+    const companyProblem = addCompany ? await configureTeamClaudeCompanyWithRetry(inputs, ensured.id, true) : undefined;
+    if (companyProblem !== undefined) return companyProblem;
+    return installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => keepTeamClaudeCa(inputs, plan.publicCaPath, preflight.certificate!));
+  }
+  const teamClaudeCertificate = preflight.certificate;
+  let accountState = preflight.accountState;
+
+  const directoryProblem = await installWait(inputs, "preparing gateway directories", inputs.clock ?? admissionClock, () => createCaDirectory(inputs, plan.publicCaPath));
+  if (directoryProblem !== undefined) return directoryProblem;
+  const loginContainer = await installWait(inputs, "starting TeamClaude login container", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaudeLogin, existingContainers.get(plan.teamClaudeLogin.name), plan.publicCaPath, endLine));
+  if ("reason" in loginContainer) return loginContainer.reason;
+  if (accountState === undefined) {
+    const inspectedAccountState = await installWait(inputs, "checking TeamClaude account", inputs.clock ?? admissionClock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainer.id, inputs.clock));
+    if (typeof inspectedAccountState === "object") return inspectedAccountState.reason;
+    accountState = inspectedAccountState;
+  }
+  const loginProblem = await configureTeamClaudeAccounts(inputs, plan, server, loginContainer.id, accountState, addCompany);
+  if (loginProblem !== undefined) return loginProblem;
+  const teamClaudeContainer = await installWait(inputs, "starting TeamClaude server", inputs.clock ?? admissionClock, endLine => ensureGatewayContainer(inputs, plan.teamClaude, existingContainers.get(plan.teamClaude.name), plan.publicCaPath, endLine));
+  if ("reason" in teamClaudeContainer) return teamClaudeContainer.reason;
+  const teamClaudeCa = teamClaudeCertificate === undefined
+    ? await readTeamClaudeCa(inputs.adapter, teamClaudeContainer.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING, true, inputs)
+    : { certificate: teamClaudeCertificate };
+  if ("reason" in teamClaudeCa) return teamClaudeCa.reason;
+  const caProblem = await installWait(inputs, "saving gateway certificate", inputs.clock ?? admissionClock, () => writeTeamClaudeCaAtomically(plan.publicCaPath, teamClaudeCa.certificate));
+  if (caProblem !== undefined) return caProblem;
+  const helperProblem = await installWait(inputs, "removing TeamClaude login container", inputs.clock ?? admissionClock, () => removeLoginHelper(inputs, plan, loginContainer.id));
+  if (helperProblem !== undefined) return helperProblem;
+
+  return undefined;
+}
+
+function confirmCompanySetup(inputs: ModelGatewayResourceInputs): Promise<boolean> | boolean {
+  return inputs.confirmTeamClaudeCompany?.()
+    ?? (process.stdin.isTTY === true && process.stdout.isTTY === true
+      ? confirmLogin("Add a company Claude account? [y/N] ", inputs.loginPrompt, inputs.signal, false)
+      : false);
+}
+
+async function configureTeamClaudeAccounts(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, server: ExistingContainer | undefined,
+  loginId: string, accountState: "configured" | "missing", addCompany: boolean): Promise<string | undefined> {
+  const signInPersonal = accountState === "missing"
+    && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
+  if (signInPersonal) {
+    const problem = await prepareForAccountLogin(inputs, plan, server, loginId, addCompany);
+    if (problem !== undefined) return problem;
+  }
+  if (!addCompany) return undefined;
+  if (accountState === "missing" && !signInPersonal && server?.exists && server.restarting) {
+    const stopProblem = await installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock,
+      () => stopTeamClaudeWithoutAccount(inputs, plan, server));
+    if (stopProblem !== undefined) return companyAccountRetry(inputs, stopProblem);
+  }
+  const running = server?.exists === true && server.running && !server.restarting && !signInPersonal;
+  const problem = await configureTeamClaudeCompanyWithRetry(inputs, running ? server.id : loginId, running);
+  if (problem !== undefined || signInPersonal || accountState === "configured") return problem;
+  const saved = await installWait(inputs, "checking TeamClaude account", inputs.clock ?? admissionClock,
+    () => inspectTeamClaudeAccountState(inputs.adapter, loginId, inputs.clock));
+  return saved === "configured" ? undefined
+    : companyAccountRetry(inputs, saved === "missing" ? "No TeamClaude account was saved." : saved.reason);
+}
+
+function companyAccountRetry(inputs: ModelGatewayResourceInputs, problem: string): string {
+  inputs.print(problem);
+  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+  return problem;
+}
+
+async function configureTeamClaudeCompanyWithRetry(inputs: ModelGatewayResourceInputs, containerId: string, reload: boolean): Promise<string | undefined> {
+  const interrupted = new AbortController();
+  const signal = inputs.signal ? AbortSignal.any([inputs.signal, interrupted.signal]) : interrupted.signal;
+  const onInterrupt = () => interrupted.abort();
+  for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
+  try {
+    const problem = await configureTeamClaudeCompany(inputs, containerId, reload, signal);
+    return problem === undefined ? undefined : companyAccountRetry(inputs, problem);
+  } catch (error) {
+    if (isAbortError(error) || signal.aborted || error instanceof SetupCancelled) {
+      companyAccountRetry(inputs, "Company account setup cancelled.");
+    }
+    throw error;
+  } finally {
+    for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt);
+  }
+}
+
+async function companyField<Value>(inputs: ModelGatewayResourceInputs, prompt: string,
+  parse: (answer: string) => Value | undefined, invalid: string, signal: AbortSignal): Promise<Value | undefined> {
+  for (let attempt = 0; attempt < GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
+    signal.throwIfAborted();
+    const value = parse((await (inputs.loginPrompt ?? terminalLoginPrompt)(prompt, signal)).trim());
+    signal.throwIfAborted();
+    if (value !== undefined) return value;
+    inputs.print(invalid);
+  }
+  return undefined;
+}
+
+async function configureTeamClaudeCompany(inputs: ModelGatewayResourceInputs, containerId: string, reload: boolean,
+  signal: AbortSignal): Promise<string | undefined> {
+  const runWithInput = inputs.adapter.runWithInput?.bind(inputs.adapter);
+  if (!runWithInput) return "Docker can't take the company account.";
+  try {
+    const name = await companyField(inputs, "Account name [company]: ", companyName, "Enter a valid account name.", signal);
+    if (name === undefined) return companyAccountFailures.invalid;
+    const upstream = await companyField(inputs, "Anthropic base URL before /v1/messages: ", companyUrl, "Use HTTPS or a private HTTP address.", signal);
+    if (upstream === undefined) return companyAccountFailures.invalid;
+    const modelMap = await companyField(inputs, "Claude-to-company model map (JSON, optional): ", companyModelMap, "Enter a JSON object of model ID pairs.", signal);
+    if (modelMap === undefined) return companyAccountFailures.invalid;
+    const order = await companyField(inputs, "Priority (first, last or integer) [last]: ", companyOrder, "Enter first, last or an integer.", signal);
+    if (order === undefined) return companyAccountFailures.invalid;
+    const apiKey = await readCompanyKey(inputs, signal);
+    signal.throwIfAborted();
+    if (apiKey === undefined) return "Enter a valid API key.";
+
+    return await saveCompanyAccount(inputs, containerId, reload, signal, runWithInput, { name, upstream, modelMap, order, apiKey });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isAbortError(error) || error instanceof SetupCancelled) throw error;
+    return error instanceof CompanyKeyAttemptsExhausted ? "Enter a valid API key." : "Company account input could not be read.";
+  }
+}
+
+async function saveCompanyAccount(inputs: ModelGatewayResourceInputs, containerId: string, reload: boolean, signal: AbortSignal,
+  runWithInput: NonNullable<ModelGatewayDockerAdapter["runWithInput"]>, account: CompanyAccount & { apiKey: string }): Promise<string | undefined> {
+  const clock = inputs.clock ?? admissionClock;
+  const budget = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  const deadline = clock.now() + budget;
+  let output = "";
+  try {
+    const result = await installWait({ ...inputs, signal }, "Saving company account", clock,
+      () => withinGatewayReadiness(clock, deadline, stop => runWithInput(
+        ["exec", "--user", "1000:1000", "-i", containerId, "node", "--input-type=module", "-e",
+          TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT, reload ? "reload" : "save", String(budget)],
+        inputSignal => Promise.resolve().then(() => {
+          inputSignal.throwIfAborted();
+          return JSON.stringify(account);
+        }), stop, (chunk, stream) => {
+          if (stream === "stdout") output = (output + chunk).slice(-256);
+        }), false, signal), value => value.exitCode === 0);
+    if (result.exitCode === 0) return undefined;
+    return Object.values(companyAccountFailures).find(cause => cause === output.trim()) ?? "Docker could not save the company account.";
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isAbortError(error)) throw error;
+    return clock.now() >= deadline ? "Saving the company account timed out." : "Docker could not save the company account.";
+  }
+}
+
+async function keepTeamClaudeCa(inputs: ModelGatewayResourceInputs, path: string, certificate: string): Promise<string | undefined> {
+  const directoryProblem = await createCaDirectory(inputs, path);
+  if (directoryProblem !== undefined) return directoryProblem;
+  try { if (await readFile(path, "utf8") === certificate) return undefined; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "TeamClaude public CA could not be read."; }
+  return writeTeamClaudeCaAtomically(path, certificate);
+}
+
+async function prepareTeamClaudeBeforeProvisioning(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan,
+  existingContainers: ReadonlyMap<string, ExistingContainer>, teamClaudeVolumeExists: boolean, check: boolean): Promise<TeamClaudeAccountPreflightResult> {
+  const accountPreflight = await prepareTeamClaudeAccount(inputs, plan, existingContainers, teamClaudeVolumeExists);
+  if ("reason" in accountPreflight) return accountPreflight;
+  const containers = selectedContainers(plan, true).filter(container => accountPreflight.accountState !== "missing" || container !== plan.teamClaude);
+  const newImages = new Set(containers
+    .filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.image));
+  if (accountPreflight.needsVolumeProbe === true) newImages.add(plan.teamClaude.image);
+  // Verify every new container's image before any account volume is mounted.
+  for (const image of newImages) {
+    const digestProblem = await verifyPinnedImageDigest(inputs.adapter, image, check);
+    if (digestProblem !== undefined) return { reason: digestProblem };
+  }
+  const resolvedPreflight = accountPreflight.needsVolumeProbe === true && !check
+    ? await prepareTeamClaudeFromVolume(inputs, plan)
+    : accountPreflight;
+  if ("reason" in resolvedPreflight) return resolvedPreflight;
+  const server = existingContainers.get(plan.teamClaude.name);
+  if (resolvedPreflight.accountState === "missing" && server?.exists
+    && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, server.id)) {
+    return { reason: `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.` };
+  }
+  if (server?.exists && server.restarting && resolvedPreflight.accountState === "configured") {
+    return { reason: `TeamClaude server ${plan.teamClaude.name} is restarting; wait for it to stop, then rerun install.` };
+  }
+  return resolvedPreflight;
+}
+
+function unownedLoginHelperProblem(record: InstallRecord, container: ContainerPlan, existing: ExistingContainer | undefined): string | undefined {
+  if (existing === undefined || !existing.exists || containerWasCreatedByCairn(record, container.name, existing.id)) return undefined;
+  return `Unowned login helper ${container.name}: remove it yourself if safe, then rerun install.`;
+}
+
+async function inspectPlannedVolumes(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan): Promise<
+  Map<string, boolean> | Readonly<{ reason: string }>
+> {
+  const volumes = new Map<string, boolean>();
+  for (const container of selectedContainers(plan)) {
+    const inspection = await inspectVolume(adapter, container.volume);
+    if ("reason" in inspection) return { reason: inspection.reason };
+    volumes.set(container.volume, inspection.exists);
+  }
+  return volumes;
+}
+
+async function prepareTeamClaudeAccount(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan,
+  existingContainers: ReadonlyMap<string, ExistingContainer>, teamClaudeVolumeExists: boolean): Promise<TeamClaudeAccountPreflightResult> {
+  const server = existingContainers.get(plan.teamClaude.name);
+  const loginHelper = existingContainers.get(plan.teamClaudeLogin.name);
+  if (server?.exists && server.running && !server.restarting) {
+    const prepared = await prepareTeamClaudeFromContainer(inputs, server.id, inputs.healthPolling ?? SYSTEM_HEALTH_POLLING);
+    if ("reason" in prepared || prepared.accountState !== "configured" || prepared.initializeCaInContainerId !== undefined) return prepared;
+    const serving = await inspectTeamClaudeServing(inputs.adapter, server.id, inputs.clock);
+    if (typeof serving === "object") return serving;
+    return serving === "rejected" ? { accountState: "missing" } : prepared;
+  }
+  if (loginHelper?.exists && loginHelper.running && !loginHelper.restarting) {
+    return prepareTeamClaudeFromContainer(inputs, loginHelper.id, undefined);
+  }
+  if (teamClaudeVolumeExists) return { accountState: undefined, needsVolumeProbe: true };
+  return { accountState: undefined };
+}
+
+async function prepareTeamClaudeFromContainer(inputs: GatewayPreflightInputs, containerId: string,
+  healthPolling: ModelGatewayHealthPolling | undefined): Promise<TeamClaudeAccountPreflightResult> {
+  const accountState = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
+  if (typeof accountState === "object") return accountState;
+  if (accountState === "missing") return { accountState };
+  const caStatus = await inspectTeamClaudeCa(inputs.adapter, containerId);
+  if (caStatus.kind === "missing" && caStatus.reason.endsWith("Docker exit code 1")) {
+    return { accountState, initializeCaInContainerId: containerId };
+  }
+  if (caStatus.kind !== "present" || caStatus.mode !== "644") {
+    const details = caStatus.kind === "present" ? "CA file mode is not 644" : caStatus.reason;
+    return { reason: `TeamClaude public CA could not be prepared (${details}).` };
+  }
+  const caResult = await readTeamClaudeCa(inputs.adapter, containerId, healthPolling, false, inputs);
+  return "reason" in caResult ? caResult : { accountState, certificate: caResult.certificate };
+}
+
+async function prepareTeamClaudeFromVolume(inputs: GatewayPreflightInputs, plan: ModelGatewayPlan): Promise<TeamClaudeAccountPreflightResult> {
+  const probeName = `cairn-teamclaude-ca-check-${randomUUID().replaceAll("-", "")}`;
+  const idleCommand = ["-e", "setInterval(() => {}, 2147483647)"];
+  const probePlan: ContainerPlan = {
+    kind: "teamclaude", name: probeName, image: plan.teamClaude.image, volume: plan.teamClaude.volume,
+    mountPath: plan.teamClaude.mountPath, ports: [], command: idleCommand, restartPolicy: "no", entrypoint: "node", readOnlyVolume: true,
+  };
+  const creation = await runPinnedContainer(inputs.adapter, probePlan, true);
+  if ("reason" in creation) return creation;
+  const probeId = parseContainerId(creation.stdout);
+  if (probeId === undefined) return { reason: "Docker did not report the temporary TeamClaude CA check ID." };
+  const result = await inspectTeamClaudeVolumeProbe(inputs, probePlan, probeId);
+  const removalProblem = await removeTeamClaudeVolumeProbe(inputs.adapter, probePlan, probeId);
+  if (removalProblem !== undefined) return { reason: removalProblem };
+  return result;
+}
+
+async function inspectTeamClaudeVolumeProbe(inputs: GatewayPreflightInputs, probePlan: ContainerPlan,
+  probeId: string): Promise<TeamClaudeAccountPreflightResult> {
+  const inspection = await inspectContainerById(inputs.adapter, probePlan, probeId);
+  if ("reason" in inspection) return inspection;
+  if (!inspection.exists || !inspection.running) return { reason: "The temporary TeamClaude CA check is not running." };
+  const defaults = await inspectPinnedImageDefaults(inputs.adapter, probePlan.image);
+  if ("reason" in defaults) return defaults;
+  const differences = containerDifferences(probePlan, inspection.settings, defaults);
+  if (differences.length > 0) return { reason: `Temporary TeamClaude CA check differs: ${differences.join("; ")}.` };
+  return readTeamClaudeStateFromProbe(inputs.adapter, probeId);
+}
+
+async function readTeamClaudeStateFromProbe(adapter: ModelGatewayDockerAdapter, probeId: string): Promise<TeamClaudeAccountPreflightResult> {
+  const accountState = await inspectTeamClaudeAccountState(adapter, probeId);
+  if (typeof accountState === "object") return accountState;
+  if (accountState === "missing") return { accountState };
+  const caStatus = await inspectTeamClaudeCa(adapter, probeId);
+  if (caStatus.kind !== "present" || caStatus.mode !== "644") {
+    const details = caStatus.kind === "present" ? "CA file mode is not 644" : caStatus.reason;
+    return { reason: `TeamClaude public CA could not be prepared (${details}).` };
+  }
+  const caResult = await readTeamClaudeCa(adapter, probeId, undefined, false);
+  return "reason" in caResult ? caResult : { accountState, certificate: caResult.certificate };
+}
+
+async function removeTeamClaudeVolumeProbe(adapter: ModelGatewayDockerAdapter, probePlan: ContainerPlan,
+  probeId: string): Promise<string | undefined> {
+  const removalProblem = await runDiscardingOutput(adapter, ["container", "rm", "--force", probeId]);
+  if (removalProblem !== undefined) return "Docker could not remove the temporary TeamClaude CA check.";
+  const afterRemoval = await inspectContainer(adapter, probePlan);
+  if ("reason" in afterRemoval || afterRemoval.exists) return "The temporary TeamClaude CA check remains after cleanup.";
+  return undefined;
+}
+
+async function prepareForAccountLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
+  existing: ExistingContainer | undefined, loginContainerId: string, confirmed = false): Promise<string | undefined> {
+  const stopProblem = await installWait(inputs, "stopping TeamClaude server", inputs.clock ?? admissionClock, () => stopTeamClaudeWithoutAccount(inputs, plan, existing));
+  if (stopProblem !== undefined) return stopProblem;
+  const incomplete = (signInRequired = false): string => {
+    inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+    if (signInRequired) inputs.onLoginIncomplete?.();
+    return "TeamClaude login incomplete.";
+  };
+  let interrupted = false;
+  const interruption = new AbortController();
+  const onInterrupt = (): void => { interrupted = true; interruption.abort(); };
+  try {
+    const consent = confirmed || await (inputs.confirmTeamClaudeLogin
+      ?? (() => confirmLogin("Start TeamClaude login? [Y/n] ", inputs.loginPrompt)))();
+    if (!consent) return incomplete(true);
+    // Keep the parent alive long enough to print the retry after a stop, and end the login and its paste file.
+    for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
+    for (let attempt = 1; attempt <= GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
+      inputs.print("Signing in to TeamClaude.");
+      const result = await attemptTeamClaudeLogin(inputs, plan, loginContainerId, interruption.signal);
+      if (result?.cleanupFailed) {
+        inputs.print("TeamClaude sign-in did not finish.");
+        return incomplete();
+      }
+      const accountState = result?.exitCode === 0 && !interrupted
+        ? await installWait({ ...inputs, signal: interruption.signal }, "checking TeamClaude account", inputs.clock ?? admissionClock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainerId, inputs.clock)) : undefined;
+      if (accountState === "configured" && !interrupted) return undefined;
+      if (interrupted || !await retryGatewayLogin(inputs, "TeamClaude", attempt, interruption.signal)) return incomplete(accountState === "missing" && !interrupted);
+      interruption.signal.throwIfAborted();
+      if (result?.helperStopped && !await installWait({ ...inputs, signal: interruption.signal }, "restarting TeamClaude login container", inputs.clock ?? admissionClock, () => restartTeamClaudeLogin(inputs, plan, loginContainerId, interruption.signal))) {
+        inputs.print("TeamClaude sign-in did not finish.");
+        return incomplete();
+      }
+    }
+  } catch {
+    return incomplete();
+  } finally {
+    for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt);
+  }
+  return undefined;
+}
+
+type TeamClaudeLoginResult = DockerCommandResult & Readonly<{ helperStopped?: boolean; cleanupFailed?: boolean }>;
+
+async function attemptTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string, signal: AbortSignal): Promise<TeamClaudeLoginResult | undefined> {
+  try { return await runTeamClaudeLogin(inputs, plan, containerId, signal); }
+  catch (error) { if (isAbortError(error)) throw error; return undefined; }
+}
+
+async function runTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string, signal: AbortSignal): Promise<TeamClaudeLoginResult> {
+  const files = inputs.adapter.runWithInput === undefined ? undefined : inputs.pasteFiles ?? desktopPasteFiles(process.env, inputs.platform);
+  if (files === undefined) return inputs.adapter.run(["exec", "--user", "1000:1000", "-it", containerId, "teamclaude", "login", "--token"], "inherit", signal);
+  if (!containerWasCreatedByCairn(inputs.record, plan.teamClaudeLogin.name, containerId)) return { exitCode: 1, stdout: "", cleanupFailed: true };
+  const deadline = new AbortController();
+  const stopped = AbortSignal.any([signal, deadline.signal]);
+  let cancelDeadline: (() => void) | undefined;
+  const pending = { stdout: "", stderr: "" };
+  let shownAddress = false;
+  const output = (chunk: string, stream: "stdout" | "stderr"): void => {
+    pending[stream] += chunk;
+    const lines = pending[stream].split(/\r?\n/u);
+    pending[stream] = lines.pop()!.slice(-16_384);
+    for (const line of lines) {
+      for (const candidate of line.replaceAll(String.fromCharCode(27), " ").match(/https:\/\/[^\s<>"']+/gu) ?? []) {
+        let address: URL;
+        try { address = new URL(candidate); } catch { continue; }
+        if (!shownAddress && ["claude.ai", "console.anthropic.com", "platform.claude.com"].includes(address.hostname)
+          && address.pathname === "/oauth/authorize" && address.username === "" && address.password === "" && address.port === "") {
+          shownAddress = true;
+          inputs.print(`Sign in: ${address.href}`);
+        }
+      }
+    }
+  };
+  try {
+    const result = await inputs.adapter.runWithInput!(["exec", "--user", "1000:1000", "-i", containerId, "teamclaude", "login", "--token"], async (stop) => {
+      const code = await pastedTeamClaudeCode(inputs, files, stop);
+      stop.throwIfAborted();
+      inputs.print("Checking TeamClaude code.");
+      cancelDeadline = (inputs.clock ?? admissionClock).schedule(() => deadline.abort(), TEAMCLAUDE_CODE_ACCEPTANCE_MILLISECONDS);
+      return code;
+    }, stopped, output).catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: publicSetupFailureReason(error, "TeamClaude sign-in did not finish.") }));
+    if (!stopped.aborted && result.exitCode === 0) return result;
+    // Killing docker exec does not guarantee its process inside the helper has ended.
+    const cleaned = await stopTeamClaudeLogin(inputs, plan, containerId);
+    return { ...result, exitCode: 1, helperStopped: cleaned, cleanupFailed: !cleaned };
+  } finally { cancelDeadline?.(); deadline.abort(); }
+}
+
+async function stopTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<boolean> {
+  if (!containerWasCreatedByCairn(inputs.record, plan.teamClaudeLogin.name, containerId)) return false;
+  const clock = inputs.clock ?? admissionClock;
+  try {
+    const result = await withinGatewayReadiness(clock, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal =>
+      inputs.adapter.stopLoginHelper?.(containerId, signal)
+        ?? inputs.adapter.run(["container", "stop", containerId, "--time", "0"], "discard", signal), true);
+    return result.exitCode === 0;
+  } catch { return false; }
+}
+
+async function restartTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string, signal: AbortSignal): Promise<boolean> {
+  const clock = inputs.clock ?? admissionClock;
+  try {
+    const result = await withinGatewayReadiness(clock, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS,
+      inner => inputs.adapter.run(["container", "start", containerId], "discard", inner), true, signal);
+    if (result.exitCode === 0) return true;
+  } catch { /* A cancelled Docker client may have started the remote helper. */ }
+  await stopTeamClaudeLogin(inputs, plan, containerId);
+  return false;
+}
+
+const TEAMCLAUDE_CODE_SECRET = { label: "code", file: "teamclaude-code.txt", prompt: "Paste the code (hidden): " };
+const COMPANY_GATEWAY_SECRET = { label: "API key", file: "teamclaude-company-key.txt", prompt: "Company API key (hidden): " };
+class CompanyKeyAttemptsExhausted extends Error {}
+
+async function readCompanyKey(inputs: ModelGatewayResourceInputs, signal: AbortSignal): Promise<string | undefined> {
+  let remaining = GATEWAY_LOGIN_ATTEMPTS;
+  const files = inputs.pasteFiles ?? desktopPasteFiles(process.env, inputs.platform);
+  const { label, file, prompt } = COMPANY_GATEWAY_SECRET;
+  if (files !== undefined) {
+    let key: string | undefined;
+    const read = await readPastedValue({ ...files, label, file, signal, print: gatewayPasteOutput(inputs, label),
+      normalize: saved => companyApiKey(saved.replace(/\r?\n$/u, "")),
+      onInvalid: () => {
+        remaining -= 1;
+        if (remaining === 0) throw new CompanyKeyAttemptsExhausted();
+      } }, value => { key = value.toString("utf8"); return Promise.resolve(); });
+    if (read) return key;
+    signal.throwIfAborted();
+    inputs.print("The editor did not open.");
+  }
+  for (let attempt = 0; attempt < remaining; attempt += 1) {
+    signal.throwIfAborted();
+    const answer = await (inputs.readCode ?? ((question, stop) => readHiddenCode(question, stop, false)))(prompt, signal);
+    signal.throwIfAborted();
+    const key = companyApiKey(answer);
+    if (key !== undefined) return key;
+    if (attempt + 1 < remaining) inputs.print("Enter a valid API key.");
+  }
+  return undefined;
+}
+
+function gatewayPasteOutput(inputs: ModelGatewayResourceInputs, label: string): (line: string) => void {
+  return line => {
+    if (line.startsWith(`Paste the ${label} into `)) inputs.print(`Paste the ${label} into the file that just opened, then save.`);
+    else if (!line.startsWith(`Read the ${label} (`)) inputs.print(line);
+  };
+}
+
+function pastedTeamClaudeCode(inputs: ModelGatewayResourceInputs, files: PasteFiles, signal: AbortSignal): Promise<string> {
+  let code = "";
+  const { label, file, prompt } = TEAMCLAUDE_CODE_SECRET;
+  return readPastedValue({ ...files, label, file, signal, print: gatewayPasteOutput(inputs, label) }, value => {
+    code = value.toString("utf8");
+    return Promise.resolve();
+  }).then(read => {
+    if (read) return code;
+    signal.throwIfAborted();
+    inputs.print("The editor did not open.");
+    return (inputs.readCode ?? readHiddenCode)(prompt, signal).then(value => value.trim());
+  }).catch((error: unknown) => {
+    if (!signal.aborted) inputs.print(publicSetupFailureReason(error, "The code could not be read."));
+    throw error;
+  });
+}
+
+async function readHiddenCode(prompt: string, signal: AbortSignal, validateInput = true): Promise<string> {
+  const value = await readHiddenPassword(process.stdin, (text) => { process.stderr.write(text); }, undefined, { prompt, signal, ceilingMs: null, validateInput });
+  try { return value.toString("utf8"); } finally { value.fill(0); }
+}
+
+function loginRetryCommand(inputs: ModelGatewayResourceInputs): string {
+  // A member retry must also publish its gateway route.
+  return inputs.record.member === undefined ? "cairn model-gateway login" : inputs.rerunCommand;
+}
+
+async function retryGatewayLogin(inputs: ModelGatewayResourceInputs, name: string, attempt: number, signal?: AbortSignal): Promise<boolean> {
+  inputs.print(`${name} sign-in did not finish.`);
+  return attempt < GATEWAY_LOGIN_ATTEMPTS && confirmLogin("Try again? [Y/n] ", inputs.loginPrompt, signal);
+}
+
+async function confirmLogin(question: string, prompt = terminalLoginPrompt, signal?: AbortSignal, defaultAnswer = true): Promise<boolean> {
+  while (true) {
+    signal?.throwIfAborted();
+    const answer = (await prompt(question, signal)).trim();
+    signal?.throwIfAborted();
+    if (answer === "") return defaultAnswer;
+    if (/^y(?:es)?$/iu.test(answer)) return true;
+    if (/^n(?:o)?$/iu.test(answer)) return false;
+  }
+}
+
+export async function terminalLoginPrompt(question: string, signal?: AbortSignal): Promise<string> {
+  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return "no";
+  await discardTypedAhead(process.stdin);
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  const interruption = new AbortController();
+  terminal.once("SIGINT", () => interruption.abort());
+  terminal.once("close", () => interruption.abort());
+  try {
+    return await terminal.question(question, { signal: signal === undefined ? interruption.signal : AbortSignal.any([signal, interruption.signal]) });
+  } finally {
+    terminal.close();
+  }
+}
+
+type GatewayInspectionInputs = {
+  adapter: ModelGatewayDockerAdapter; stateDirectory: string; record: InstallRecord;
+  balancer: "claude" | "codex"; signal: AbortSignal; planOverride?: ModelGatewayPlanOverride;
+  dashboardSessionTransport?: DashboardSessionTransport;
+};
+
+export async function inspectGatewayBalancer(inputs: GatewayInspectionInputs): Promise<import("./setup-types.ts").SetupCheck> {
+  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
+  const adapter: ModelGatewayDockerAdapter = { ...inputs.adapter, run: (args, mode, signal) => {
+    inputs.signal.throwIfAborted();
+    return inputs.adapter.run(args, mode, signal === undefined ? inputs.signal : AbortSignal.any([signal, inputs.signal]));
+  } };
+  try {
+    inputs.signal.throwIfAborted();
+    const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, [inputs.balancer]);
+    if (plan === undefined) return unavailable;
+    if (inputs.record.modelGateway?.publicCaPath !== plan.publicCaPath) return { state: "conflicting", reason: "Gateway certificate path differs." };
+    const container = inputs.balancer === "claude" ? plan.teamClaude : plan.codexLb;
+    const observed = await inspectContainer(adapter, container);
+    if ("reason" in observed) return unavailable;
+    if (!observed.exists) return { state: "absent" };
+    const saved = inputs.record.modelGateway?.resources.find((resource) => resource.kind === "container" && resource.name === container.name);
+    if (saved?.kind !== "container" || saved.containerId !== observed.settings.id) return { state: "conflicting", reason: "Gateway container ownership differs." };
+    const identity = recordedContainerIdentityProblem(inputs.record, container.name, observed.settings.id);
+    if (identity !== undefined) return { state: "conflicting", reason: identity };
+    const defaults = await inspectPinnedImageDefaults(adapter, container.image, false);
+    if ("reason" in defaults) return unavailable;
+    const inactiveOwned = (!observed.running || observed.settings.restarting) && containerWasCreatedByCairn(inputs.record, container.name, observed.settings.id);
+    if (hasOnlyLegacyRestartPolicy(container, observed.settings, defaults, inactiveOwned)) return { state: "absent" };
+    if (containerDifferences(container, observed.settings, defaults, inactiveOwned).length > 0) return { state: "conflicting", reason: "Gateway container settings differ." };
+    if (!observed.running || observed.settings.restarting) return { state: "absent" };
+    return await inspectGatewayAccounts(inputs, adapter, plan, observed.settings.id);
+  } catch { inputs.signal.throwIfAborted(); return unavailable; }
+  finally { inputs.signal.throwIfAborted(); }
+}
+
+async function readGatewayPublicCa(path: string): Promise<string | undefined> {
+  try { return await readFile(path, "utf8"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function inspectGatewayAccounts(inputs: GatewayInspectionInputs, adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
+  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
+  if (inputs.balancer === "claude") return inspectTeamClaudeGateway(adapter, plan, containerId);
+  const deadline = admissionClock.now() + 5_000;
+  const account = await readCodexAccountPresence(adapter, containerId, admissionClock, deadline, inputs.signal);
+  if (account === "unavailable") return unavailable;
+  if (account === "missing") return { state: "absent" };
+  const dashboard = await readCodexDashboardSetup(plan.codexLb.ports[0]!.hostPort, admissionClock, deadline, inputs.dashboardSessionTransport, inputs.signal);
+  return { state: dashboard === "configured" ? "done-and-ours" : "absent" };
+}
+
+async function inspectTeamClaudeGateway(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, containerId: string): Promise<import("./setup-types.ts").SetupCheck> {
+  const unavailable = { state: "unknown" as const, reason: "Cannot check gateway accounts." };
+  const certificate = await readGatewayPublicCa(plan.publicCaPath);
+  if (certificate === undefined) return { state: "absent" };
+  if (normalizePublicCertificateBundle(certificate) === undefined) return unavailable;
+  const account = await inspectTeamClaudeAccountState(adapter, containerId);
+  if (typeof account !== "string") return unavailable;
+  if (account === "missing") return { state: "absent" };
+  const health = await adapter.run(["container", "inspect", "--format", TEAMCLAUDE_HEALTH_INSPECT_FORMAT, containerId], "capture");
+  if (health.exitCode !== 0) return unavailable;
+  if (!["true|healthy", "true|starting", "true|unhealthy"].includes(health.stdout.trim())) return unavailable;
+  if (health.stdout.trim() !== "true|healthy") return { state: "absent" };
+  const serving = await inspectTeamClaudeServing(adapter, containerId);
+  if (typeof serving === "object") return unavailable;
+  return { state: serving === "serving" ? "done-and-ours" : "absent" };
+}
+
+type GatewayResourceCheckInputs = GatewayPreflightInputs & Pick<ModelGatewayResourceInputs, "stateDirectory" | "balancers" | "planOverride" | "sidecarPort">;
+
+/** The balancer install's own preflight, run without writing before a host that adds its own gateway writes anything (CAI-4404). */
+export async function checkModelGatewayResources(inputs: GatewayResourceCheckInputs): Promise<string | undefined> {
+  const plan = buildPlan(inputs.stateDirectory, inputs.planOverride, inputs.balancers ?? DEFAULT_MODEL_BALANCER_IDS, inputs.sidecarPort);
+  if (plan === undefined) return "Model gateway settings are invalid.";
+  const preflight = await prepareModelGatewayInstall(inputs, plan, true);
+  return "reason" in preflight ? preflight.reason : undefined;
+}
+
+async function inspectPlannedContainers(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, plan: ModelGatewayPlan, check: boolean): Promise<Map<string, ExistingContainer> | Readonly<{ reason: string }>> {
+  const existingContainers = new Map<string, ExistingContainer>();
+  const defaultsByImage = new Map<string, PinnedImageDefaults>();
+  const imageDefaults = async (image: string): Promise<PinnedImageDefaults | Readonly<{ reason: string }>> => {
+    const inspected = defaultsByImage.get(image) ?? await inspectPinnedImageDefaults(inputs.adapter, image, !check);
+    if (!("reason" in inspected)) defaultsByImage.set(image, inspected);
+    return inspected;
+  };
+  for (const container of selectedContainers(plan, true)) {
+    const inspected = await inspectPlannedContainer(inputs, container, check, () => imageDefaults(container.image));
+    if ("reason" in inspected) return inspected;
+    existingContainers.set(container.name, inspected);
+  }
+  return existingContainers;
+}
+
+async function inspectPlannedContainer(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "record">, container: ContainerPlan,
+  check: boolean, imageDefaults: () => Promise<PinnedImageDefaults | Readonly<{ reason: string }>>): Promise<ExistingContainer | Readonly<{ reason: string }>> {
+  const pulled = check ? undefined : await imageDefaults();
+  if (pulled !== undefined && "reason" in pulled) return pulled;
+  const inspection = await inspectContainer(inputs.adapter, container);
+  if ("reason" in inspection || !inspection.exists) return inspection;
+  const identityProblem = recordedContainerIdentityProblem(inputs.record, container.name, inspection.settings.id);
+  if (identityProblem !== undefined) return { reason: identityProblem };
+  if (pulled === undefined && inspection.settings.image !== container.image) {
+    return { reason: `Existing Docker container ${container.name} differs: image is ${inspection.settings.image || "missing"}, expected ${container.image}.` };
+  }
+  const defaults = pulled ?? await imageDefaults();
+  if ("reason" in defaults) return defaults;
+  const inactiveOwned = (!inspection.running || inspection.settings.restarting) && containerWasCreatedByCairn(inputs.record, container.name, inspection.settings.id);
+  const differences = containerDifferences(container, inspection.settings, defaults, inactiveOwned);
+  if (differences.length > 0 && !hasOnlyLegacyRestartPolicy(container, inspection.settings, defaults, inactiveOwned)) {
+    return { reason: `Existing Docker container ${container.name} differs: ${differences.join("; ")}.` };
+  }
+  return { exists: true, id: inspection.settings.id, running: inspection.running, restarting: inspection.settings.restarting };
+}
+
+// The folder also holds this machine's client key, which the connector stores only in a private folder; a rerun repairs one left open.
+async function createCaDirectory(inputs: ModelGatewayResourceInputs, publicCaPath: string): Promise<string | undefined> {
+  const secure = inputs.createPrivateDirectories;
+  try {
+    await securePrivateDirectory(dirname(publicCaPath), { platform: inputs.platform, ...(secure === undefined ? {} : { secure }) });
+    return undefined;
+  } catch (error) {
+    return privateFolderProblem(dirname(publicCaPath), error);
+  }
+}
+
+/** Names the folder and the fix, since only the person at this machine can change who owns it. */
+export function privateFolderProblem(folder: string, error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  return `The folder ${folder} could not be made private to this user (${reason}). Make this user its owner and remove every other account's access, then rerun the install.`;
+}
+
+async function ensureGatewayVolumes(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
+  for (const container of selectedContainers(plan)) {
+    const problem = await ensureGatewayVolume(inputs, container.volume, plan.publicCaPath, container.kind === "cliproxyapi");
+    if (problem !== undefined) return problem;
+  }
+  return undefined;
+}
+
+async function ensureGatewayVolume(inputs: ModelGatewayResourceInputs, name: string, publicCaPath: string, requireOwned: boolean): Promise<string | undefined> {
+  const volume = await inspectVolume(inputs.adapter, name);
+  if ("reason" in volume) return volume.reason;
+  let created = findResource(inputs.record, "volume", name)?.created ?? false;
+  if (!volume.exists) {
+    const result = await runDiscardingOutput(inputs.adapter, ["volume", "create", name, "--label", CAIRN_CREATED_LABEL]);
+    if (result !== undefined) return `Docker could not create named volume ${name}.`;
+    if (requireOwned && !await volumeCarriesLabel(inputs.adapter, name)) return "CLIProxyAPI volume is not Cairn-owned.";
+    created = true;
+  } else {
+    if (requireOwned && !await volumeCarriesLabel(inputs.adapter, name)) return "CLIProxyAPI volume is not Cairn-owned.";
+    created ||= requireOwned || await volumeCarriesLabel(inputs.adapter, name);
+    if (inputs.receipt !== undefined) await recordInstallWrite(inputs.receipt, { kind: "docker", object: "volume", name }, created ? "created" : "pre-existing");
+  }
+  upsertResource(inputs.record, { kind: "volume", name, created }, publicCaPath);
+  await inputs.persist();
+  return undefined;
+}
+
+/** An unreadable label counts as no label, so a Docker hiccup never makes Cairn claim a volume it did not create. */
+async function volumeCarriesLabel(adapter: ModelGatewayDockerAdapter, name: string): Promise<boolean> {
+  const [key = "", value = ""] = CAIRN_CREATED_LABEL.split("=");
+  try {
+    const result = await adapter.run(["volume", "inspect", "--format", `{{index .Labels "${key}"}}`, name], "capture");
+    return result.exitCode === 0 && result.stdout.trim() === value;
+  } catch { return false; }
+}
+
+async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, container: ContainerPlan, existing: ExistingContainer | undefined,
+  publicCaPath: string, endLine: () => void): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
+  if (existing === undefined) return { reason: `Docker state for ${container.name} could not be verified.` };
+  const creation = await createOrStartContainer(inputs, container, existing);
+  if ("reason" in creation) return creation;
+  if (existing.exists && inputs.receipt !== undefined) {
+    await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
+  }
+  const previous = inputs.record.modelGateway;
+  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath);
+  try { await inputs.persist(); }
+  catch (error) {
+    // An unconfirmed record may already name this container, so it stays.
+    if (!creation.needsStart || existing.exists || (error instanceof ConfigPublicationError && error.outcome === "unconfirmed")) throw error;
+    if (previous === undefined) delete inputs.record.modelGateway;
+    else inputs.record.modelGateway = previous;
+    return { reason: await removeFailedCliproxy(inputs, creation.id, "CLIProxyAPI install record could not be saved.") };
+  }
+  const problem = await startCliproxy(inputs, container.name, creation);
+  if (problem !== undefined) return { reason: problem };
+  const verified = await inspectContainerById(inputs.adapter, container, creation.id);
+  if ("reason" in verified) return verified;
+  if (!verified.exists) return { reason: `Docker container ${container.name} is missing after install.` };
+  const defaults = await inspectPinnedImageDefaults(inputs.adapter, container.image);
+  if ("reason" in defaults) return defaults;
+  const differences = containerDifferences(container, verified.settings, defaults);
+  if (differences.length > 0) return { reason: `Docker container ${container.name} differs after install: ${differences.join("; ")}.` };
+  if (!verified.running) return { reason: `Docker container ${container.name} is not running.` };
+  if (creation.restartPolicyChanged) {
+    endLine();
+    inputs.print(`${container.name} restart policy changed from unless-stopped to always.`);
+  }
+  return creation;
+}
+
+async function startCliproxy(inputs: ModelGatewayResourceInputs, name: string, { id, needsStart }: EnsuredContainer): Promise<string | undefined> {
+  if (!needsStart) return undefined;
+  const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
+  if (await runDiscardingOutput(inputs.adapter, ["container", "start", id], cliproxyDeadline(inputs.signal)) === undefined) return undefined;
+  // Docker can keep stale port bindings on a container whose first start failed.
+  return removeFailedCliproxy(inputs, id, `Docker could not start container ${name}.`);
+}
+
+async function removeFailedCliproxy(inputs: ModelGatewayResourceInputs, id: string, message: string): Promise<string> {
+  const { cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
+  const cleanup = await runDiscardingOutput(inputs.adapter, ["container", "rm", "--force", id], cliproxyDeadline());
+  return `${message} ${cleanup === undefined ? "Rerun install." : "Container removal was not confirmed."}`;
+}
+
+async function inspectTeamClaudeAccountState(adapter: ModelGatewayDockerAdapter, loginContainerId: string, clock: AdmissionClock = admissionClock): Promise<
+  "configured" | "missing" | Readonly<{ reason: string }>
+> {
+  try {
+    const result = await withinGatewayReadiness(clock, clock.now() + 5_000,
+      (signal) => adapter.run(["exec", "--user", "1000:1000", loginContainerId,
+        "node", "-e", TEAMCLAUDE_ACCOUNT_STATE_SCRIPT], "capture", signal), true);
+    if (result.exitCode === 0 && ["configured\n", "missing\n"].includes(result.stdout)) return result.stdout === "configured\n" ? "configured" : "missing";
+    return { reason: "TeamClaude account state could not be checked." };
+  } catch {
+    return { reason: "TeamClaude account state could not be checked." };
+  }
+}
+
+// TeamClaude keeps a rejected refresh token in memory only, as account status "error" (needs re-login).
+async function inspectTeamClaudeServing(adapter: ModelGatewayDockerAdapter, serverId: string, clock: AdmissionClock = admissionClock): Promise<
+  "serving" | "rejected" | Readonly<{ reason: string }>
+> {
+  const unreadable = { reason: "TeamClaude account status could not be checked." };
+  try {
+    const result = await withinGatewayReadiness(clock, clock.now() + 5_000,
+      (signal) => adapter.run(["exec", "--user", "1000:1000", serverId, "teamclaude", "status", "--json"], "capture", signal), true);
+    if (result.exitCode !== 0) return unreadable;
+    const accounts = (JSON.parse(result.stdout) as { accounts?: unknown } | null)?.accounts;
+    if (!Array.isArray(accounts) || !accounts.every((account) => typeof (account as { status?: unknown } | null)?.status === "string")) return unreadable;
+    const rows = accounts as ReadonlyArray<Readonly<{ status: string; disabled?: unknown }>>;
+    const usable = rows.some((account) => account.status !== "error" && account.disabled !== true);
+    return rows.some((account) => account.status === "error") && !usable ? "rejected" : "serving";
+  } catch {
+    return unreadable;
+  }
+}
+
+async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
+  existing: ExistingContainer | undefined): Promise<string | undefined> {
+  if (existing === undefined) return `Docker state for ${plan.teamClaude.name} could not be verified.`;
+  const current = await inspectContainer(inputs.adapter, plan.teamClaude);
+  if ("reason" in current) return current.reason;
+  if (!current.exists) return undefined;
+  if (!existing.exists || current.settings.id !== existing.id) return containerIdentityChanged(plan.teamClaude.name);
+  const identityProblem = recordedContainerIdentityProblem(inputs.record, plan.teamClaude.name, current.settings.id);
+  if (identityProblem !== undefined) return identityProblem;
+  if (!containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, current.settings.id)) {
+    return `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.`;
+  }
+  if (current.running || current.settings.restarting) {
+    const stopProblem = await runDiscardingOutput(inputs.adapter, ["container", "stop", current.settings.id]);
+    if (stopProblem !== undefined) return `Docker could not stop TeamClaude without an account (${stopProblem}).`;
+  }
+  const stopped = await inspectContainerById(inputs.adapter, plan.teamClaude, current.settings.id);
+  if ("reason" in stopped) return stopped.reason;
+  if (!stopped.exists || stopped.running || stopped.settings.restarting) {
+    return `TeamClaude server ${plan.teamClaude.name} is still running without an account.`;
+  }
+  upsertResource(inputs.record, containerRecord(plan.teamClaude, true, current.settings.id), plan.publicCaPath);
+  await inputs.persist();
+  return undefined;
+}
+
+async function removeLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, expectedId: string): Promise<string | undefined> {
+  const current = await inspectContainer(inputs.adapter, plan.teamClaudeLogin);
+  if ("reason" in current) return current.reason;
+  if (!current.exists) {
+    removeResource(inputs.record, "container", plan.teamClaudeLogin.name);
+    await inputs.persist();
+    return undefined;
+  }
+  if (current.settings.id !== expectedId) return containerIdentityChanged(plan.teamClaudeLogin.name);
+  const identityProblem = recordedContainerIdentityProblem(inputs.record, plan.teamClaudeLogin.name, current.settings.id);
+  if (identityProblem !== undefined) return identityProblem;
+  if (!containerWasCreatedByCairn(inputs.record, plan.teamClaudeLogin.name, current.settings.id)) {
+    return `Unowned login helper ${plan.teamClaudeLogin.name}: remove it yourself if safe, then rerun install.`;
+  }
+  const removalProblem = await runDiscardingOutput(inputs.adapter, ["container", "rm", "--force", current.settings.id]);
+  if (removalProblem !== undefined) return `Docker could not remove TeamClaude login container ${plan.teamClaudeLogin.name}.`;
+  removeResource(inputs.record, "container", plan.teamClaudeLogin.name);
+  await inputs.persist();
+  return undefined;
+}
+
+async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayResourceInputs, "adapter" | "record">,
+  container: ContainerPlan, existing: ExistingContainer): Promise<EnsuredContainer | Readonly<{ reason: string }>> {
+  if (!existing.exists) {
+    const appeared = await inspectContainer(adapter, container);
+    if ("reason" in appeared) return appeared;
+    if (appeared.exists) return { reason: `Container ${container.name} appeared during install; no changes were made.` };
+    const result = await runPinnedContainer(adapter, container);
+    if ("reason" in result) return result;
+    const id = parseContainerId(result.stdout);
+    return id === undefined ? { reason: `Docker did not report the ID for container ${container.name}.` }
+      : { created: true, id, needsStart: container.kind === "cliproxyapi" };
+  }
+  const current = await inspectContainer(adapter, container);
+  if ("reason" in current) return current;
+  if (!current.exists) return { reason: `Container ${container.name} disappeared during install; no changes were made.` };
+  if (current.settings.id !== existing.id) return { reason: containerIdentityChanged(container.name) };
+  const identityProblem = recordedContainerIdentityProblem(record, container.name, current.settings.id);
+  if (identityProblem !== undefined) return { reason: identityProblem };
+  const restartPolicyChanged = container.restartPolicy === "always" && current.settings.restart === "unless-stopped";
+  if (restartPolicyChanged) {
+    if (await runDiscardingOutput(adapter, ["container", "update", "--restart", container.restartPolicy, current.settings.id]) !== undefined) {
+      return { reason: `Docker could not change the restart policy of container ${container.name}.` };
+    }
+  }
+  const created = containerWasCreatedByCairn(record, container.name, current.settings.id);
+  if (current.running || container.kind === "cliproxyapi") return { created, id: current.settings.id, restartPolicyChanged, needsStart: !current.running };
+  const result = await runDiscardingOutput(adapter, ["container", "start", current.settings.id]);
+  return result === undefined
+    ? { created, id: current.settings.id, restartPolicyChanged }
+    : { reason: `Docker could not start container ${container.name}.` };
+}
+
+async function readTeamClaudeCa(adapter: ModelGatewayDockerAdapter, teamClaudeId: string,
+  healthPolling: ModelGatewayHealthPolling | undefined, initializeMissing: boolean,
+  context: Pick<ModelGatewayResourceInputs, "clock" | "progress"> = {}): Promise<TeamClaudeCaResult> {
+  const healthProblem = healthPolling === undefined ? undefined : await installWait(context, "waiting for model gateway", context.clock ?? admissionClock,
+    () => waitForTeamClaudeHealth(adapter, teamClaudeId, healthPolling));
+  if (healthProblem !== undefined) return { reason: healthProblem, initializedCa: false };
+  let caStatus = await installWait(context, "checking gateway certificate", context.clock ?? admissionClock, () => inspectTeamClaudeCa(adapter, teamClaudeId));
+  let initializationProblem: string | undefined;
+  let initializedCa = false;
+  if (caStatus.kind !== "present" || caStatus.mode !== "644") {
+    if (!initializeMissing || caStatus.kind !== "missing" || !caStatus.reason.endsWith("Docker exit code 1")) {
+      const statusProblem = caStatus.kind === "present" ? "CA file mode is not 644" : caStatus.reason;
+      return { reason: `TeamClaude public CA could not be prepared (${statusProblem}).`, initializedCa };
+    }
+    initializedCa = true;
+    initializationProblem = await installWait(context, "preparing gateway certificate", context.clock ?? admissionClock, () => runDiscardingOutput(adapter, ["exec", "--user", "1000:1000", teamClaudeId,
+      "env", "-u", "ALL_PROXY", "-u", "all_proxy", "-u", "HTTP_PROXY", "-u", "http_proxy",
+      "-u", "HTTPS_PROXY", "-u", "https_proxy", "-u", "FTP_PROXY", "-u", "ftp_proxy",
+      "-u", "NO_PROXY", "-u", "no_proxy", "teamclaude", "env"]));
+    caStatus = await installWait(context, "checking gateway certificate", context.clock ?? admissionClock, () => inspectTeamClaudeCa(adapter, teamClaudeId));
+  }
+  if (caStatus.kind !== "present" || caStatus.mode !== "644") {
+    const statusProblem = caStatus.kind === "present" ? "CA file mode is not 644" : caStatus.reason;
+    const failureDetails = initializationProblem === undefined ? statusProblem : `initialization ${initializationProblem}; ${statusProblem}`;
+    return { reason: `TeamClaude public CA could not be prepared (${failureDetails}).`, initializedCa };
+  }
+  const exported = await installWait(context, "reading gateway certificate", context.clock ?? admissionClock, () => runCaptured(adapter, ["exec", "--user", "1000:1000", teamClaudeId,
+    "node", "-e", TEAMCLAUDE_CA_EXPORT_SCRIPT]));
+  if ("reason" in exported) {
+    const failureDetails = initializationProblem === undefined ? "certificate parsing failed"
+      : `initialization ${initializationProblem}; certificate parsing failed`;
+    return { reason: `TeamClaude public CA is invalid (${failureDetails}).`, initializedCa };
+  }
+  const certificate = normalizePublicCertificateBundle(exported.stdout);
+  if (certificate === undefined) return { reason: "TeamClaude public CA is invalid or contains data outside X.509 certificates.", initializedCa };
+  return { certificate, initializedCa };
+}
+
+async function removeNewTeamClaudeCa(adapter: ModelGatewayDockerAdapter, containerId: string): Promise<string | undefined> {
+  const problem = await runDiscardingOutput(adapter, ["exec", "--user", "1000:1000", containerId, "rm", "-f", TEAMCLAUDE_CA_IN_CONTAINER]);
+  return problem === undefined ? undefined : "TeamClaude could not remove its newly initialized CA after refusal.";
+}
+
+async function writeTeamClaudeCaAtomically(path: string, certificateText: string): Promise<string | undefined> {
+  const certificate = normalizePublicCertificateBundle(certificateText);
+  if (certificate === undefined) return "TeamClaude public CA is invalid or contains data outside X.509 certificates.";
+  const temporaryPath = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporaryPath, certificate, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    await chmod(temporaryPath, 0o644);
+    await rename(temporaryPath, path);
+    return undefined;
+  } catch {
+    try { await rm(temporaryPath, { force: true }); }
+    catch { return "TeamClaude temporary CA file could not be removed."; }
+    return "TeamClaude public CA could not be installed on the host.";
+  }
+}
+
+async function waitForTeamClaudeHealth(adapter: ModelGatewayDockerAdapter, containerId: string,
+  healthPolling: ModelGatewayHealthPolling): Promise<string | undefined> {
+  const deadline = healthPolling.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  while (true) {
+    let result: DockerCommandResult;
+    try {
+      result = await adapter.run(["container", "inspect", "--format", TEAMCLAUDE_HEALTH_INSPECT_FORMAT, containerId]);
+    } catch {
+      return "TeamClaude health could not be inspected.";
+    }
+    if (result.exitCode !== 0) return `TeamClaude health inspection Docker exit code ${result.exitCode}`;
+    const [running, status, ...extra] = result.stdout.trim().split("|");
+    if (running !== "true") return "TeamClaude server is not running.";
+    if (status === undefined || extra.length > 0 || status.length === 0 || status === "missing") {
+      return "TeamClaude health status is missing or malformed.";
+    }
+    if (status === "healthy") return undefined;
+    if (status === "unhealthy") return "TeamClaude server is unhealthy.";
+    if (status !== "starting") return "TeamClaude returned an unknown health status.";
+    const remainingMilliseconds = deadline - healthPolling.now();
+    if (remainingMilliseconds <= 0) return "TeamClaude server did not become healthy within 60 seconds.";
+    await healthPolling.wait(Math.min(TEAMCLAUDE_HEALTH_POLL_MILLISECONDS, remainingMilliseconds));
+  }
+}
+
+type TeamClaudeCaStatus =
+  | Readonly<{ kind: "missing"; reason: string }>
+  | Readonly<{ kind: "inspection-failed"; reason: string }>
+  | Readonly<{ kind: "present"; mode: string }>;
+
+async function inspectTeamClaudeCa(adapter: ModelGatewayDockerAdapter, containerId: string): Promise<TeamClaudeCaStatus> {
+  const existsProblem = await runDiscardingOutput(adapter, ["exec", "--user", "1000:1000", containerId,
+    "test", "-f", TEAMCLAUDE_CA_IN_CONTAINER]);
+  if (existsProblem !== undefined) return { kind: "missing", reason: `CA file check ${existsProblem}` };
+  const mode = await runCaptured(adapter, ["exec", "--user", "1000:1000", containerId,
+    "stat", "-c", "%a", TEAMCLAUDE_CA_IN_CONTAINER]);
+  if ("reason" in mode) return { kind: "inspection-failed", reason: "CA file mode could not be checked" };
+  const modeValue = mode.stdout.trim();
+  return modeValue.length === 0
+    ? { kind: "inspection-failed", reason: "CA file mode was not reported" }
+    : { kind: "present", mode: modeValue };
+}
+
+async function checkCaPath(path: string, owned: boolean): Promise<string | undefined> {
+  try {
+    const details = await lstat(path);
+    if (!owned) return `TeamClaude CA path already exists and is not in the install record: ${path}.`;
+    if (!details.isFile() || details.isSymbolicLink()) return "TeamClaude CA path is not a regular file.";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "TeamClaude CA path could not be inspected.";
+  }
+  return undefined;
+}
+
+function buildPlan(stateDirectory: string, override: ModelGatewayPlanOverride | undefined, balancers: readonly ModelBalancerId[], sidecarPort?: number): ModelGatewayPlan | undefined {
+  const teamClaude: ContainerPlan = {
+    kind: "teamclaude",
+    name: override?.teamClaudeName ?? MODEL_GATEWAY_CONTAINER_NAMES.claude,
+    image: TEAMCLAUDE_IMAGE,
+    volume: override?.teamClaudeVolume ?? "teamclaude-data",
+    mountPath: "/data",
+    ports: [{ hostPort: override?.teamClaudeHostPort ?? TEAMCLAUDE_HOST_PORT, containerPort: 3456 }],
+    command: ["server", "--headless"],
+    restartPolicy: "always",
+  };
+  const teamClaudeLogin: ContainerPlan = {
+    kind: "teamclaude",
+    name: `${teamClaude.name}-login`,
+    image: TEAMCLAUDE_IMAGE,
+    volume: teamClaude.volume,
+    mountPath: "/data",
+    ports: [],
+    command: ["/bin/sleep", "infinity"],
+    restartPolicy: "no",
+    entrypoint: TEAMCLAUDE_LOGIN_ENTRYPOINT,
+  };
+  const codexLb: ContainerPlan = {
+    kind: "codex-lb",
+    name: override?.codexLbName ?? MODEL_GATEWAY_CONTAINER_NAMES.codex,
+    image: CODEX_LB_IMAGE,
+    volume: override?.codexLbVolume ?? "codex-lb-data",
+    mountPath: "/var/lib/codex-lb",
+    ports: [
+      { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: 2455 },
+      { hostPort: override?.codexOAuthHostPort ?? CODEX_LB_OAUTH_HOST_PORT, containerPort: 1455 },
+    ],
+    command: [],
+    restartPolicy: "always",
+  };
+  const cliproxy: ContainerPlan = {
+    kind: "cliproxyapi",
+    name: override?.cliproxyName ?? MODEL_GATEWAY_CONTAINER_NAMES.gemini,
+    image: MODEL_GATEWAY_IMAGES.gemini.repoDigest,
+    volume: override?.cliproxyVolume ?? "cliproxyapi-data",
+    mountPath: "/data",
+    ports: [{ hostPort: override?.cliproxyHostPort ?? CLIPROXYAPI_HOST_PORT, containerPort: CLIPROXYAPI_HOST_PORT }],
+    command: ["/CLIProxyAPI/CLIProxyAPI", "--config", "/data/config.yaml"],
+    restartPolicy: "always",
+  };
+  const servers = [teamClaude, codexLb, ...(balancers.includes("gemini") ? [cliproxy] : [])];
+  if (balancers.includes("gemini") && sidecarPort === cliproxy.ports[0]?.hostPort) return undefined;
+  const portNumbers = servers.flatMap(container => container.ports.map(port => port.hostPort));
+  const containers = [...servers.map(container => container.name), teamClaudeLogin.name];
+  const volumes = servers.map(container => container.volume);
+  const publicCaPath = override?.publicCaPath ?? teamClaudeCaPath(stateDirectory);
+  if ([...containers, ...volumes].some((name) => !validDockerName(name)) || new Set(containers).size !== containers.length
+    || new Set(volumes).size !== volumes.length || new Set(portNumbers).size !== portNumbers.length
+    || portNumbers.some((port) => !validPort(port)) || !absolutePath(publicCaPath)) return undefined;
+  return { teamClaude, teamClaudeLogin, codexLb, cliproxy, publicCaPath, balancers };
+}
+
+function selectedContainers(plan: ModelGatewayPlan, login = false): ContainerPlan[] {
+  return [ ...(plan.balancers.includes("claude") ? [plan.teamClaude, ...(login ? [plan.teamClaudeLogin] : [])] : []),
+    ...(plan.balancers.includes("codex") ? [plan.codexLb] : []), ...(plan.balancers.includes("gemini") ? [plan.cliproxy] : []) ];
+}
+
+async function inspectContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan): Promise<
+  | Readonly<{ exists: false }>
+  | Readonly<{ exists: true; running: boolean; settings: ContainerSettings }>
+  | Readonly<{ reason: string }>
+> {
+  const listing = await runCaptured(adapter, ["container", "ls", "--all", "--filter", `name=^/${plan.name}$`, "--format", "{{.Names}}"]);
+  if ("reason" in listing) return { reason: `Docker could not inspect container ${plan.name}.` };
+  const names = lines(listing.stdout);
+  if (names.length === 0) return { exists: false };
+  if (names.length !== 1 || names[0] !== plan.name) return { reason: `Docker returned an ambiguous result for container ${plan.name}.` };
+  const inspected = await runCaptured(adapter, ["container", "inspect", "--format", CONTAINER_INSPECT_FORMAT, plan.name]);
+  if ("reason" in inspected) return { reason: `Docker settings for container ${plan.name} could not be read.` };
+  const settings = parseContainerSettings(inspected.stdout);
+  if (settings === undefined) return { reason: `Docker settings for container ${plan.name} could not be verified.` };
+  return { exists: true, running: settings.running, settings };
+}
+
+async function inspectContainerById(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, id: string): Promise<
+  | Readonly<{ exists: false }>
+  | Readonly<{ exists: true; running: boolean; settings: ContainerSettings }>
+  | Readonly<{ reason: string }>
+> {
+  const inspected = await runCaptured(adapter, ["container", "inspect", "--format", CONTAINER_INSPECT_FORMAT, id]);
+  if ("reason" in inspected) return { reason: `Docker settings for container ${plan.name} could not be read.` };
+  const settings = parseContainerSettings(inspected.stdout);
+  if (settings === undefined) return { reason: `Docker settings for container ${plan.name} could not be verified.` };
+  if (settings.id !== id) return { reason: containerIdentityChanged(plan.name) };
+  return { exists: true, running: settings.running, settings };
+}
+
+type ContainerSettings = Readonly<{
+  id: string;
+  image: string;
+  restart: string;
+  networkMode: string;
+  effectivePorts: Readonly<Record<string, readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null>> | null;
+  portBindings: ContainerSettings["effectivePorts"];
+  mounts: readonly ContainerMount[];
+  running: boolean;
+  restarting: boolean;
+  command: readonly string[] | null;
+  entrypoint: readonly string[] | null;
+}>;
+
+type ContainerMount = Readonly<{ type: string; name?: string; destination: string; readOnly: boolean }>;
+
+function parseContainerSettings(output: string): ContainerSettings | undefined {
+  const [id, image, restart, networkMode, rawEffectivePorts, rawMounts, rawRunning, rawRestarting, rawCommand, rawEntrypoint, rawPortBindings, ...extra] = output.trim().split("|");
+  if (id === undefined || !validContainerId(id) || image === undefined || restart === undefined || networkMode === undefined
+    || rawEffectivePorts === undefined || rawMounts === undefined
+    || rawRunning === undefined || rawRestarting === undefined || rawCommand === undefined || rawEntrypoint === undefined || rawPortBindings === undefined || extra.length > 0) return undefined;
+  const effectivePorts = parseEffectivePorts(rawEffectivePorts);
+  const portBindings = parseEffectivePorts(rawPortBindings);
+  const mounts = parseContainerMounts(rawMounts);
+  const command = parseNullableStringArray(rawCommand);
+  const entrypoint = parseNullableStringArray(rawEntrypoint);
+  if (effectivePorts === undefined || portBindings === undefined || mounts === undefined || command === undefined || entrypoint === undefined
+    || (rawRunning !== "true" && rawRunning !== "false") || (rawRestarting !== "true" && rawRestarting !== "false")) return undefined;
+  return { id, image, restart, networkMode, effectivePorts, portBindings, mounts, running: rawRunning === "true", restarting: rawRestarting === "true", command, entrypoint };
+}
+
+function parseContainerMounts(rawMounts: string): readonly ContainerMount[] | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawMounts); }
+  catch { return undefined; }
+  if (!Array.isArray(parsed)) return undefined;
+  const mounts = parsed.map((mount): ContainerMount | undefined => {
+    if (!isRecord(mount) || typeof mount.Type !== "string" || mount.Type.length === 0
+      || typeof mount.Destination !== "string" || mount.Destination.length === 0
+      || typeof mount.RW !== "boolean"
+      || (mount.Name !== undefined && typeof mount.Name !== "string")) return undefined;
+    return {
+      type: mount.Type,
+      destination: mount.Destination,
+      readOnly: !mount.RW,
+      ...(typeof mount.Name === "string" && mount.Name.length > 0 ? { name: mount.Name } : {}),
+    };
+  });
+  return mounts.some((mount) => mount === undefined) ? undefined : mounts as ContainerMount[];
+}
+
+function parseContainerId(output: string): string | undefined {
+  const [id, ...extra] = lines(output);
+  return extra.length === 0 && id !== undefined && validContainerId(id) ? id : undefined;
+}
+
+function validContainerId(value: string): boolean {
+  return /^[a-f0-9]{64}$/u.test(value);
+}
+
+function parseEffectivePorts(rawPorts: string): ContainerSettings["effectivePorts"] | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawPorts); }
+  catch { return undefined; }
+  if (parsed === null) return null;
+  if (!isRecord(parsed)) return undefined;
+  const entries: Array<readonly [string, readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null]> = [];
+  for (const [port, value] of Object.entries(parsed)) {
+    if (value === null) {
+      entries.push([port, null]);
+      continue;
+    }
+    if (!Array.isArray(value)) return undefined;
+    const bindings = value.map(parseEffectivePortBinding);
+    if (bindings.some((binding) => binding === undefined)) return undefined;
+    entries.push([port, bindings as readonly Readonly<{ HostIp?: string; HostPort?: string }>[]]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function parseEffectivePortBinding(value: unknown): Readonly<{ HostIp?: string; HostPort?: string }> | undefined {
+  if (!isRecord(value)
+    || (value.HostIp !== undefined && typeof value.HostIp !== "string")
+    || (value.HostPort !== undefined && typeof value.HostPort !== "string")) return undefined;
+  return {
+    ...(typeof value.HostIp === "string" ? { HostIp: value.HostIp } : {}),
+    ...(typeof value.HostPort === "string" ? { HostPort: value.HostPort } : {}),
+  };
+}
+
+function parseNullableStringArray(value: string): readonly string[] | null | undefined {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (parsed === null) return null;
+    return Array.isArray(parsed) && parsed.every((argument) => typeof argument === "string") ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function inspectPinnedImageDefaults(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<PinnedImageDefaults | Readonly<{ reason: string }>> {
+  let result: DockerCommandResult;
+  try {
+    result = await adapter.run(["image", "inspect", "--format", PINNED_IMAGE_INSPECT_FORMAT, image], "capture");
+    // Only a missing image permits a pull; other inspection failures must still refuse.
+    if (pullIfAbsent && result.exitCode !== 0 && /\bNo such image\b/iu.test(result.stderr ?? "")) {
+      const pullProblem = await pullPinnedImage(adapter, image);
+      if (pullProblem !== undefined) return { reason: pullProblem };
+      result = await adapter.run(["image", "inspect", "--format", PINNED_IMAGE_INSPECT_FORMAT, image], "capture");
+    }
+  } catch {
+    return { reason: `Docker defaults for pinned image ${image} could not be read.` };
+  }
+  if (result.exitCode !== 0) return { reason: `Docker defaults for pinned image ${image} could not be read.` };
+  const [rawEntrypoint, rawCommand, ...extra] = result.stdout.trim().split("|");
+  if (rawEntrypoint === undefined || rawCommand === undefined || extra.length > 0) {
+    return { reason: `Docker defaults for pinned image ${image} could not be verified.` };
+  }
+  const entrypoint = parseNullableStringArray(rawEntrypoint);
+  const command = parseNullableStringArray(rawCommand);
+  if (entrypoint === undefined || command === undefined) {
+    return { reason: `Docker defaults for pinned image ${image} could not be verified.` };
+  }
+  return { entrypoint, command };
+}
+
+async function pullPinnedImage(adapter: ModelGatewayDockerAdapter, image: string): Promise<string | undefined> {
+  try {
+    const result = await adapter.run(["pull", image], "capture");
+    if (result.exitCode === 0) return undefined;
+    const detail = result.stderr?.trim() || result.stdout.trim() || `Docker exit code ${result.exitCode}`;
+    return `Docker could not pull pinned image ${image}: ${detail}`;
+  } catch (error) {
+    return `Docker could not pull pinned image ${image}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+async function verifyPinnedImageDigest(adapter: ModelGatewayDockerAdapter, image: string, absentPasses = false): Promise<string | undefined> {
+  const pin = Object.values(MODEL_GATEWAY_IMAGES).find((candidate) => candidate.reference === image || candidate.repoDigest === image);
+  const refusal = `Pinned image ${image} does not match its pinned digest.`;
+  if (pin === undefined) return refusal;
+  let inspection: DockerCommandResult;
+  try { inspection = await adapter.run(["image", "inspect", "--format", "{{json .RepoDigests}}", image], "capture"); } catch { return refusal; }
+  if (inspection.exitCode !== 0) return absentPasses && /\bNo such image\b/iu.test(inspection.stderr ?? "") ? undefined : refusal;
+  try {
+    const digests: unknown = JSON.parse(inspection.stdout);
+    return Array.isArray(digests) && digests.includes(pin.repoDigest) ? undefined : refusal;
+  } catch {
+    return refusal;
+  }
+}
+
+function hasOnlyLegacyRestartPolicy(plan: ContainerPlan, settings: ContainerSettings, defaults: PinnedImageDefaults, inactiveOwned: boolean): boolean {
+  return plan.restartPolicy === "always" && settings.restart === "unless-stopped"
+    && containerDifferences(plan, { ...settings, restart: plan.restartPolicy }, defaults, inactiveOwned).length === 0;
+}
+
+function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, defaults: PinnedImageDefaults, inactiveOwned = false): string[] {
+  const differences: string[] = [];
+  if (settings.image !== plan.image) differences.push(`image is ${settings.image || "missing"}, expected ${plan.image}`);
+  if (settings.restart !== plan.restartPolicy) differences.push(`restart policy is ${settings.restart || "missing"}, expected ${plan.restartPolicy}`);
+  if (settings.networkMode !== "bridge") differences.push(`network mode is ${settings.networkMode || "missing"}, expected bridge`);
+  const actualBindings = settings.effectivePorts ?? {};
+  const expectedKeys = new Set(plan.ports.map((port) => `${port.containerPort}/tcp`));
+  for (const port of plan.ports) {
+    const key = `${port.containerPort}/tcp`;
+    differences.push(...effectivePortDifferences(port, settings.portBindings?.[key]).map((difference) => `configured ${difference}`));
+    const bindings = actualBindings[key];
+    // An owned exited server has no runtime bindings; its saved publish settings still must match.
+    if (!inactiveOwned || bindings !== undefined && bindings !== null && bindings.length > 0) differences.push(...effectivePortDifferences(port, bindings));
+  }
+  differences.push(...unexpectedPublishedPorts("configured", settings.portBindings ?? {}, expectedKeys));
+  differences.push(...unexpectedPublishedPorts("effective", actualBindings, expectedKeys));
+  const actualMounts = settings.mounts;
+  const expectedMount = actualMounts.length === 1 ? actualMounts[0] : undefined;
+  if (expectedMount?.type !== "volume" || expectedMount.name !== plan.volume || expectedMount.destination !== plan.mountPath
+    || expectedMount.readOnly !== (plan.readOnlyVolume ?? false)) {
+    const mountDescription = actualMounts.map(describeContainerMount).join(", ") || "missing";
+    differences.push(`mounts are ${mountDescription}, expected only volume ${plan.volume} at ${plan.mountPath}`);
+  }
+  const expectedCommand = plan.command.length === 0 ? defaults.command : plan.command;
+  if (JSON.stringify(settings.command) !== JSON.stringify(expectedCommand)) {
+    differences.push(`container command differs, expected ${describeExpectedArguments(expectedCommand)}`);
+  }
+  const expectedEntrypoint = plan.entrypoint === undefined ? defaults.entrypoint : [plan.entrypoint];
+  if (JSON.stringify(settings.entrypoint) !== JSON.stringify(expectedEntrypoint)) {
+    differences.push(`container entrypoint differs, expected ${describeExpectedArguments(expectedEntrypoint)}`);
+  }
+  return differences;
+}
+
+function unexpectedPublishedPorts(kind: "configured" | "effective", bindingsByPort: NonNullable<ContainerSettings["effectivePorts"]>, expectedKeys: ReadonlySet<string>): string[] {
+  return Object.entries(bindingsByPort).filter(([key, bindings]) => !expectedKeys.has(key) && bindings !== null && bindings.length > 0).map(([key]) => `unexpected ${kind} port ${key} is published`);
+}
+
+function describeExpectedArguments(command: readonly string[] | null): string {
+  return command === null || command.length === 0 ? "image default" : command.join(" ");
+}
+
+function describeContainerMount(mount: ContainerMount): string {
+  return `${mount.type}${mount.name === undefined ? "" : ` ${mount.name}`} at ${mount.destination}${mount.readOnly ? " read-only" : ""}`;
+}
+
+function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly<{ HostIp?: string; HostPort?: string }>[] | null | undefined): string[] {
+  if (bindings === undefined || bindings === null || bindings.length === 0) {
+    return [`effective port ${port.containerPort} has no published bindings, expected loopback`];
+  }
+  const differences: string[] = [];
+  for (const binding of bindings) {
+    if (binding.HostIp !== "127.0.0.1" && binding.HostIp !== "::1") {
+      differences.push(`effective port ${port.hostPort} binds to ${binding.HostIp || "all interfaces"}, expected 127.0.0.1 or ::1`);
+    }
+    if (binding.HostPort !== String(port.hostPort)) {
+      differences.push(`effective container port ${port.containerPort} maps to ${binding.HostPort || "no host port"}, expected ${port.hostPort}`);
+    }
+  }
+  return differences;
+}
+
+async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<VolumeInventory | Readonly<{ reason: string }>> {
+  const listing = await runCaptured(adapter, ["volume", "ls", "--filter", `name=^${name}$`, "--format", "{{.Name}}"]);
+  if ("reason" in listing) return { reason: `Docker could not inspect named volume ${name}.` };
+  const names = lines(listing.stdout);
+  if (names.length === 0) return { exists: false };
+  if (names.length !== 1 || names[0] !== name) return { reason: `Docker returned an ambiguous result for named volume ${name}.` };
+  return { exists: true };
+}
+
+async function runPinnedContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, autoRemove = false): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
+  // Recheck at creation because preflight cannot pin the local image tag.
+  const problem = await verifyPinnedImageDigest(adapter, plan.image);
+  if (problem !== undefined) return { reason: problem };
+  const result = await runCaptured(adapter, createContainerArguments(plan, autoRemove));
+  return "reason" in result ? { reason: `Docker could not create container ${plan.name}.` } : result;
+}
+
+function createContainerArguments(plan: ContainerPlan, autoRemove: boolean): readonly string[] {
+  return [
+    ...(plan.kind === "cliproxyapi" ? ["create"] : ["run", "--detach"]), ...(autoRemove ? ["--rm"] : []),
+    "--name", plan.name, "--label", CAIRN_CREATED_LABEL, "--restart", plan.restartPolicy, "--network", "bridge",
+    ...(plan.kind === "cliproxyapi" ? ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none"] : []),
+    ...(plan.entrypoint === undefined ? [] : ["--entrypoint", plan.entrypoint]),
+    ...plan.ports.flatMap((port) => ["--publish", `127.0.0.1:${port.hostPort}:${port.containerPort}`]),
+    "--volume", `${plan.volume}:${plan.mountPath}${plan.readOnlyVolume === true ? ":ro" : ""}`,
+    plan.image,
+    ...plan.command,
+  ];
+}
+
+function containerRecord(plan: ContainerPlan, created: boolean, id: string): ModelGatewayContainerRecord {
+  return { kind: "container", name: plan.name, image: plan.image, volume: plan.volume,
+    ports: plan.ports.map((port) => port.hostPort), containerId: id, created };
+}
+
+function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string): void {
+  const resources = record.modelGateway?.resources ?? [];
+  const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
+    ? resources.map((entry) => resourceKey(entry) === resourceKey(resource) ? resource : entry) : [...resources, resource];
+  const onboarding = record.modelGateway?.codexOnboarding;
+  const previous = { ...record.modelGateway };
+  delete previous.codexOnboarding;
+  record.modelGateway = { ...previous, resources: updated, publicCaPath,
+    ...(onboarding !== undefined && updated.some((entry) => entry.kind === "container"
+      && entry.image === CODEX_LB_IMAGE && entry.containerId === onboarding.containerId) ? { codexOnboarding: onboarding } : {}),
+  };
+}
+
+function removeResource(record: InstallRecord, kind: ModelGatewayResourceRecord["kind"], name: string): void {
+  if (record.modelGateway === undefined) return;
+  record.modelGateway = { ...record.modelGateway,
+    resources: record.modelGateway.resources.filter((resource) => resourceKey(resource) !== `${kind}:${name}`) };
+}
+
+function findResource(record: InstallRecord, kind: ModelGatewayResourceRecord["kind"], name: string): ModelGatewayResourceRecord | undefined {
+  return record.modelGateway?.resources.find((resource) => resource.kind === kind && resource.name === name);
+}
+
+function recordedContainerIdentityProblem(record: InstallRecord, name: string, liveId: string): string | undefined {
+  const resource = findResource(record, "container", name);
+  if (resource === undefined || resource.kind !== "container") return undefined;
+  if (resource.containerId !== undefined && resource.containerId !== liveId) return containerIdentityChanged(name);
+  if (resource.created && resource.containerId === undefined) {
+    return `Cairn ownership for container ${name} cannot be verified; no changes were made.`;
+  }
+  return undefined;
+}
+
+function containerIdentityChanged(name: string): string {
+  return `Container ${name} changed since Cairn recorded it; no changes were made.`;
+}
+
+function containerWasCreatedByCairn(record: InstallRecord, name: string, id: string): boolean {
+  const resource = findResource(record, "container", name);
+  return resource?.kind === "container" && resource.created && resource.containerId === id;
+}
+
+function resourceKey(resource: ModelGatewayResourceRecord): string {
+  return `${resource.kind}:${resource.name}`;
+}
+
+async function runCaptured(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[]): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
+  try {
+    const result = await adapter.run(argumentsList, "capture");
+    return result.exitCode === 0 ? result : { reason: "command failed" };
+  } catch {
+    return { reason: "command failed" };
+  }
+}
+
+async function runDiscardingOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], signal?: AbortSignal): Promise<string | undefined> {
+  try {
+    const result = await adapter.run(argumentsList, "discard", signal);
+    return result.exitCode === 0 ? undefined : `Docker exit code ${result.exitCode}`;
+  } catch {
+    return "command failed";
+  }
+}
+
+function lines(value: string): string[] {
+  return value.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+type CodexBootstrap = Readonly<{ kind: "token-found"; token: string }> | Readonly<{ kind: "pending" }> | Readonly<{ kind: "configured" }>;
+type CodexOutcome = CodexBootstrap | Readonly<{ kind: "nonterminal" }>;
+type CodexLoginReadiness = "ready" | "not-ready" | "unverified";
+
+function canConfirmCodexLogin(outcome: CodexOutcome["kind"]): boolean {
+  return outcome === "token-found" || outcome === "configured";
+}
+
+async function confirmedCodexLoginReady(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome["kind"],
+  dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
+  const onboarding = inputs.record.modelGateway?.codexOnboarding;
+  if (outcome !== "configured" || onboarding?.confirmed !== true || onboarding.containerId !== containerId) return "not-ready";
+  return installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+}
+
+async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
+  for (let attempt = 1; ; attempt += 1) {
+    const readiness = await installWait({ ...inputs, signal }, "checking codex-lb account", inputs.clock ?? admissionClock, () => codexLoginReady(inputs, dashboardPort, containerId, signal));
+    if (readiness === "ready") {
+      await saveCodexConfirmation(inputs, containerId, signal);
+      return readiness;
+    }
+    if (!await retryGatewayLogin(inputs, "codex-lb", attempt, signal)) return readiness;
+  }
+}
+
+async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
+  const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === 2455)?.hostPort;
+  if (dashboardPort === undefined) return "codex-lb dashboard unavailable.";
+  const interruption = new AbortController();
+  const { signal } = interruption;
+  const onInterrupt = (): void => { interruption.abort(); };
+  // Ctrl+C aborts the whole step, so the retry prints and nothing reports success.
+  process.on("SIGINT", onInterrupt);
+  try {
+    const outcome = await installWait({ ...inputs, signal }, "checking codex-lb dashboard", inputs.clock ?? admissionClock, () => readCodexOutcome(inputs, containerId, dashboardPort, signal));
+    let readiness = await confirmedCodexLoginReady(inputs, outcome.kind, dashboardPort, containerId, signal);
+    const signIn = readiness === "not-ready" && canConfirmCodexLogin(outcome.kind);
+    await installWait({ ...inputs, signal }, "opening codex-lb dashboard", inputs.clock ?? admissionClock, () => showCodexDashboard(inputs, dashboardPort, signIn, signal));
+    printCodexSteps(inputs, outcome, signIn);
+    if (signIn) {
+      const prompt = "Finished codex-lb sign-in? [Y/n] ";
+      const confirm = (outcome.kind === "token-found" ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
+        ?? (() => confirmLogin(prompt, inputs.loginPrompt, signal));
+      if (await abortableCodexPrompt(signal, () => confirm(signal))) {
+        readiness = await finishCodexLogin(inputs, dashboardPort, containerId, signal);
+      }
+      if (readiness !== "ready") inputs.onLoginIncomplete?.();
+    }
+    signal.throwIfAborted();
+    if (readiness === "ready") return undefined;
+  } catch (error) {
+    if (error instanceof ConfigPublicationError) throw error;
+    if (isAbortError(error)) interruption.abort();
+    // Dashboard responses and Docker diagnostics must stay private.
+    if (!signal.aborted) inputs.print("codex-lb setup could not be verified.");
+  } finally {
+    process.removeListener("SIGINT", onInterrupt);
+  }
+  inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
+  return "codex-lb login incomplete.";
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function abortableCodexPrompt(signal: AbortSignal, prompt: () => Promise<boolean>): Promise<boolean> {
+  signal.throwIfAborted();
+  const answer = await prompt();
+  signal.throwIfAborted();
+  return answer;
+}
+
+async function codexLoginReady(inputs: ModelGatewayResourceInputs, dashboardPort: number, containerId: string, signal: AbortSignal): Promise<CodexLoginReadiness> {
+  const clock = inputs.clock ?? admissionClock;
+  const deadline = clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  try {
+    const state = await readCodexDashboardSetup(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal);
+    signal.throwIfAborted();
+    if (state !== "configured") {
+      inputs.print("Dashboard password is not set.");
+      return "not-ready";
+    }
+  } catch {
+    signal.throwIfAborted();
+    inputs.print("Dashboard password state could not be checked.");
+    return "unverified";
+  }
+  const account = await readCodexAccountPresence(inputs.adapter, containerId, clock, deadline, signal);
+  signal.throwIfAborted();
+  if (account === "present") return "ready";
+  inputs.print(account === "missing" ? "No ChatGPT account yet: add one under Accounts at the top." : "codex-lb account state could not be checked.");
+  return account === "missing" ? "not-ready" : "unverified";
+}
+
+async function saveCodexConfirmation(inputs: ModelGatewayResourceInputs, containerId: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const gateway = inputs.record.modelGateway;
+  if (gateway === undefined) throw new Error("Gateway record missing");
+  inputs.record.modelGateway = { ...gateway, codexOnboarding: { confirmed: true, containerId } };
+  try { await inputs.persist(); }
+  catch (error) { inputs.record.modelGateway = gateway; throw error; }
+  signal.throwIfAborted();
+}
+
+async function readCodexOutcome(inputs: ModelGatewayResourceInputs, containerId: string, dashboardPort: number, signal: AbortSignal): Promise<CodexOutcome> {
+  const result = await readCodexBootstrap(inputs, containerId, dashboardPort, signal);
+  signal.throwIfAborted();
+  if (result.kind !== "configured" && !(inputs.stdoutIsTerminal ?? process.stdout.isTTY === true)) return { kind: "nonterminal" };
+  return result;
+}
+
+function showCodexDashboard(inputs: ModelGatewayResourceInputs, dashboardPort: number, open: boolean, signal: AbortSignal): Promise<void> {
+  // Only the fixed loopback address reaches the browser; the token stays in the terminal.
+  const page = { name: "codex-lb", address: `http://127.0.0.1:${dashboardPort}`, local: true, open };
+  return showBrowserPage(page, inputs.dashboardBrowser, inputs.print, signal);
+}
+
+function printCodexSteps(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome, signIn: boolean): void {
+  if (outcome.kind === "nonterminal") inputs.print("Bootstrap token is shown only in a terminal.");
+  if (!signIn) {
+    if (outcome.kind === "configured") inputs.print("Sign in with your dashboard password.");
+    return;
+  }
+  if (outcome.kind === "token-found") inputs.print(`Bootstrap token: ${outcome.token}`);
+  const password = outcome.kind === "token-found" ? "Set your own dashboard password, using the bootstrap token to get into codex-lb." : "Sign in with your dashboard password.";
+  for (const [index, step] of [password, "Open Accounts at the top.", "Click Add account and sign in with your ChatGPT account.", "Come back here and answer y."].entries()) inputs.print(`${index + 1}. ${step}`);
+}
+
+async function clearCodexConfirmation(inputs: ModelGatewayResourceInputs, signal: AbortSignal): Promise<void> {
+  const gateway = inputs.record.modelGateway;
+  if (gateway?.codexOnboarding === undefined) return;
+  const remaining = { ...gateway };
+  delete remaining.codexOnboarding;
+  inputs.record.modelGateway = remaining;
+  try { await inputs.persist(); }
+  catch (error) { inputs.record.modelGateway = gateway; throw error; }
+  signal.throwIfAborted();
+}
+
+async function readCodexBootstrap(inputs: ModelGatewayResourceInputs, containerId: string, dashboardPort: number, signal: AbortSignal): Promise<CodexBootstrap> {
+  const clock = inputs.clock ?? admissionClock;
+  const deadline = clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+  let waiting = false;
+  const readDashboard = async () => {
+    try { return await readCodexDashboardSetup(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal); }
+    catch (error) {
+      // Docker can report the container running before the dashboard listens.
+      signal.throwIfAborted();
+      if (clock.now() >= deadline) throw error;
+      if (!waiting) { inputs.print("Waiting for codex-lb to start."); waiting = true; }
+      return undefined;
+    }
+  };
+  while (true) {
+    const state = await readDashboard();
+    signal.throwIfAborted();
+    if (state === undefined) {
+      await clock.wait(Math.min(TEAMCLAUDE_HEALTH_POLL_MILLISECONDS, deadline - clock.now()), signal);
+      continue;
+    }
+    if (state === "configured") return { kind: "configured" };
+    await clearCodexConfirmation(inputs, signal);
+    if (!(inputs.stdoutIsTerminal ?? process.stdout.isTTY === true)) return { kind: "pending" };
+    const result = await withinGatewayReadiness(clock, deadline, (operationSignal) => inputs.adapter.run(["logs", containerId], "capture", operationSignal), true, signal);
+    if (result.exitCode !== 0) throw new Error("Bootstrap logs unavailable");
+    const output = `${result.stdout}\n${result.stderr ?? ""}`;
+    const token = parseCodexBootstrap(output);
+    if (token !== undefined) {
+      const currentState = await readDashboard();
+      if (currentState !== undefined) return currentState === "configured" ? { kind: "configured" } : { kind: "token-found", token };
+    }
+    if (clock.now() >= deadline) {
+      return { kind: "pending" };
+    }
+    await clock.wait(Math.min(TEAMCLAUDE_HEALTH_POLL_MILLISECONDS, deadline - clock.now()), signal);
+    signal.throwIfAborted();
+  }
+}
+
+function parseCodexBootstrap(output: string): string | undefined {
+  // A reset retires earlier tokens; a malformed newer banner cannot revive them.
+  const outputLines = output.split(/\r?\n/u);
+  const latestHeader = outputLines.findLastIndex((line) => line.includes("Dashboard bootstrap token"));
+  if (latestHeader < 1) return undefined;
+  const banner = /^={44}\n {2}Dashboard bootstrap token \((?:first-run|password-removed)\):\n {2}([A-Za-z0-9_-]{43})\n\n {2}Use this token for initial remote setup\.\n {2}It is shared across replicas and stays\n {2}valid until a password is set\.\n={44}(?:\n|$)/u;
+  const token = banner.exec(outputLines.slice(latestHeader - 1).join("\n"))?.[1];
+  return token !== undefined && Buffer.from(token, "base64url").toString("base64url") === token ? token : undefined;
+}
+
+function normalizePublicCertificateBundle(value: string): string | undefined {
+  const certificates: string[] = [];
+  let offset = 0;
+  while (offset < value.length) {
+    TEAMCLAUDE_CA_CERTIFICATE_PATTERN.lastIndex = offset;
+    const match = TEAMCLAUDE_CA_CERTIFICATE_PATTERN.exec(value);
+    if (match === null || match.index !== offset || match[1] === undefined) return undefined;
+    const encodedDer = match[1].replace(/\r?\n/gu, "");
+    const der = Buffer.from(encodedDer, "base64");
+    if (encodedDer.length === 0 || der.toString("base64") !== encodedDer) return undefined;
+    try {
+      const certificate = new X509Certificate(der);
+      if (!certificate.raw.equals(der)) return undefined;
+      certificates.push(certificate.toString().replace(/\r?\n$/u, ""));
+    } catch {
+      return undefined;
+    }
+    offset = TEAMCLAUDE_CA_CERTIFICATE_PATTERN.lastIndex;
+  }
+  return certificates.length === 0 ? undefined : `${certificates.join("\n")}\n`;
+}
+
+function validDockerName(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(value);
+}
+
+function validPort(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+function absolutePath(value: string): boolean {
+  return value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodeFailedWslOutput(output: Buffer): string {
+  // WSL reports missing distributions as UTF-16LE on stdout.
+  if (output[0] === 0xff && output[1] === 0xfe) return output.subarray(2).toString("utf16le");
+  if (output.length % 2 === 0 && output.some((byte, index) => index % 2 === 1 && byte === 0)) return output.toString("utf16le");
+  return output.toString("utf8");
+}
+
+function dockerEnvironment(): NodeJS.ProcessEnv {
+  return { ...process.env, DOCKER_CLI_HINTS: "false",
+    WSLENV: [...(process.env.WSLENV ?? "").split(":").filter(entry => entry.length > 0 && entry.split("/")[0] !== "DOCKER_CLI_HINTS"), "DOCKER_CLI_HINTS"].join(":") };
+}
+
+/**
+ * Runs a program with stdin owned by `input` and output sent to the callback or terminal. Writes one answer line,
+ * then stdin closes. A failed or abandoned answer closes stdin empty. Settles once the program and `input` are done.
+ */
+export function runDockerProgramWithInput(program: string, argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>,
+  signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void): Promise<DockerCommandResult> {
+  if (signal?.aborted === true) return Promise.resolve({ exitCode: 1, stdout: "" });
+  return new Promise((resolve) => {
+    let childProcess;
+    try { childProcess = spawn(program, [...argumentsList], { env: dockerEnvironment(), stdio: ["pipe", output === undefined ? "inherit" : "pipe", output === undefined ? "inherit" : "pipe"], windowsHide: true }); }
+    catch (error) { resolve({ exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); return; }
+    const child = childProcess;
+    const stdin = child.stdin!;
+    const ended = new AbortController();
+    // The program can exit before it reads its answer.
+    stdin.on("error", () => undefined);
+    const stop = (): void => { child.kill("SIGKILL"); stdin.destroy(); child.stdout?.destroy(); child.stderr?.destroy(); };
+    child.stdout?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stdout"));
+    child.stderr?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stderr"));
+    signal?.addEventListener("abort", stop, { once: true });
+    const answered = input(signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]))
+      .then((answer) => { stdin.end(`${answer}\n`); }, () => { stdin.end(); });
+    if (signal?.aborted === true) stop();
+    let failure: string | undefined;
+    child.on("error", (error) => { failure = error.message; });
+    child.on("close", (code: number | null) => {
+      signal?.removeEventListener("abort", stop);
+      ended.abort();
+      void answered.then(() => {
+        resolve(failure !== undefined ? { exitCode: 127, stdout: "", stderr: failure } : { exitCode: signal?.aborted === true ? 1 : code ?? 1, stdout: "" });
+      });
+    });
+  });
+}
+
+export function runDockerProgram(program: string, argumentsList: readonly string[], outputMode: DockerOutputMode, signal?: AbortSignal, record?: (result: DockerCommandResult) => void): Promise<DockerCommandResult> {
+  if (signal?.aborted === true) return Promise.resolve({ exitCode: 1, stdout: "" });
+  return new Promise((resolve) => {
+    let settled = false;
+    const output: Buffer[] = [];
+    const errors: Buffer[] = [];
+    let stop: () => void = () => undefined;
+    const complete = (result: DockerCommandResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", stop);
+      record?.(result);
+      resolve(result);
+    };
+    let childProcess;
+    try {
+      childProcess = spawn(program, [...argumentsList], {
+        env: dockerEnvironment(),
+        stdio: record !== undefined ? [outputMode === "inherit" ? "inherit" : "ignore", outputMode === "inherit" ? "inherit" : outputMode === "capture" ? "pipe" : "ignore", "pipe"]
+          : outputMode === "inherit" ? "inherit" : ["ignore", outputMode === "capture" ? "pipe" : "ignore", outputMode === "capture" ? "pipe" : "ignore"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      complete({ exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    let failure: string | undefined;
+    let spawnErrorCode: string | undefined;
+    stop = () => {
+      childProcess.kill("SIGKILL");
+      childProcess.stdout?.destroy();
+      childProcess.stderr?.destroy();
+      output.length = 0;
+      if (record === undefined) errors.length = 0;
+    };
+    childProcess.stdout?.on("data", (chunk: Buffer) => { if (signal?.aborted !== true) output.push(chunk); });
+    childProcess.stderr?.on("data", (chunk: Buffer) => {
+      errors.push(chunk);
+      if (record !== undefined && outputMode !== "capture") {
+        const tail = Buffer.concat(errors).subarray(-4096);
+        errors.splice(0, errors.length, tail);
+      }
+      if (record !== undefined && outputMode === "inherit") process.stderr.write(chunk);
+    });
+    childProcess.on("error", (error: NodeJS.ErrnoException) => { failure = error.message; spawnErrorCode = error.code; });
+    childProcess.on("close", (code: number | null) => {
+      if (signal?.aborted === true) { complete({ exitCode: 1, stdout: "", ...(record === undefined ? {} : { stderr: Buffer.concat(errors).toString("utf8") }) }); return; }
+      if (failure !== undefined) { complete({ exitCode: 127, stdout: "", stderr: failure, ...(spawnErrorCode === undefined ? {} : { spawnErrorCode }) }); return; }
+      const decode = program === "wsl.exe" && code !== 0 ? decodeFailedWslOutput : (bytes: Buffer) => bytes.toString("utf8");
+      complete({ exitCode: code ?? 1, stdout: decode(Buffer.concat(output)), stderr: decode(Buffer.concat(errors)) });
+    });
+    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted === true) stop();
+  });
+}

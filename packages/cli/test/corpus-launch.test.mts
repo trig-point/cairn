@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import test, { mock } from "node:test";
+import { launchFixture, allowedEnvironment, realNodeProbe } from "./support/corpus-launch-fixture.mts";
+import { McpStdioClient } from "./support/corpus-launch-client.mts";
+import { fileURLToPath } from "node:url";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { publishCurrent } from "@cairn/corpus-core/snapshot/current-pointer";
+
+mock.module("../src/mcp-mux-runtime.ts", { namedExports: { verifyPinnedMux: ({ environment }: { environment: { HOME: string } }) =>
+  Promise.resolve(`${environment.HOME}/.local/share/cairn/tools/mcp-mux/0.31.0/darwin-arm64/mcp-mux`) } });
+const { deriveCorpusLaunch, corpusControlInvocation, preflightCorpusSockets, assertNamespaceAvailable } = await import("../src/corpus-launch.ts");
+const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+void test("E1 complete independent P1/P3 argv and environment model, relative paths and stable bundle swaps", options, async (context) => {
+  const fixture = await launchFixture();
+  try {
+    const inputs = { ...fixture.inputs, environment: { ...fixture.inputs.environment, HTTP_PROXY: "poison", HTTPS_PROXY: "poison",
+      NODE_OPTIONS: "--no-warnings", NODE_PATH: "/poison", DYLD_INSERT_LIBRARIES: "/poison", CAIRN_UNKNOWN: "poison",
+      MCPMUX_ACTIVE_ENGINE_FILE: "/poison", MCP_MUX_DAEMON: "/poison", AWS_SECRET_ACCESS_KEY: "fixture-only" } };
+    const ambientLock = process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+    let releaseProbe!: (version: string) => void;
+    let probeStarted!: () => void;
+    const started = new Promise<void>(resolve => { probeStarted = resolve; });
+    const barrier = new Promise<string>(resolve => { releaseProbe = resolve; });
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    let definition;
+    try {
+      const deriving = deriveCorpusLaunch({ ...inputs, probeNodeVersion: () => { probeStarted(); return barrier; } });
+      await started;
+      context.mock.timers.tick(5_001);
+      releaseProbe(process.version);
+      definition = await deriving;
+    } finally { context.mock.timers.reset(); }
+    assert.equal(process.env.CAIRN_CORPUS_WRITE_LOCK_DB, ambientLock);
+    const expected = allowedEnvironment(fixture.home, definition.namespace, fixture.paths.configHome, inputs.publisher.canonical.authoringRoot);
+    assert.deepEqual(definition.environment, expected);
+    const mux = `${fixture.home}/.local/share/cairn/tools/mcp-mux/0.31.0/darwin-arm64/mcp-mux`;
+    const prefix = ["-i", ...Object.entries(expected).map(([key, value]) => `${key}=${value}`), mux];
+    assert.deepEqual(definition.registration, { command: "/usr/bin/env", args: [...prefix, "--isolated", process.execPath, fixture.serverPath], env: {} });
+    assert.deepEqual(corpusControlInvocation(definition, ["status"]), { command: "/usr/bin/env", args: [...prefix, "status"], env: {} });
+    assert.deepEqual(corpusControlInvocation(definition, definition.registration.args.slice(prefix.length), fixture.home), { ...definition.registration, cwd: fixture.home });
+    assert.equal(definition.installIdentity, sha({ releaseSlot: fixture.releaseSlot, configPath: fixture.paths.configPath }));
+    const { TMPDIR, TMP, TEMP, ...revisionEnvironment } = expected;
+    assert.deepEqual([TMPDIR, TMP, TEMP], [definition.namespace, definition.namespace, definition.namespace]);
+    assert.equal(definition.environmentRevision, sha({ environment: revisionEnvironment, muxPath: mux, nodePath: process.execPath,
+      serverPath: fixture.serverPath, pinDigest: "1a08b1375d4f3eee3604402cdd44df2b2817b3844d39a68a4293b3847ab77aab" }));
+    assert.equal(definition.namespaceId, sha({ installIdentity: definition.installIdentity, environmentRevision: definition.environmentRevision }).slice(0, 8));
+    assert.equal(definition.launchDigest, sha({ registration: definition.registration, environment: expected }));
+    assert.deepEqual(await deriveCorpusLaunch({ ...inputs, releaseSlot: "release slot" }), definition);
+    await rename(fixture.releaseSlot, `${fixture.releaseSlot}.old`);
+    await mkdir(join(fixture.releaseSlot, "packages/mcp/dist"), { recursive: true });
+    await writeFile(fixture.serverPath, "changed bundle\n");
+    assert.deepEqual(await deriveCorpusLaunch(inputs), definition);
+    const changed = await deriveCorpusLaunch({ ...inputs, disableDense: "1" });
+    assert.notEqual(changed.environmentRevision, definition.environmentRevision);
+    assert.notEqual(changed.namespaceId, definition.namespaceId);
+    assert.notEqual(changed.launchDigest, definition.launchDigest);
+    const other = await deriveCorpusLaunch({ ...inputs, environment: { HOME: fixture.home, XDG_CONFIG_HOME: join(fixture.home, "other config") } });
+    assert.notEqual(other.installIdentity, definition.installIdentity);
+    for (const answer of ["", "garbage", "v0.0.0\n"]) {
+      await assert.rejects(deriveCorpusLaunch({ ...inputs, probeNodeVersion: () => Promise.resolve(answer) }), /Node version differs/u);
+    }
+    const probeFailure = new Error("probe failed");
+    await assert.rejects(deriveCorpusLaunch({ ...inputs, probeNodeVersion: () => Promise.reject(probeFailure) }), error => error === probeFailure);
+    for (const known of [[definition, changed], [changed, definition]]) assertNamespaceAvailable(definition, known);
+    for (const known of [[definition, { ...changed, namespaceId: definition.namespaceId }], [{ ...changed, namespaceId: definition.namespaceId }, definition]]) {
+      assert.throws(() => assertNamespaceAvailable(definition, known), /collision/u);
+    }
+    assert.throws(() => assertNamespaceAvailable({ ...definition, installIdentity: "" }, []), /invalid/u);
+    assert.throws(() => assertNamespaceAvailable({ ...definition, namespaceId: 12345678 as unknown as string }, []), /invalid/u);
+    for (const args of [[], [""], ["sta\0tus"]]) assert.throws(() => corpusControlInvocation(definition, args), /invalid/u);
+    assert.throws(() => corpusControlInvocation(definition, ["status"], "relative"), /invalid/u);
+  } finally { await fixture.cleanup(); }
+});
+
+void test("E3 real MCP reads select authoring or member relay and writes enforce account lock", options, async (context) => {
+  const fixture = await launchFixture();
+  try {
+    const snapshot = join(fixture.paths.corpusHome, "snapshots", "a".repeat(40));
+    await mkdir(snapshot, { recursive: true });
+    await publishCurrent(fixture.paths.corpusHome, snapshot, "a".repeat(40));
+    const document = "_global/personal/fixture/2026-10-18-launch-notes.md";
+    for (const [root, marker] of [[snapshot, "snapshot content"], [fixture.inputs.publisher.canonical.authoringRoot, "authoring content"]]) {
+      await mkdir(join(root!, "_global/personal/fixture"), { recursive: true });
+      await writeFile(join(root!, document), `# Launch fixture\n\n${marker}\n`);
+    }
+    const host = await deriveCorpusLaunch({ ...fixture.inputs, disableDense: "1", probeNodeVersion: realNodeProbe(context.signal) });
+    const read = async (env: Record<string, string>) => {
+      const client = new McpStdioClient({ command: process.execPath,
+        args: [fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url))], env: {} }, fixture.home, env, context.signal);
+      try {
+        await client.initialize("cairn-aidb");
+        const response = await client.request("tools/call", { name: "aidb_get", arguments: { relative_path: document } });
+        assert.equal(response.error, undefined, JSON.stringify(response));
+        assert.ok(response.result?.content);
+        return { isError: response.result.isError === true, text: response.result.content.map(part => part.text).join("\n") };
+      } finally { await client.close(); }
+    };
+    await mkdir(host.namespace, { recursive: true, mode: 0o700 });
+    const hostRead = await read({ ...host.environment });
+    assert.equal(hostRead.isError, false, hostRead.text);
+    assert.match(hostRead.text, /authoring content/u);
+    assert.doesNotMatch(hostRead.text, /snapshot content/u);
+    const invalidRead = await read({ ...host.environment, AIDB_ROOT: fixture.paths.corpusHome });
+    assert.equal(invalidRead.isError, true, invalidRead.text);
+    assert.match(invalidRead.text, /AUTHORING_ROOT_INVALID/u);
+    const probe = `import {assertWriteAuthorized} from '@cairn/corpus-core/corpus-write-guard';
+      import {preflightCorpusHome} from '@cairn/contract/corpus-home-policy';
+      try { await preflightCorpusHome(process.env);
+        let write; try { write = await assertWriteAuthorized(process.argv[1]); } catch (error) { write = error.reason; }
+        console.log(JSON.stringify({write}));
+      } catch(error) { console.error(error.message); process.exitCode = 1; }`;
+    const run = (env: Record<string, string>, root = fixture.inputs.publisher.canonical.authoringRoot) =>
+      promisify(execFile)(process.execPath, ["--input-type=module", "-e", probe, root], { env, cwd: new URL("../", import.meta.url), signal: context.signal, windowsHide: true });
+    const hostResult = JSON.parse((await run({ ...host.environment })).stdout) as { write: string };
+    assert.equal(hostResult.write, fixture.inputs.publisher.canonical.authoringRoot);
+    for (const lock of ["", join(fixture.home, "other.db")]) {
+      await assert.rejects(run({ ...host.environment, CAIRN_CORPUS_WRITE_LOCK_DB: lock }), /CORPUS_WRITE_LOCK_OVERRIDE/u);
+    }
+    const config = { ...fixture.inputs.config, corpus: { ...fixture.inputs.config.corpus, canonicalNodeId: "other" } };
+    await writeFile(fixture.paths.configPath, JSON.stringify({ ...fixture.raw, corpus: config.corpus }));
+    const member = await deriveCorpusLaunch({ ...fixture.inputs, config, disableDense: "1" });
+    assert.deepEqual(member.environment, { ...allowedEnvironment(fixture.home, member.namespace, fixture.paths.configHome), CAIRN_DISABLE_DENSE: "1" });
+    assert.equal(Object.hasOwn(member.environment, "AIDB_ROOT"), false);
+    await mkdir(member.namespace, { mode: 0o700 });
+    const memberRead = await read({ ...member.environment });
+    assert.equal(memberRead.isError, true, memberRead.text);
+    assert.match(memberRead.text, /connector-relay-down/u);
+    assert.doesNotMatch(memberRead.text, /authoring content|snapshot content/u);
+    const memberResult = JSON.parse((await run({ ...member.environment }, snapshot)).stdout) as { write: string };
+    assert.equal(memberResult.write, "ROOT_IS_SNAPSHOT");
+    for (const fd of ["3", "bad", ""]) {
+      const poisoned = await deriveCorpusLaunch({ ...fixture.inputs, environment: { ...fixture.inputs.environment, CAIRN_PUBLISHER_LIFETIME_FD: fd } });
+      assert.equal(Object.hasOwn(poisoned.environment, "CAIRN_PUBLISHER_LIFETIME_FD"), false);
+    }
+  } finally { await fixture.cleanup(); }
+});
+
+void test("E1 UTF-8 socket bounds admit 25 bytes and refuse 26 with exit 1", () => {
+  for (const home of [`/${"a".repeat(24)}`, `/${"é".repeat(12)}`]) {
+    assert.deepEqual(preflightCorpusSockets(home), { daemon: 60, owner: 103, handoff: 101 });
+  }
+  for (const home of [`/${"a".repeat(25)}`, `/a${"é".repeat(12)}`]) {
+    assert.ok(home.length <= 26);
+    assert.throws(() => preflightCorpusSockets(home), { message: "Corpus owner socket needs 104 bytes (limit 103)", exitCode: 1 });
+  }
+  for (const home of ["", "relative", "/bad\0home"]) assert.throws(() => preflightCorpusSockets(home), /invalid/u);
+});

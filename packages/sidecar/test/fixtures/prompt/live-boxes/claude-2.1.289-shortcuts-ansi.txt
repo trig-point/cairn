@@ -1,0 +1,36 @@
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mPlease run the command ls in this directory now.[0m[48;2;55;55;55m                         [0m
+
+  [0m[38;2;153;153;153mListed [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m directory [0m
+
+[0m[38;2;255;255;255m⏺ [0mThe directory contains one file: [0m[38;2;177;185;249midle.ansi[0m.
+
+[0m[38;2;153;153;153m✻[0m [0m[38;2;153;153;153mWorked for 8s · done 11:00 PM[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the Bash tool to run exactly ls -la /private. If Claude Code asks [0m[48;2;55;55;55m   [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mfor approval, leave the approval prompt open.[0m[48;2;55;55;55m                            [0m
+
+  [0m[38;2;153;153;153mListed [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m directory [0m
+[0m[38;2;153;153;153m  ⎿  Interrupted · What should Claude do instead?[0m
+
+[0m[38;2;153;153;153m✻[0m [0m[38;2;153;153;153mCooked for 4s · done 11:01 PM[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯[0m[48;2;55;55;55m [0m[38;2;255;255;255m[48;2;55;55;55m/model[0m[48;2;55;55;55m [0m
+[0m[38;2;153;153;153m  ⎿  [0mKept model as [0m[38;2;177;185;249mSonnet 5.5[0m
+                                                 
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────[0m
+❯ 
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;153;153;153m! for shell mode    double tap esc to clear inputctrl + shift + _ to [0m
+  [0m[38;2;153;153;153m/ for commands[0m      [0m[38;2;153;153;153mshift + tab to auto-accept   undo[0m
+  [0m[38;2;153;153;153m@ for file paths    edits                        ctrl + z to suspend[0m
+  [0m[38;2;153;153;153m/btw for side       ctrl + o for verbose output  ctrl + v to paste [0m
+  [0m[38;2;153;153;153mquestion            ctrl + t to toggle tasks     images[0m
+                      [0m[38;2;153;153;153m\⏎ for newline               opt + p to switch [0m
+                                                   [0m[38;2;153;153;153mmodel[0m
+                                                   [0m[38;2;153;153;153mctrl + s to stash [0m
+                                                   [0m[38;2;153;153;153mprompt[0m
+                                                   [0m[38;2;153;153;153mctrl + g to edit in [0m
+                                                   [0m[38;2;153;153;153m$EDITOR[0m
+                                                   [0m[38;2;153;153;153m/keybindings to [0m
+                                                   [0m[38;2;153;153;153mcustomize[0m

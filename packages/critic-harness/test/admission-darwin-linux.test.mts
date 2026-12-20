@@ -1,0 +1,727 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { setImmediate as checkpoint } from "node:timers/promises";
+import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
+import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admission/admission.ts";
+import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
+import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
+import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
+import { DRAIN_MS, preparationGroupGone, runSeatCli } from "../src/seat-cli-process.ts";
+import { startToolProcess } from "../src/seat-stdio.ts";
+void test("regular admission reclaims a stopped calibration after its runner dies during recovery",
+  { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-admission-")));
+    const directory = join(root, "admission");
+    context.after(() => rmSync(root, { recursive: true, force: true }));
+    await provisionReviewAdmission("recovery-fixture", directory);
+    const ready = Promise.withResolvers<string>();
+    let ownerPid: number | undefined;
+    const birth = (pid: number, order: number) => process.platform === "darwin" ? `darwin:${order}` : `linux:${pid}:${order}`;
+    const init: ProcessRow = { pid: 1, birth: birth(1, 1), parent: "", parentPid: 0, group: 1, session: 1, live: true };
+    const waiter = { ...init, pid: process.pid, birth: birth(process.pid, 10), parent: init.birth, parentPid: 1 };
+    const detached = { ...init, pid: 2_000_001, birth: birth(2_000_001, 20), parent: init.birth, parentPid: 1, group: 20, session: 20 };
+    const ambiguous = { ...detached, pid: 2_000_002, birth: birth(2_000_002, 40), group: 40, session: 40,
+      parent: process.platform === "darwin" ? "" : init.birth };
+    const child = runSeatCli({ command: process.execPath, cwd: root, env: process.env,
+      args: ["--input-type=module", "-e", `
+        import { mkdirSync, writeFileSync } from "node:fs";
+        import { join } from "node:path";
+        import { MessageChannel } from "node:worker_threads";
+        import { ReviewAdmission } from ${JSON.stringify(new URL("../src/review-admission/admission.ts", import.meta.url).href)};
+        import { reviewBootIdentity, reviewProcessIdentity } from ${JSON.stringify(new URL("../src/review-admission/admission-host.ts", import.meta.url).href)};
+        const directory = process.argv[1];
+        const admission = await ReviewAdmission.open(directory, { boot: reviewBootIdentity(), wall: Date.now,
+          now: () => Number(process.hrtime.bigint() / 1_000_000n), inspect: reviewProcessIdentity,
+          launchIdentity: () => ${JSON.stringify(birth(2_000_000, 30))},
+          observeLaunches: () => ({ complete: true, baseline: { identities: new Set(), groups: new Set() }, live: [] }) });
+        const recoveryMs = 500;
+        const step = await admission.reserveCalibration({ approval: "fixture", totalStarts: 1, maxConcurrentPanels: 1,
+          spacingMs: 0, durationMs: 60000, recoveryMs }, new AbortController().signal);
+        const artifacts = join(directory, "calibration-results", step);
+        mkdirSync(artifacts, { recursive: true, mode: 0o700 });
+        writeFileSync(join(artifacts, "plan.json"), JSON.stringify({ node: "recovery-fixture", approval: "fixture", recoveryMs,
+          minLoad: 0, maxLoad: 10, minFreeBytes: 1, maxSwapBytes: 10, maxMemoryPressure: 10 }), { mode: 0o600 });
+        const signal = new AbortController().signal;
+        admission.enqueue("calibration", "unknown", step);
+        await admission.launch("calibration", signal, record => record(2_000_000));
+        await admission.finish("calibration", true);
+        admission.stopCalibration(step);
+        admission.markCalibrationDrained(step);
+        new MessageChannel().port1.on("message", () => {});
+        console.log(step);
+      `, directory], readProcessRows: () => [init, waiter, detached] }, context.signal,
+    { record: ready.resolve, finish: ({ diagnostic }) => ({ status: "no_output", reason: diagnostic, usage: null }) },
+    start => Promise.resolve(start(pid => { ownerPid = pid; })));
+    const step = await Promise.race([ready.promise, child.then(result => assert.fail(JSON.stringify(result)))]);
+    assert.ok(ownerPid);
+    let now = Number(process.hrtime.bigint() / 1_000_000n);
+    let reusedBirth: string | undefined;
+    let unreadable = true;
+    let hold = true;
+    const admission = await ReviewAdmission.open(directory, { boot: reviewBootIdentity(), now: () => now, wall: Date.now,
+      inspect: pid => pid === ownerPid && reusedBirth !== undefined ? reusedBirth : reviewProcessIdentity(pid),
+      launchIdentity: () => waiter.birth,
+      observeLaunches: (launches, known, baseline, regular) => observeCalibrationProcesses(launches, known, baseline, regular, undefined,
+        phase => reviewProcessCensus(phase, () => {
+          const rows = [init, waiter, detached];
+          if (unreadable) { unreadable = false; return [...rows, undefined]; }
+          return hold ? [...rows, ambiguous] : rows;
+        })) });
+    const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+    context.after(() => { admission.close(); database.close(); });
+    const phase = () => database.prepare("SELECT phase, recovery FROM steps WHERE id=?").get(step);
+    process.kill(ownerPid, "SIGKILL");
+    assert.equal((await child).canRemoveScratch, true);
+    assert.deepEqual(admission.admit("regular", "unknown", "fixture-request"), { kind: "queued" });
+    const held = new AbortController();
+    const refused = admission.grant("regular", held.signal, () => assert.fail("sampled host with an ambiguous process"));
+    assert.equal(unreadable, false);
+    held.abort();
+    await assert.rejects(refused, { name: "AbortError" });
+    assert.equal(phase()?.phase, "stopped");
+    hold = false;
+    unreadable = true;
+    assert.deepEqual(admission.admit("regular", "unknown", "fixture-request"), { kind: "queued" });
+    const sampled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const cancel = new AbortController();
+    let samples = 0;
+    const granted = admission.grant("regular", AbortSignal.any([context.signal, cancel.signal]), () => {
+      sampled[samples++]?.resolve();
+      return Promise.resolve({ load: 0, freeBytes: 100, swapBytes: 0, memoryPressure: 0 });
+    });
+    try {
+      assert.equal(samples, 1);
+      await sampled[0]!.promise;
+      await checkpoint();
+      assert.equal(phase()?.phase, "stopped");
+      now += 500;
+      reusedBirth = reviewProcessIdentity(process.pid);
+      unreadable = true;
+      await sampled[1]!.promise;
+      await checkpoint();
+      assert.deepEqual({ ...phase() }, { phase: "done", recovery: null });
+      await granted;
+    } finally {
+      cancel.abort();
+      await Promise.allSettled([granted]);
+    }
+  });
+
+void test("paid admission fences late permits and keeps ownership until group drain is verified", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-paid-")));
+  const directory = join(root, "admission");
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const nodeId = "paid-fixture";
+  await provisionReviewAdmission(nodeId, directory);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => database.close());
+  const service = { directory, nodeId, uid: process.geteuid!() };
+  let now = 0;
+  let receiptChecks = 0;
+  let expireAtPermit = false;
+  const window = { executeUntil: readTestTimeout(), get drainUntil() { return this.executeUntil + 2_000; }, now() {
+    if (expireAtPermit && database.prepare("SELECT 1 FROM launches WHERE pid>0").get() && ++receiptChecks === 2) now = this.executeUntil;
+    return now;
+  } };
+  const admit = (id: string, { work, signal = context.signal }: { work: Parameters<typeof ReviewAdmission.runPaid<void>>[5]; signal?: AbortSignal }) =>
+    ReviewAdmission.runPaid(service, id, "fixture:fixture", window, signal, work);
+  const phases = () => database.prepare("SELECT phase FROM panels").all().map(row => row.phase);
+  const complete = () => ({ status: "no_output", reason: "fixture complete", usage: null }) as const;
+  const groups = new Set<number>();
+  // window.now() never reaches drainUntil, so a drain census must not wait on other host processes.
+  const ownRows = (phase: "launch" | "drain") => {
+    const rows = reviewProcessCensus("launch").after, byPid = new Map(rows.map(row => [row.pid, row])), ancestors = new Set<number>();
+    for (let pid = process.pid; pid > 0 && !ancestors.has(pid); pid = byPid.get(pid)?.parentPid ?? 0) ancestors.add(pid);
+    for (const row of rows) if (row.parentPid === process.pid) groups.add(row.group);
+    const host = { pid: 2_000_001, birth: `${process.platform}:2000001:${2n ** 62n}`, parent: byPid.get(1)?.birth ?? "", parentPid: 1,
+      group: 2_000_001, session: 2_000_001, live: true };
+    // Vanished and newly started host processes on every drain probe; only the scope keeps them out.
+    return [...rows, ...phase === "drain" ? [undefined, host] : []]
+      .filter(row => row && (ancestors.has(row.pid) || row.pid === 1 || groups.has(row.group)));
+  };
+  const fixture = { command: process.execPath, args: ["-e", "console.log('released')"], cwd: root, env: {}, readProcessRows: ownRows };
+  const cutoff = { message: "Paid review deadline expired" };
+  now = window.executeUntil;
+  await assert.rejects(admit("expired", { work: () => assert.fail("expired admission entered work") }), cutoff);
+  now = 0;
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(admit("locked", { work: () => assert.fail("busy admission entered work") }), /database is locked/u);
+  } finally { database.exec("ROLLBACK"); }
+
+  let release: Promise<unknown> | undefined;
+  await admit("busy-finish", { async work(permit) {
+    await permit.launch(fixture, { record: () => {}, finish: complete });
+    database.exec("BEGIN IMMEDIATE");
+    release = checkpoint().then(() => database.exec("ROLLBACK"));
+  } }).finally(async () => { await release; });
+
+  await admit("verified-finish", { async work(permit, signal) {
+    await permit.launch(fixture, { record: () => {}, finish: complete });
+    signal.addEventListener("abort", () => { now = window.drainUntil; }, { once: true });
+  } });
+  now = 0;
+
+  await assert.rejects(admit("scoped", { work: permit => permit.supervise((_gate, retain) => {
+    retain();
+    return Promise.resolve();
+  }) }), { message: "Paid review drain unverified" });
+  assert.equal(await ReviewAdmission.paidReservationSettled(service, "scoped"), false);
+  database.prepare("DELETE FROM panels WHERE id='@paid:scoped'").run();
+  assert.equal(await ReviewAdmission.paidReservationSettled(service, "verified-finish"), true);
+
+  const measurement = JSON.stringify({ workloadVersion: "fixture", rosterVersion: "fixture", maxConcurrentPanels: 2,
+    minStartSpacingMs: 0, measuredAt: 0, expiresAt: 8_640_000_000_000_000, evidenceRef: "a".repeat(64) });
+  database.prepare("INSERT INTO calibration VALUES (?,?),(?,?),(?,?)").run("fixture:fixture", measurement,
+    "@review-capacity", "fixture:fixture", "@approval:fixture:fixture", JSON.stringify({
+      nodeId, profileKey: "fixture:fixture", measurementDigest: createHash("sha256").update(measurement).digest("hex"),
+    }));
+  database.prepare(`INSERT INTO panels (id,boot,pid,birth,profile,phase,slots)
+    VALUES ('other',?,?,?,'fixture:fixture','running',2)`).run(reviewBootIdentity(), process.pid, reviewProcessIdentity(process.pid));
+  await assert.rejects(admit("shrunk", { async work(permit) {
+    database.exec("DELETE FROM calibration");
+    await permit.launch(fixture, { record: () => assert.fail("child received go after capacity shrank"), finish: complete });
+  } }), /Review capacity unavailable/u);
+  assert.deepEqual(phases(), ["running"]);
+  assert.equal(database.prepare("SELECT 1 FROM calibration").get(), undefined);
+  database.exec("DELETE FROM panels WHERE id='other'");
+
+  expireAtPermit = true;
+  await assert.rejects(admit("late", { async work(permit) {
+    await permit.launch(fixture, { record: () => assert.fail("late child received go"), finish: complete });
+  } }), cutoff);
+  assert.deepEqual(phases(), []);
+
+  expireAtPermit = false;
+  now = 0;
+  const capture = { record: () => assert.fail("child received go under unknown ownership"), finish: complete };
+  await assert.rejects(admit("race", { async work(permit) {
+    database.exec(`INSERT INTO panels (id,boot,pid,birth,profile,phase)
+      SELECT 'uncertain',boot,pid,birth,profile,'unresolved' FROM panels WHERE id='@paid:race'`);
+    await permit.launch(fixture, capture);
+  } }), /Review ownership unknown/u);
+  database.exec("DELETE FROM panels WHERE id='uncertain'");
+
+  const ready = Promise.withResolvers<number>();
+  const cancellation = new AbortController();
+  let interruptCensus = true;
+  const active = admit("active", { async work(permit) {
+    await permit.launch({ ...fixture, command: "/bin/sh",
+      args: ["-c", '"$1" -e "$2" & echo "$!"; wait', "fixture", process.execPath,
+        'new (require("node:worker_threads").MessageChannel)().port1.on("message", () => {})'],
+      readProcessRows(phase) {
+        if (phase === "drain" && interruptCensus) { interruptCensus = false; return [undefined]; }
+        return ownRows(phase);
+      },
+    }, { record: line => ready.resolve(Number(line)), finish: complete });
+  }, signal: AbortSignal.any([context.signal, cancellation.signal]) });
+  try {
+    const descendant = await Promise.race([ready.promise, active.then(() => assert.fail("child exited before readiness"))]);
+    const owned = inspectReviewProcess(descendant);
+    context.after(() => { if (owned) signalCalibrationProcess(owned); });
+    assert.deepEqual(phases(), ["running"]);
+    const leader = Number(database.prepare("SELECT pid FROM launches").get()?.pid);
+    assert.ok(leader > 0);
+    process.kill(-leader, 0);
+    now = window.executeUntil;
+    cancellation.abort();
+    await assert.rejects(active, { name: "AbortError" });
+    assert.throws(() => process.kill(descendant, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(-leader, 0), { code: "ESRCH" });
+    assert.deepEqual(phases(), []);
+  } finally { cancellation.abort(); await Promise.allSettled([active]); }
+  now = 0;
+
+  await assert.rejects(admit("held", { async work(permit) {
+    await permit.launch({ ...fixture, readProcessRows(phase) {
+      if (phase === "drain") { now = window.drainUntil; return [undefined]; }
+      return ownRows(phase);
+    } }, { record: () => {}, finish: complete });
+  } }), { message: "Paid review drain unverified" });
+  assert.deepEqual(phases(), ["unresolved"]);
+  assert.equal((await ReviewAdmission.readCapacity(service)).activity, null);
+  now = 0;
+  await assert.rejects(admit("blocked", { work: () => assert.fail("held ownership was lost") }), /Review ownership unknown/u);
+});
+
+void test("paid admission returns the decision when scratch cleanup crosses the execution cutoff", async context => {
+  await checkPaidScratch(context, false);
+});
+
+void test("paid admission releases a drained reservation when scratch removal fails", async context => {
+  await checkPaidScratch(context, true);
+});
+
+async function checkPaidScratch(context: TestContext, removalFails: boolean) {
+  if (process.platform !== "darwin" && process.platform !== "linux") return context.skip("Requires native review admission");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-paid-scratch-")));
+  const directory = join(root, "admission"), nodeId = "scratch-fixture";
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  await provisionReviewAdmission(nodeId, directory);
+  const service = { directory, nodeId, uid: process.geteuid!() };
+  const timers = new Map<() => void, number>();
+  let now = 0;
+  const window = { executeUntil: 1_000, drainUntil: 2_000, now: () => now, schedule(deadline: number, callback: () => void) {
+    timers.set(callback, deadline);
+    return () => { timers.delete(callback); };
+  } };
+  let scratch: string | undefined;
+  const realRemove = fsPromises.rm;
+  const remove = context.mock.method(fsPromises, "rm", (path: string, options: Parameters<typeof realRemove>[1]) => {
+    if (path !== `${scratch}.retired`) return realRemove(path, options);
+    if (removalFails) return Promise.reject(new Error("Fixture could not remove scratch"));
+    now = window.executeUntil + 1;
+    for (const [callback, deadline] of timers) if (deadline <= now) callback();
+    return realRemove(path, options);
+  });
+  syncBuiltinESMExports();
+  const outcome = (error: unknown) => error instanceof Error ? error.message : String(error);
+  try {
+    const result = await ReviewAdmission.runPaid(service, "scratch", "fixture:fixture", window, context.signal, permit =>
+      permit.supervise((gate, unverifiedDrain, signal, executionFinished) => {
+        const supervisor = superviseJudgeSeat({ ...window, launchUntil: () => window.executeUntil, signal, gate, unverifiedDrain, executionFinished }, () => 0);
+        return supervisor.finish(() => {
+          scratch = supervisor.makeScratch("cairn-paid-scratch-");
+          return Promise.resolve("decision");
+        });
+      })).catch(outcome);
+    assert.equal(remove.mock.callCount(), 1);
+    now = 0;
+    const next = await ReviewAdmission.runPaid(service, "next", "fixture:fixture", window, context.signal,
+      () => Promise.resolve("next review")).catch(outcome);
+    assert.deepEqual([result, next, await ReviewAdmission.paidReservationSettled(service, "scratch")],
+      [removalFails ? "Subscription judge scratch cleanup failed" : "decision", "next review", true]);
+  } finally {
+    remove.mock.restore();
+    syncBuiltinESMExports();
+    if (scratch) rmSync(`${scratch}.retired`, { recursive: true, force: true });
+  }
+}
+
+void test("admission opens after the device number changes and still refuses a replaced file", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-identity-")));
+  const directory = join(root, "admission");
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  await provisionReviewAdmission("identity-fixture", directory);
+  const marker = join(directory, "installation.json");
+  const recorded = JSON.parse(readFileSync(marker, "utf8")) as { database: string; lock: string };
+  const rewrite = (change: (identity: string) => string) => writeFileSync(marker, JSON.stringify(
+    { ...recorded, database: change(recorded.database), lock: change(recorded.lock) }));
+
+  rewrite(identity => `${Number(identity.split(":")[0]) + 3}:${identity.split(":")[1]}`);
+  (await ReviewAdmission.open(directory)).close();
+
+  rewrite(identity => `${identity.split(":")[0]}:${BigInt(identity.split(":")[1]!) + 1n}`);
+  await assert.rejects(ReviewAdmission.open(directory), /Review ownership unknown/u);
+});
+
+const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+
+async function paidFixture(context: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-restart-")));
+  const directory = join(root, "admission");
+  const service = { directory, nodeId: "paid-restart", uid: process.geteuid!() };
+  await provisionReviewAdmission(service.nodeId, directory);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); rmSync(root, { recursive: true, force: true }); });
+  const current = inspectReviewProcess(process.pid);
+  assert.ok(current?.live);
+  const evidence: Array<ProcessRow | undefined> = [current];
+  const window = { now: () => 0, executeUntil: readTestTimeout(), drainUntil: readTestTimeout() + DRAIN_MS, readRecoveryRows: () => evidence };
+  const admit = <Result,>(id: string, work: Parameters<typeof ReviewAdmission.runPaid<Result>>[5], profile = "fixture:fixture") =>
+    ReviewAdmission.runPaid(service, id, profile, window, context.signal, work);
+  const panel = (id: string) => database.prepare("SELECT * FROM panels WHERE id=?").get(`@paid:${id}`);
+  const receipt = (id: string) => database.prepare("SELECT * FROM launches WHERE run=?").get(`@paid:${id}`);
+  return { root, directory, service, database, window, admit, panel, receipt, evidence, current };
+}
+
+void test("paid reserve holds a live orphan then recovers after native exit", posix, context => nativePaidRestart(context, false));
+void test("paid reserve recovers after a stepped stop overrun and owner exit", posix, context => nativePaidRestart(context, true));
+
+async function nativePaidRestart(context: TestContext, overrun: boolean) {
+  const { root, directory, service, admit, panel, receipt, evidence } = await paidFixture(context);
+  const socketPath = join(root, "ready");
+  const connections = [Promise.withResolvers<Socket>(), Promise.withResolvers<Socket>()];
+  let connected = 0;
+  const listener = createServer(socket => connections[connected++]?.resolve(socket));
+  listener.listen(socketPath);
+  await once(listener, "listening");
+  const ownerReady = Promise.withResolvers<number>();
+  const ownerFailed = Promise.withResolvers<Error>();
+  const connect = `
+    import { createConnection } from "node:net";
+    const socket = createConnection(process.argv[1]);
+    socket.on("end", () => socket.end());
+  `;
+  const ownerCode = `
+    import { ReviewAdmission } from ${JSON.stringify(new URL("../src/review-admission/admission.ts", import.meta.url).href)};
+    const [directory, nodeId, socket] = process.argv.slice(1);
+    let now = 0;
+    const window = { now: () => now, executeUntil: ${readTestTimeout()}, drainUntil: ${readTestTimeout() + DRAIN_MS} };
+    const cancellation = new AbortController();
+    if (${overrun}) process.stdin.once("data", () => { now = window.drainUntil; cancellation.abort(); process.stdin.pause(); });
+    console.log(process.pid);
+    await ReviewAdmission.runPaid({ directory, nodeId, uid: process.geteuid() }, "old", "fixture:fixture", window,
+      cancellation.signal, permit => permit.launch({ command: process.execPath, cwd: process.cwd(),
+        args: ["--input-type=module", "-e", ${JSON.stringify(connect)}, socket], env: {} }, { record() {}, finish: () => ({ status: "no_output", reason: "fixture complete", usage: null }) }));
+  `;
+  const owner = startToolProcess({ command: process.execPath, args: ["--input-type=module", "-e", ownerCode, directory, service.nodeId, socketPath],
+    cwd: root, env: {}, signal: context.signal, receive: chunk => ownerReady.resolve(Number(chunk.toString().trim())),
+    disconnected: error => ownerFailed.resolve(error ?? new Error("Owner disconnected")) });
+  let seat: Socket | undefined, peer: Socket | undefined, successor: ReturnType<typeof startToolProcess> | undefined;
+  try {
+    const ownerPid = await Promise.race([ownerReady.promise, ownerFailed.promise.then(error => { throw error; })]);
+    seat = await Promise.race([connections[0]!.promise, ownerFailed.promise.then(error => { throw error; })]);
+    const recorded = receipt("old");
+    assert.equal(recorded?.role, "paid-permit");
+    const seatPid = Number(recorded?.pid);
+    const seatIdentity = inspectReviewProcess(seatPid);
+    assert.ok(seatIdentity?.live && seatIdentity.parentPid === ownerPid && seatIdentity.group === seatPid && seatIdentity.session === seatPid);
+    assert.equal(recorded?.birth, seatIdentity.birth);
+    const seatClosed = once(seat, "close");
+    if (overrun) owner.send("stop");
+    else process.kill(ownerPid, "SIGKILL");
+    await owner.exited;
+    assert.equal(reviewProcessIdentity(ownerPid), "dead");
+    if (overrun) assert.equal(panel("old")?.phase, "unresolved");
+    else {
+      const orphan = inspectReviewProcess(seatPid);
+      assert.ok(orphan?.live && orphan.birth === seatIdentity.birth);
+      evidence.push(orphan);
+      await assert.rejects(admit("blocked", () => assert.fail("A live orphan allowed a new paid reserve")), /Review ownership unknown/u);
+    }
+    assert.equal(await ReviewAdmission.paidReservationSettled(service, "old"), false);
+
+    const result = Promise.withResolvers<string>();
+    const successorCode = `
+      import { once } from "node:events";
+      import { ReviewAdmission } from ${JSON.stringify(new URL("../src/review-admission/admission.ts", import.meta.url).href)};
+      import { startToolProcess } from ${JSON.stringify(new URL("../src/seat-stdio.ts", import.meta.url).href)};
+      const [directory, nodeId, socket] = process.argv.slice(1);
+      const { inspectReviewProcess } = await import(${JSON.stringify(new URL("../src/review-admission/calibration-processes.ts", import.meta.url).href)});
+      let peerPid;
+      const peer = startToolProcess({ command: process.execPath, cwd: process.cwd(), env: {}, signal: new AbortController().signal,
+        args: ["--input-type=module", "-e", ${JSON.stringify(connect)}, socket], record: pid => { peerPid = pid; }, receive() {}, disconnected() {} });
+      try {
+        await once(process.stdin, "data");
+        const successor = inspectReviewProcess(process.pid);
+        const livePeer = inspectReviewProcess(peerPid);
+        if (!successor?.live || !livePeer?.live || livePeer.parentPid !== process.pid) throw new Error("Successor peer unavailable");
+        const window = { now: () => 0, executeUntil: ${readTestTimeout()}, drainUntil: ${readTestTimeout() + DRAIN_MS},
+          readRecoveryRows: () => [successor, { ...livePeer, parent: successor.birth }, ${JSON.stringify({ ...seatIdentity, live: false })}] };
+        const result = await ReviewAdmission.runPaid({ directory, nodeId, uid: process.geteuid() }, "fresh", "fixture:fixture", window,
+          new AbortController().signal, () => Promise.resolve("granted")).catch(error => error.message);
+        console.log(result);
+      } finally { process.stdin.pause(); peer.close(); await peer.exited; }
+    `;
+    successor = startToolProcess({ command: process.execPath, args: ["--input-type=module", "-e", successorCode, directory, service.nodeId, socketPath],
+      cwd: root, env: {}, signal: context.signal, receive: chunk => result.resolve(chunk.toString().trim()),
+      disconnected: error => result.resolve(error?.message ?? "Successor disconnected") });
+    peer = await Promise.race([connections[1]!.promise, result.promise.then(value => assert.fail(value))]);
+    seat.end();
+    await seatClosed;
+    while (!preparationGroupGone(seatPid) || reviewProcessIdentity(seatPid) !== "dead") {
+      context.signal.throwIfAborted();
+      await checkpoint();
+    }
+    successor.send("recover");
+    assert.equal(await result.promise, "granted");
+    assert.equal(await ReviewAdmission.paidReservationSettled(service, "old"), true);
+  } finally {
+    for (const socket of [seat, peer]) socket?.destroy();
+    for (const tool of [owner, successor]) tool?.close();
+    listener.close();
+    await Promise.all([owner.exited, successor?.exited]);
+  }
+}
+
+void test("paid recovery rejects incomplete receipts and commits reserved no-spawn cleanup independently", posix, async context => {
+  const { admit, database, panel } = await paidFixture(context);
+  const boot = reviewBootIdentity();
+  const gone = 2 ** 31 - 1;
+  const ownerBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:0";
+  const insert = database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:old',?,?,?,'fixture:fixture',?)");
+  const launch = database.prepare("INSERT INTO launches (run,pid,birth,role) VALUES ('@paid:old',?,?,?)");
+  const invalid = [
+    ["reserved", -1, null, "paid-permit"], ["reserved", 0, "invalid", "paid-permit"],
+    ["reserved", 0, null, "preparation"], ["running", 0, null, "paid-permit"],
+    ["unresolved", 0, null, "paid-permit"], ["unresolved", gone, null, "paid-permit"],
+    ["unresolved", gone, "invalid", "paid-permit"], ["reserved", null, null, "paid-permit"],
+  ] as const;
+  for (const [phase, pid, birth, role] of invalid) {
+    insert.run(boot, gone, ownerBirth, phase);
+    launch.run(pid, birth, role);
+    await assert.rejects(admit("new", () => assert.fail("Incomplete receipt released a paid slot")), /Review ownership unknown/u);
+    assert.equal(panel("old")?.phase, phase);
+    database.exec("DELETE FROM launches; DELETE FROM panels");
+  }
+  for (const phase of ["running", "unresolved"]) {
+    insert.run(boot, gone, ownerBirth, phase);
+    await assert.rejects(admit("new", () => assert.fail("Empty receipt set released a paid slot")), /Review ownership unknown/u);
+    assert.equal(panel("old")?.phase, phase);
+    database.exec("DELETE FROM panels");
+  }
+  for (const birth of [reviewProcessIdentity(process.pid), "bad"]) {
+    insert.run(boot, process.pid, birth, "reserved");
+    await assert.rejects(admit("new", () => assert.fail("An unverified owner released its slot")), /Review (ownership unknown|capacity unavailable)/u);
+    assert.equal(panel("old")?.phase, "reserved");
+    database.exec("DELETE FROM panels");
+  }
+  for (const withZero of [false, true]) {
+    insert.run(boot, gone, ownerBirth, "reserved");
+    if (withZero) launch.run(0, null, "paid-permit");
+    await assert.rejects(admit("refused", () => assert.fail("An invalid profile got capacity"), "@invalid"), /Invalid review profile/u);
+    assert.equal(panel("old"), undefined);
+    assert.equal(panel("refused"), undefined);
+  }
+});
+
+void test("paid receipts require explicit zero or a bound identity and accept each intent once", posix, async context => {
+  const { admit, receipt, database } = await paidFixture(context);
+  await admit("receipt", permit => permit.supervise(async gate => {
+    await gate(record => {
+      const pending = receipt("receipt");
+      assert.equal(pending?.pid, null);
+      assert.equal(pending?.birth, null);
+      for (const [pid, birth] of [[undefined, undefined], [0, undefined], [0, "invalid"],
+        [Number.NaN, null], [Number.MAX_SAFE_INTEGER, "invalid"], [-1, null], [process.pid, undefined]] as const) {
+        assert.throws(() => record(pid, birth), /Review ownership unknown/u);
+      }
+      assert.deepEqual(receipt("receipt"), pending);
+      database.prepare("UPDATE launches SET role='preparation' WHERE id=?").run(Number(pending?.id));
+      assert.throws(() => record(0, null), /Review ownership unknown/u);
+      database.prepare("UPDATE launches SET role='paid-permit' WHERE id=?").run(Number(pending?.id));
+      record(0, null);
+      assert.deepEqual({ ...receipt("receipt") }, { ...pending, pid: 0 });
+      assert.throws(() => record(0, null), /Review ownership unknown/u);
+    });
+  }));
+});
+
+void test("paid runner records a confirmed no-PID spawn failure under the cutoff", posix, async context => {
+  const { admit, receipt, root } = await paidFixture(context);
+  await admit("no-spawn", async permit => {
+    const result = await permit.launch({ command: process.execPath, args: [], cwd: join(root, "missing"), env: {} },
+      { record: () => assert.fail("A command started in a nonexistent directory"), finish: () => assert.fail("A command exited") });
+    assert.equal(result.outcome.status, "unavailable");
+    assert.equal(result.unverifiedDrain, undefined);
+    assert.deepEqual([receipt("no-spawn")?.pid, receipt("no-spawn")?.birth], [0, null]);
+  });
+});
+
+const noLaunchOptions = { ...posix, timeout: readTestTimeout(undefined, "hangCeilingMs") };
+
+void test("paid supervisor records a zero receipt when it declines a cancelled launch", noLaunchOptions,
+  context => checkSupervisorNoLaunchReceipt(context, true));
+
+void test("paid supervisor records a zero receipt when authorization expires before handoff", noLaunchOptions,
+  context => checkSupervisorNoLaunchReceipt(context, false));
+
+async function checkSupervisorNoLaunchReceipt(context: TestContext, decline: boolean) {
+  const { admit, receipt, root, window } = await paidFixture(context);
+  await admit("skipped", permit => permit.supervise(async (gate, unverifiedDrain, signal) => {
+    const cancellation = new AbortController();
+    const gateEvents = new EventEmitter();
+    const receiptReady = once(gateEvents, "paid permit settled", { signal: context.signal }).catch((error: unknown) => {
+      throw new Error("Waiting for the skipped paid permit to settle", { cause: error });
+    });
+    let now = 0;
+    const supervisor = superviseJudgeSeat({ ...window, signal, now: () => now, launchUntil: () => window.executeUntil,
+      schedule: () => () => {}, unverifiedDrain,
+      gate: (start, role) => gate(record => {
+        assert.deepEqual([receipt("skipped")?.pid, receipt("skipped")?.birth], [null, null]);
+        if (decline) cancellation.abort();
+        const lifetime = start(record);
+        if (!decline) now = window.executeUntil;
+        return lifetime;
+      }, role).finally(() => { gateEvents.emit("paid permit settled"); }),
+    }, () => 0);
+    const result = supervisor.finish(() => supervisor.run(
+      { command: process.execPath, args: [], cwd: root, env: {} },
+      { record: () => assert.fail("Unexpected seat output"), finish: () => assert.fail("Unexpected seat exit") },
+      0, "seat", cancellation.signal));
+    await Promise.all([receiptReady, assert.rejects(result, { code: decline ? "transport_failed" : "budget_exhausted" })]);
+    assert.deepEqual([receipt("skipped")?.pid, receipt("skipped")?.birth], [0, null], "Known no-launch receipt stayed pending");
+  }));
+}
+
+void test("paid recovery reclaims a synchronous no-child spawn failure after owner exit", posix, async context => {
+  const { admit, directory, panel, receipt, root, service, window } = await paidFixture(context);
+  const ownerCode = `
+    import { once } from "node:events";
+    import { ReviewAdmission } from ${JSON.stringify(new URL("../src/review-admission/admission.ts", import.meta.url).href)};
+    import { inspectReviewProcess } from ${JSON.stringify(new URL("../src/review-admission/calibration-processes.ts", import.meta.url).href)};
+    const [directory, nodeId] = process.argv.slice(1);
+    const window = { now: () => 0, executeUntil: ${window.executeUntil}, drainUntil: ${window.drainUntil} };
+    await ReviewAdmission.runPaid({ directory, nodeId, uid: process.geteuid() }, "old", "fixture:fixture", window,
+      new AbortController().signal, async permit => {
+        const result = await permit.launch({ command: process.execPath, args: ["x".repeat(1024 * 1024)], cwd: process.cwd(), env: {},
+          readProcessRows: process.platform === "darwin" ? () => [inspectReviewProcess(process.pid)] : undefined },
+        { record() { throw new Error("Oversized argument started a child"); }, finish() { throw new Error("Unexpected child exit"); } });
+        console.log(JSON.stringify({ pid: process.pid, ...result }));
+        await once(process.stdin, "data");
+      });
+  `;
+  const ready = Promise.withResolvers<string>();
+  let message = "";
+  const owner = startToolProcess({ command: process.execPath, args: ["--input-type=module", "-e", ownerCode, directory, service.nodeId],
+    cwd: root, env: {}, signal: context.signal,
+    receive: chunk => {
+      message += chunk.toString();
+      if (message.includes("\n")) ready.resolve(message.trim());
+    },
+    disconnected: error => ready.reject(error ?? new Error("Owner exited before reporting the spawn failure")) });
+  try {
+    const result = JSON.parse(await ready.promise) as { pid: number; outcome: unknown; canRemoveScratch: boolean };
+    assert.deepEqual(result.outcome, { status: "harness_error", reason: "CLI could not start" });
+    assert.equal(panel("old")?.phase, "reserved");
+    const recorded = receipt("old");
+    assert.ok(process.kill(result.pid, "SIGKILL"));
+    await owner.exited;
+    assert.equal(reviewProcessIdentity(result.pid), "dead");
+    const granted = await admit("fresh", () => Promise.resolve("granted"));
+    assert.equal(granted, "granted");
+    assert.equal(panel("old"), undefined);
+    assert.deepEqual([recorded?.pid, recorded?.birth], [0, null]);
+    assert.equal(result.canRemoveScratch, true);
+  } finally {
+    owner.close();
+    await owner.exited;
+  }
+});
+
+void test("paid proof retains rows on probe denial, cancellation, deadline and snapshot drift", posix, async context => {
+  const { admit, database, panel, receipt, service, window } = await paidFixture(context);
+  const pid = 2 ** 31 - 2;
+  const ownerPid = pid + 1;
+  const birth = process.platform === "darwin" ? "darwin:18446744073709551615" : "linux:" + pid + ":18446744073709551615";
+  const ownerBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:0";
+  const originalKill = process.kill.bind(process);
+  for (const action of ["permission", "cancel", "deadline", "replace"]) {
+    database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:old',?,?,?,'fixture:fixture','running')")
+      .run(reviewBootIdentity(), ownerPid, ownerBirth);
+    database.prepare("INSERT INTO launches (run,role,pid,birth) VALUES ('@paid:old','paid-permit',?,?)").run(pid, birth);
+    const cancellation = new AbortController();
+    let now = 0;
+    let seen = false;
+    const probe = context.mock.method(process, "kill", (target: number, signal?: Parameters<typeof process.kill>[1]) => {
+      if (target !== -pid || signal !== 0) return originalKill(target, signal);
+      seen = true;
+      if (action === "permission") throw Object.assign(new Error("Fixture probe denied"), { code: "EPERM" });
+      if (action === "cancel") cancellation.abort();
+      if (action === "deadline") now = window.executeUntil;
+      if (action === "replace") database.prepare("UPDATE launches SET seat='changed' WHERE run='@paid:old'").run();
+      return originalKill(target, signal);
+    });
+    try {
+      const signal = AbortSignal.any([context.signal, cancellation.signal]);
+      await assert.rejects(ReviewAdmission.runPaid(service, "refused", "fixture:fixture", { ...window, now: () => now }, signal,
+        () => assert.fail("Unverified proof granted a paid slot")),
+      action === "cancel" ? { name: "AbortError" } : action === "deadline" ? { name: "TimeoutError" } : /Review ownership unknown/u);
+      assert.ok(seen, action);
+      assert.equal(panel("old")?.phase, "running", action);
+      assert.equal(receipt("old")?.seat, action === "replace" ? "changed" : null, action);
+    } finally { probe.mock.restore(); database.exec("DELETE FROM launches; DELETE FROM panels"); }
+  }
+  await admit("clear", () => Promise.resolve());
+});
+
+void test("paid runner withholds go and reaps the child after setup failure or receipt-time cancellation", posix, async context => {
+  const { root, receipt, service, window } = await paidFixture(context);
+  const register = Reflect.getOwnPropertyDescriptor(EventEmitter.prototype, "once")!.value as typeof EventEmitter.prototype.once;
+  for (const fault of ["bind", "stdio", "cancel"]) {
+    const cancellation = new AbortController();
+    let launchedPid: number | undefined;
+    let cut = false;
+    let signalSent: Parameters<ChildProcess["kill"]>[0];
+    const hook = context.mock.method(EventEmitter.prototype, "once", function (
+      this: EventEmitter & ChildProcess, event: string | symbol, listener: (...args: unknown[]) => void,
+    ) {
+      if (event === "error" && this.spawnargs?.includes("paid-pre-go")) {
+        launchedPid = this.pid;
+        const kill = this.kill.bind(this);
+        context.mock.method(this, "kill", (signal?: Parameters<ChildProcess["kill"]>[0]) => { signalSent = signal; return kill(signal); });
+        if (fault === "bind") {
+          Object.defineProperty(this, "pid", { value: 2 ** 31 - 2, configurable: true });
+          register.call(this, "exit", () => { Object.defineProperty(this, "pid", { value: launchedPid }); });
+        }
+        if (fault === "stdio") {
+          this.stdio[3]?.destroy();
+          (this.stdio as unknown[])[3] = null;
+        }
+      }
+      return register.call(this, event, listener);
+    });
+    try {
+      const signal = AbortSignal.any([context.signal, cancellation.signal]);
+      const work = ReviewAdmission.runPaid(service, fault, "fixture:fixture", { ...window, now() {
+        if (fault === "cancel" && Number(receipt(fault)?.pid) > 0) {
+          cut = true;
+          cancellation.abort();
+        }
+        return 0;
+      } }, signal, permit => permit.launch({
+        command: process.execPath, cwd: root, env: {}, args: ["-e", "process.stdout.write('released')", "paid-pre-go"],
+      }, { record: () => assert.fail("Child received go"), finish: () => assert.fail("Child completed") }));
+      if (fault === "cancel") { await assert.rejects(work, { name: "AbortError" }); assert.ok(cut); }
+      else assert.equal((await work).outcome.status, fault === "bind" ? "harness_error" : "unavailable");
+      assert.equal(signalSent, "SIGKILL", fault);
+      assert.ok(launchedPid && preparationGroupGone(launchedPid), fault);
+      assert.equal(await ReviewAdmission.paidReservationSettled(service, fault), true);
+    } finally { hook.mock.restore(); }
+  }
+});
+
+void test("paid recovery clears a reused nonleader PID with a stable unrelated birth", posix, async context => {
+  const { admit, database, panel, evidence, current: occupant } = await paidFixture(context);
+  assert.ok(occupant.group !== occupant.pid && occupant.session !== occupant.pid && preparationGroupGone(occupant.pid));
+  const order = BigInt(occupant.birth.split(":").at(-1)!);
+  const birth = (pid: number, value: bigint) => process.platform === "darwin" ? "darwin:" + value : "linux:" + pid + ":" + value;
+  let recordedOrder = order - 2n;
+  if (process.platform === "darwin") {
+    // Both synthetic older births must fall in a gap between real ancestor births.
+    for (let descendant = occupant; descendant.parent;) {
+      const parentOrder = BigInt(descendant.parent.split(":").at(-1)!);
+      if (parentOrder < recordedOrder - 1n) break;
+      if (parentOrder <= recordedOrder) recordedOrder = parentOrder - 1n;
+      assert.ok(descendant.parentPid);
+      const parent = inspectReviewProcess(descendant.parentPid);
+      assert.ok(parent?.birth === descendant.parent, "Test worker ancestry changed");
+      descendant = parent;
+    }
+  }
+  const recordedBirth = birth(occupant.pid, recordedOrder);
+  const orphanPid = 2 ** 31 - 3;
+  const orphan = { pid: orphanPid, parentPid: 1, parent: "", group: orphanPid, session: orphanPid, live: true };
+  const ownerBirth = process.platform === "darwin" ? "darwin:1:0" : "linux:0";
+  database.prepare("INSERT INTO panels (id,boot,pid,birth,profile,phase) VALUES ('@paid:reuse',?,?,?,'fixture:fixture','running')")
+    .run(reviewBootIdentity(), 2 ** 31 - 1, ownerBirth);
+  database.prepare("INSERT INTO launches (run,role,pid,birth) VALUES ('@paid:reuse','paid-permit',?,?)").run(occupant.pid, recordedBirth);
+  for (const pid of new Set([occupant.group, occupant.session!])) {
+    database.prepare("UPDATE launches SET pid=?,birth=? WHERE run='@paid:reuse'").run(pid, birth(pid, recordedOrder));
+    await assert.rejects(admit("held", () => assert.fail("Old group or session released a slot")), /Review ownership unknown/u);
+  }
+  database.prepare("UPDATE launches SET pid=?,birth=? WHERE run='@paid:reuse'").run(occupant.pid, recordedBirth);
+  evidence.push({ ...orphan, birth: birth(orphanPid, order + 1n) });
+  await assert.rejects(admit("ambiguous", () => assert.fail("Missing ancestry released a slot")), /Review ownership unknown/u);
+  assert.equal(panel("reuse")?.phase, "running");
+  evidence.splice(1, 1, { ...orphan, birth: birth(orphanPid, recordedOrder - 1n) });
+  await admit("clean", () => Promise.resolve());
+  assert.equal(panel("reuse"), undefined);
+  assert.equal(inspectReviewProcess(occupant.pid)?.birth, occupant.birth);
+});

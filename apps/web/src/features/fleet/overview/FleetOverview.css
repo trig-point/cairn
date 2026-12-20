@@ -1,0 +1,399 @@
+.status-counts {
+  display: inline-flex;
+  min-width: 0;
+  gap: 6px;
+}
+
+/* Beside the menu, as the design places them; a phone keeps them under the count. */
+[data-layout-range="inner"] .status-counts,
+[data-layout-range="desktop"] .status-counts {
+  margin-left: auto;
+}
+
+.status-counts__badge {
+  height: 24px;
+  color: var(--color-ink-2);
+}
+
+.status-counts__value {
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone keeps the dot and the number; the label stays for screen readers. */
+[data-layout-range="phone"] .status-counts__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout-range="phone"] .status-counts {
+  gap: 4px;
+}
+
+[data-layout-range="phone"] .status-counts__badge {
+  padding-inline: 6px;
+}
+
+.fleet-overview {
+  --overview-question-tint: color-mix(in srgb, var(--color-caution) 8%, var(--color-surface));
+  --overview-question-edge: color-mix(in srgb, var(--color-caution) 45%, var(--color-border));
+  --overview-blocked-tint: color-mix(in srgb, var(--color-needs-human) 8%, var(--color-surface));
+  --overview-blocked-edge: color-mix(in srgb, var(--color-needs-human) 45%, var(--color-border));
+  --overview-card-bg: color-mix(in srgb, var(--color-surface) 45%, var(--color-bg));
+  --overview-column-head: 30px;
+
+  min-height: 100%;
+  color: var(--color-ink);
+}
+
+/* One column template for the whole board; every card and row is a subgrid of it, so a model or a computer reads straight down. */
+.fleet-overview__board {
+  display: grid;
+  grid-template-columns: minmax(10rem, 240px) 160px 70px 130px 60px 100px minmax(0, 1fr) auto;
+  align-content: start;
+  column-gap: 10px;
+  row-gap: 6px;
+  padding: 0 var(--spacing-5) var(--spacing-4);
+}
+
+.fleet-overview__columns,
+.fleet-overview__head-line,
+.fleet-overview__card,
+.fleet-overview__lanes,
+.fleet-overview__row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.fleet-overview__columns {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--overview-column-head);
+  align-items: end;
+  margin: 0 calc(-1 * var(--spacing-5));
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 calc(var(--spacing-5) + 24px) 6px calc(var(--spacing-5) + 14px);
+  color: var(--color-ink-3);
+  background: var(--color-bg);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.fleet-overview__card {
+  scroll-margin-top: calc(var(--overview-column-head) + var(--spacing-2));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 2px 10px 0 0;
+  background: var(--overview-card-bg);
+}
+
+.fleet-overview__card[data-highlighted="true"] {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+/* The orchestrator's row stops short of the last column, which holds its New lane link. */
+.fleet-overview__head-line {
+  align-items: start;
+}
+
+.fleet-overview__head-line > .fleet-overview__row--head {
+  grid-column: 1 / -2;
+}
+
+.fleet-overview__row--head > .fleet-overview__end {
+  display: none;
+}
+
+.fleet-overview__row--head > .fleet-overview__last-line {
+  grid-column: 1 / -1;
+}
+
+.fleet-overview__head-action {
+  display: flex;
+  grid-column: -2 / -1;
+  align-items: center;
+  min-height: 44px;
+}
+
+.fleet-overview__new-lane {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  padding: 0 var(--spacing-2);
+  color: var(--color-accent);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+/* The lanes hang under the head on GroupBox's guide line. */
+.fleet-overview__lanes {
+  row-gap: 4px;
+  padding: 0 0 4px 28px;
+  background: linear-gradient(var(--color-border-strong), var(--color-border-strong)) 17px 0 / 1px calc(100% - 28px) no-repeat;
+}
+
+.fleet-overview__row {
+  grid-template-rows: auto auto;
+  align-items: center;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 4px 12px;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  font: inherit;
+  font-size: var(--step-0);
+  text-align: left;
+}
+
+button.fleet-overview__row {
+  cursor: pointer;
+}
+
+button.fleet-overview__row:hover {
+  border-color: var(--color-accent);
+}
+
+.fleet-overview__row--head,
+.fleet-overview__row--label {
+  border-color: transparent;
+  background: transparent;
+}
+
+button.fleet-overview__row--head:hover {
+  border-color: transparent;
+}
+
+button.fleet-overview__row--head:hover .fleet-overview__name {
+  color: var(--color-accent);
+}
+
+.fleet-overview__row--label {
+  min-height: 36px;
+}
+
+.fleet-overview__row--down {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
+}
+
+.fleet-overview__row[data-lane-status="question"]:not(.fleet-overview__row--head) {
+  border-color: var(--overview-question-edge);
+  background: var(--overview-question-tint);
+  box-shadow: inset 3px 0 0 var(--color-caution);
+}
+
+.fleet-overview__row[data-lane-status="blocked"]:not(.fleet-overview__row--head) {
+  border-color: var(--overview-blocked-edge);
+  background: var(--overview-blocked-tint);
+  box-shadow: inset 3px 0 0 var(--color-needs-human);
+}
+
+.fleet-overview__cell {
+  grid-row: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A status is never cut off: long text, such as a dropped machine's as-of time, wraps. */
+.fleet-overview__cell[data-overview-cell="status"] {
+  overflow: visible;
+  white-space: normal;
+}
+
+.fleet-overview__cell--agent {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.fleet-overview__mono,
+.fleet-overview__state {
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+.fleet-overview__dim {
+  color: var(--color-ink-3);
+}
+
+.fleet-overview__cell--down {
+  color: var(--color-caution);
+}
+
+.fleet-overview__name-stack {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.fleet-overview__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-overview__row--head .fleet-overview__name {
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+.fleet-overview__sub {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
+  line-height: 1.2;
+}
+
+.fleet-overview__rollup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+.fleet-overview__rollup-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fleet-overview__rollup .overview-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.fleet-overview__rollup .overview-dot--question,
+.fleet-overview__rollup .overview-dot--blocked {
+  width: 8px;
+  height: 8px;
+  border-width: 1.5px;
+}
+
+.fleet-overview__label-line {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--spacing-3);
+}
+
+.fleet-overview__label {
+  color: var(--color-ink-2);
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+.fleet-overview__sub-count {
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
+}
+
+.fleet-overview__state {
+  letter-spacing: 0.04em;
+}
+
+.fleet-overview__state--ok {
+  color: var(--color-ok);
+}
+
+.fleet-overview__state--ink-2 {
+  color: var(--color-ink-2);
+}
+
+.fleet-overview__state--ink-3 {
+  color: var(--color-ink-3);
+}
+
+.fleet-overview__state--caution {
+  color: var(--color-caution);
+  font-weight: 600;
+}
+
+.fleet-overview__state--needs-human {
+  color: var(--color-needs-human);
+  font-weight: 600;
+}
+
+.fleet-overview__time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.fleet-overview__time--stale {
+  color: var(--color-caution);
+}
+
+.fleet-overview__end {
+  display: flex;
+  grid-row: 1 / span 2;
+  grid-column: -2;
+  align-items: center;
+}
+
+.fleet-overview__chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-3);
+}
+
+/* The last line is a second row across every column, so it is never cut to one cell. */
+.fleet-overview__last-line {
+  grid-row: 2;
+  grid-column: 1 / -2;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 16px;
+  color: var(--color-ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-overview__last-line .fleet-rail__row-output {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-overview__wait {
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+
+.fleet-overview__wait--question {
+  color: var(--color-caution);
+}
+
+.fleet-overview__wait--blocked {
+  color: var(--color-needs-human);
+}
+
+.fleet-overview__notice {
+  color: var(--color-ink-2);
+  font-family: var(--font-sans);
+}

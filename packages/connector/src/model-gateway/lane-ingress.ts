@@ -1,0 +1,161 @@
+import { once } from "node:events";
+import { connect, createServer, type Socket } from "node:net";
+import { teamClaudeConnectHead } from "./acceptance.ts";
+import { createGeminiIngressServer } from "./gemini-ingress.ts";
+
+/** A head that has not ended by this size is refused rather than buffered further. */
+const MAX_HEAD_BYTES = 16 * 1024;
+const MODEL_DOMAIN = "anthropic.com";
+const MODEL_PORT = 443;
+/** codex-lb serves the Codex responses API, WebSocket included, under this path. */
+export const CODEX_BASE_PATH = "/backend-api/codex";
+const TARGET = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+):(\d{1,5})$/iu;
+type RefusalStatus = 400 | 403 | 405 | 431 | 502 | 503;
+const STATUS_TEXT: Readonly<Record<RefusalStatus, string>> = {
+  400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable",
+};
+
+export type LaneIngressOptions = Readonly<{
+  /** The gateway's loopback entry: this machine's member listener, or TeamClaude on the gateway machine. */
+  upstreamPort: number;
+  /** The connector's key for the current model request. */
+  readKey: () => string | undefined;
+  /** A recovered lane's existing port; omitted picks a free one. */
+  port?: number;
+  /** The model API or CONNECT proxy served on this listener. */
+  protocol?: "connect" | "codex" | "gemini";
+}>;
+
+export type LaneIngress = Readonly<{ port: number; close: () => void }>;
+
+/**
+ * The connector's hop for a lane's model traffic. The lane's own credential headers are dropped and
+ * the connector's key is added, so the lane never holds it. In "connect" mode (Claude) a model tunnel
+ * goes to the gateway with the key, any other host is tunnelled directly with no key, and anything
+ * but a CONNECT is refused. In "codex" mode only requests under the Codex path are forwarded. After
+ * the head, bytes pass through untouched. Gemini serves native API requests over HTTP.
+ */
+export async function openLaneIngress(options: LaneIngressOptions): Promise<LaneIngress> {
+  const sockets = new Set<Socket>();
+  const track = (socket: Socket): void => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  };
+  const server = options.protocol === "gemini"
+    ? createGeminiIngressServer(options.upstreamPort, options.readKey)
+    : createServer({ allowHalfOpen: true }, (lane) => {
+        track(lane);
+        readHead(lane, options, track);
+      });
+  if (options.protocol === "gemini") server.on("connection", track);
+  server.listen(options.port ?? 0, "127.0.0.1");
+  await once(server, "listening");
+  server.unref();
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    server.close();
+    throw new Error("Lane ingress has no TCP address");
+  }
+  return {
+    port: address.port,
+    close: () => {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}
+
+function readHead(lane: Socket, options: LaneIngressOptions, track: (socket: Socket) => void): void {
+  let buffered = Buffer.alloc(0);
+  lane.on("error", () => undefined);
+  const onData = (chunk: Buffer): void => {
+    buffered = Buffer.concat([buffered, chunk]);
+    const end = buffered.indexOf("\r\n\r\n");
+    if (end < 0) {
+      if (buffered.length > MAX_HEAD_BYTES) finish(lane, onData, 431);
+      return;
+    }
+    lane.off("data", onData);
+    lane.pause();
+    tunnel(lane, buffered.subarray(0, end).toString("latin1"), buffered.subarray(end + 4), options, track);
+  };
+  lane.on("data", onData);
+}
+
+function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void): void {
+  if (options.protocol === "codex") return forwardCodex(lane, head, rest, options, track);
+  const requestLine = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/u.exec(head.split("\r\n", 1)[0] ?? "");
+  if (requestLine === null) return refuse(lane, 400);
+  if (requestLine[1] !== "CONNECT") return refuse(lane, 405);
+  const target = TARGET.exec(requestLine[2] ?? "");
+  const port = Number(target?.[2]);
+  if (target === null || port < 1 || port > 65_535) return refuse(lane, 400);
+  const host = (target[1] ?? "").toLowerCase().replace(/^\[(.*)\]$/u, "$1");
+  if (host === MODEL_DOMAIN || host.endsWith(`.${MODEL_DOMAIN}`)) {
+    if (port !== MODEL_PORT) return refuse(lane, 403);
+    const key = options.readKey();
+    if (key === undefined) return refuse(lane, 503);
+    const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key), "latin1");
+    splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }), Buffer.concat([head, rest]), undefined, track);
+    return;
+  }
+  splice(lane, connect({ host, port, allowHalfOpen: true }), rest, "HTTP/1.1 200 Connection Established\r\n\r\n", track);
+}
+
+/**
+ * Each non-WebSocket request is sent with `Connection: close`, so one connection carries one head and
+ * no later request on it can reach the gateway without the key.
+ */
+function forwardCodex(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void): void {
+  const [requestLine = "", ...headerLines] = head.split("\r\n");
+  const request = /^([A-Z]+) (\S+) HTTP\/1\.1$/u.exec(requestLine);
+  if (request === null || headerLines.some((line) => /^[ \t]/u.test(line))) return refuse(lane, 400);
+  if (request[1] === "CONNECT") return refuse(lane, 405);
+  if (!underCodexPath(request[2] ?? "")) return refuse(lane, 403);
+  const key = options.readKey();
+  if (key === undefined) return refuse(lane, 503);
+  const webSocket = headerLines.some((line) => /^upgrade:\s*websocket\s*$/iu.test(line));
+  const kept = headerLines.filter((line) => !/^(?:authorization|proxy-authorization|connection):/iu.test(line));
+  const newHead = [requestLine, ...kept, `Connection: ${webSocket ? "Upgrade" : "close"}`, `Authorization: Bearer ${key}`].join("\r\n");
+  splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }),
+    Buffer.concat([Buffer.from(`${newHead}\r\n\r\n`, "latin1"), rest]), undefined, track);
+}
+
+function underCodexPath(target: string): boolean {
+  const path = target.split("?", 1)[0] ?? "";
+  return (path === CODEX_BASE_PATH || path.startsWith(`${CODEX_BASE_PATH}/`)) && !path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/iu.test(segment));
+}
+
+function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void): void {
+  track(upstream);
+  let connected = false;
+  upstream.on("error", () => {
+    if (!connected) refuse(lane, 502);
+    else lane.destroy();
+  });
+  upstream.once("connect", () => {
+    connected = true;
+    if (toLane !== undefined) lane.write(toLane);
+    if (toUpstream.length > 0) upstream.write(toUpstream);
+    lane.pipe(upstream);
+    upstream.pipe(lane);
+    lane.resume();
+  });
+  // A clean close lets the peer flush buffered data first; a failed close aborts it immediately.
+  lane.once("close", (hadError: boolean) => { if (hadError) upstream.destroy(); else upstream.destroySoon(); });
+  upstream.once("close", (hadError: boolean) => {
+    if (!connected) return;
+    if (hadError) lane.destroy();
+    else lane.destroySoon();
+  });
+}
+
+function finish(lane: Socket, onData: (chunk: Buffer) => void, status: RefusalStatus): void {
+  lane.off("data", onData);
+  refuse(lane, status);
+}
+
+function refuse(lane: Socket, status: RefusalStatus): void {
+  if (lane.destroyed) return;
+  lane.end(`HTTP/1.1 ${String(status)} ${STATUS_TEXT[status]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, () => lane.destroy());
+}

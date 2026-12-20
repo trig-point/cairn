@@ -1,0 +1,24 @@
+.fleet-page-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-1) var(--spacing-4) 0;
+}
+
+.fleet-page-heading__title {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-ink);
+  font-size: var(--step-1);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.fleet-page-heading__scope {
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}

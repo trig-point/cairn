@@ -1,0 +1,48 @@
+{
+  "id": "read-345-r2-agent-list",
+  "result": {
+    "type": "agent_list",
+    "agents": [
+      {
+        "terminal_id": "terminal-target",
+        "name": "captured-target",
+        "agent": "codex",
+        "terminal_title": "Captured target",
+        "terminal_title_stripped": "Captured target",
+        "agent_status": "working",
+        "agent_session": {
+          "source": "herdr:codex",
+          "agent": "codex",
+          "kind": "id",
+          "value": "session-target"
+        },
+        "workspace_id": "workspace-target",
+        "tab_id": "tab-target",
+        "pane_id": "pane-target",
+        "focused": false,
+        "interactive_ready": true,
+        "state_change_seq": 954,
+        "cwd": "/captured/worktree",
+        "foreground_cwd": "/captured/worktree",
+        "revision": 3
+      },
+      {
+        "terminal_id": "terminal-without-pane",
+        "name": "captured-missing-pane",
+        "agent": "codex",
+        "terminal_title": "Captured missing pane",
+        "terminal_title_stripped": "Captured missing pane",
+        "agent_status": "idle",
+        "agent_session": null,
+        "workspace_id": "workspace-target",
+        "tab_id": "tab-target",
+        "pane_id": "pane-without-match",
+        "focused": false,
+        "state_change_seq": 955,
+        "cwd": "/captured/worktree",
+        "foreground_cwd": "/captured/worktree",
+        "revision": 1
+      }
+    ]
+  }
+}

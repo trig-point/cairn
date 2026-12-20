@@ -1,0 +1,1610 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
+import test, { type TestContext } from "node:test";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
+import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
+import WebSocket, { type RawData } from "ws";
+import { composeSidecar } from "../src/compose.ts";
+import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
+import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
+import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openWebSocket, withTestDeadline } from "./helpers.mts";
+import { CompositionFeedServer } from "./composition-daemon-server.mts";
+import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
+import { ManualSourceTimer } from "./support/manual-source-timer.mts";
+import { ACCEPTED_GAP_NOTICE } from "../src/agent-profile.ts";
+
+const LANE_NODE_ID = "lane-member";
+const LANE_SECRET = "lane-member-secret-value";
+const OTHER_NODE_ID = "other-member";
+const OTHER_SECRET = "other-member-secret-value";
+const SESSION_ID = "lane-target-session";
+const PANE_ID = "lane-target-pane";
+const PROFILE_TOKEN = "fixture-host-control-token";
+const OPERATOR_EMAIL = "operator@example.invalid";
+
+type World = Readonly<{
+  config: CairnConfig;
+  sidecar: Awaited<ReturnType<typeof composeSidecar>>;
+  uplinkPort: number;
+  control: WebSocket;
+  openControl: (legId: string) => Promise<WebSocket>;
+  acknowledgedFences: number[];
+  heldFences: Array<{ fence: number; acknowledge: () => void }>;
+  actionRequests: ConnectorActionRequestFrame[];
+  register: (release: () => void | Promise<void>) => void;
+  corpus: string;
+  stateHome: string;
+  assertion: (email: string, service?: boolean, expiry?: number) => Promise<string>;
+}>;
+
+function laneConfig(socketPath: string, statePath: string, laneCredential: string, otherCredential: string, usage?: true): CairnConfig {
+  return configSchema.parse({
+    ...(usage ? { modelRelay: { bindHost: "127.0.0.1", port: 8795, gatewayNodeId: OTHER_NODE_ID, balancers: ["claude"] } } : {}),
+    sidecar: {
+      bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: null,
+      uplink: { initialTransitAllowanceMs: 0, maximumTransitAllowanceMs: 1, minimumActionBudgetMs: 1, lateReplyGraceMs: 1, maxPendingActions: 16 },
+      fleet: {
+        machines: [{ nodeId: LANE_NODE_ID, credentialPath: laneCredential }, { nodeId: OTHER_NODE_ID, credentialPath: otherCredential }],
+        statePath,
+        uplink: { bindHost: "127.0.0.1", port: 0 },
+      },
+    },
+    daemon: { baseUrl: "http://127.0.0.1:4000", stateFeedUrl: daemonStateFeedUrl(socketPath), nodeId: "lane-host" },
+    lease: { ttlMilliseconds: 10_000 },
+    attach: { maxQueueBytes: 262_144, stalledSendTimeoutMilliseconds: 2_000, maxFrameRingBytes: 524_288, rebaselineTimeoutMilliseconds: 5_000 },
+    input: { daemonCallDeadlineMilliseconds: TEST_HANG_CEILING_MILLISECONDS, maxReplyFrameBytes: 65_536, deliveryTimeoutMilliseconds: 2_000, pollIntervalMilliseconds: 10, observationLines: 40 },
+    spawn: { startTimeoutMilliseconds: 60_000, readinessTimeoutMilliseconds: 30_000, daemonCallTimeoutMilliseconds: 10_000 },
+    kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5_000 },
+    feed: { heartbeatSilenceMilliseconds: 2_000, heartbeatIntervalMilliseconds: 1_000 },
+    paths: { sessionRoot: "/sessions", corpusRoot: "/corpus" },
+    tunnel: { name: "cairn" },
+  });
+}
+
+function daemonSocketPath(root: string): string {
+  return process.platform === "win32" ? `\\\\.\\pipe\\${basename(root)}` : join(root, "daemon.sock");
+}
+
+function daemonStateFeedUrl(socketPath: string): string {
+  return process.platform === "win32" ? `unix:///${encodeURIComponent(socketPath.replaceAll("\\", "/").slice(1))}` : `unix://${socketPath}`;
+}
+
+function frameOf(data: RawData): Record<string, unknown> {
+  return JSON.parse(decodeSocketText(data)) as Record<string, unknown>;
+}
+
+function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string {
+  return serializeFrame({
+    type: "connector.feed",
+    event: {
+      event: "agent.list",
+      ...(extra === undefined ? {} : { fresh: true }),
+      agents: [{
+        terminal_id: "lane-target-terminal", agent_status: status, agent: "claude", name: "lane-target",
+        agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: SESSION_ID },
+        pane_id: PANE_ID, workspace_id: "lane-target-workspace",
+        ...(extra === undefined ? {} : { role: "orchestrator" }),
+      }, ...extra ?? []],
+    },
+  });
+}
+
+/** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; omitOperatorEmail?: true },
+  report?: {
+    reviewCheckpoint?: true;
+    holdFence?: (legId: string, fence: number) => boolean;
+    holdReply?: (request: ConnectorActionRequestFrame) => boolean;
+    unsupportedClose?: true;
+    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer">;
+    diagnostics?: string[];
+    parentSet?: true;
+    autoCloseConfig?: unknown;
+    savedLane?: object;
+    killTiming?: Partial<CairnConfig["kill"]>;
+    minimumActionBudgetMs?: number;
+    boundPrompt?: true;
+  }): Promise<World> {
+  const releases: Array<() => void | Promise<void>> = [];
+  const register = (release: () => void | Promise<void>): void => {
+    releases.push(release);
+  };
+  context.after(async () => {
+    for (const release of releases.reverse()) await release();
+  });
+  const root = await mkdtemp(join(tmpdir(), "cairn-compose-lane-"));
+  register(() => rm(root, { recursive: true, force: true }));
+  // The profile lock sits in this folder, and a Windows temp folder can grant other accounts access.
+  if (profile !== undefined) await protectPrivateDirectory(root);
+  await mkdir(join(root, "credentials"), { recursive: true });
+  const laneCredential = join(root, "credentials", "lane.json");
+  const otherCredential = join(root, "credentials", "other.json");
+  await writeFile(laneCredential, JSON.stringify({ nodeId: LANE_NODE_ID, secret: LANE_SECRET }), { mode: 0o600 });
+  await writeFile(otherCredential, JSON.stringify({ nodeId: OTHER_NODE_ID, secret: OTHER_SECRET }), { mode: 0o600 });
+  const socketPath = daemonSocketPath(root);
+  const daemon = new CompositionFeedServer(socketPath, { agents: [] });
+  await daemon.ready();
+  register(() => daemon.close());
+  const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
+  if (report?.autoCloseConfig !== undefined) Object.assign(config.sidecar, { laneAutoClose: report.autoCloseConfig });
+  if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
+  if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
+  if (report?.savedLane !== undefined) {
+    await mkdir(join(root, "state"));
+    const database = new DatabaseSync(`${config.sidecar.fleet!.statePath}.lane-attempts.sqlite`);
+    try {
+      database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+      database.prepare("INSERT INTO lane_attempts VALUES (?, ?)").run("auto-close-fixture", JSON.stringify(report.savedLane));
+    } finally { database.close(); }
+  }
+  if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
+  if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
+  if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  const corpus = join(root, "profile-corpus");
+  const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
+  const profileConfig = join(root, "corpus.json");
+  if (keys !== undefined) {
+    await mkdir(corpus);
+    await writeFile(profileConfig, JSON.stringify({
+      corpusHome: join(root, "corpus-home"), fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+      canonical: { host: shortHostname(), authoringRoot: corpus },
+    }));
+    config.corpus = { ...config.corpus, canonicalNodeId: config.daemon.nodeId, authoringRoot: corpus };
+    config.sidecar = { ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG,
+      ...(profile?.omitOperatorEmail ? {} : { operatorEmail: OPERATOR_EMAIL }) },
+      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+    config.tunnel.browserHostname = new URL(ALLOWED_ORIGIN).hostname;
+  }
+  // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
+  const stateHome = join(root, "state-home");
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing,
+    stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
+    accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
+    profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
+    ...(profile?.separation === undefined ? {} : { profileSeparation: profile.separation }),
+  }) });
+  register(() => sidecar.close());
+  const uplink = sidecar.connectorUplink;
+  if (uplink === undefined) throw new Error("the composed host has no uplink");
+  const uplinkPort = uplink.address().port;
+  const actionRequests: ConnectorActionRequestFrame[] = [];
+  const heldFences: World["heldFences"] = [];
+  const acknowledgedFences: number[] = [];
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  let gateClock = 0;
+  let savedReview: Extract<ConnectorActionRequestFrame, { action: "review-round.write" }>["payload"]["receipt"] | undefined;
+  function steppedReviewReply(request: ConnectorActionRequestFrame) {
+    if (request.action !== "review-round.checkpoint" && request.action !== "review-round.write") return undefined;
+    const started = gateClock;
+    gateClock += 4_300;
+    if (request.action === "review-round.write") {
+      if (gateClock - started > request.budgetMs) return { state: "not-saved" };
+      savedReview = request.payload.receipt;
+      return { state: "unconfirmed" };
+    }
+    if (gateClock - started > request.budgetMs || "invalid" in request.payload) {
+      return { refused: "gate-failed", detail: "Fake gate exceeded its budget" };
+    }
+    const { repository, pr, receipt } = request.payload;
+    const matches = receipt !== undefined && receipt.askId === savedReview?.askId && receipt.answeredAt === savedReview.answeredAt;
+    return { nodeId: LANE_NODE_ID, round: 2, checkpoint: 1, destinationDigest: "ab".repeat(32), scope: { repository, pr },
+      ...(matches ? { receiptState: "saved" } : {}) };
+  }
+  let paneText = "lane target baseline";
+  const openControl = async (legId: string): Promise<WebSocket> => {
+    const control = await openUplinkSocket(register, uplinkPort, machineSubprotocols(LANE_SECRET));
+    let fenceRequested = false;
+    control.on("message", (data: RawData) => {
+      const frame = frameOf(data);
+      if (frame.type === "connector.fence" && typeof frame.fence === "number") {
+        fenceRequested = true;
+        const fence = frame.fence;
+        const acknowledge = () => {
+          acknowledgedFences.push(fence);
+          control.send(serializeFrame({ type: "connector.fence.ack", fence, legId, daemonGeneration: 1 }));
+        };
+        if (report?.holdFence?.(legId, fence) === true) heldFences.push({ fence, acknowledge });
+        else acknowledge();
+      }
+      if (frame.type !== "connector.action.request") return;
+      const request = frame as unknown as ConnectorActionRequestFrame;
+      actionRequests.push(request);
+      if (request.action === "pane.input" || (request.action === "agent.prompt" && !request.payload.text.startsWith("/"))) {
+        paneText = `${paneText}\n${request.payload.text}`;
+      }
+      if (report?.holdReply?.(request) === true) return;
+      const result = steppedReviewReply(request) ?? (request.action === "pane.read"
+        ? { text: paneText + "\n" + composer, truncated: false } : { accepted: true });
+      control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action,
+        ...(report?.unsupportedClose && request.action === "pane.close"
+          ? { outcome: "unsupported", reason: { code: "unsupported-action" } } : { outcome: "ok", result }) } as ConnectorActionReplyFrame));
+    });
+    control.send(serializeFrame({
+      type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
+      daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+        ...(report?.autoCloseConfig !== undefined ? ["pane.close"] : []),
+        ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
+      ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
+    }));
+    control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+    await waitFor(() => fenceRequested, "the lane machine's fence request");
+    control.send(agentList("idle"));
+    return control;
+  };
+  const control = await openControl("lane-control");
+  return { config, sidecar, uplinkPort, control, openControl, acknowledgedFences, heldFences, actionRequests, register, corpus, stateHome, assertion: async (email, service, expiry) => {
+    assert.ok(keys);
+    return new SignJWT({ type: "app", email, ...(service === true ? { common_name: "fixture-service" } : {}) })
+      .setProtectedHeader({ alg: "RS256" }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG)
+      .setExpirationTime(expiry ?? "5m").sign(keys.privateKey);
+  } };
+}
+
+type Dial = Readonly<{ outcome: "opened"; socket: WebSocket } | { outcome: "refused"; statusCode: number }>;
+
+/** Dials a raw path, so a query or an encoded character reaches the server as written. */
+async function dialLane(world: World, rawPath: string, protocols: readonly string[], headers: Record<string, string> = {},
+  closeObserved?: (code: number) => void): Promise<Dial> {
+  const socket = new WebSocket(`ws://127.0.0.1:${String(world.uplinkPort)}${rawPath}`, [...protocols], { headers });
+  if (closeObserved !== undefined) socket.once("close", closeObserved);
+  socket.on("error", () => undefined);
+  const dial = await withTestDeadline(new Promise<Dial>((resolve) => {
+    socket.once("open", () => resolve({ outcome: "opened", socket }));
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      resolve({ outcome: "refused", statusCode: response.statusCode ?? 0 });
+    });
+    socket.once("error", () => resolve({ outcome: "refused", statusCode: 0 }));
+  }), `lane dial to ${rawPath}`);
+  if (dial.outcome === "opened") world.register(() => socket.terminate());
+  else socket.terminate();
+  return dial;
+}
+
+async function openLane(world: World, resumeToken?: string, secret = LANE_SECRET, capabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+  const dial = await dialLane(world, "/lane", machineSubprotocols(secret));
+  if (dial.outcome !== "opened") throw new Error(`the lane dial was refused with ${String(dial.statusCode)}`);
+  const messages: ServerMessage[] = [];
+  dial.socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
+  const hello = await runClientHello(dial.socket, {
+    requestId: "lane-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [...capabilities], timeoutMilliseconds: 2_000,
+    ...(resumeToken === undefined ? {} : { resumeToken }),
+  });
+  return { socket: dial.socket, messages, hello };
+}
+
+async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL]): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+  const socket = accessAssertion === undefined ? await openWebSocket(world.sidecar, protocols)
+    : new WebSocket(`ws://127.0.0.1:${world.sidecar.address.port}/ws`, [SIDECAR_AUTH_SUBPROTOCOL], {
+      origin: ALLOWED_ORIGIN, headers: { "cf-access-jwt-assertion": accessAssertion },
+    });
+  world.register(() => socket.terminate());
+  if (accessAssertion !== undefined) await withTestDeadline(once(socket, "open"), "operator browser opens");
+  const messages: ServerMessage[] = [];
+  socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
+  const hello = await runClientHello(socket, {
+    requestId: "browser-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [LEASE_RENEW_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY], timeoutMilliseconds: 2_000,
+  });
+  return { socket, messages, hello };
+}
+
+void test("a host naming a gateway machine secures the model-gateway folder under its injected state home, not the process one", async (context) => {
+  const processStateHome = await mkdtemp(join(tmpdir(), "cairn-compose-process-state-"));
+  const previousStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = processStateHome;
+  context.after(async () => {
+    if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousStateHome;
+    await rm(processStateHome, { recursive: true, force: true });
+  });
+  const world = await startWorld(context, { usage: true });
+  const gatewayFolder = (stateHome: string) => dirname(fleetGatewayCaPath(dirname(resolveFleetStatePath(undefined, { XDG_STATE_HOME: stateHome }))));
+  assert.equal((await fs.stat(gatewayFolder(world.stateHome))).isDirectory(), true, "the injected state home holds the secured folder");
+  await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
+});
+
+void test("operator and admitted machine WebSockets read the same usage states", async (context) => {
+  const world = await startWorld(context, { usage: true });
+  const request = { type: "usage.get", requestId: "read-usage", version: 1 };
+  for (const connection of [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world)]) {
+    const replyToUsage = () => connection.messages.find((message) => "requestId" in message && message.requestId === request.requestId);
+    connection.socket.send(JSON.stringify(request));
+    await waitFor(() => replyToUsage() !== undefined, "usage reply");
+    const reply = replyToUsage();
+    assert.partialDeepStrictEqual(reply?.type === "usage.snapshot" && decodeUsageSnapshot(reply.snapshot), { nextFreshnessInMs: null,
+      providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
+  }
+  assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+});
+
+void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", async (context) => {
+  const world = await startWorld(context, { usage: true });
+  const connections = [await openBrowser(world, await world.assertion(OPERATOR_EMAIL)), await openLane(world), await openLane(world, undefined, LANE_SECRET, [REPORT_QUEUED_CAPABILITY])];
+  const acknowledged = connections.map(({ messages }) => messages.find((message) => message.type === "hello.ack"))
+    .map((ack) => (ack?.type === "hello.ack" ? ack.capabilities.filter((capability) => capability === TRACKED_WORK_SLICES_CAPABILITY || capability === REPORT_QUEUED_CAPABILITY) : []));
+  assert.deepEqual(acknowledged, [[TRACKED_WORK_SLICES_CAPABILITY], [TRACKED_WORK_SLICES_CAPABILITY], [TRACKED_WORK_SLICES_CAPABILITY, REPORT_QUEUED_CAPABILITY]]);
+  const laneSendsSlices = LANE_MESSAGE_TYPES.has("tracked-work.summary.get") && LANE_MESSAGE_TYPES.has("tracked-work.slice.get");
+  assert.equal(acknowledged[1]?.includes(TRACKED_WORK_SLICES_CAPABILITY), laneSendsSlices, "a lane hears of slices exactly when it may send summary and slice reads");
+});
+
+void test("privileged routes refuse a different Access user, a token and an expired operator socket", async (context) => {
+  const world = await startWorld(context, { usage: true });
+  const other = await openBrowser(world, await world.assertion("viewer@example.invalid"));
+  const token = await openBrowser(world, undefined, [
+    SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url"),
+  ]);
+  const expired = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID, epoch: 1 };
+  const agent = { nodeId: LANE_NODE_ID, agentId: "lane-target-terminal", occurrenceId: "fixture-occurrence", epoch: 1 };
+  const requests = [
+    { type: "usage.get", version: 1 },
+    { type: "fleet.health.get", version: "1" },
+    { type: "fleet.join.answer", joinRequestId: "a".repeat(32), decision: "approve" },
+    { type: "operator.ask.request", operation: { action: "list", offset: 0 } },
+    { type: "lease.claim", nodeId: LANE_NODE_ID, sessionId: SESSION_ID },
+    { type: "session.prompt", ...target, takeover: true, prompt: "Do not type this" },
+    { type: "session.keys", ...target, effort: true, data: "\x1b[1;2A" },
+    { type: "agent.restart", ...agent, permissionMode: "default" },
+    { type: "agent.rename", ...agent, name: "changed" },
+    { type: "agent.parent.set", ...agent, parentNodeId: null, parentAgentId: null },
+    { type: "lease.release", ...target },
+    { type: "corpus.inbox", nodeId: world.config.daemon.nodeId, refusal: "operator-session-required" },
+    { type: "corpus.approval", nodeId: world.config.daemon.nodeId, controlEpoch: "old", request: { op: "read" }, refusal: "operator-session-required" },
+    { type: "agent.spawn.stuck.list", nodeId: LANE_NODE_ID },
+  ];
+  for (const connection of [other, token, expired]) {
+    if (connection === expired) context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 301_000 });
+    for (const request of requests) {
+      const message = { ...request, requestId: request.type };
+      delete message.refusal;
+      connection.socket.send(JSON.stringify(message));
+    }
+    const replies = () => connection.messages.filter(message => "requestId" in message
+      && requests.some(request => request.type === message.requestId));
+    await waitFor(() => new Set(replies().map(message => "requestId" in message && message.requestId)).size === requests.length, "authorization replies");
+    assert.deepEqual(replies().map(message => ["requestId" in message ? message.requestId : undefined, message.type === "error" ? message.code
+      : message.type === "corpus.approval.result" ? message.result.outcome : message.type]).sort(),
+      requests.map(({ type, refusal }) => [type, refusal ?? "unauthorized"]).sort());
+  }
+});
+
+function replyTo(messages: readonly ServerMessage[], requestId: string, type: string): ServerMessage | undefined {
+  return messages.find((message) => message.type === type && "requestId" in message && message.requestId === requestId);
+}
+
+void test("CAI-5905: a lane clears a parent only under its own lease, and a lease another owner holds stays with it", async (context) => {
+  const world = await startWorld(context, undefined, { parentSet: true });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the lane sees the agent");
+  const state = lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  if (state?.type !== "agent.state") throw new Error("the lane saw no agent");
+  const target = { nodeId: LANE_NODE_ID, agentId: state.agentId, occurrenceId: state.occurrenceId };
+  const lease = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+  const clearParent = (requestId: string, epoch: number) => lane.socket.send(JSON.stringify({
+    type: "agent.parent.set", requestId, ...target, epoch, parentNodeId: null, parentAgentId: null }));
+  const answer = async (connection: typeof lane, requestId: string): Promise<ServerMessage> => {
+    await waitFor(() => connection.messages.some(message => "requestId" in message && message.requestId === requestId), `the reply to ${requestId}`);
+    const reply = connection.messages.find(message => "requestId" in message && message.requestId === requestId);
+    if (reply === undefined) throw new Error(`no reply to ${requestId}`);
+    return reply;
+  };
+
+  clearParent("unleased", 1);
+  assert.partialDeepStrictEqual(await answer(lane, "unleased"), { type: "error", code: "no-lease" });
+
+  const browser = await openBrowser(world);
+  browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "browser-claim", ...lease }));
+  const held = await answer(browser, "browser-claim");
+  if (held.type !== "lease.granted") throw new Error("the browser holds no lease");
+  lane.socket.send(JSON.stringify({ type: "lease.claim", requestId: "lane-claim-held", ...lease }));
+  assert.equal((await answer(lane, "lane-claim-held")).type, "lease.rejected");
+  clearParent("held-elsewhere", held.epoch);
+  assert.partialDeepStrictEqual(await answer(lane, "held-elsewhere"), { type: "error", code: "no-lease" });
+  assert.equal(world.actionRequests.some(request => request.action === "agent.parent.set"), false);
+  browser.socket.send(JSON.stringify({ type: "lease.release", requestId: "browser-release", ...lease, epoch: held.epoch }));
+  assert.equal((await answer(browser, "browser-release")).type, "lease.released", "the browser kept its lease");
+
+  lane.socket.send(JSON.stringify({ type: "lease.claim", requestId: "lane-claim", ...lease }));
+  const granted = await answer(lane, "lane-claim");
+  if (granted.type !== "lease.granted") throw new Error("the lane holds no lease");
+  clearParent("leased", granted.epoch);
+  assert.partialDeepStrictEqual(await answer(lane, "leased"), { type: "agent.parent.set.result", outcome: "updated" });
+  assert.deepEqual(world.actionRequests.filter(request => request.action === "agent.parent.set").map(request => request.payload.parent), [null]);
+});
+
+void test("a lane dial with the machine's credential gets a browser hello and leaves that machine's connector attached and feeding", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  assert.equal(world.sidecar.connectorUplink?.hasControlLeg(LANE_NODE_ID), true);
+  assert.equal(world.control.readyState, WebSocket.OPEN);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  await waitFor(() => lane.messages.some((message) => message.type === "agent.state" && message.sessionId === SESSION_ID), "the lane's view of the agent");
+  const statesBefore = lane.messages.filter((message) => message.type === "agent.state").length;
+  world.control.send(agentList("blocked"));
+  await waitFor(() => lane.messages.filter((message) => message.type === "agent.state").length > statesBefore, "a feed update after the lane opened");
+  assert.equal(world.control.readyState, WebSocket.OPEN, "the connector leg is still the machine's leg");
+});
+
+void test("a composed sidecar pins a lane review post to the admitted checkpoint", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const world = await startWorld(context, {}, { reviewCheckpoint: true });
+  await waitFor(() => world.sidecar.connectorUplink?.actionCapabilitiesFor(LANE_NODE_ID).includes("review-round.checkpoint") === true,
+    "checkpoint capability");
+  const lane = await openLane(world);
+  const requestId = "post-review";
+  const reviewRound = { repository: "example/repo", pr: 17, round: 2 };
+  lane.socket.send(serializeFrame({ type: "operator.ask.request", requestId, operation: {
+    action: "post", id: randomUUID(), crew: "review", title: "Review round", body: "Review notes",
+    options: [], reviewRound, reviewAnswers: ["No", "Different causes", "Ran the current head"],
+  } }));
+  const findReply = () => lane.messages.find(message => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => findReply() !== undefined, "review post reply");
+  const reply = findReply();
+  assert.ok(reply?.type === "operator.ask.result" && reply.result.kind === "detail", JSON.stringify(reply));
+  const { ask } = reply.result;
+  assert.deepEqual(ask.reviewRound, { ...reviewRound, checkpoint: 1 });
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  browser.socket.send(serializeFrame({ type: "operator.ask.request", requestId: "approve-review", operation: {
+    action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND,
+  } }));
+  const write = () => world.actionRequests.find(request => request.action === "review-round.write");
+  await waitFor(() => write() !== undefined, "review receipt dispatch");
+  assert.ok(write()!.budgetMs >= 4_300);
+  assert.ok(world.actionRequests.filter(request => request.action === "review-round.checkpoint").every(request => request.budgetMs >= 4_300));
+  const detail = async (requestId: string) => {
+    browser.socket.send(serializeFrame({ type: "operator.ask.request", requestId, operation: { action: "get", id: ask.id } }));
+    const find = () => browser.messages.find(message => "requestId" in message && message.requestId === requestId);
+    await waitFor(() => find() !== undefined, "review ask detail");
+    return find();
+  };
+  await detail("before-review-retry");
+  const lookup = () => world.actionRequests.find(request => request.action === "review-round.checkpoint" && "receipt" in request.payload);
+  await waitFor(() => {
+    context.mock.timers.tick(5_000);
+    return lookup() !== undefined;
+  }, "review receipt lookup");
+  assert.partialDeepStrictEqual(lookup()?.payload, { receipt: { askId: ask.id, answeredAt: write()!.payload.receipt.answeredAt } });
+  assert.ok(lookup()!.budgetMs >= 4_300);
+  const database = new DatabaseSync(world.config.sidecar.fleet!.statePath + ".operator-asks", { readOnly: true });
+  try {
+    const getReceipt = database.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?");
+    await waitFor(() => getReceipt.get(ask.id)?.state === "saved", "saved review receipt");
+  } finally { database.close(); }
+  assert.partialDeepStrictEqual(await detail("after-review-retry"), { result: { ask: { reviewReceipt: "saved" } } });
+  assert.equal(world.actionRequests.filter(request => request.action === "review-round.write").length, 1);
+});
+
+void test("the operator answer to an inbox escalation is sent to the director's pane", async context => {
+  const world = await startWorld(context, {}, { boundPrompt: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "director-feed" }));
+  world.control.send(agentList("idle", []));
+  const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => state() !== undefined, "the director's feed row");
+  const agent = state();
+  assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
+  const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const request = async (connection: typeof lane, message: ClientMessage & { requestId: string }) => {
+    connection.socket.send(serializeFrame(message));
+    const reply = () => connection.messages.find(frame => "requestId" in frame && frame.requestId === message.requestId);
+    await waitFor(() => reply() !== undefined, message.requestId);
+    return reply();
+  };
+  const role = await request(browser, { type: "agent.roles.request", requestId: "director-role",
+    operation: { action: "set", ref, role: "director" } });
+  assert.equal(role?.type, "agent.roles.snapshot");
+  const designation = await request(browser, { type: "operator.ask.request", requestId: "set-director",
+    operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
+  assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  const id = randomUUID();
+  const posted = await request(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
+    operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
+  assert.ok(posted?.type === "director.inbox.result" && posted.result.kind === "entry");
+  const escalated = await request(lane, { type: "director.inbox.request", requestId: "escalate", paneId: PANE_ID,
+    operation: { action: "escalate", id } });
+  assert.ok(escalated?.type === "director.inbox.result" && escalated.result.kind === "entry" && escalated.result.entry.askId);
+  assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt").length, 0);
+  const opened = await request(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
+  assert.ok(opened?.type === "operator.ask.result" && opened.result.kind === "detail");
+  const { ask } = opened.result;
+  const answered = await request(browser, { type: "operator.ask.request", requestId: "answer-ask",
+    operation: { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Ship" } });
+  assert.ok(answered?.type === "operator.ask.result" && answered.result.kind === "detail");
+  assert.equal(answered.result.ask.delivery, "sending");
+  const prompt = () => world.actionRequests.find(frame => frame.action === "agent.prompt");
+  await waitFor(() => prompt() !== undefined, "the director receives the answer prompt");
+  assert.partialDeepStrictEqual(prompt(), { payload: {
+    paneId: PANE_ID, expectedAgent: { sessionId: SESSION_ID, terminalId: "lane-target-terminal" },
+  } });
+  assert.match(prompt()!.payload.text, /Ship/u);
+});
+
+void test("only the exact lane path with an admitted machine credential opens, and nothing else does", async (context) => {
+  const world = await startWorld(context);
+  for (const path of ["/laneXYZ", "/lane/", "/lane?x", "/%6Cane", "/LANE", "/lane/x"]) {
+    assert.equal((await dialLane(world, path, machineSubprotocols(LANE_SECRET))).outcome, "refused", path);
+  }
+  assert.equal((await dialLane(world, "/lane", machineSubprotocols("an-unknown-secret-value"))).outcome, "refused", "unknown credential");
+  assert.equal((await dialLane(world, "/lane", machineSubprotocols(LANE_SECRET), { Authorization: "Bearer x" })).outcome, "refused", "authorization header");
+  const passphrase = `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${Buffer.from("a-browser-passphrase").toString("base64url")}`;
+  assert.equal((await dialLane(world, "/lane", [SIDECAR_AUTH_SUBPROTOCOL, passphrase])).outcome, "refused", "browser passphrase");
+  assert.equal((await dialLane(world, "/lane", [...machineSubprotocols(LANE_SECRET), passphrase])).outcome, "refused", "machine credential with a browser passphrase");
+  assert.equal((await dialLane(world, "/lane", machineSubprotocols(LANE_SECRET))).outcome, "opened", "control: the exact path opens");
+});
+
+const reportTarget = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+const reportRequest = "cairn-report-prompt";
+
+function laneReport(lane: Awaited<ReturnType<typeof openLane>>, id: string, text = "REPORT lane DONE", requestId = reportRequest): void {
+  lane.socket.send(JSON.stringify({ type: "session.prompt", ...reportTarget, requestId, epoch: 1,
+    prompt: `${text} [send ${id}]`, takeover: true }));
+}
+
+function requestReportStatus(lane: Awaited<ReturnType<typeof openLane>>, reportId: string) {
+  const requestId = `status-${reportId}-${lane.messages.length}`;
+  lane.socket.send(JSON.stringify({ type: "report.status.get", ...reportTarget, requestId, reportId }));
+  return requestId;
+}
+
+async function readReportStatus(lane: Awaited<ReturnType<typeof openLane>>, requestId: string) {
+  const find = () => lane.messages.find(message => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => find() !== undefined, requestId);
+  const response = find();
+  assert.equal(response?.type, "report.status");
+  return response;
+}
+
+function reportStatus(lane: Awaited<ReturnType<typeof openLane>>, reportId: string) {
+  return readReportStatus(lane, requestReportStatus(lane, reportId));
+}
+
+const completingSession = "6d91c167-d0a1-4c29-b488-ace2ed867193";
+const completingLane: RawAgentSnapshot = {
+  agent: "codex", name: "completing-lane", role: "lane", parent_name: "lane-target", parent_node: LANE_NODE_ID,
+  pane_id: "completing-pane", terminal_id: "completing-terminal", workspace_id: "completing-workspace", agent_status: "working",
+  state_change_seq: 1, agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: completingSession },
+};
+
+function savedCompletingLane(extra: object = {}) {
+  return {
+    request: { requestId: "auto-close-fixture", nodeId: LANE_NODE_ID, name: completingLane.name, kind: "codex" },
+    id: "auto-close-fixture", principal: "fixture", digest: "digest", phase: "live", workingDirectory: "C:/work/lane",
+    binding: { paneId: completingLane.pane_id, terminalId: completingLane.terminal_id, workspaceId: completingLane.workspace_id },
+    live: { occurrenceId: "saved-occurrence", sessionId: completingSession, confirmed: true }, ...extra,
+  };
+}
+
+function endCompletingTurn(world: World): void {
+  world.control.send(agentList("idle", [{ ...completingLane, agent_status: "done", state_change_seq: 2 }]));
+}
+
+const doneReport = `completing-lane to lane-target: DONE ${"a".repeat(40)} none\nImplemented close timing`;
+
+async function autoCloseWorld(context: TestContext, options: NonNullable<Parameters<typeof startWorld>[2]> = {},
+  source: RawAgentSnapshot = completingLane) {
+  const timer = new ManualSourceTimer();
+  const diagnostics: string[] = [];
+  let now = 0;
+  const world = await startWorld(context, undefined, { autoCloseConfig: { enabled: true }, savedLane: savedCompletingLane(), ...options,
+    diagnostics, timing: { fenceReadinessClock: () => now, fenceReadinessTimer: (callback, delay) => {
+      const handle = timer.setTimeout(callback, delay);
+      return () => timer.clearTimeout(handle);
+    } } });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed" }));
+  world.control.send(agentList("idle", [source]));
+  const sender = () => lane.messages.filter(message => message.type === "agent.state").findLast(message => message.sessionId === completingSession);
+  await waitFor(() => sender()?.type === "agent.state", "the lane appears in the feed");
+  const finish = async () => {
+    endCompletingTurn(world);
+    await waitFor(() => sender()?.state !== "running", "the turn ends");
+  };
+  const advance = (milliseconds: number) => { now += milliseconds; timer.advance(milliseconds); };
+  const send = async (text = doneReport, id = "00005925", request = reportRequest) => {
+    laneReport(lane, id, text, request);
+    await waitFor(() => replyTo(lane.messages, request, "prompt.delivered") !== undefined, "the report was written");
+  };
+  const closes = () => world.actionRequests.filter(request => request.action === "pane.close");
+  const reopenNotices = () => world.actionRequests.filter(request => request.action === "agent.prompt" && request.payload.text.includes("lane reopen"));
+  const depart = async () => {
+    const occurrence = sender();
+    assert.ok(occurrence?.type === "agent.state");
+    world.control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed",
+      data: { pane_id: completingLane.pane_id, workspace_id: completingLane.workspace_id } } }));
+    await waitFor(() => lane.messages.some(message => message.type === "agent.gone" && message.occurrenceId === occurrence.occurrenceId),
+      "the feed confirms departure");
+  };
+  const released = () => lane.messages.some(message => message.type === "lease.released" && message.sessionId === completingSession);
+  const skipped = () => diagnostics.some(line => line.includes('"action":"skip"'));
+  const savedPhase = () => {
+    const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.lane-attempts.sqlite`, { readOnly: true });
+    try {
+      return database.prepare("SELECT json_extract(state, '$.phase') AS phase FROM lane_attempts WHERE request_id = ?")
+        .get("auto-close-fixture")?.phase;
+    } finally { database.close(); }
+  };
+  return { world, lane, timer, diagnostics, advance, sender, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase };
+}
+
+void test("a written DONE closes at 30 seconds and announces a reopen only after departure", async (context) => {
+  const { world, lane, timer, diagnostics, sender, finish, send, closes } = await autoCloseWorld(context,
+    { savedLane: savedCompletingLane({ replyFields: { permissionMode: "bypass" } }) });
+  await send();
+  assert.equal(timer.timeoutDelays().includes(30_000), false);
+  await finish();
+  assert.ok(timer.timeoutDelays().includes(30_000), diagnostics.filter(line => line.includes("lane-auto-close")).join("\n") || "the DONE arms after the turn ends");
+  timer.advance(29_999);
+  assert.deepEqual(closes(), []);
+  timer.advance(1);
+  await waitFor(() => closes().length === 1, "the pane close reaches its connector");
+  await waitFor(() => lane.messages.some(message => message.type === "lease.released" && message.sessionId === completingSession),
+    "accepted close releases its session lease");
+  assert.equal(world.actionRequests.filter(request => request.action === "agent.prompt").length, 1);
+  const occurrence = sender();
+  assert.ok(occurrence?.type === "agent.state");
+  world.control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed",
+    data: { pane_id: completingLane.pane_id, workspace_id: completingLane.workspace_id } } }));
+  const closeNotice = () => world.actionRequests.find(request => request.action === "agent.prompt" && request.payload.text.includes("lane reopen"));
+  await waitFor(() => closeNotice() !== undefined, "the parent gets a close notice after the pane departs");
+  const notice = closeNotice();
+  assert.ok(notice?.action === "agent.prompt");
+  assert.match(notice.payload.text, /cairn lane reopen completing-lane --machine lane-member --brief <file>/u);
+  assert.match(notice.payload.text, /bypass.*Implemented close timing/su);
+  assert.doesNotMatch(notice.payload.text, /--bypass/u);
+  const database = new DatabaseSync(`${world.config.sidecar.fleet!.statePath}.lane-attempts.sqlite`, { readOnly: true });
+  try {
+    const row = database.prepare("SELECT json_extract(state, '$.phase') AS phase, json_extract(state, '$.endedAt') AS ended FROM lane_attempts").get();
+    assert.equal(row?.phase, "done");
+    assert.ok(typeof row.ended === "string" && Number.isFinite(Date.parse(row.ended)));
+  } finally { database.close(); }
+  for (const takeover of [true, false]) {
+    const requestId = `send-to-closed-${String(takeover)}`;
+    lane.socket.send(JSON.stringify({ type: "session.prompt", nodeId: LANE_NODE_ID, sessionId: completingSession,
+      occurrenceId: occurrence.occurrenceId, requestId, epoch: 1, prompt: "Follow-up", takeover }));
+    await waitFor(() => replyTo(lane.messages, requestId, "error") !== undefined, "the closed lane refuses the send");
+    assert.partialDeepStrictEqual(replyTo(lane.messages, requestId, "error"), { code: "not-found",
+      message: "Lane closed. Run cairn lane reopen completing-lane --machine lane-member --brief <file>" });
+  }
+});
+
+void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" });
+  laneReport(rig.lane, "00005925", doneReport);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"), "report reaches the connector");
+  await rig.finish();
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  rig.advance(1_000);
+  const request = rig.world.actionRequests.find(request => request.action === "agent.prompt");
+  assert.ok(request);
+  rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId,
+    action: "agent.prompt", outcome: "ok", result: { accepted: true } }));
+  await waitFor(() => replyTo(rig.lane.messages, reportRequest, "prompt.delivered") !== undefined, "late write receipt");
+  rig.advance(29_999);
+  assert.deepEqual(rig.closes(), []);
+  rig.advance(1);
+  await waitFor(() => rig.closes().length === 1, "the later receipt's full window ends");
+});
+
+void test("an unconfirmed close records departure and offers reopen regardless of receipt order", async (context) => {
+  for (const order of ["departure first", "unknown reply first", "departure survives the observation deadline"] as const) await context.test(order, async sub => {
+    const { world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase } = await autoCloseWorld(sub,
+      { holdReply: request => request.action === "pane.close", killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 5_000 } });
+    await send();
+    await finish();
+    advance(30_000);
+    await waitFor(() => closes().length === 1, "the close is sent");
+    const request = closes()[0]!;
+    assert.ok(timer.timeoutDelays().includes(1_000));
+    if (order !== "unknown reply first") await depart();
+    const stillWatchingAfterDeparture = timer.timeoutDelays().includes(1_000);
+    if (order === "departure survives the observation deadline") {
+      assert.deepEqual(reopenNotices(), []);
+      advance(1_000);
+    }
+    world.control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId,
+      action: "pane.close", outcome: "unknown" }));
+    await waitFor(released, "the unknown reply releases the session lease");
+    if (order === "unknown reply first") {
+      assert.deepEqual(reopenNotices(), []);
+      await depart();
+    }
+    await waitFor(() => reopenNotices().length > 0 || skipped(), "the auto-close attempt settles");
+    assert.equal(savedPhase(), "done");
+    assert.equal(reopenNotices().length, 1);
+    if (order === "departure survives the observation deadline") assert.equal(stillWatchingAfterDeparture, false);
+  });
+});
+
+void test("a pre-send budget refusal cannot claim an independent departure", async (context) => {
+  const rig = await autoCloseWorld(context, { killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 1 },
+    minimumActionBudgetMs: 2 });
+  await rig.send();
+  await rig.finish();
+  rig.advance(30_000);
+  await waitFor(rig.released, "the locally refused close releases its lease");
+  assert.deepEqual(rig.closes(), []);
+  const watchSurvivedRefusal = rig.timer.timeoutDelays().includes(1_000);
+  await rig.depart();
+  await waitFor(() => rig.skipped() || rig.reopenNotices().length > 0, "the close decision is visible");
+  assert.deepEqual(rig.reopenNotices(), []);
+  assert.equal(rig.savedPhase(), "live");
+  assert.equal(watchSurvivedRefusal, false);
+});
+
+void test("a connector refusal cannot claim a departure observed while its reply was pending", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "pane.close" });
+  await rig.send();
+  await rig.finish();
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the close is sent");
+  await rig.depart();
+  rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: rig.closes()[0]!.requestId,
+    action: "pane.close", outcome: "refused", reason: { code: "budget-expired" } }));
+  await waitFor(() => rig.skipped() || rig.reopenNotices().length > 0, "the connector refusal settles");
+  await waitFor(rig.released, "the connector refusal releases the lease");
+  assert.deepEqual(rig.reopenNotices(), []);
+  assert.equal(rig.savedPhase(), "live");
+});
+
+void test("an unknown close without departure expires and leaves no watch across a feed reset", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "pane.close" });
+  await rig.send();
+  await rig.finish();
+  const target = rig.sender();
+  const parent = rig.lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  assert.ok(target?.type === "agent.state" && parent?.type === "agent.state");
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the close is sent");
+  rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: rig.closes()[0]!.requestId,
+    action: "pane.close", outcome: "unknown" }));
+  await waitFor(rig.released, "the unknown reply releases the session lease");
+  rig.advance(9_999);
+  assert.equal(rig.skipped(), false);
+  rig.advance(1);
+  assert.ok(rig.diagnostics.some(line => line.includes('"reason":"departure-unconfirmed"')));
+  assert.deepEqual(rig.timer.timeoutDelays(), []);
+  assert.equal(rig.savedPhase(), "live");
+  rig.world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable" }));
+  rig.world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  rig.world.control.send(agentList("idle"));
+  rig.world.control.send(agentList("working"));
+  await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID
+    && message.occurrenceId !== parent.occurrenceId && message.state === "running"), "the feed has processed the lists after reset");
+  assert.ok(!rig.lane.messages.some(message => message.type === "agent.gone" && message.occurrenceId === target.occurrenceId));
+  assert.deepEqual(rig.reopenNotices(), []);
+});
+
+void test("non-DONE, missing or mismatched senders, and non-lane roles never arm", async (context) => {
+  const cases = [
+    { label: "non-DONE", text: doneReport.replace(" none", " none extra") },
+    { label: "unprefixed", text: doneReport.split(": ")[1]! },
+    { label: "mismatched sender", text: doneReport.replace("completing-lane", "other-lane") },
+    { label: "different parent", text: doneReport, source: { ...completingLane, parent_name: "different-parent" } },
+    { label: "orchestrator", text: doneReport, source: { ...completingLane, role: "orchestrator" } as const },
+    { label: "director", text: doneReport, source: { ...completingLane, role: "director" } as const },
+  ];
+  for (const { label, text, source } of cases) await context.test(label, async sub => {
+    const rig = await autoCloseWorld(sub, undefined, source);
+    await rig.send(text);
+    await rig.finish();
+    assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+    rig.advance(30_000);
+    assert.deepEqual(rig.closes(), []);
+  });
+});
+
+void test("a later turn permanently cancels the close even if it writes its own DONE", async (context) => {
+  const rig = await autoCloseWorld(context);
+  await rig.send();
+  await rig.finish();
+  assert.ok(rig.timer.timeoutDelays().includes(30_000));
+  rig.world.control.send(agentList("idle", [{ ...completingLane, state_change_seq: 3 }]));
+  await waitFor(() => rig.sender()?.state === "running", "later turn starts");
+  assert.ok(rig.diagnostics.some(line => line.includes('"reason":"later-turn"')));
+  await rig.send(doneReport, "00005926", "later-done");
+  rig.world.control.send(agentList("idle", [{ ...completingLane, agent_status: "done", state_change_seq: 4 }]));
+  await waitFor(() => rig.sender()?.state !== "running", "later turn finishes");
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  rig.advance(30_000);
+  assert.deepEqual(rig.closes(), []);
+});
+
+void test("a delivered follow-up cancels auto-close before the feed observes a new turn", async (context) => {
+  const writes = [
+    { label: "prompt pending", message: { type: "session.prompt", prompt: "/follow-up" }, receipt: "prompt.delivered" },
+    { label: "raw input", message: { type: "session.input", data: "Follow-up" }, receipt: "input.accepted" },
+    { label: "terminal submit", message: { type: "session.keys", data: "Follow-up\r" }, receipt: "keys.accepted" },
+  ];
+  for (const { label, message, receipt } of writes) await context.test(label, async sub => {
+    const rig = await autoCloseWorld(sub);
+    await rig.send();
+    await rig.finish();
+    assert.ok(rig.timer.timeoutDelays().includes(30_000));
+    const browser = await openBrowser(rig.world);
+    const occurrence = rig.sender();
+    assert.equal(occurrence?.type, "agent.state");
+    const target = { nodeId: LANE_NODE_ID, sessionId: completingSession };
+    const response = async (requestId: string, type: string) => {
+      await waitFor(() => replyTo(browser.messages, requestId, type) !== undefined, `${requestId} returns ${type}`);
+      return replyTo(browser.messages, requestId, type);
+    };
+    browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "follow-up-claim", ...target }));
+    const lease = await response("follow-up-claim", "lease.granted");
+    assert.equal(lease?.type, "lease.granted");
+    const leased = { ...target, epoch: lease.epoch };
+    const occurrenceField = message.type === "session.prompt" ? { occurrenceId: occurrence.occurrenceId } : {};
+    browser.socket.send(JSON.stringify({ ...message, ...leased, ...occurrenceField, requestId: "follow-up" }));
+    await response("follow-up", receipt);
+    const armedAfterReceipt = rig.timer.timeoutDelays().includes(30_000);
+    if (message.type === "session.prompt") await response("follow-up", "prompt.pending");
+    browser.socket.send(JSON.stringify({ type: "lease.release", ...leased, requestId: "follow-up-release" }));
+    await response("follow-up-release", "lease.released");
+    rig.advance(30_000);
+    browser.socket.send(JSON.stringify({ type: "session.keys", ...leased, requestId: "after-close-deadline", data: "enter" }));
+    await response("after-close-deadline", "error");
+    assert.deepEqual(rig.closes().map(request => request.action), []);
+    assert.equal(armedAfterReceipt, false);
+    assert.equal(rig.savedPhase(), "live");
+    await rig.send(doneReport, "00005926", "follow-up-done");
+    assert.equal(rig.timer.timeoutDelays().includes(30_000), false, "another DONE cannot rearm the close");
+  });
+});
+
+async function confirmAutoCloseFollowUp(rig: Awaited<ReturnType<typeof autoCloseWorld>>, beforeReceipt?: () => Promise<void>) {
+  const browser = await openBrowser(rig.world);
+  const occurrence = rig.sender();
+  assert.equal(occurrence?.type, "agent.state");
+  const target = { nodeId: LANE_NODE_ID, sessionId: completingSession };
+  browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "claim", ...target }));
+  const granted = () => replyTo(browser.messages, "claim", "lease.granted");
+  await waitFor(() => granted() !== undefined, "the browser claims the follow-up lease");
+  const lease = granted();
+  assert.equal(lease?.type, "lease.granted");
+  const leased = { ...target, epoch: lease.epoch };
+  browser.socket.send(JSON.stringify({ type: "session.prompt", requestId: "follow-up", ...leased,
+    occurrenceId: occurrence.occurrenceId, prompt: "/use-30-seconds" }));
+  await beforeReceipt?.();
+  await waitFor(() => replyTo(browser.messages, "follow-up", "prompt.delivered") !== undefined, "the follow-up is written");
+  browser.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...leased }));
+  await waitFor(() => replyTo(browser.messages, "release", "lease.released") !== undefined, "the browser releases the lease");
+}
+
+async function startAutoCloseFollowUpTurn(rig: Awaited<ReturnType<typeof autoCloseWorld>>) {
+  rig.world.control.send(agentList("idle", [{ ...completingLane, state_change_seq: 3 }]));
+  await waitFor(() => rig.sender()?.state === "running", "the follow-up turn starts");
+}
+
+async function finishAutoCloseFollowUpTurn(rig: Awaited<ReturnType<typeof autoCloseWorld>>) {
+  rig.world.control.send(agentList("idle", [{ ...completingLane, agent_status: "done", state_change_seq: 4 }]));
+  await waitFor(() => rig.sender()?.state !== "running", "the follow-up turn finishes");
+}
+
+void test("a lane closes after a follow-up turn reports DONE", async (context) => {
+  const rig = await autoCloseWorld(context);
+  await rig.send("completing-lane to lane-target: Which timing should I use?");
+  await rig.finish();
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  await confirmAutoCloseFollowUp(rig);
+  await startAutoCloseFollowUpTurn(rig);
+  await rig.send(doneReport, "00005926", "follow-up-done");
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  await finishAutoCloseFollowUpTurn(rig);
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), true, "the follow-up turn's DONE arms auto-close");
+  rig.advance(29_999);
+  assert.deepEqual(rig.closes(), []);
+  rig.advance(1);
+  await waitFor(() => rig.closes().length === 1, "the follow-up pane closes after 30 seconds");
+});
+
+void test("a follow-up receipt keeps a turn already observed running eligible for auto-close", async (context) => {
+  const rig = await autoCloseWorld(context, {
+    holdReply: request => request.action === "agent.prompt" && request.payload.paneId === completingLane.pane_id,
+  });
+  await rig.finish();
+  await confirmAutoCloseFollowUp(rig, async () => {
+    const sent = () => rig.world.actionRequests.find(request => request.action === "agent.prompt"
+      && request.payload.paneId === completingLane.pane_id);
+    await waitFor(() => sent() !== undefined, "the connector has the follow-up before it acknowledges the write");
+    const request = sent();
+    assert.ok(request);
+    await startAutoCloseFollowUpTurn(rig);
+    rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId,
+      action: "agent.prompt", outcome: "ok", result: { accepted: true } }));
+  });
+  await rig.send(doneReport, "00005926", "follow-up-done");
+  await finishAutoCloseFollowUpTurn(rig);
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), true, "the receipt preserves the running turn's DONE");
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the follow-up pane closes");
+});
+
+void test("a confirmed follow-up replaces an armed close with a full window for its own DONE", async (context) => {
+  const rig = await autoCloseWorld(context);
+  await rig.send();
+  await rig.finish();
+  assert.ok(rig.timer.timeoutDelays().includes(30_000));
+  rig.advance(29_999);
+  assert.ok(rig.timer.timeoutDelays().includes(1));
+  await confirmAutoCloseFollowUp(rig);
+  assert.equal(rig.timer.timeoutDelays().includes(1), false, "the old close timer is canceled");
+  await startAutoCloseFollowUpTurn(rig);
+  await rig.send(doneReport, "00005926", "follow-up-done");
+  await finishAutoCloseFollowUpTurn(rig);
+  assert.ok(rig.timer.timeoutDelays().includes(30_000));
+  rig.advance(29_999);
+  assert.deepEqual(rig.closes(), []);
+  rig.advance(1);
+  await waitFor(() => rig.closes().length === 1, "only the fresh timer closes the pane");
+});
+
+void test("an unsupported close stays final after a confirmed follow-up", async (context) => {
+  const rig = await autoCloseWorld(context, { unsupportedClose: true });
+  await rig.send();
+  await rig.finish();
+  rig.advance(30_000);
+  await waitFor(() => rig.diagnostics.some(line => line.includes('"reason":"unsupported-kind"')), "the connector refuses the close");
+  await confirmAutoCloseFollowUp(rig);
+  await startAutoCloseFollowUpTurn(rig);
+  await rig.send(doneReport, "00005926", "follow-up-done");
+  await finishAutoCloseFollowUpTurn(rig);
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  rig.advance(30_000);
+  assert.equal(rig.closes().length, 1);
+});
+
+void test("the latest report of the sending turn decides whether it closes", async (context) => {
+  const rig = await autoCloseWorld(context);
+  await rig.send();
+  await rig.send("completing-lane to lane-target: Found another issue", "00005926", "newest-report");
+  await rig.finish();
+  assert.ok(rig.diagnostics.some(line => line.includes('"reason":"newer-report"')));
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  rig.advance(30_000);
+  assert.deepEqual(rig.closes(), []);
+});
+
+void test("keep-open, malformed and missing saved rows never arm", async (context) => {
+  for (const [reason, row] of [["keep-open", savedCompletingLane({ keepOpen: true })],
+    ["invalid-saved-row", savedCompletingLane({ keepOpen: false })], ["missing-saved-row", undefined]] as const) {
+    await context.test(reason, async sub => {
+      const rig = await autoCloseWorld(sub, { savedLane: row });
+      await rig.send();
+      await rig.finish();
+      assert.ok(rig.diagnostics.some(line => line.includes(`"reason":"${reason}"`)));
+      assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+      rig.advance(30_000);
+      assert.deepEqual(rig.closes(), []);
+    });
+  }
+});
+
+void test("a live child or a blocked or departed parent keeps the lane open at the deadline", async (context) => {
+  const child: RawAgentSnapshot = { ...completingLane, name: "child-lane", terminal_id: "child-terminal", pane_id: "child-pane",
+    parent_name: completingLane.name, agent_session: undefined };
+  for (const reason of ["live-child", "parent-blocked", "parent-departed"] as const) await context.test(reason, async sub => {
+    const rig = await autoCloseWorld(sub);
+    await rig.send();
+    await rig.finish();
+    const { control } = rig.world;
+    if (reason === "parent-departed") {
+      control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed", data: { pane_id: PANE_ID, workspace_id: "lane-target-workspace" } } }));
+      await waitFor(() => rig.lane.messages.some(message => message.type === "agent.gone" && message.sessionId === SESSION_ID), "parent departs");
+    } else {
+      const extra = reason === "live-child" ? [child] : [];
+      const parent = reason === "parent-blocked" ? "blocked" : "idle";
+      const ownRow = { ...completingLane, agent_status: "done" as const, state_change_seq: 2, native_columns: 101 };
+      control.send(agentList(parent, [ownRow, ...extra]));
+      await waitFor(() => rig.sender()?.nativeColumns === 101, "the updated roster is applied");
+    }
+    rig.advance(30_000);
+    await waitFor(() => rig.closes().length > 0 || rig.diagnostics.some(line => line.includes(`"reason":"${reason}"`)), "close decision");
+    assert.deepEqual(rig.closes(), []);
+  });
+});
+
+void test("a disconnected DONE report stays unconfirmed and leaves the lane open", async (context) => {
+  const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" && request.payload.text.includes(doneReport) });
+  laneReport(rig.lane, "00005925", doneReport);
+  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(doneReport)),
+    "the connector sees the report without acknowledging it");
+  await rig.finish();
+  const closed = once(rig.lane.socket, "close");
+  rig.lane.socket.close();
+  await withTestDeadline(closed, "the report sender disconnects");
+  const reconnected = await openLane(rig.world);
+  assert.equal((await reportStatus(reconnected, "00005925")).status, "possibly-written");
+  const notices = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt" && request.payload.text.includes("Automated notice:"));
+  await waitFor(() => notices().length === 1 || rig.diagnostics.some(line => line.startsWith("notice not sent")), "finished notice settles");
+  assert.equal(notices().length, 1, rig.diagnostics.join("\n"));
+  assert.ok(notices().some(request => request.action === "agent.prompt" && request.payload.text.includes("delivery is unconfirmed (send 00005925)")));
+  endCompletingTurn(rig.world);
+  rig.advance(30_000);
+  assert.equal(notices().length, 1);
+  assert.deepEqual(rig.closes(), []);
+});
+
+void test("auto-close defaults off, applies machine overrides and cancels on config reload", async (context) => {
+  for (const config of [undefined, { enabled: true, machines: { [LANE_NODE_ID]: false } },
+    { enabled: false, machines: { [LANE_NODE_ID]: true } }]) {
+    const enabled = config?.machines[LANE_NODE_ID] === true;
+    await context.test(config === undefined ? "absent config" : enabled ? "machine turns it on" : "machine turns it off", async sub => {
+      const rig = await autoCloseWorld(sub, { autoCloseConfig: config });
+      await rig.send();
+      await rig.finish();
+      assert.equal(rig.timer.timeoutDelays().includes(30_000), enabled);
+      if (enabled) {
+        const next = { ...rig.world.config, sidecar: { ...rig.world.config.sidecar, laneAutoClose: { enabled: false } } };
+        assert.notEqual((await rig.world.sidecar.reloadFleet(next)).kind, "refused");
+        assert.ok(rig.diagnostics.some(line => line.includes('"action":"cancel"') && line.includes('"reason":"disabled"')));
+      }
+      rig.advance(30_000);
+      assert.deepEqual(rig.closes(), []);
+    });
+  }
+});
+
+void test("an unsupported close is final for the lane", async (context) => {
+  const rig = await autoCloseWorld(context, { unsupportedClose: true });
+  await rig.send();
+  await rig.finish();
+  rig.advance(30_000);
+  await waitFor(() => rig.diagnostics.some(line => line.includes('"reason":"unsupported-kind"')), "connector declines close");
+  await rig.send(doneReport, "00005926", "another-report");
+  assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
+  rig.advance(30_000);
+  assert.equal(rig.closes().length, 1);
+});
+
+void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
+  const world = await startWorld(context);
+  const browser = await openBrowser(world);
+  const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
+  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "browser-feed" }));
+  await waitFor(() => browser.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the browser sees the agent");
+  browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "browser-claim", ...target }));
+  await waitFor(() => replyTo(browser.messages, "browser-claim", "lease.granted") !== undefined, "the browser's lease");
+  const browserLease = replyTo(browser.messages, "browser-claim", "lease.granted");
+  if (browserLease?.type !== "lease.granted") throw new Error("the browser holds no lease");
+
+  const lane = await openLane(world, undefined, OTHER_SECRET);
+  const beforeFirst = requestReportStatus(lane, "00000001");
+  laneReport(lane, "00000001", "REPORT first", "first");
+  laneReport(lane, "00000002", "REPORT second", "second");
+  assert.equal((await readReportStatus(lane, beforeFirst)).status, "unknown");
+  assert.equal((await reportStatus(lane, "00000002")).status, "queued");
+  assert.equal(world.actionRequests.some(request => request.action === "agent.prompt"), false);
+
+  browser.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...target, epoch: browserLease.epoch }));
+  await waitFor(() => replyTo(browser.messages, "release", "lease.released") !== undefined, "the original owner and epoch can release");
+  await waitFor(() => world.actionRequests.some(request => request.action === "agent.prompt"), "the first report reached the connector");
+  await waitFor(() => replyTo(lane.messages, "second", "prompt.delivered") !== undefined, "the second report is typed");
+  assert.deepEqual(world.actionRequests.flatMap(request => request.action === "agent.prompt" ? [request.payload.text] : []),
+    ["REPORT first [send 00000001] [from other-member]", "REPORT second [send 00000002] [from other-member]"]);
+  const grants = lane.messages.filter(message => message.type === "lease.granted")
+    .filter(message => ["first", "second"].includes(message.requestId));
+  assert.equal(grants.length, 2);
+  assert.notEqual(grants[0]?.ownerId, grants[1]?.ownerId);
+  assert.deepEqual(grants.map(grant => grant.epoch), [browserLease.epoch + 1, browserLease.epoch + 2]);
+  await waitFor(() => browser.messages.some(message => message.type === "lease.released"
+    && message.epoch === browserLease.epoch + 2), "the observer saw the second report lease settle");
+  assert.deepEqual(browser.messages.filter(message => message.type === "lease.granted"
+    && ["first", "second"].includes(message.requestId)).map(message => "requestId" in message && message.requestId), []);
+  const receipt = await reportStatus(lane, "00000001");
+  assert.equal(receipt.status, "written");
+  assert.ok(receipt.attemptId);
+  assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
+});
+
+void test("a fresh report claim and delivery reuse the acknowledged fence and settle once with no pending reply", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world, undefined, OTHER_SECRET);
+  const initialAcks = [...world.acknowledgedFences];
+  assert.equal(initialAcks.length, 1);
+  laneReport(lane, "00000015", "/report");
+  await waitFor(() => replyTo(lane.messages, reportRequest, "prompt.delivered") !== undefined, "write receipt");
+  const delivered = replyTo(lane.messages, reportRequest, "prompt.delivered");
+  assert.equal(delivered?.type, "prompt.delivered");
+  lane.socket.send(JSON.stringify({ type: "lease.release", ...reportTarget, requestId: "cancel-report", epoch: delivered.epoch }));
+  assert.equal((await reportStatus(lane, "00000015")).status, "written");
+  // The plane frees the report lease at the write receipt, so the sender's own release finds none.
+  await waitFor(() => replyTo(lane.messages, "cancel-report", "lease.rejected") !== undefined, "late release answered");
+  assert.partialDeepStrictEqual(replyTo(lane.messages, "cancel-report", "lease.rejected"), { reason: "no-lease" });
+  assert.equal(lane.messages.filter(frame => frame.type === "prompt.pending" && frame.requestId === reportRequest).length, 0);
+  assert.deepEqual(world.actionRequests.filter(request => request.action === "agent.prompt").map(request => request.fence), initialAcks);
+  assert.deepEqual(world.acknowledgedFences, initialAcks);
+});
+
+void test("a disconnected report stays possibly written and the successor waits for its replacement-leg fence", async (context) => {
+  let hold = false;
+  const world = await startWorld(context, undefined, {
+    holdFence: () => hold,
+    holdReply: request => request.action === "agent.prompt" && request.payload.text.includes("00000003"),
+  });
+  const source = await openLane(world, undefined, OTHER_SECRET);
+  laneReport(source, "00000003");
+  await waitFor(() => world.actionRequests.some(request => request.action === "agent.prompt"), "first write reached connector");
+  hold = true;
+  source.socket.close();
+  await waitFor(() => world.heldFences.length === 1, "disconnect raised the release fence");
+
+  const reconnected = await openLane(world, undefined, OTHER_SECRET);
+  assert.notEqual(reconnected.hello.ownerId, source.hello.ownerId);
+  assert.equal((await reportStatus(reconnected, "00000003")).status, "possibly-written");
+  const differentMachine = await openLane(world);
+  assert.equal((await reportStatus(differentMachine, "00000003")).status, "unknown");
+  laneReport(reconnected, "00000003", "must not replay", "duplicate");
+  await waitFor(() => replyTo(reconnected.messages, "duplicate", "error") !== undefined, "duplicate report refused");
+  laneReport(reconnected, "00000004");
+  assert.equal((await reportStatus(reconnected, "00000004")).status, "queued");
+
+  const oldLegClosed = once(world.control, "close");
+  world.control.close();
+  await withTestDeadline(oldLegClosed, "old control leg closes before replacement");
+  const replacement = await world.openControl("replacement");
+  const [released, replacementFence] = world.heldFences;
+  assert.ok(released && replacementFence);
+  replacement.send(serializeFrame({ type: "connector.fence.ack", fence: released.fence, legId: "replacement", daemonGeneration: 1 }));
+  assert.equal((await reportStatus(reconnected, "00000003")).status, "possibly-written");
+  assert.equal((await reportStatus(reconnected, "00000004")).status, "queued");
+  assert.equal(world.actionRequests.filter(request => request.action === "agent.prompt").length, 1);
+  replacementFence.acknowledge();
+  await waitFor(() => world.actionRequests.filter(request => request.action === "agent.prompt").length === 2, "successor report typed");
+  assert.deepEqual(world.actionRequests.flatMap(request => request.action === "agent.prompt" ? [request.fence] : []),
+    [released.fence - 1, replacementFence.fence]);
+  assert.equal(world.heldFences.length, 2);
+  assert.equal((await reportStatus(reconnected, "00000004")).status, "written");
+});
+
+void test("a lane report in flight at shutdown is delivered before its socket closes with 1012, while /healthz answers 503", async (context) => {
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, {
+    holdReply: request => request.action === "agent.prompt",
+    diagnostics,
+  });
+  const lane = await openLane(world, undefined, OTHER_SECRET);
+  const laneClosed = new Promise<number>((resolve) => { lane.socket.once("close", (code: number) => resolve(code)); });
+  laneReport(lane, "00000030");
+  await waitFor(() => world.actionRequests.some(request => request.action === "agent.prompt"), "the report reached the connector");
+  const closing = world.sidecar.close();
+  const health = await fetch(`http://127.0.0.1:${String(world.sidecar.address.port)}${SIDECAR_HEALTHZ_PATH}`);
+  assert.equal(health.status, 503);
+  assert.partialDeepStrictEqual(await health.json(), { status: "unavailable", ready: false });
+  assert.equal(lane.socket.readyState, WebSocket.OPEN, "a lane with a report running keeps its socket through the drain");
+  const held = world.actionRequests.find(request => request.action === "agent.prompt");
+  assert.ok(held);
+  world.control.send(serializeFrame({ type: "connector.action.reply", requestId: held.requestId, action: held.action, outcome: "ok", result: { accepted: true } }));
+  await waitFor(() => replyTo(lane.messages, reportRequest, "prompt.delivered") !== undefined, "the in-flight report is delivered");
+  assert.equal(await withTestDeadline(laneClosed, "the lane socket closes"), 1012);
+  await withTestDeadline(closing, "the sidecar closes");
+  assert.deepEqual(diagnostics.filter(line => /sender disconnected|delivery is unconfirmed/u.test(line)), []);
+  assert.equal(world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes("unconfirmed")), false);
+});
+
+void test("report queue caps count and UTF-8 bytes and reclaims expired or disconnected requests", async (context) => {
+  const timer = new ManualSourceTimer();
+  let now = 0;
+  const world = await startWorld(context, undefined, { timing: { fenceReadinessClock: () => now,
+    fenceReadinessTimer: (callback, delay) => {
+      const handle = timer.setTimeout(callback, delay);
+      return () => timer.clearTimeout(handle);
+    } } });
+  const browser = await openBrowser(world);
+  browser.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
+  await waitFor(() => replyTo(browser.messages, "hold", "lease.granted") !== undefined, "browser hold");
+  const lane = await openLane(world, undefined, OTHER_SECRET);
+  const refusals = [
+    { limit: "UTF-8 byte limit", id: "00000010", text: "é".repeat(132_000), queued: 0 },
+    { limit: "report count limit", id: "00000011", text: "REPORT overflow", queued: 32 },
+  ];
+  for (const { limit, id, text, queued } of refusals) {
+    for (let index = 0; index < queued; index += 1) laneReport(lane, (0x11111110 + index).toString(16));
+    laneReport(lane, id, text, limit);
+    assert.equal((await reportStatus(lane, id)).status, "unknown", limit);
+    assert.partialDeepStrictEqual(replyTo(lane.messages, limit, "error"), { code: "input-overloaded" }, limit);
+  }
+  now = REPORT_HOLD_MS;
+  timer.advance(now);
+  assert.equal((await reportStatus(lane, "11111110")).status, "not-sent");
+  assert.deepEqual(timer.timeoutDelays(), []);
+
+  laneReport(lane, "00000012", "é".repeat(100_000));
+  assert.equal((await reportStatus(lane, "00000012")).status, "queued");
+  const closed = once(lane.socket, "close");
+  lane.socket.close();
+  await withTestDeadline(closed, "queued reporter closed");
+  const successor = await openLane(world, undefined, OTHER_SECRET);
+  const previous = await reportStatus(successor, "00000012");
+  assert.equal(previous.status, "not-sent");
+  assert.ok(previous.attemptId);
+  now += 1;
+  timer.advance(now);
+  laneReport(successor, "00000012", "é".repeat(100_000));
+  const retry = await reportStatus(successor, "00000012");
+  assert.equal(retry.status, "queued");
+  assert.ok(retry.attemptId);
+  assert.notEqual(retry.attemptId, previous.attemptId);
+  assert.equal((await reportStatus(successor, previous.attemptId)).status, "not-sent");
+
+  now += REPORT_HOLD_MS;
+  timer.advance(REPORT_HOLD_MS);
+  assert.equal((await reportStatus(successor, previous.attemptId)).status, "unknown");
+  assert.partialDeepStrictEqual(await reportStatus(successor, "00000012"), { status: "not-sent", attemptId: retry.attemptId });
+});
+
+void test("removing the machine from the fleet closes its live lane sockets", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  const closed = new Promise<number>((resolve) => lane.socket.once("close", (code) => resolve(code)));
+  const removal = await world.sidecar.reloadFleet({
+    ...world.config,
+    sidecar: { ...world.config.sidecar, fleet: { ...world.config.sidecar.fleet!, machines: world.config.sidecar.fleet!.machines.filter((machine) => machine.nodeId !== LANE_NODE_ID) } },
+  });
+  assert.equal(removal.kind, "applied");
+  assert.equal(await withTestDeadline(closed, "the revoked lane's close"), CONNECTOR_CLOSE_REVOKED_CODE);
+});
+
+type ProfileReply = {
+  head: { revision: string; epoch: string };
+  base: unknown;
+  digest: string;
+  id: string;
+  revisions: Array<{ id: string; parent: string; rollbackOf: string; files: unknown[] }>;
+  error: string;
+  notice?: string;
+};
+
+async function profileReply(response: Response): Promise<ProfileReply> {
+  return await response.json() as ProfileReply;
+}
+
+/** The sidecar also pushes action requests on the control leg, so the next frame is not necessarily the reply. */
+function profileReplyFrame(control: WebSocket, requestId: string): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const onMessage = (data: RawData): void => {
+      const frame = frameOf(data);
+      if (frame.type !== "connector.agent-profile.reply" || frame.requestId !== requestId) return;
+      control.off("message", onMessage);
+      resolve(frame);
+    };
+    control.on("message", onMessage);
+  });
+}
+
+async function profileLane(world: World, frame: Record<string, unknown>, secret = LANE_SECRET): Promise<Record<string, unknown>> {
+  const dial = await dialLane(world, "/lane", [...machineSubprotocols(secret), LANE_PROFILE_SUBPROTOCOL]);
+  assert.equal(dial.outcome, "opened");
+  const result = new Promise<Record<string, unknown>>((resolve) => dial.socket.once("message", (data: RawData) => resolve(frameOf(data))));
+  const closed = new Promise<void>((resolve) => dial.socket.once("close", () => resolve()));
+  dial.socket.send(JSON.stringify(frame));
+  const [reply] = await withTestDeadline(Promise.all([result, closed]), "profile lane reply");
+  return reply;
+}
+
+function profileControl(world: World) {
+  const base = `http://127.0.0.1:${world.sidecar.address.port}/cairn/profile`;
+  return {
+    base,
+    call: async (action: string, value = "", body?: string | Uint8Array) => {
+      const url = new URL(base + "/control");
+      url.search = new URLSearchParams({ action, value }).toString();
+      return fetch(url, { method: "POST", headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+        ...(body === undefined ? {} : { body: typeof body === "string" ? body : new Uint8Array(body) }) });
+    },
+  };
+}
+
+function draftProfile(base: unknown, content: string): string {
+  return JSON.stringify({ base, files: [{ kind: "markdown", path: "AGENTS.md", content }] });
+}
+
+async function ageProposal(world: World, digest: string): Promise<void> {
+  await utimes(join(world.corpus, ".cairn-agent-profile", "proposals", digest + ".json"), 0, 0);
+}
+
+void test("a managed lane submits a private draft and lacks operator authority", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, { sharedAuthor: true, separation: () => Promise.reject(new Error("unreadable root")) });
+  const { base, call } = profileControl(world);
+  const history = await profileLane(world, { type: "profile.read", requestId: "history" });
+  assert.equal(history.type, "profile.result");
+  const reply = await profileLane(world, {
+    type: "profile.propose", requestId: "proposal", document: draftProfile((JSON.parse(String(history.data)) as ProfileReply).head, "Review the lane."),
+  });
+  assert.equal(reply.type, "profile.result");
+  const proposal = JSON.parse(String(reply.data)) as ProfileReply;
+  assert.match(proposal.digest, /^[a-f0-9]{64}$/u);
+  assert.deepEqual((await profileReply(await call("history"))).revisions, []);
+  const protocols = [...machineSubprotocols(LANE_SECRET), LANE_PROFILE_SUBPROTOCOL];
+  const firstConnection = await dialLane(world, "/lane", protocols);
+  assert.equal(firstConnection.outcome, "opened");
+  const overflow = Promise.withResolvers<number>();
+  await dialLane(world, "/lane", protocols, {}, overflow.resolve);
+  assert.equal(await withTestDeadline(overflow.promise, "overflow profile connection closes"), 1006);
+  const firstClosed = Promise.withResolvers<void>();
+  firstConnection.socket.once("close", () => firstClosed.resolve());
+  firstConnection.socket.close();
+  await withTestDeadline(firstClosed.promise, "first profile connection closes");
+  const oversizedId = await profileLane(world, { type: "profile.read", requestId: "r".repeat(257) });
+  assert.equal(oversizedId.requestId, "profile");
+  assert.equal(oversizedId.message, "Profile request ID exceeds the size limit.");
+  const invalid = Buffer.from(draftProfile(proposal.base, "x"));
+  invalid[invalid.lastIndexOf(120)] = 255;
+  assert.equal((await profileReply(await call("propose", "", invalid))).error, "Profile proposal requires UTF-8.");
+  assert.equal((await profileLane(world, { type: "profile.read", requestId: "epoch", epoch: "old" })).message,
+    "Profile export requires an epoch and revision.");
+  const kill = await profileLane(world, { type: "agent.kill", requestId: "kill", nodeId: LANE_NODE_ID, agentId: "fixture-agent",
+    sessionId: SESSION_ID, occurrenceId: "fixture-occurrence", paneId: PANE_ID, epoch: 1 });
+  assert.equal(kill.message, "Profile action requires operator confirmation.");
+  const draftFrame = (content: string) => ({ type: "profile.propose", requestId: "draft", document: draftProfile(proposal.base, content) });
+  const host = await profileReply(await call("propose", "", draftFrame("Review the lane.").document));
+  assert.match(host.digest, /^[a-f0-9]{64}$/u);
+  assert.notEqual(host.digest, proposal.digest);
+  assert.equal((await profileLane(world, draftFrame("Another draft."))).type, "profile.result");
+  assert.equal((await profileLane(world, draftFrame("Excess draft."))).message, "Profile lane draft limit reached.");
+  assert.equal((await profileLane(world, draftFrame("Review the lane."))).data, reply.data);
+  await ageProposal(world, proposal.digest);
+  assert.equal((await profileLane(world, draftFrame("Excess draft."))).type, "profile.result");
+  assert.deepEqual((await profileReply(await call("history"))).head, proposal.base);
+  assert.equal((await profileLane(world, draftFrame("Another member draft."), OTHER_SECRET)).type, "profile.result");
+  for (const action of ["publish", "rollback", "restore"]) {
+    assert.equal((await fetch(base + "/control?action=" + action, { method: "POST", headers: {
+      authorization: `Bearer ${LANE_SECRET}`,
+    } })).status, 403);
+    const refusal = await call(action, proposal.digest);
+    assert.equal((await profileReply(refusal)).error, "Profile storage isolation is unverified.");
+  }
+  assert.equal((await fetch(base + "/proposal?digest=" + proposal.digest)).status, 403);
+}));
+
+async function profileReview(world: World) {
+  const { base, call } = profileControl(world);
+  const assertion = await world.assertion(OPERATOR_EMAIL);
+  const headers = { "cf-access-jwt-assertion": assertion };
+  const stage = async (action: string, value: string, body?: Uint8Array) => {
+    const response = await call(action, value, body);
+    assert.equal(response.status, 200);
+    const { id, notice } = await profileReply(response);
+    assert.equal(notice, ACCEPTED_GAP_NOTICE, action);
+    const url = base + "/" + String(id);
+    const review = await fetch(url, { headers });
+    assert.equal(review.status, 200);
+    assert.equal(review.headers.get("referrer-policy"), "same-origin");
+    assert.match(review.headers.get("content-security-policy") ?? "", /script-src 'none'/u);
+    const html = await review.text();
+    const confirmation = html.match(/name="confirmation" value="([^"]+)"/u)?.[1];
+    assert.ok(confirmation);
+    assert.equal((await fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
+      authorization: `Bearer ${LANE_SECRET}` }, body: new URLSearchParams({ confirmation }) })).status, 403);
+    return { url, confirmation, html };
+  };
+  const confirm = ({ url, confirmation }: { url: string; confirmation: string }, claims = assertion, extra = {}) =>
+    fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": claims },
+      body: new URLSearchParams({ confirmation, ...extra }) });
+  const propose = async (content: string): Promise<string> => {
+    const { head } = await profileReply(await call("history"));
+    const response = await call("propose", "", draftProfile(head, content));
+    assert.equal(response.status, 200);
+    return (await profileReply(response)).digest;
+  };
+  return { base, call, assertion, headers, stage, confirm, propose };
+}
+
+void test("operator confirmation binds action, head and backup bytes", (context) => withSharedPowerShell(async () => {
+  let separated = true;
+  const world = await startWorld(context, {
+    separation: () => separated ? Promise.resolve("accepted-gap" as const) : Promise.reject(new Error("unreadable root")),
+  });
+  const { base, call, assertion, headers, stage, confirm, propose } = await profileReview(world);
+  const other = await world.assertion("other@cairn.invalid");
+  const service = await world.assertion(OPERATOR_EMAIL, true);
+
+  const expiredDraft = await propose("First <script>draft</script>.");
+  const expiredReview = await stage("publish", expiredDraft);
+  await ageProposal(world, expiredDraft);
+  assert.equal((await fetch(expiredReview.url, { headers })).status, 409);
+  const firstDraft = await propose("First <script>draft</script>.");
+  assert.equal((await profileReply(await confirm(expiredReview))).error, "Proposal not found");
+  assert.notEqual(firstDraft, expiredDraft);
+  assert.notEqual((await call("review", "unknown")).status, 200);
+  assert.notEqual((await call("rollback", "unknown")).status, 200);
+  const denied = await stage("publish", firstDraft);
+  assert.match(denied.html, /&lt;script&gt;draft&lt;\/script&gt;/u);
+  separated = false;
+  assert.equal((await profileReply(await confirm(denied))).error, "Profile storage isolation is unverified.");
+  separated = true;
+  const publish = await stage("publish", firstDraft);
+  const abandoned = await stage("publish", firstDraft);
+  assert.notEqual(abandoned.url, publish.url);
+  assert.equal((await call("cancel", new URL(abandoned.url).pathname.split("/").at(-1))).status, 200);
+  const otherHeaders = { "cf-access-jwt-assertion": other };
+  const proposalUrl = base + "/proposal?digest=" + firstDraft;
+  assert.equal((await fetch(proposalUrl, { headers })).status, 200);
+  assert.equal((await fetch(proposalUrl, { headers: otherHeaders })).status, 403);
+  assert.equal((await fetch(publish.url, { headers: otherHeaders })).status, 403);
+  assert.equal((await confirm(publish, other)).status, 403);
+  assert.equal((await confirm(publish, service)).status, 403);
+  assert.equal((await fetch(publish.url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
+    authorization: `Bearer ${PROFILE_TOKEN}` }, body: new URLSearchParams({ confirmation: publish.confirmation }) })).status, 403);
+  assert.equal((await confirm(publish, assertion, { action: "restore" })).status, 409);
+  const first = await profileReply(await confirm(publish));
+  assert.equal(typeof first.head.revision, "string");
+  const desired = profileReplyFrame(world.control, "published-profile");
+  world.control.send(serializeFrame({ type: "connector.agent-profile.request", requestId: "published-profile", request: { operation: "desired" } }));
+  assert.deepEqual((await withTestDeadline(desired, "published profile")).result, {
+    outcome: "desired", identity: first.head, manifest: { version: 1, entries: [{ path: "AGENTS.md", sha256: createHash("sha256").update("First <script>draft</script>.").digest("hex") }] },
+  });
+  assert.equal((await confirm(publish)).status, 409);
+  const secondDraft = await propose("Second draft.");
+  const second = await profileReply(await confirm(await stage("publish", secondDraft)));
+  const historical = { type: "profile.read", requestId: "resume-pin", epoch: first.head.epoch, revision: first.head.revision };
+  const writer = new DatabaseSync(join(dirname(world.corpus), "profile-lock.db"));
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    assert.equal((await profileLane(world, historical)).message, "Profile writer is busy");
+  } finally { writer.close(); }
+  const approval = JSON.parse(String((await profileLane(world, historical)).data)) as { base: unknown };
+  assert.deepEqual(approval.base, first.head);
+  const backupPath = join(world.corpus, ".cairn-agent-profile", "approved.json");
+  const earlierBytes = await readFile(backupPath);
+  const earlierBackup = await profileReply(await call("verify-backup", "", earlierBytes));
+  const staleRestore = await stage("restore", earlierBackup.digest, earlierBytes);
+  const rollback = await stage("rollback", first.head.revision);
+  assert.equal((await confirm({ ...rollback, confirmation: publish.confirmation })).status, 409);
+  const rolledBack = await profileReply(await confirm(rollback));
+  assert.notEqual(rolledBack.head.revision, first.head.revision);
+  assert.equal((await profileReply(await confirm(staleRestore))).error, "Profile head changed");
+  const afterRollback = (await profileReply(await call("history"))).revisions;
+  assert.deepEqual(afterRollback.at(-1)?.files, afterRollback[0]?.files);
+  assert.equal(afterRollback.at(-1)?.parent, second.head.revision);
+  assert.equal(afterRollback.at(-1)?.rollbackOf, first.head.revision);
+  const bytes = await readFile(backupPath);
+  const verified = await profileReply(await call("verify-backup", "", bytes));
+  const changed = await call("restore", verified.digest, earlierBytes);
+  assert.equal((await profileReply(changed)).error, "Verified backup changed.");
+  const restored = await profileReply(await confirm(await stage("restore", verified.digest, bytes)));
+  assert.equal(restored.head.revision, rolledBack.head.revision);
+  assert.notEqual(restored.head.epoch, rolledBack.head.epoch);
+  assert.equal((await profileLane(world, historical)).message, "Profile epoch changed");
+  const recovered = await profileReply(await confirm(await stage("restore", earlierBackup.digest, earlierBytes)));
+  assert.deepEqual((await profileReply(await call("history"))).revisions, earlierBackup.revisions);
+  const firstPending = await profileReply(await call("restore", verified.digest, bytes));
+  const secondPending = await profileReply(await call("restore", earlierBackup.digest, earlierBytes));
+  assert.ok(firstPending.id && secondPending.id);
+  const proposal = { type: "profile.propose", requestId: "capacity", document: draftProfile(recovered.head, "Next draft.") };
+  const overloaded = await profileLane(world, proposal);
+  assert.equal(overloaded.message, "Profile request capacity reached.");
+  assert.equal((await call("cancel", firstPending.id)).status, 200);
+  assert.equal((await profileLane(world, proposal)).type, "profile.result");
+}));
+
+// The sidecar binary runs inside one shared PowerShell session, so the composed world does too.
+void test("the production separation check reaches operator confirmation for publish, rollback and restore", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, {});
+  const { call, stage, confirm, propose } = await profileReview(world);
+  const first = await profileReply(await confirm(await stage("publish", await propose("First draft."))));
+  const firstBytes = await readFile(join(world.corpus, ".cairn-agent-profile", "approved.json"));
+  const second = await profileReply(await confirm(await stage("publish", await propose("Second draft."))));
+  const rolledBack = await profileReply(await confirm(await stage("rollback", first.head.revision)));
+  assert.notEqual(rolledBack.head.revision, second.head.revision);
+  const backup = await profileReply(await call("verify-backup", "", firstBytes));
+  const restored = await profileReply(await confirm(await stage("restore", backup.digest, firstBytes)));
+  assert.equal(restored.head.revision, first.head.revision);
+}));
+
+void test("profile review links require a configured Access operator", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, { omitOperatorEmail: true });
+  const { call, propose } = await profileReview(world);
+  const draft = await propose("Review configuration.");
+  for (const action of ["review", "publish"]) {
+    const refused = await call(action, draft);
+    assert.equal(refused.status, 409, action);
+    assert.equal((await profileReply(refused)).error, "Profile operator email is missing.");
+  }
+}));
+
+void test("profile replace refuses expired operator approval and a changed head after staging bytes", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, {});
+  const { call, stage, confirm, propose } = await profileReview(world);
+  const profileDirectory = join(await fs.realpath(world.corpus), ".cairn-agent-profile");
+  const approvedPath = join(profileDirectory, "approved.json");
+  const lock = new DatabaseSync(join(dirname(world.corpus), "profile-lock.db"));
+  world.register(() => lock.close());
+  const now = Date.now();
+  context.mock.timers.enable({ apis: ["Date"], now });
+  const expiry = Math.floor(now / 1_000) + 60;
+  const expiring = await world.assertion(OPERATOR_EMAIL, false, expiry);
+  const expireAccess = () => context.mock.timers.setTime(expiry * 1_000);
+  const open = fs.open;
+  let expiryOnOpen: string | undefined;
+  let afterSync: (() => void | Promise<void>) | undefined;
+  const intercepted = context.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    const path = args[0];
+    if (expiryOnOpen !== undefined && path === expiryOnOpen) {
+      expiryOnOpen = undefined;
+      expireAccess();
+    }
+    if (typeof path === "string" && dirname(path) === profileDirectory && basename(path).startsWith(".profile-")) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        const step = afterSync;
+        afterSync = undefined;
+        await step?.();
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  context.after(() => { intercepted.mock.restore(); syncBuiltinESMExports(); });
+  const expiredApproval = async (action: string, review: Awaited<ReturnType<typeof stage>>) => {
+    const before = await readFile(approvedPath);
+    afterSync = () => {
+      assert.throws(() => lock.exec("BEGIN IMMEDIATE"), /database is locked/u);
+      expireAccess();
+    };
+    const refused = await confirm(review, expiring);
+    context.mock.timers.setTime(now);
+    assert.equal(refused.status, 409, action);
+    assert.equal((await profileReply(refused)).error, "Profile operator sign-in expired.");
+    assert.equal(afterSync, undefined);
+    assert.deepEqual(await readFile(approvedPath), before);
+    assert.equal((await fs.readdir(profileDirectory)).some((name) => name.endsWith(".tmp")), false);
+  };
+
+  const firstDraft = await propose("First approved draft.");
+  const firstReview = await stage("publish", firstDraft);
+  expiryOnOpen = join(profileDirectory, "proposals", firstDraft + ".json");
+  const stalePreview = await fetch(firstReview.url, { headers: { "cf-access-jwt-assertion": expiring } });
+  context.mock.timers.setTime(now);
+  assert.equal(expiryOnOpen, undefined);
+  assert.equal(stalePreview.status, 403);
+  const bodyRead = context.mock.method(IncomingMessage.prototype, "iterator", function (this: IncomingMessage, ...args: Parameters<Readable["iterator"]>) {
+    expireAccess();
+    return Readable.prototype.iterator.apply(this, args);
+  });
+  const staleBody = await confirm(firstReview, expiring);
+  bodyRead.mock.restore();
+  context.mock.timers.setTime(now);
+  assert.equal(staleBody.status, 409);
+  assert.equal((await profileReply(staleBody)).error, "Profile operator sign-in expired.");
+  await expiredApproval("publish", firstReview);
+  const first = await confirm(await stage("publish", firstDraft));
+  assert.equal(first.status, 200);
+  const { head } = await profileReply(first);
+  const priorBytes = await readFile(approvedPath);
+  const second = await confirm(await stage("publish", await propose("Second approved draft.")));
+  assert.equal(second.status, 200);
+  await expiredApproval("rollback", await stage("rollback", head.revision));
+  const backup = await profileReply(await call("verify-backup", "", priorBytes));
+  await expiredApproval("restore", await stage("restore", backup.digest, priorBytes));
+
+  const review = await stage("publish", await propose("Pending approved draft."));
+  afterSync = async () => {
+    const replacement = approvedPath + ".replacement";
+    await writeFile(replacement, priorBytes, { mode: 0o600 });
+    await fs.rename(replacement, approvedPath);
+  };
+  const refused = await confirm(review);
+  assert.equal(afterSync, undefined);
+  assert.equal(refused.status, 409);
+  assert.equal((await profileReply(refused)).error, "Profile head changed");
+  assert.deepEqual(await readFile(approvedPath), priorBytes);
+}));

@@ -1,0 +1,12 @@
+❯ Run the shell command: rm notes.txt
+
+◆ Deleting notes.txt.
+
+◆ Ran command · Delete notes file · ✓ · 0.2s · ctrl+o
+
+◆ Removed notes.txt.
+
+── Voice input (⌥ + v to start) ────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+  muse-wonder-1.0 · high · /tmp/project · Auto-review

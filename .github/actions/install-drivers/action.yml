@@ -1,0 +1,14 @@
+name: Build install drivers
+description: Build the driver bundle for the current commit.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/install-tools
+    - name: Build the workspace the install drivers import
+      shell: bash
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm turbo run build --filter=@cairn/journeys... --concurrency=2
+    - name: Bundle the install drivers for the test machines
+      shell: bash
+      run: node packages/journeys/support/install-bundle.mts "$RUNNER_TEMP/cairn-drivers"

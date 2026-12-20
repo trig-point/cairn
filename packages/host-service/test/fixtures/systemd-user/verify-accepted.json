@@ -1,0 +1,12 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 4",
+  "call": [
+    "systemd-analyze",
+    "--user",
+    "verify",
+    "/tmp/cairn-systemd-bj1UFP/cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "",
+  "stderr": ""
+}

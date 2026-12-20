@@ -1,0 +1,600 @@
+import { posix, win32 } from "node:path";
+import {
+  ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
+  type EncodedPromptAttachment,
+  type ErrorMessage,
+  isSlashPrompt,
+} from "@cairn/contract";
+import type {
+  ConnectorActionRequestFrame,
+  UplinkActionName,
+  UplinkRefusalCode,
+} from "@cairn/contract/fleet";
+import {
+  Deadline,
+  monotonicNowMs,
+  type MonotonicClock,
+} from "@cairn/herdr-client";
+import { withCurrentFenceReadiness } from "../connector-uplink/fence-readiness.ts";
+import type {
+  AuthorityCaller,
+  AuthorityOutcome,
+  ControlReadiness,
+  MachineAuthorityRegistry,
+} from "../connector-uplink/machine-authority.ts";
+import type {
+  DaemonInputPort,
+  InputAdmissionValidator,
+  InputAdmissionVerdict,
+  InputTimer,
+} from "./index.ts";
+import { admissionErrorCode } from "./index.ts";
+import {
+  ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
+  ATTACHMENT_REFUSED_TEXT,
+  ATTACHMENT_WRITE_FAILED_TEXT,
+  NO_ATTACHMENT_SUPPORT_TEXT,
+  PROMPT_HELD_TEXT,
+  PromptAttachmentRefusal,
+} from "./prompt-attachment-refusal.ts";
+
+type InputActionName = Extract<UplinkActionName, "pane.input" | "agent.prompt" | "pane.keys">;
+type InputActionPayload<TAction extends InputActionName> = Extract<
+  ConnectorActionRequestFrame,
+  Readonly<{ action: TAction }>
+>["payload"];
+type InputAdmissionRefusal = Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>;
+type AttachmentCall = Readonly<{ deadlineMs: number; confirmed: (result: unknown) => boolean }>;
+type InputAuthority = Pick<MachineAuthorityRegistry, "dispatch"> & Partial<
+  Pick<MachineAuthorityRegistry, "controlReadiness" | "waitForCurrentFenceAcknowledgement" | "promptNotDispatched">
+>;
+
+export type InputCapabilitiesFor = (
+  nodeId: string,
+) => readonly UplinkActionName[] | undefined;
+
+export type InputConnectionFor = (nodeId: string) => boolean;
+
+export type RemoteInputPortOptions = Readonly<{
+  authority: InputAuthority;
+  capabilitiesFor: InputCapabilitiesFor;
+  /** Whether the machine's current connector hello offered prompt images; absent means none do. */
+  promptAttachmentsFor?: (nodeId: string) => boolean;
+  isConnectedFor?: InputConnectionFor;
+  /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
+  transitAllowanceFor?: (nodeId: string) => number | undefined;
+  callDeadlineMs: number;
+  clock?: MonotonicClock;
+  timer?: InputTimer;
+}>;
+
+class RemoteInputPortError extends Error {
+  public readonly routerCode: ErrorMessage["code"];
+  public readonly admissionVerdict: InputAdmissionRefusal | undefined;
+  /** True when the machine proved the action never reached the pane. */
+  public readonly nothingTyped: boolean;
+  public readonly composerBusy: boolean;
+
+  public constructor(
+    message: string,
+    routerCode: ErrorMessage["code"],
+    admissionVerdict?: InputAdmissionRefusal,
+    nothingTyped = false,
+    composerBusy = false,
+  ) {
+    super(message);
+    this.name = "RemoteInputPortError";
+    this.routerCode = routerCode;
+    this.admissionVerdict = admissionVerdict;
+    this.nothingTyped = nothingTyped;
+    this.composerBusy = composerBusy;
+  }
+}
+
+export class RemoteInputPort implements DaemonInputPort {
+  readonly #authority: InputAuthority;
+  readonly #capabilitiesFor: InputCapabilitiesFor;
+  readonly #promptAttachmentsFor: (nodeId: string) => boolean;
+  readonly #isConnectedFor: InputConnectionFor | undefined;
+  readonly #transitAllowanceFor: (nodeId: string) => number | undefined;
+  readonly #callDeadlineMs: number;
+  readonly #clock: MonotonicClock;
+  readonly #timer: InputTimer;
+
+  public constructor(options: RemoteInputPortOptions) {
+    if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
+      throw new RangeError("callDeadlineMs must be a positive integer");
+    }
+    this.#authority = options.authority;
+    this.#capabilitiesFor = options.capabilitiesFor;
+    this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
+    this.#isConnectedFor = options.isConnectedFor;
+    this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
+    this.#callDeadlineMs = options.callDeadlineMs;
+    this.#clock = options.clock ?? monotonicNowMs;
+    this.#timer = options.timer ?? ((callback, delayMs) => {
+      const timeoutHandle = setTimeout(callback, delayMs);
+      return () => clearTimeout(timeoutHandle);
+    });
+  }
+
+  public async sendText(
+    nodeId: string,
+    paneId: string,
+    text: string,
+    admission: InputAdmissionValidator,
+  ): Promise<void> {
+    await this.#dispatch(nodeId, paneId, "pane.input", { paneId, text }, admission);
+  }
+
+  public async sendKeys(
+    nodeId: string,
+    paneId: string,
+    keys: readonly string[],
+    admission: InputAdmissionValidator,
+  ): Promise<void> {
+    await this.#dispatch(nodeId, paneId, "pane.keys", { paneId, keys: [...keys] }, admission);
+  }
+
+  public async submitPrompt(
+    nodeId: string,
+    paneId: string,
+    prompt: string,
+    admission: InputAdmissionValidator,
+    onLateAccepted?: () => void,
+    attachments?: readonly EncodedPromptAttachment[],
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string }>,
+  ): Promise<void> {
+    if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
+      throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
+    }
+    const writesEveryImage = (result: unknown): boolean => (
+      attachments === undefined || confirmsEveryImage(result, attachments.length)
+    );
+    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined;
+    let result: unknown;
+    try {
+      result = await this.#dispatch(
+        nodeId,
+        paneId,
+        "agent.prompt",
+        {
+          paneId,
+          text: prompt,
+          ...expectedPromptAgent(admission),
+          ...(typeof admission.inputAdmission.origin === "object" ? {
+            firstClaudeBrief: { sessionId: admission.inputAdmission.sessionId, terminalId: admission.inputAdmission.origin.firstClaudeTerminalId },
+          } : {}),
+          ...(attachments === undefined ? {} : { attachments: [...attachments] }),
+          ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
+          ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
+            ? { verifySubmission: true as const } : {}),
+        },
+        admission,
+        onLateAccepted,
+        attachments === undefined
+          ? undefined
+          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage },
+        options?.requestId,
+      );
+    } catch (failure: unknown) {
+      throw attachments === undefined ? failure : attachmentFailure(failure);
+    }
+    if (!writesEveryImage(result)) {
+      throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
+    }
+    const unsubmitted = unsubmittedText(result, attachments !== undefined);
+    if (unsubmitted !== undefined) {
+      throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
+    }
+  }
+
+  /**
+   * Resolves with the reply result so the caller can inspect the machine's reported action. An
+   * attachment call returns results unjudged: after submission, only the caller can classify them.
+   */
+  async #dispatch<TAction extends InputActionName>(
+    nodeId: string,
+    paneId: string,
+    action: TAction,
+    payload: InputActionPayload<TAction>,
+    admission: InputAdmissionValidator,
+    onLateAccepted?: () => void,
+    attachmentCall?: AttachmentCall,
+    correlationId?: string,
+  ): Promise<unknown> {
+    // The dispatcher takes the leg's allowance out of the budget, so adding it here leaves the
+    // connector the whole call deadline to confirm delivery however far the allowance has grown.
+    const deadlineMs = (attachmentCall?.deadlineMs ?? this.#callDeadlineMs) + (this.#transitAllowanceFor(nodeId) ?? 0);
+    const deadline = Deadline.after(deadlineMs, this.#clock);
+    const startedAt = this.#clock();
+    let outcome: AuthorityOutcome<TAction>;
+    try {
+      outcome = await this.#waitAndDispatchReadyInput(
+        nodeId,
+        paneId,
+        action,
+        payload,
+        admission,
+        deadline,
+        onLateAccepted,
+        attachmentCall,
+        correlationId,
+      );
+    } catch (failure: unknown) {
+      // A throw here is a refusal before the authority saw the prompt: fence wait, connection or admission.
+      if (action === "agent.prompt") {
+        // Log the code the caller gets: an attached admission verdict is mapped the way the input handler maps it.
+        const verdict = failure instanceof RemoteInputPortError ? failure.admissionVerdict : undefined;
+        const code = verdict !== undefined
+          ? admissionErrorCode(verdict)
+          : failure instanceof RemoteInputPortError || failure instanceof PromptAttachmentRefusal ? failure.routerCode : "internal";
+        this.#authority.promptNotDispatched?.(code, this.#clock() - startedAt, correlationId);
+      }
+      throw markedNothingTyped(failure);
+    }
+    if (outcome.kind === "refused") {
+      throw this.#refusalError(nodeId, action, outcome.reason, admission, outcome.diagnostic);
+    }
+    const settlement = await waitForInputReceipt(outcome.settled, admission, onLateAccepted, attachmentCall);
+    if (settlement.settlement.outcome !== "ok") {
+      throw this.#settlementError(
+        nodeId,
+        action,
+        settlement.settlement.outcome,
+        settlement.settlement.outcome === "unknown"
+          ? settlement.settlement.cause
+          : settlement.settlement.reason,
+        admission,
+      );
+    }
+    if (attachmentCall === undefined && !settlement.settlement.result.accepted) {
+      throw new RemoteInputPortError(
+        `Remote ${action} was not accepted by machine ${nodeId}`,
+        "internal",
+        undefined,
+        true,
+      );
+    }
+    return settlement.settlement.result;
+  }
+
+  async #waitAndDispatchReadyInput<TAction extends InputActionName>(
+    nodeId: string,
+    paneId: string,
+    action: TAction,
+    payload: InputActionPayload<TAction>,
+    admission: InputAdmissionValidator,
+    deadline: Deadline,
+    onLateAccepted?: () => void,
+    attachmentCall?: AttachmentCall,
+    correlationId?: string,
+  ): Promise<AuthorityOutcome<TAction>> {
+    return await withCurrentFenceReadiness({
+      authority: this.#authority,
+      nodeId,
+      deadline,
+      timer: this.#timer,
+      ...(admission.dispatchSignal === undefined ? {} : { signal: admission.dispatchSignal }),
+      runReady: () => this.#dispatchReadyInput(
+        nodeId,
+        paneId,
+        action,
+        payload,
+        admission,
+        deadline,
+        onLateAccepted,
+        attachmentCall,
+        correlationId,
+      ),
+      onTimedOut: (readiness, currentFenceNumber) => {
+        throw this.#fenceDeadlineError(nodeId, action, readiness, currentFenceNumber);
+      },
+      onWaitRejected: (error) => {
+        throw new RemoteInputPortError(
+          `Remote ${action} could not wait for machine ${nodeId} fence readiness: ${describeReason(error)}`,
+          "internal",
+        );
+      },
+    });
+  }
+
+  #dispatchReadyInput<TAction extends InputActionName>(
+    nodeId: string,
+    paneId: string,
+    action: TAction,
+    payload: InputActionPayload<TAction>,
+    admission: InputAdmissionValidator,
+    deadline: Deadline,
+    onLateAccepted?: () => void,
+    attachmentCall?: AttachmentCall,
+    correlationId?: string,
+  ): AuthorityOutcome<TAction> {
+    this.#assertActionAvailable(nodeId, action);
+    // The fence wait may have yielded the machine to a connector that drops images.
+    if (attachmentCall !== undefined && !this.#promptAttachmentsFor(nodeId)) {
+      throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
+    }
+
+    const inputAdmission = admission.inputAdmission;
+    if (inputAdmission.nodeId !== nodeId || inputAdmission.paneId !== paneId) {
+      throw new RemoteInputPortError(
+        `Input admission does not match node ${nodeId} and pane ${paneId}`,
+        "validation-failed",
+      );
+    }
+    const admissionVerdict = admission.admit();
+    if (admissionVerdict.kind !== "ok") {
+      throw new RemoteInputPortError(
+        `Remote ${action} admission refused: ${admissionVerdict.kind}`,
+        "internal",
+        admissionVerdict,
+      );
+    }
+
+    const caller: AuthorityCaller = {
+      sessionKey: {
+        nodeId: inputAdmission.nodeId,
+        sessionId: inputAdmission.sessionId,
+      },
+      ownerId: inputAdmission.ownerId,
+      epoch: inputAdmission.epoch,
+    };
+    admission.beforeDispatch?.();
+    const outcome = this.#authority.dispatch(
+      nodeId,
+      caller,
+      action,
+      payload as never,
+      {
+        deadline,
+        mutation: true,
+        ...(admission.onWriteSent === undefined ? {} : { onSent: admission.onWriteSent }),
+        ...(correlationId === undefined ? {} : { correlationId }),
+        ...(onLateAccepted === undefined
+          ? {}
+          : {
+              onLateOk: (lateSettlement: Readonly<{ outcome: string; result?: { accepted?: boolean } }>) => {
+                if (
+                  confirmsReceipt(lateSettlement, attachmentCall)
+                ) {
+                  onLateAccepted();
+                }
+              },
+            }),
+      },
+    );
+    if (outcome.kind === "refused") {
+      return outcome;
+    }
+    return outcome;
+  }
+
+  #fenceDeadlineError(
+    nodeId: string,
+    action: InputActionName,
+    readiness: ControlReadiness | undefined,
+    currentFence?: number,
+  ): RemoteInputPortError {
+    const unacknowledgedFence = readiness?.leg !== undefined
+      && readiness.acknowledgedFence === undefined
+      ? currentFence
+      : undefined;
+    const message = unacknowledgedFence === undefined
+      ? `Remote ${action} call deadline expired while waiting for machine ${nodeId} fence readiness`
+      : `Remote ${action} could not use machine ${nodeId} because fence ${unacknowledgedFence} was not acknowledged before the call deadline`;
+    return new RemoteInputPortError(message, "machine-not-connected");
+  }
+
+  #assertActionAvailable(nodeId: string, action: InputActionName): void {
+    const capabilities = this.#capabilitiesFor(nodeId);
+    const isConnected = this.#isConnectedFor?.(nodeId) ?? capabilities !== undefined;
+    if (!isConnected) {
+      throw new RemoteInputPortError(
+        `Remote input machine ${nodeId} has no control leg`,
+        "machine-not-connected",
+      );
+    }
+    if (capabilities === undefined || !capabilities.includes(action)) {
+      throw new RemoteInputPortError(
+        `Remote input action ${action} is unsupported on machine ${nodeId}`,
+        "validation-failed",
+      );
+    }
+  }
+
+  #refusalError(
+    nodeId: string,
+    action: InputActionName,
+    reason: UplinkRefusalCode,
+    admission: InputAdmissionValidator,
+    diagnostic?: string,
+  ): RemoteInputPortError {
+    return new RemoteInputPortError(
+      `Remote ${action} was refused for machine ${nodeId}: ${reason}${diagnostic === undefined ? "" : `: ${diagnostic}`}`,
+      routerCodeForRefusal(reason),
+      admissionVerdictForRefusal(admission, reason),
+      true,
+    );
+  }
+
+  #settlementError(
+    nodeId: string,
+    action: InputActionName,
+    outcome: "refused" | "unsupported" | "unknown",
+    reason: unknown,
+    admission: InputAdmissionValidator,
+  ): RemoteInputPortError {
+    const reasonText = describeReason(reason);
+    const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
+    if (guardRefusal !== undefined) {
+      return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
+        reasonText === "prompt-composer-unconfirmed");
+    }
+    const routerCode = outcome === "unknown"
+      ? "delivery-unconfirmed"
+      : outcome === "unsupported"
+        ? "validation-failed"
+        : routerCodeForRefusal(reasonText);
+    const admissionVerdict = outcome === "refused"
+      ? admissionVerdictForRefusal(admission, reasonText)
+      : undefined;
+    return new RemoteInputPortError(
+      outcome === "unknown" && action === "agent.prompt"
+        ? `Remote ${action} settled as unknown for machine ${nodeId}: ${reasonText}. The prompt may have landed; check the pane before sending again.`
+        : `Remote ${action} settled as ${outcome} for machine ${nodeId}: ${reasonText}`,
+      routerCode,
+      admissionVerdict,
+      // The connector settles a write it sent as unknown, so a refused or unsupported reply typed nothing.
+      outcome !== "unknown",
+    );
+  }
+}
+
+/** True when the machine accepted the prompt and returned one absolute path per attached image. */
+type InputReceipt = Readonly<{ outcome: string; result?: { accepted?: boolean } }>;
+
+function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall | undefined): boolean {
+  return receipt.outcome === "ok" && receipt.result?.accepted === true
+    && unsubmittedText(receipt.result) === undefined && (attachmentCall?.confirmed(receipt.result) ?? true);
+}
+
+async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
+  reply: Promise<TReply>,
+  { dispatchSignal: signal, onLateNotTyped }: InputAdmissionValidator,
+  onLateAccepted: (() => void) | undefined,
+  attachmentCall: AttachmentCall | undefined,
+): Promise<TReply> {
+  if (signal === undefined) return reply;
+  const interrupted = Promise.withResolvers<undefined>();
+  const abort = () => interrupted.resolve(undefined);
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  try {
+    const result = await Promise.race([reply, interrupted.promise]);
+    if (result !== undefined) return result;
+    // Once a write is in flight, its receipt can still correct an unconfirmed answer.
+    void reply.then(late => {
+      const { outcome, result } = late.settlement;
+      if (confirmsReceipt(late.settlement, attachmentCall)) onLateAccepted?.();
+      else if (outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false)) {
+        onLateNotTyped?.();
+      }
+    }, () => undefined);
+    throw new RemoteInputPortError("The write receipt did not arrive before the deadline", "delivery-unconfirmed");
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+function expectedPromptAgent(admission: InputAdmissionValidator) {
+  const { expectedTerminalId, inputAdmission } = admission;
+  return expectedTerminalId === undefined ? {} : {
+    expectedAgent: { terminalId: expectedTerminalId, sessionId: inputAdmission.sessionId },
+  };
+}
+
+function confirmsEveryImage(result: unknown, imageCount: number): boolean {
+  if (typeof result !== "object" || result === null || !("accepted" in result) || !("attachmentPaths" in result)) {
+    return false;
+  }
+  const paths = result.attachmentPaths;
+  return result.accepted === true
+    && Array.isArray(paths)
+    && paths.length === imageCount
+    && paths.every((path: unknown) => typeof path === "string" && (posix.isAbsolute(path) || win32.isAbsolute(path)));
+}
+
+function unsubmittedText(result: unknown, withImages = true): string | undefined {
+  const submission = typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
+  if (submission === "held") {
+    return withImages ? PROMPT_HELD_TEXT : "Prompt not submitted";
+  }
+  return submission === "unconfirmed"
+    ? withImages ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : "Prompt submission unconfirmed"
+    : undefined;
+}
+
+function markedNothingTyped(failure: unknown): unknown {
+  return failure instanceof RemoteInputPortError && !failure.nothingTyped
+    ? new RemoteInputPortError(failure.message, failure.routerCode, failure.admissionVerdict, true)
+    : failure;
+}
+
+/**
+ * A refusal the connector proved before typing keeps its own short line; an unknown settlement
+ * means the prompt may have been typed, so it reads as delivery unconfirmed. Others pass through.
+ */
+function attachmentFailure(failure: unknown): unknown {
+  if (!(failure instanceof RemoteInputPortError)) {
+    return failure;
+  }
+  if (failure.routerCode === "delivery-unconfirmed") {
+    return new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
+  }
+  if (failure.message.includes("attachment-write-failed")) {
+    return new PromptAttachmentRefusal(ATTACHMENT_WRITE_FAILED_TEXT, "internal");
+  }
+  if (failure.message.includes("invalid-payload") || failure.message.includes("unsupported-action")) {
+    return new PromptAttachmentRefusal(ATTACHMENT_REFUSED_TEXT, "validation-failed");
+  }
+  return failure;
+}
+
+export function createRemoteInputPort(options: RemoteInputPortOptions): RemoteInputPort {
+  return new RemoteInputPort(options);
+}
+
+/** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */
+const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
+  ["prompt-menu-open", "a menu or question is open"],
+  ["prompt-composer-unconfirmed", "no ready Claude composer was recognised"],
+  ["prompt-pane-unread", "the pane could not be read"],
+  ["daemon-refused", "the agent is waiting for interactive input"],
+]);
+
+function routerCodeForRefusal(reason: string): ErrorMessage["code"] {
+  if (reason === "unsupported-action") {
+    return "validation-failed";
+  }
+  if (reason === "not-found") {
+    return "not-found";
+  }
+  if (
+    reason === "not-connected"
+    || reason === "stale-fence"
+    || reason === "stale-daemon-generation"
+    || reason === "stale-leg"
+    || reason === "no-control-connection"
+    || reason === "socket-not-open"
+    || reason === "send-failed"
+    || reason === "transport-failed"
+  ) {
+    return "machine-not-connected";
+  }
+  return "internal";
+}
+
+function admissionVerdictForRefusal(
+  admission: InputAdmissionValidator,
+  reason: string,
+): InputAdmissionRefusal | undefined {
+  if (reason !== "not-authorized") {
+    return undefined;
+  }
+  const verdict = admission.admit();
+  return verdict.kind === "ok" ? undefined : verdict;
+}
+
+function describeReason(reason: unknown): string {
+  if (typeof reason === "string") {
+    return reason;
+  }
+  if (typeof reason === "object" && reason !== null && "code" in reason) {
+    const reasonCode = reason.code;
+    if (typeof reasonCode === "string") {
+      return reasonCode;
+    }
+  }
+  return String(reason);
+}

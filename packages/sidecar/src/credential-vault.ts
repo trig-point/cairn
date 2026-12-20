@@ -1,0 +1,212 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
+import { join } from "node:path";
+import { userInfo } from "node:os";
+import {
+  createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
+  protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
+} from "@cairn/host-service";
+import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+
+/** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
+export type CredentialVault = Readonly<{
+  label: string;
+  read(): Promise<string | undefined>;
+  takeWriteLock(): Promise<RunLock | undefined>;
+  write(value: string): Promise<void>;
+}>;
+
+/** Where one vault lives and the word its fixed error strings start with. `keychainName` is the Keychain host before `.invalid`. */
+export type CredentialVaultSpec = Readonly<{ directory: string; fileName: string; keychainName: string; label: string }>;
+
+/** The platform calls a vault makes, replaceable so both platforms' paths run under test on any host. */
+export type CredentialVaultOperations = Readonly<{
+  platform: NodeJS.Platform;
+  keychain(request: string, operation: "get" | "store" | "erase", value?: string): Promise<string>;
+  userData(operation: "protect" | "unprotect", value: string): Promise<string>;
+  inspectFile(file: string): Promise<NativeFileReading>;
+  createPrivateDirectory(directory: string): Promise<void>;
+  replaceFile(file: string, value: string): Promise<void>;
+}>;
+
+const GITHUB_ACCESS_VAULT: CredentialVaultSpec = {
+  directory: "github-access", fileName: "tokens.dpapi", keychainName: "cairn-github-access", label: "GitHub",
+};
+const LINEAR_CONNECTIONS_VAULT: CredentialVaultSpec = {
+  directory: "linear-connections", fileName: "connections.dpapi", keychainName: "cairn-linear-connections", label: "Linear",
+};
+/** The most bytes the Keychain answer may hold; Windows reads cap the file at `WINDOWS_VAULT_MAX_BYTES`. */
+export const KEYCHAIN_MAX_BUFFER = 128 * 1024;
+export const WINDOWS_VAULT_MAX_BYTES = 262144;
+
+/** A vault failure whose message is a fixed string: no cause, path or native error rides along. */
+export class CredentialVaultError extends Error {
+  readonly kind: "unavailable" | "corrupt";
+
+  constructor(kind: "unavailable" | "corrupt", message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+/**
+ * The inspector's PowerShell process failing to start, finish or answer, which may pass next time. Any other unreadable
+ * reading is about the file itself (a reparse point, the wrong kind, a swap between the inspector's two opens), so corrupt.
+ */
+const PROCESS_FAILURES: ReadonlySet<string> = new Set(["WINDOWS_NATIVE_FILE_FAILED:native-file", "WINDOWS_NATIVE_FILE_FAILED:native-file-helper", "WINDOWS_NATIVE_FILE_MALFORMED"]);
+
+const unavailable = (label: string) => new CredentialVaultError("unavailable", `${label} credential store unavailable`);
+
+function keychainCall(request: string, operation: "get" | "store" | "erase", value?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile("/usr/bin/git", ["credential-osxkeychain", operation], {
+      env: { HOME: userInfo().homedir, PATH: "/usr/bin:/bin" }, cwd: "/", timeout: 5000,
+      maxBuffer: KEYCHAIN_MAX_BUFFER, windowsHide: true,
+    }, (error, stdout) => {
+      if (error !== null) reject(new Error("Keychain call failed"));
+      else resolve(stdout);
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(request + (value === undefined ? "" : `password=${value}\n`) + "\n");
+  });
+}
+
+const nativeOperations: CredentialVaultOperations = {
+  platform: process.platform,
+  keychain: keychainCall,
+  userData: windowsUserData,
+  inspectFile: (file) => inspectNativeFile(file, "file"),
+  createPrivateDirectory: (directory) => createWindowsConfigWriteOperations().createPrivateDirectory(directory),
+  replaceFile: (file, value) => replaceVaultFile(file, value, createWindowsConfigWriteOperations()),
+};
+
+/** Stages the DPAPI file through the Windows private writer and moves it with the Node mover (CAI-5820). */
+export function replaceVaultFile(file: string, value: string, writer: ConfigWriteOperations): Promise<void> {
+  return writeConfigFileAtomically(file, value, { replaceExisting: true }, {
+    ...writer,
+    commitReplacing: (source, target) => nodeConfigWriteOperations.commitReplacing(source, target),
+  });
+}
+
+export async function takeVaultWriteLock(directory: string, label: string, platform: NodeJS.Platform = process.platform): Promise<RunLock | undefined> {
+  const file = join(directory, "write.sqlite");
+  const attempt = await tryTakeRunLock(file);
+  if (attempt.kind === "busy") return undefined;
+  if (attempt.kind !== "held") throw new Error(`${label} credential store lock unavailable`);
+  try {
+    if (platform !== "win32") await protectInstallLock(file);
+    return attempt.lock;
+  } catch (error) {
+    attempt.lock.release();
+    throw error;
+  }
+}
+
+/** The vault for this platform, or undefined where there is none. */
+function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeOperations): CredentialVault | undefined {
+  const { label } = spec;
+  const directory = join(stateDirectory, spec.directory);
+  if (operations.platform === "darwin") {
+    const account = createHash("sha256").update(stateDirectory).digest("hex");
+    const request = `protocol=https\nhost=${spec.keychainName}.invalid\nusername=${account}\n`;
+    const call = async (operation: "get" | "store" | "erase", value?: string) => {
+      try {
+        return await operations.keychain(request, operation, value);
+      } catch {
+        throw new CredentialVaultError("unavailable", `${label} Keychain store unavailable`);
+      }
+    };
+    const read = async () => (await call("get")).split("\n").find(line => line.startsWith("password="))?.slice(9);
+    const replace = async (value: string | undefined) => {
+      await call(value === undefined ? "erase" : "store", value);
+      if (await read() !== value) throw new Error(`${label} Keychain readback failed`);
+    };
+    return {
+      label,
+      read,
+      takeWriteLock: () => takeVaultWriteLock(directory, label, operations.platform),
+      async write(value) {
+        const before = await read();
+        try {
+          await replace(value === "[]" ? undefined : value);
+        } catch (error) {
+          await replace(before);
+          throw error;
+        }
+      },
+    };
+  }
+  if (operations.platform !== "win32") return undefined;
+
+  const file = join(directory, spec.fileName);
+  return {
+    label,
+    async takeWriteLock() {
+      await operations.createPrivateDirectory(directory);
+      return takeVaultWriteLock(directory, label, operations.platform);
+    },
+    async read() {
+      let handle;
+      try {
+        handle = await open(file, "r");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw unavailable(label);
+      }
+      try {
+        const info = await handle.stat({ bigint: true });
+        const invalid = new CredentialVaultError("corrupt", `Invalid ${label} credential store`);
+        if (!info.isFile() || info.size > BigInt(WINDOWS_VAULT_MAX_BYTES) || info.nlink !== 1n) throw invalid;
+        const reading = await operations.inspectFile(file).catch(() => { throw unavailable(label); });
+        if (reading.kind === "unreadable" && PROCESS_FAILURES.has(reading.reason)) throw unavailable(label);
+        if (!isPrivateNativeReading(reading, file, nativeHandleIdentity(info))) throw invalid;
+        const ciphertext = await handle.readFile("utf8");
+        return await operations.userData("unprotect", ciphertext).catch(() => { throw unavailable(label); });
+      } finally {
+        await handle.close();
+      }
+    },
+    async write(value) {
+      const ciphertext = await operations.userData("protect", value);
+      if (await operations.userData("unprotect", ciphertext) !== value) throw new Error(`${label} DPAPI readback failed`);
+      await operations.replaceFile(file, ciphertext);
+    },
+  };
+}
+
+export const githubAccessVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_ACCESS_VAULT, operations);
+export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_CONNECTIONS_VAULT, operations);
+
+/** The part of a zod schema the reader uses. */
+export type VaultRowsSchema<Rows> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: Rows }> | Readonly<{ success: false }> }>;
+
+/** What a vault read found. `corrupt` and `unavailable` carry only a fixed labelled string. */
+export type VaultReading<Rows> =
+  | Readonly<{ kind: "missing" }>
+  | Readonly<{ kind: "rows"; rows: Rows }>
+  | Readonly<{ kind: "corrupt" | "unavailable"; reason: string }>;
+
+/**
+ * Never throws: every native, Keychain, DPAPI, JSON and schema failure becomes a fixed string with no cause attached.
+ * A corrupt reading never claims the key is damaged: a Windows sharing conflict also reads as corrupt, for one attempt.
+ */
+export async function readCredentialVault<Rows>(vault: CredentialVault, schema: VaultRowsSchema<Rows>): Promise<VaultReading<Rows>> {
+  const corrupt = { kind: "corrupt", reason: `${vault.label} credential store unreadable` } as const;
+  let data: string | undefined;
+  try {
+    data = await vault.read();
+  } catch (error) {
+    if (!(error instanceof CredentialVaultError)) return { kind: "unavailable", reason: unavailable(vault.label).message };
+    return error.kind === "corrupt" ? corrupt : { kind: error.kind, reason: error.message };
+  }
+  if (data === undefined) return { kind: "missing" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return corrupt;
+  }
+  const rows = schema.safeParse(parsed);
+  return rows.success ? { kind: "rows", rows: rows.data } : corrupt;
+}

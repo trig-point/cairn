@@ -1,0 +1,149 @@
+import type { RunLock } from "@cairn/host-service";
+import { admissionClock } from "./admission-probe.ts";
+import { runMcpCommand } from "./mcp-command.ts";
+import { claudeRegistrationDrift } from "./corpus-registration-release.ts";
+import { CorpusHomePolicyError, preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
+import { inspectAgentEnvironment } from "@cairn/agent-environment";
+import { CONFIG_FILE_MODE } from "@cairn/contract/config-writer";
+import { dockerAvailable } from "./model-gateway-install.ts";
+import { emitHelperRun } from "./command-telemetry.ts";
+import { runHostInstall } from "./install-host.ts";
+import type { CheckedHostInstall } from "./install-shared-types.ts";
+import { resolveHostInstallRequest, validateHostFlags } from "./host-install-config.ts";
+import { runMemberInstall } from "./install-member.ts";
+import { installWait } from "./install-progress.ts";
+import { publicSetupFailureReason } from "./setup-types.ts";
+import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus } from "./corpus-older-install.ts";
+
+import type { HostInstallRequest, InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
+import { narrowedFoldersRecords, printNarrowedSince, recordNames } from "./narrowed-folders.ts";
+import { GEMINI_GATEWAY_ROLLOUT_REFUSAL } from "./gateway-kind-selection.ts";
+export type { InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
+
+export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check  Plan without writing or stopping services.";
+
+/** Installs the selected role and observes its supervised application. */
+export async function runInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome> {
+  if (parsed.role === "host" && parsed.check === true) return refused("Use the host install check entry point.");
+  return runInstallOperation(parsed, context, "services");
+}
+
+export function runInstallCommand(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome | CheckedHostInstall> {
+  return runInstallOperation(parsed, context, parsed.role === "host" && parsed.check === true ? "check" : "services");
+}
+
+/** Writes the host install's configuration and pending service record without starting services. */
+export async function prepareHostInstallConfig(request: HostInstallRequest, context: InstallContext): Promise<InstallOutcome> {
+  return runInstallOperation(request, context, "configuration");
+}
+
+async function installPreflight(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome | undefined> {
+  if (parsed.launchDaemon === true && context.platform !== "darwin") return { status: "refused", reason: "--launch-daemon requires macOS.", usage: true };
+  if (parsed.role === "host" && parsed.modelGatewayKinds?.includes("gemini")) return refused(GEMINI_GATEWAY_ROLLOUT_REFUSAL);
+  if (parsed.role === "host" && context.host?.legacySetup !== undefined) {
+    try { await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected); }
+    catch (error) { return refused(error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED); }
+  }
+  try { await preflightCorpusHome(context.environment, context.platform); }
+  catch (error) {
+    if (error instanceof CorpusHomePolicyError) return { status: "refused", reason: error.message };
+    throw error;
+  }
+  return undefined;
+}
+
+function runInstallOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services"): Promise<InstallOutcome>;
+function runInstallOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services" | "check"): Promise<InstallOutcome | CheckedHostInstall>;
+async function runInstallOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services" | "check"): Promise<InstallOutcome | CheckedHostInstall> {
+  const preflight = await installPreflight(parsed, context);
+  if (preflight !== undefined) return preflight;
+  const nodeRefusal = checkNodePin(context);
+  if (nodeRefusal !== undefined) {
+    return refused(nodeRefusal);
+  }
+  if (stage !== "check" && parsed.role === "host" && context.platform !== "darwin" && context.platform !== "win32") {
+    validateHostFlags(parsed);
+    const gateway = await prepareInstallGateway(parsed, context);
+    return "refused" in gateway ? refused(gateway.refused) : runHostInstall(gateway.request, gateway.context, stage);
+  }
+  let request: InstallRequest;
+  if (parsed.role === "host") {
+    const selected = await resolveHostInstallRequest(parsed, context.environment);
+    if ("refused" in selected) return refused(selected.refused);
+    request = selected.request;
+    validateHostFlags(request);
+  } else request = parsed;
+  const gateway = await prepareInstallGateway(request, context);
+  if ("refused" in gateway) return refused(gateway.refused);
+  if (stage === "check" && gateway.request.role === "host") return runHostInstall(gateway.request, gateway.context, "check");
+  const records = narrowedFoldersRecords(context.environment);
+  const before = await recordNames(records);
+  const finish = (outcome: InstallOutcome, lock: RunLock) => registerInstalledCorpus(gateway.request, gateway.context, outcome, lock);
+  const outcome = gateway.request.role === "host" ? await runHostInstall(gateway.request, gateway.context, stage === "configuration" ? "configuration" : "services", finish)
+    : await runMemberInstall(gateway.request, gateway.context, finish);
+  await printNarrowedSince(records, before, context.print ?? (() => {}));
+  return outcome;
+}
+
+async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
+  // The gateway machine runs the balancers, so naming this host as it needs Docker here too.
+  if (request.role === "host" && request.modelGatewayMachine !== undefined && request.modelGatewayMachine === request.nodeId) request = { ...request, modelGateway: true };
+  if (request.modelGateway === true) {
+    const adapter = context.docker;
+    const probeStarted = process.hrtime.bigint();
+    const available = await installWait(context, "checking docker", context.host?.clock ?? context.member?.clock ?? admissionClock, () => dockerAvailable(adapter), result => result === true);
+    const telemetry = context.modelGatewayRuntime?.telemetry
+      ?? ((started: bigint, exitCode: number) => emitHelperRun("model-gateway-install.ts", started, exitCode,
+        context.environment));
+    await emitHelperRun("model-gateway-install.ts", probeStarted, available ? 0 : 1, context.environment);
+    if (!available) return { refused: adapter.unavailableReason ?? "Docker is missing or unreachable." };
+    context = { ...context, modelGatewayRuntime: { ...context.modelGatewayRuntime, telemetry } };
+  }
+  return { request, context };
+}
+
+export function describeInstallOutcome(outcome: Extract<InstallOutcome, { status: "written" }>): string {
+  const mode = CONFIG_FILE_MODE.toString(8).padStart(4, "0");
+  return `wrote the ${outcome.role} config for node ${outcome.nodeId} to ${outcome.configPath} (mode ${mode}, owner only)`;
+}
+
+function checkNodePin(context: InstallContext): string | undefined {
+  const { node } = inspectAgentEnvironment({
+    environment: context.environment,
+    repositoryRoot: context.repositoryRoot,
+    runningNodeVersion: context.runningNodeVersion,
+  });
+  if (node.status === "matches") {
+    return undefined;
+  }
+  if (node.status === "mismatch") {
+    return `cairn install refuses to run under Node ${node.actual}; this repository pins Node ${node.expected} (.nvmrc). Nothing was written.`;
+  }
+  return `cairn install cannot confirm the Node version: ${node.reason}. Nothing was written.`;
+}
+
+
+function refused(reason: string): InstallOutcome { return { status: "refused", reason }; }
+
+async function registerInstalledCorpus(request: InstallRequest, context: InstallContext, written: InstallOutcome, publicationLock: RunLock): Promise<InstallOutcome> {
+  if (written.status !== "written") return written;
+  let outcome = written;
+  try {
+    for (const agent of await context.repointAgentCorpus?.(outcome.nodeId) ?? []) context.print?.(`${agent} corpus registration named an earlier release; registered this release`);
+  } catch (error) {
+    context.warn?.(publicSetupFailureReason(error, "Corpus registration unconfirmed."));
+    outcome = { ...outcome, claudeRegistrationFailed: true };
+  }
+  // A saved registration follows the release like the config does, so a stale one is refreshed without the flag (CAI-3124).
+  // A member registers the bundle, which the repoint above keeps current; an earlier build's mux record must not send it back through `cairn mcp install`.
+  const drift = request.registerClaudeCorpus === true || outcome.role !== "host" ? undefined
+    : await claudeRegistrationDrift(context.environment, outcome.nodeId, outcome.configPath, context.claudeCorpus?.read);
+  if (request.registerClaudeCorpus !== true && drift === undefined) return outcome;
+  if (drift !== undefined) context.print?.(`${drift}; registering this release`);
+  const run = context.claudeCorpus?.run ?? ((argumentList: readonly string[]) => runMcpCommand(argumentList, {
+    environment: context.environment, platform: context.platform, architecture: context.architecture ?? process.arch, publicationLock,
+    print: context.print ?? (() => undefined), warn: context.warn ?? (() => undefined),
+  }));
+  const exit = await run(["install", ...(request.claudeExecutable === undefined ? [] : ["--claude-executable", request.claudeExecutable])]);
+  return exit === 0 ? outcome : { ...outcome, claudeRegistrationFailed: true };
+}

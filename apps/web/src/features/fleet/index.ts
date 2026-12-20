@@ -1,0 +1,35 @@
+export { FleetRail } from "./components/FleetRail.js";
+export { RailResizeHandle } from "./components/RailResizeHandle.js";
+export { railSelectionSuppressionClass } from "./components/railDragSelection.ts";
+export { StuckRowActions } from "./components/StuckRowActions.js";
+export { RailRowMenu } from "./components/RailRowMenu.tsx";
+export { StatusWordBadge } from "./components/StatusWordBadge.tsx";
+export { groupAgents } from "./rollup.js";
+export {
+  applyFeeds,
+  dropUnreachable,
+  needsYouItems,
+  selectAgent,
+  sessionLeaseKeys,
+  selectDeparture,
+} from "../../shared/fleet/derive.js";
+export { useFleetSnapshot } from "./queries/useFleetSnapshot.js";
+export { useFleetUiStore } from "./state/useFleetUiStore.js";
+export { useRailWidthControls } from "./state/useRailWidthStore.js";
+export { useRailGroups, type RailGroupsControls } from "./state/useRailGroups.ts";
+export { FleetDashboard } from "./dashboard/FleetDashboard.tsx";
+export { StuckStarts, StuckStartsProvider } from "./components/StuckStarts.tsx";
+export { FleetPageHeading } from "./dashboard/FleetPageHeading.tsx";
+export { FleetOverview } from "./overview/FleetOverview.tsx";
+export { StatusCounts } from "./overview/StatusCounts.tsx";
+export { machineAgentCounts, overviewCardAnchor } from "./overview/overviewModel.ts";
+export { FleetCount } from "./components/FleetCount.tsx";
+export { newGroupMenuItem, useNewGroupClosesWithPage } from "./newGroupMenuItem.ts";
+export type { RailRowMenuItem } from "./components/RailRowMenu.tsx";
+export {
+  isReadyWithoutSession,
+  isStartingAgentStuck,
+} from "./startingAge.js";
+export { preSessionNavigator } from "./preSessionTarget.js";
+export { GroupBox, GroupLanes } from "./components/GroupBox.tsx";
+export { Badge } from "./overview/Badge.tsx";

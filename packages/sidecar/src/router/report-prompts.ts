@@ -1,0 +1,484 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { ErrorMessage, LeaseReleaseMessage, PromptSender, ReportStatusGetMessage, ReportStatusMessage, ServerMessage, SessionPromptMessage } from "@cairn/contract";
+import { REPORT_QUEUED_CAPABILITY, resolveFleetParentRef } from "@cairn/contract";
+import { laneSenderSuffix, readCompletionReport } from "@cairn/contract/fleet";
+import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
+import type { MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
+import type { FeedConsumer } from "../feed/index.ts";
+import { sessionDeliveryRefusal, type SessionInputHandler } from "../input/index.ts";
+import type { LeaseRegistry } from "../lease/index.ts";
+import type { RouterDiagnostics, RouterHandlerContext } from "./router.ts";
+
+/** How long an accepted report may wait for the pane's lease or the machine's link; the target's turn is never waited on. */
+export const REPORT_HOLD_MS = 30 * 60_000;
+const REPORT_STATUS_RETENTION_MS = 10 * 60_000;
+const MAX_PENDING_REPORTS = 32;
+const MAX_PENDING_REPORT_BYTES = 256 * 1024;
+const MAX_REPORT_STATUSES = 1024;
+/** A sidecar-written notice carries this sender, and its writes never count as a lane's report. */
+const NOTICE_SENDER = "cairn-automated-notice";
+
+export type NoticeTarget = Readonly<{ nodeId: string; sessionId: string; occurrenceId: string }>;
+/** The lane a report's text names on its sending machine. */
+export type ReportSender = Readonly<{ nodeId: string; sessionId: string | undefined; occurrenceId: string }>;
+export type QueuedReport = Readonly<{
+  attemptId: string;
+  sendId: string;
+  senderNodeId: string;
+  /** Undefined when the sending name does not resolve to a lane. */
+  sender: ReportSender | undefined;
+  target: Readonly<{ nodeId: string; sessionId: string; occurrenceId: string | undefined }>;
+  completionHeadline: string | undefined;
+}>;
+export type ReportOutcome = "written" | "possibly-written" | "not-written";
+/** Lane reports only; a notice never reaches these callbacks. */
+export type ReportAttemptListener = Readonly<{
+  queued: (report: QueuedReport) => void;
+  written?: (attemptId: string, occurrenceId: string) => void;
+  /** `closing` is true when the attempt ended because the sidecar is closing. */
+  settled: (attemptId: string, outcome: ReportOutcome, closing: boolean) => void;
+}>;
+export type NoticeReceipts = Readonly<{ written: () => void; settled: (written: boolean) => void }>;
+
+type ReportRecord = {
+  readonly id: string;
+  readonly scope: string;
+  readonly lookupKey: string;
+  readonly sendId: string;
+  status: Exclude<ReportStatusMessage["status"], "unknown">;
+  expiresAt: number;
+};
+
+type ReportAttempt = {
+  readonly message: SessionPromptMessage;
+  readonly context: RouterHandlerContext;
+  readonly sender: ReportSender | undefined;
+  readonly notice: NoticeReceipts | undefined;
+  readonly record: ReportRecord;
+  readonly bytes: number;
+  readonly deadline: number;
+  readonly signal: AbortController;
+  readonly cancelTimer: () => void;
+  epoch?: number | undefined;
+  started?: boolean;
+  finished?: boolean;
+  writtenAt?: number;
+};
+
+type Options = Readonly<{
+  authority: Pick<MachineAuthorityRegistry, "controlReadiness" | "holderOf" | "onFenceAcknowledged" | "onControlAdmitted">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
+  leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
+  input: Pick<SessionInputHandler, "handleClientMessage">;
+  diagnostics: RouterDiagnostics;
+  /** True when the lease owner is an operator's web view; a report takes that lease over. */
+  holdsOperatorView?: ((ownerId: string) => boolean) | undefined;
+  resolveSender?: ((message: SessionPromptMessage, context: RouterHandlerContext) => PromptSender | undefined) | undefined;
+  closedLaneCommand?: ((message: SessionPromptMessage) => string | undefined) | undefined;
+  now?: (() => number) | undefined;
+  timer?: FenceReadinessTimer | undefined;
+}>;
+
+function targetKey({ nodeId, sessionId }: Pick<SessionPromptMessage, "nodeId" | "sessionId">): string {
+  return JSON.stringify([nodeId, sessionId]);
+}
+
+type LogFields = Readonly<{ sendId: string; requestId: string; message: SessionPromptMessage; lane: string | undefined }>;
+
+type ReportLane = RouterHandlerContext & Readonly<{ laneNodeId: string; laneAskOwner: string }>;
+
+/** Not revoked, credential current and socket open: the only state in which a frame can be sent back to the sender. */
+function currentLane(context: RouterHandlerContext): context is ReportLane {
+  return context.laneNodeId !== undefined && context.laneAskOwner !== undefined && context.revoked?.aborted === false
+    && context.laneCredentialCurrent?.() === true && context.socketOpen?.() !== false;
+}
+
+function recordScope(context: ReportLane, target: string): string {
+  return createHash("sha256").update(JSON.stringify([context.laneNodeId, context.laneAskOwner, target])).digest("hex");
+}
+
+/** The lane name a report's text claims as its sender; cairn-report uses its own name when it has no pane name. */
+function claimedSender(text: string): string | undefined {
+  const name = /^(\S+) to \S+: /u.exec(text)?.[1];
+  return name === "cairn-report" ? undefined : name;
+}
+
+function refusal(requestId: string, code: ErrorMessage["code"], message: string): ErrorMessage {
+  return { type: "error", requestId, code, message };
+}
+
+function replyTo(response: ServerMessage, requestId: string): ServerMessage {
+  return "requestId" in response ? { ...response, requestId } : response;
+}
+
+export class ReportPrompts {
+  private readonly queues = new Map<string, Set<ReportAttempt>>();
+  private readonly records = new Map<string, ReportRecord>();
+  private readonly latestBySendId = new Map<string, ReportRecord>();
+  private readonly options: Options;
+  private readonly unsubscribe: readonly (() => void)[];
+  private readonly attemptListeners = new Set<ReportAttemptListener>();
+  private readonly now: () => number;
+  private readonly timer: FenceReadinessTimer;
+  private count = 0;
+  private bytes = 0;
+  private wakePending = false;
+  private closed = false;
+  private idleWaiters: Array<() => void> = [];
+
+  public constructor(options: Options) {
+    this.options = options;
+    this.now = options.now ?? (() => performance.now());
+    this.timer = options.timer ?? ((callback, delay) => {
+      const timer = setTimeout(callback, delay).unref();
+      return () => clearTimeout(timer);
+    });
+    this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(() => this.wake()), options.feed.subscribe(() => this.wake()),
+      options.authority.onFenceAcknowledged(() => this.wake()), options.authority.onControlAdmitted(() => this.wake())];
+  }
+
+  public submit(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt = this.now()): void {
+    this.enqueue(message, context, receivedAt, undefined);
+  }
+
+  /** Returns whether the attempt was queued; a refusal has already been sent to the caller. */
+  private enqueue(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt: number, receipts: NoticeReceipts | undefined): boolean {
+    const key = targetKey(message);
+    const notice = context.laneNodeId === NOTICE_SENDER;
+    const turnedAway = (response: ErrorMessage, sendId?: string): void => {
+      context.send(response);
+      if (sendId === undefined && !notice) return;
+      const outcome = notice ? "notice not sent" : "report failed";
+      this.log(`${outcome}: ${response.code} ${response.message}`,
+        { sendId: sendId ?? message.requestId, requestId: message.requestId, message, lane: context.laneNodeId });
+    };
+    if (this.closed || !currentLane(context)) {
+      turnedAway(refusal(message.requestId, "unauthorized", "Report access denied"));
+      return false;
+    }
+    const suffix = laneSenderSuffix(context.laneNodeId);
+    const text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
+    const invalid = sessionDeliveryRefusal(message, text);
+    if (invalid !== undefined) { turnedAway(invalid); return false; }
+    const now = this.now();
+    const id = randomUUID();
+    const sendId = /\[send ([a-f0-9]{8})\]$/u.exec(text)?.[1] ?? id;
+    this.log("report arrived", { sendId, requestId: message.requestId, message, lane: context.laneNodeId });
+    const scope = recordScope(context, key);
+    const lookupKey = `${scope}:${sendId}`;
+    this.expireRecords(now);
+    const existing = this.latestBySendId.get(lookupKey);
+    if (existing !== undefined && (existing.status !== "not-sent" || existing.expiresAt === Infinity)) {
+      turnedAway(refusal(message.requestId, "delivery-unconfirmed", "Report already recorded"), sendId);
+      return false;
+    }
+    const deadline = receivedAt + REPORT_HOLD_MS;
+    if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
+    if (this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
+      turnedAway(refusal(message.requestId, "machine-not-connected", "Report target is offline"), sendId);
+      return false;
+    }
+    const targetOccurrence = this.occurrenceFor(message);
+    if (this.options.feed.rosterGenerationFor(message.nodeId) !== undefined && targetOccurrence === undefined) {
+      turnedAway(this.targetChanged(message, notice), sendId);
+      return false;
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
+    if (this.count >= MAX_PENDING_REPORTS || this.bytes + bytes > MAX_PENDING_REPORT_BYTES
+      || this.records.size >= MAX_REPORT_STATUSES) {
+      turnedAway(refusal(message.requestId, "input-overloaded", "Report queue full"), sendId);
+      return false;
+    }
+    const record: ReportRecord = { id, scope, lookupKey, status: "queued", expiresAt: Infinity, sendId };
+    const attempt: ReportAttempt = {
+      message, context, record, bytes, deadline, signal: new AbortController(),
+      sender: notice ? undefined : this.senderOf(context.laneNodeId, text), notice: receipts,
+      cancelTimer: this.timer(() => this.expireAttempt(key, attempt), Math.ceil(deadline - now)),
+    };
+    const queue = this.queues.get(key) ?? new Set<ReportAttempt>();
+    this.queues.set(key, queue.add(attempt));
+    this.records.set(id, record);
+    this.latestBySendId.set(lookupKey, record);
+    this.count += 1;
+    this.bytes += bytes;
+    if (context.peerCapabilities.includes(REPORT_QUEUED_CAPABILITY)) {
+      context.send({ type: "report.status", requestId: message.requestId, attemptId: id, status: "queued", holdMs: Math.ceil(deadline - now) });
+    }
+    if (!notice) {
+      const { sender } = attempt;
+      const completionHeadline = sender !== undefined && readCompletionReport(message.prompt) !== undefined
+        ? text.split("\n").slice(1).map(line => line.trim()).find(Boolean)?.replace(/ \[send [a-f0-9]{8}\]$/u, "").slice(0, 120) || "DONE"
+        : undefined;
+      this.announce(listener => listener.queued({ attemptId: id, sendId, senderNodeId: context.laneNodeId, sender,
+        target: { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence }, completionHeadline }));
+    }
+    this.wake();
+    return true;
+  }
+
+  /** Sends a sidecar-written notice through the receipt-only report path. */
+  public submitNotice({ nodeId, sessionId, occurrenceId }: NoticeTarget, text: string, receipts?: NoticeReceipts): void {
+    const context: RouterHandlerContext = {
+      ownerId: NOTICE_SENDER, laneNodeId: NOTICE_SENDER, laneAskOwner: NOTICE_SENDER, revoked: new AbortController().signal,
+      socketOpen: () => !this.closed, laneCredentialCurrent: () => true, nodeIdDefault: nodeId, version: 1, peerCapabilities: [],
+      send: () => undefined, sendWithCompletion: () => Promise.resolve(), terminate: () => undefined,
+    };
+    const queued = this.enqueue({ type: "session.prompt", requestId: randomUUID(), nodeId, sessionId, occurrenceId, epoch: 0, prompt: text },
+      context, this.now(), receipts);
+    if (!queued) receipts?.settled(false);
+  }
+
+  /** Calls back when a lane report is queued and again when it ends, written or not. */
+  public onReportAttempts(listener: ReportAttemptListener): () => void {
+    this.attemptListeners.add(listener);
+    return () => this.attemptListeners.delete(listener);
+  }
+
+  public status(message: ReportStatusGetMessage, context: RouterHandlerContext): void {
+    if (!currentLane(context)) { context.send(refusal(message.requestId, "unauthorized", "Report access denied")); return; }
+    this.expireRecords(this.now());
+    const scope = recordScope(context, targetKey(message));
+    const attempt = this.records.get(message.reportId);
+    const record = this.latestBySendId.get(`${scope}:${message.reportId}`) ?? (attempt?.scope === scope ? attempt : undefined);
+    context.send({ type: "report.status", requestId: message.requestId, status: record?.status ?? "unknown",
+      ...(record === undefined ? {} : { attemptId: record.id }) });
+  }
+
+  public release(message: LeaseReleaseMessage, context: RouterHandlerContext): boolean {
+    if (!("sessionId" in message)) return false;
+    const key = targetKey(message);
+    const attempt = this.queues.get(key)?.values().next().value;
+    if (attempt?.context !== context || attempt.epoch !== message.epoch) return false;
+    const terminal = this.finalReply(attempt, refusal(attempt.message.requestId, "no-lease", "Report canceled"));
+    const released = this.finish(key, attempt, "canceled by its sender");
+    if (currentLane(context)) {
+      if (released !== undefined) context.send({ ...released, nodeId: message.nodeId, requestId: message.requestId });
+      context.send(terminal);
+    }
+    return true;
+  }
+
+  public disconnect(context: RouterHandlerContext): void {
+    for (const [key, queue] of this.queues) {
+      for (const attempt of queue) if (attempt.context === context) this.finish(key, attempt, "sender disconnected");
+    }
+  }
+
+  /** Whether a report this connection sent is still queued or being written. */
+  public pendingFrom(context: RouterHandlerContext): boolean {
+    for (const queue of this.queues.values()) for (const attempt of queue) if (attempt.context === context) return true;
+    return false;
+  }
+
+  /** Resolves once no report is queued or being written; the shutdown drain bounds the wait. */
+  public whenIdle(): Promise<void> {
+    if (this.count === 0) return Promise.resolve();
+    return new Promise((resolve) => { this.idleWaiters.push(resolve); });
+  }
+
+  public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const stop of this.unsubscribe) stop();
+    for (const [key, queue] of this.queues) for (const attempt of queue) this.finish(key, attempt, "sidecar closed");
+    this.records.clear();
+    this.latestBySendId.clear();
+    this.attemptListeners.clear();
+  }
+
+  /** One line per event, so a lost report is one grep on its send id or either lane's name. */
+  private log(event: string, { sendId, requestId, message, lane }: LogFields): void {
+    const occurrenceId = this.occurrenceFor(message);
+    const pane = occurrenceId === undefined ? undefined : this.options.feed.locateOccurrence(message.nodeId, occurrenceId)?.paneId;
+    const targetLane = occurrenceId === undefined ? undefined : this.options.feed.getRoster({ completedOnly: true })
+      .find(frame => frame.nodeId === message.nodeId && frame.message.occurrenceId === occurrenceId)?.message.name;
+    this.options.diagnostics(`${event}: send ${sendId} request ${requestId} lane ${lane ?? "unknown"} `
+      + `target ${message.nodeId} session ${message.sessionId} pane ${pane ?? "unknown"} `
+      + `from ${claimedSender(message.prompt) ?? "unknown"} to ${targetLane ?? "unknown"}`);
+  }
+
+  private logAttempt(event: string, attempt: ReportAttempt): void {
+    this.log(event, { sendId: attempt.record.sendId, requestId: attempt.record.id, message: attempt.message, lane: attempt.context.laneNodeId });
+  }
+
+  private expireRecords(now: number): void {
+    for (const [id, record] of this.records) {
+      if (record.expiresAt > now) continue;
+      this.records.delete(id);
+      if (this.latestBySendId.get(record.lookupKey) === record) this.latestBySendId.delete(record.lookupKey);
+    }
+  }
+
+  private wake(): void {
+    if (this.closed || this.wakePending || this.count === 0) return;
+    this.wakePending = true;
+    // Lease listeners cannot mutate the registry while it emits an event.
+    queueMicrotask(() => {
+      this.wakePending = false;
+      for (const [key, queue] of this.queues) {
+        const attempt = queue.values().next().value;
+        if (attempt !== undefined) this.advance(key, attempt);
+      }
+    });
+  }
+
+  private advance(key: string, attempt: ReportAttempt): void {
+    if (!currentLane(attempt.context)) { this.finish(key, attempt, "sender gone or credential revoked"); return; }
+    if (this.now() >= attempt.deadline) { this.expireAttempt(key, attempt); return; }
+    const { nodeId, sessionId, requestId } = attempt.message;
+    const holder = this.options.authority.holderOf(nodeId, sessionId);
+    if (attempt.epoch !== undefined && (holder?.ownerId !== attempt.record.id || holder.epoch !== attempt.epoch)) {
+      this.complete(key, attempt, refusal(requestId, "stale-owner", "Report lease lost"));
+      return;
+    }
+    const operatorView = holder !== undefined && attempt.epoch === undefined && this.options.holdsOperatorView?.(holder.ownerId) === true;
+    if (attempt.started || (holder !== undefined && attempt.epoch === undefined && !operatorView)) return;
+    if (this.options.authority.controlReadiness(nodeId).acknowledgedFence === undefined
+      || this.options.feed.rosterGenerationFor(nodeId) === undefined) return;
+    const occurrenceId = this.occurrenceFor(attempt.message);
+    if (occurrenceId === undefined) {
+      this.complete(key, attempt, this.targetChanged(attempt.message, attempt.context.laneNodeId === NOTICE_SENDER));
+      return;
+    }
+    if (attempt.epoch === undefined) {
+      // One operator, one lease: a web view must not hold back the operator's own agents.
+      const lease = this.options.leases.claim({ nodeId, sessionId }, attempt.record.id, attempt.record.id, { takeover: operatorView });
+      if (lease.type !== "lease.granted") return;
+      attempt.epoch = lease.epoch;
+      if (currentLane(attempt.context)) attempt.context.send({ ...lease, nodeId, requestId });
+      return;
+    }
+    this.deliver(key, attempt, attempt.epoch, occurrenceId);
+  }
+
+  private occurrenceFor({ nodeId, sessionId, occurrenceId }: SessionPromptMessage): string | undefined {
+    if (occurrenceId === undefined) return this.options.feed.locateSession(nodeId, sessionId)?.occurrenceId;
+    return this.options.feed.locateOccurrence(nodeId, occurrenceId)?.sessionId === sessionId ? occurrenceId : undefined;
+  }
+
+  private targetChanged(message: SessionPromptMessage, notice: boolean): ErrorMessage {
+    return (!notice ? this.closedTarget(message) : undefined) ?? refusal(message.requestId, "not-found", "Report target changed");
+  }
+
+  public closedTarget(message: SessionPromptMessage): ErrorMessage | undefined {
+    if (this.options.feed.rosterGenerationFor(message.nodeId) === undefined
+      || this.options.feed.locateSession(message.nodeId, message.sessionId) !== undefined) return undefined;
+    const command = this.options.closedLaneCommand?.(message);
+    return command === undefined ? undefined : refusal(message.requestId, "not-found", `Lane closed. Run ${command}`);
+  }
+
+  private deliver(key: string, attempt: ReportAttempt, epoch: number, occurrenceId: string): void {
+    attempt.started = true;
+    const message = { ...attempt.message, requestId: attempt.record.id, epoch, occurrenceId };
+    const current = () => !attempt.finished && currentLane(attempt.context) && this.now() < attempt.deadline;
+    const reply = (response: ServerMessage) => {
+      if (currentLane(attempt.context)) attempt.context.send(replyTo(response, attempt.message.requestId));
+    };
+    const written = () => {
+      attempt.record.status = "written";
+      if (attempt.writtenAt === undefined) {
+        attempt.writtenAt = this.now();
+        this.logAttempt("report delivered", attempt);
+        attempt.notice?.written();
+        if (!attempt.finished && attempt.context.laneNodeId !== NOTICE_SENDER) {
+          this.announce(listener => listener.written?.(attempt.record.id, occurrenceId));
+        }
+      }
+    };
+    let sender: PromptSender | undefined;
+    if (attempt.context.laneNodeId === NOTICE_SENDER) {
+      sender = { kind: "automation" as const };
+    } else if (this.options.resolveSender !== undefined) {
+      try {
+        sender = this.options.resolveSender(message, attempt.context);
+      } catch (error: unknown) {
+        this.options.diagnostics(error);
+      }
+    }
+    let lateReply: ServerMessage | undefined;
+    void this.options.input.handleClientMessage(message, attempt.record.id,
+      (late) => {
+        written();
+        if (attempt.finished) reply(late);
+        else lateReply = late;
+      },
+      (delivered) => { written(); if (!attempt.finished) reply(delivered); },
+      attempt.signal.signal, "automation", undefined,
+      () => { attempt.record.status = "possibly-written"; },
+      () => { attempt.record.status = "not-sent"; },
+      { current, observeWireSend: true, receiptOnly: true, ...(sender === undefined ? {} : { sender }) },
+    ).then((response) => {
+      this.complete(key, attempt, response);
+      if (lateReply !== undefined) reply(lateReply);
+    }, (error: unknown) => {
+      this.options.diagnostics(error);
+      this.complete(key, attempt, refusal(attempt.message.requestId, "internal", "Report could not be processed"));
+    }).catch(this.options.diagnostics);
+  }
+
+  private senderOf(nodeId: string, text: string): ReportSender | undefined {
+    // cairn-report uses this prefix even when the REPORT line names a different work item.
+    const name = claimedSender(text);
+    if (name === undefined) return undefined;
+    const roster = this.options.feed.getRoster({ completedOnly: true }).map(frame => ({ ...frame.message, nodeId: frame.nodeId }));
+    const sender = resolveFleetParentRef(roster, { kind: "name", node: nodeId, name });
+    return sender?.role === "lane" ? { nodeId: sender.nodeId, sessionId: sender.sessionId ?? undefined, occurrenceId: sender.occurrenceId } : undefined;
+  }
+
+  private announce(call: (listener: ReportAttemptListener) => void): void {
+    for (const listener of this.attemptListeners) {
+      try { call(listener); } catch (error) { this.options.diagnostics(error); }
+    }
+  }
+
+  private expireAttempt(key: string, attempt: ReportAttempt): void {
+    const ready = this.options.authority.controlReadiness(attempt.message.nodeId).acknowledgedFence !== undefined;
+    this.complete(key, attempt, refusal(attempt.message.requestId, ready ? "no-lease" : "machine-not-connected", "Report wait expired"));
+  }
+
+  private complete(key: string, attempt: ReportAttempt, response: ServerMessage): void {
+    if (attempt.finished) return;
+    const reply = this.finalReply(attempt, response);
+    this.finish(key, attempt, response.type === "error" ? `${response.code} ${response.message}` : undefined);
+    if (currentLane(attempt.context)) attempt.context.send(reply);
+  }
+
+  private finalReply(attempt: ReportAttempt, response: ServerMessage): ServerMessage {
+    const { requestId, sessionId } = attempt.message;
+    if (response.type !== "error") return replyTo(response, requestId);
+    if (attempt.record.status === "possibly-written") return refusal(requestId, "delivery-unconfirmed", "Report may have been written");
+    const { epoch, writtenAt } = attempt;
+    if (epoch === undefined || writtenAt === undefined) return replyTo(response, requestId);
+    return { type: "prompt.pending", requestId, sessionId, epoch,
+      waitedMs: Math.max(0, Math.round(this.now() - writtenAt)), deliveryNote: "Report start unconfirmed" };
+  }
+
+  private finish(key: string, attempt: ReportAttempt, failedFor?: string) {
+    if (attempt.finished) return undefined;
+    attempt.finished = true;
+    if (failedFor !== undefined && attempt.writtenAt === undefined) {
+      const outcome = attempt.context.laneNodeId === NOTICE_SENDER && attempt.record.status !== "possibly-written"
+        ? "notice not sent" : "report failed";
+      this.logAttempt(`${outcome}: ${failedFor}`, attempt);
+    }
+    if (attempt.record.status === "queued") attempt.record.status = "not-sent";
+    attempt.record.expiresAt = this.now() + REPORT_STATUS_RETENTION_MS;
+    const queue = this.queues.get(key)!;
+    queue.delete(attempt);
+    if (queue.size === 0) this.queues.delete(key);
+    this.count -= 1;
+    this.bytes -= attempt.bytes;
+    attempt.signal.abort();
+    attempt.cancelTimer();
+    const outcome: ReportOutcome = attempt.writtenAt !== undefined ? "written"
+      : attempt.record.status === "possibly-written" ? "possibly-written" : "not-written";
+    if (attempt.notice !== undefined) attempt.notice.settled(outcome === "written");
+    else if (attempt.context.laneNodeId !== NOTICE_SENDER) this.announce(listener => listener.settled(attempt.record.id, outcome, this.closed));
+    // After the listeners, which can queue a follow-up notice that the drain must also wait for.
+    if (this.count === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
+    this.wake();
+    const { nodeId, sessionId } = attempt.message;
+    return attempt.epoch === undefined ? undefined
+      : this.options.leases.release({ nodeId, sessionId }, attempt.record.id, attempt.epoch, attempt.record.id);
+  }
+}

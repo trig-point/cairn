@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { chmod, mkdtemp, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer, type RequestListener } from "node:http";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
+import { test, type TestContext } from "node:test";
+import { nativeHandleIdentity } from "@cairn/host-service";
+import { readPrivateClientKey } from "../src/model-gateway/client-key.ts";
+import { normalizeTeamClaudeUsage, openTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
+
+const signal = new AbortController().signal;
+const now = Date.parse("2026-11-22T06:00:00.000Z");
+const row = { provider: "anthropic", disabled: false };
+const unavailable = { status: "unavailable" };
+const observedAt = "2026-11-22T06:00:00.000Z";
+const key = "synthetic-proxy-key";
+
+async function peer(context: TestContext, handler: RequestListener) {
+  const server = createServer(handler);
+  context.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return { server, port: address.port };
+}
+
+void test("normalizes selected TeamClaude windows and withholds unsafe labels", () => {
+  const quota = { unified5h: 0, unified5hReset: now + 1000, unified7d: 1, unifiedStatusSeenAt: now - 1000 };
+  const reading = normalizeTeamClaudeUsage({ accounts: [
+    { ...row, provider: "codex", name: "Other provider", quota },
+    { ...row, name: "Solo 2", quota },
+    { ...row, name: "Disabled", disabled: true, quota },
+    { ...row, name: "Plus", quota: { ...quota, unified5hSeenAt: now - 2000, unified7dReset: now + 3000, unified7dSeenAt: now - 3000 } },
+    ...["masked@invalid", "Alias_01234567-abcd-1234-abcd-0123456789ab_copy", "alias vendor-value", `copy ${key}`, "bad\nlabel"]
+      .map((name, index) => ({ ...row, name, accountId: "vendor-value",
+        quota: { ...quota, ...(index === 0 ? { unified7dSeenAt: now + 30_001 } : { unified7dReset: "bad" }) } })),
+  ] }, now, key);
+  const available = (percentUsed: number, resetAt: string | null, measuredAt: string | null) =>
+    ({ status: "available", percentUsed, resetAt, measuredAt });
+  assert.equal(reading.status, "available");
+  const { accounts } = reading;
+  const fiveHour = available(0, "2026-11-22T06:00:01.000Z", null);
+  assert.deepEqual(accounts.map((account) => [account.displayLabel, account.fiveHour, account.weekly]), [
+    ["Disabled", unavailable, unavailable], ["Plus", { ...fiveHour, measuredAt: "2026-11-22T05:59:58.000Z" }, available(100, "2026-11-22T06:00:03.000Z", "2026-11-22T05:59:57.000Z")],
+    ["Solo 2", fiveHour, available(100, null, null)], ...Array.from({ length: 5 }, () => [null, fiveHour, unavailable]),
+  ]);
+  assert.ok(accounts.every((account) => account.provider === "claude" && account.observedAt === observedAt));
+  assert.equal(normalizeTeamClaudeUsage({ accounts: Array.from({ length: 257 }, () => row) }, now).status, "unavailable");
+  assert.equal(normalizeTeamClaudeUsage({ accounts: [null] }, now).status, "unavailable");
+});
+
+void test("requests empty inventories with either auth mode and latches a recovered key refusal", async (context) => {
+  const requests: unknown[] = [];
+  const { port } = await peer(context, (request, response) => {
+    requests.push([request.method, request.url, request.headers["x-api-key"]]);
+    response.end('{"accounts":[]}');
+  });
+  let mode = "current";
+  const readKey = () => Promise.resolve(mode === "unsafe" ? { kind: "unusable", reason: "gateway-key-unsafe" } as const
+    : { kind: "read", key: mode === "changed" ? "other-key" : key, identity: "same-file" } as const);
+  const keyed = { port, keyPath: "configured-key" };
+  for (const source of [{ port }, keyed]) {
+    const witness = await openTeamClaudeUsage(source, signal, () => now, readKey);
+    assert.deepEqual(await witness?.read(signal), { provider: "claude", version: 1, status: "available", observedAt, accounts: [] });
+  }
+  for (const failure of ["unsafe", "changed"]) {
+    const witness = await openTeamClaudeUsage(keyed, signal, () => now, readKey);
+    assert.ok(witness);
+    mode = failure;
+    assert.equal((await witness.read(signal)).status, "unavailable");
+    mode = "current";
+    assert.equal(await witness.isCurrent(signal), false);
+  }
+  assert.deepEqual(requests, [["GET", "/teamclaude/status", undefined], ["GET", "/teamclaude/status", key]]);
+});
+
+void test("refuses symlinks, loose permissions, replaced files and a mismatched Windows handle", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-teamclaude-"));
+  context.after(() => rm(directory, { force: true, recursive: true }));
+  const keyPath = join(directory, "key");
+  await writeFile(keyPath, key, { mode: 0o600 });
+  const reading = { kind: "read", identity: nativeHandleIdentity(await stat(keyPath, { bigint: true })),
+    owner: "operator", user: "operator", reparse: false, private: true, realPath: win32.normalize(keyPath) } as const;
+  assert.equal((await readPrivateClientKey(keyPath.replaceAll("\\", "/"), signal, "win32", () => Promise.resolve(reading))).kind, "read");
+  assert.equal((await readPrivateClientKey(keyPath, signal, "win32", () =>
+    Promise.resolve({ ...reading, identity: { ...reading.identity, fileId: "different" } }))).kind, "unusable");
+  if (process.platform === "win32") return;
+  const source = { port: 1, keyPath };
+  const witness = await openTeamClaudeUsage(source, signal);
+  await rename(keyPath, join(directory, "previous"));
+  await writeFile(keyPath, key, { mode: 0o600 });
+  assert.equal(await witness?.isCurrent(signal), false);
+  await chmod(keyPath, 0o644);
+  assert.equal(await openTeamClaudeUsage(source, signal), undefined);
+  await symlink(join(directory, "previous"), join(directory, "link"));
+  assert.equal(await openTeamClaudeUsage({ ...source, keyPath: join(directory, "link") }, signal), undefined);
+});
+
+void test("returns fixed failures for malformed, oversized, refused and stalled status replies", async (context) => {
+  const replies = ["invalid-inventory", "invalid-inventory", "too-large", "authentication-failed", "read-failed"];
+  const { port, server } = await peer(context, (_request, response) => {
+    switch (replies[0]) {
+      case "invalid-inventory": response.end(replies.length === 5 ? "malformed private-body" : Buffer.from([0xff])); break;
+      case "too-large": response.write("private-body"); response.end(Buffer.alloc(2 * 1024 * 1024)); break;
+      case "authentication-failed": response.writeHead(401).end("private-body"); break;
+    }
+  });
+  const witness = await openTeamClaudeUsage({ port }, signal);
+  assert.ok(witness);
+  while (replies.length > 1) {
+    assert.deepEqual(await witness.read(signal), { provider: "claude", version: 1, status: "unavailable", reason: replies.shift() });
+  }
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const arrived = once(server, "request");
+  const stalled = witness.read(signal);
+  await arrived;
+  context.mock.timers.tick(10_000);
+  assert.deepEqual(await stalled, { provider: "claude", version: 1, status: "unavailable", reason: replies.shift() });
+});

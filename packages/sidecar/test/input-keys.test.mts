@@ -1,0 +1,903 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import type { ErrorMessage, OccurrenceKeysMessage, ServerMessage } from "@cairn/contract";
+import {
+  LeaseRegistry,
+  occurrenceLeaseKey,
+  type LeaseKey,
+  type LeaseScheduler,
+} from "../src/lease/index.ts";
+import {
+  SessionInputHandler,
+  type DaemonInputPort,
+  type InputAdmissionValidator,
+  type OccurrenceLocator,
+  type PaneObserver,
+  type SessionInputHandlerOptions,
+  type SessionLocator,
+} from "../src/input/index.ts";
+import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
+import { withTestDeadline } from "./helpers.mts";
+
+const leaseKey: LeaseKey = { nodeId: "node-keys", sessionId: "session-keys" };
+const ownerId = "owner-keys";
+const paneId = "pane-keys";
+const noExpiryScheduler: LeaseScheduler = (delayMs, callback) => {
+  void delayMs;
+  void callback;
+  return () => undefined;
+};
+
+interface SessionKeysMessage {
+  readonly type: "session.keys";
+  readonly requestId: string;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly epoch: number;
+  readonly data: string;
+}
+
+interface KeyHandlerSurface {
+  deliverKeys(message: SessionKeysMessage, ownerId: string): Promise<ServerMessage>;
+}
+
+interface TextCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly text: string;
+}
+
+interface KeysCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly keys: readonly string[];
+}
+
+interface PromptCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly prompt: string;
+}
+
+class RecordingPort implements DaemonInputPort {
+  public readonly textCalls: TextCall[] = [];
+  public readonly keysCalls: KeysCall[] = [];
+  public readonly promptCalls: PromptCall[] = [];
+  public failure: Error | undefined;
+  public keysFailure: Error | undefined;
+  public firstSendGate: Promise<void> | undefined;
+  public afterKeys: (() => void) | undefined;
+
+  public sendText(
+    nodeId: string,
+    paneId: string,
+    text: string,
+    admission: InputAdmissionValidator,
+  ): Promise<void> {
+    const admissionVerdict = admission.admit();
+    if (admissionVerdict.kind !== "ok") {
+      const admissionFailure = Object.assign(
+        new Error("daemon admission refused"),
+        { admissionVerdict },
+      );
+      return Promise.reject(admissionFailure);
+    }
+    this.textCalls.push({ nodeId, paneId, text });
+    const configuredFailure = this.failure;
+    if (configuredFailure !== undefined) {
+      return Promise.reject(configuredFailure);
+    }
+    if (this.textCalls.length + this.keysCalls.length === 1 && this.firstSendGate !== undefined) {
+      return this.firstSendGate;
+    }
+    return Promise.resolve();
+  }
+
+  public sendKeys(
+    nodeId: string,
+    paneId: string,
+    keys: readonly string[],
+    admission: InputAdmissionValidator,
+  ): Promise<void> {
+    const admissionVerdict = admission.admit();
+    if (admissionVerdict.kind !== "ok") {
+      const admissionFailure = Object.assign(
+        new Error("daemon admission refused"),
+        { admissionVerdict },
+      );
+      return Promise.reject(admissionFailure);
+    }
+    this.keysCalls.push({ nodeId, paneId, keys: [...keys] });
+    this.afterKeys?.();
+    const configuredFailure = this.keysFailure ?? this.failure;
+    if (configuredFailure !== undefined) {
+      return Promise.reject(configuredFailure);
+    }
+    if (this.textCalls.length + this.keysCalls.length === 1 && this.firstSendGate !== undefined) {
+      return this.firstSendGate;
+    }
+    return Promise.resolve();
+  }
+
+  public submitPrompt(
+    nodeId: string,
+    paneId: string,
+    prompt: string,
+    admission: InputAdmissionValidator,
+  ): Promise<void> {
+    const admissionVerdict = admission.admit();
+    if (admissionVerdict.kind !== "ok") {
+      const admissionFailure = Object.assign(
+        new Error("daemon admission refused"),
+        { admissionVerdict },
+      );
+      return Promise.reject(admissionFailure);
+    }
+    this.promptCalls.push({ nodeId, paneId, prompt });
+    const configuredFailure = this.failure;
+    if (configuredFailure !== undefined) {
+      return Promise.reject(configuredFailure);
+    }
+    return Promise.resolve();
+  }
+}
+
+class FailingObserver implements PaneObserver {
+  public readCount = 0;
+
+  public readRecent(): Promise<string> {
+    this.readCount += 1;
+    return Promise.reject(new Error("keyboard delivery must not observe the pane"));
+  }
+}
+
+class EchoingObserver implements PaneObserver {
+  public readCount = 0;
+
+  public readRecent(): Promise<string> {
+    this.readCount += 1;
+    return Promise.resolve(this.readCount === 1 ? "" : "first input");
+  }
+}
+
+class SequenceObserver implements PaneObserver {
+  public readCount = 0;
+  private readonly outcomes: readonly (string | Error)[];
+  private readonly afterRead: (readCount: number) => void;
+
+  public constructor(
+    outcomes: readonly (string | Error)[],
+    afterRead: (readCount: number) => void = () => undefined,
+  ) {
+    this.outcomes = outcomes;
+    this.afterRead = afterRead;
+  }
+
+  public readRecent(): Promise<string> {
+    this.readCount += 1;
+    const outcome = this.outcomes[Math.min(this.readCount - 1, this.outcomes.length - 1)];
+    this.afterRead(this.readCount);
+    return outcome instanceof Error
+      ? Promise.reject(outcome)
+      : Promise.resolve(outcome ?? "");
+  }
+}
+
+function createManualClock(): {
+  readonly now: () => number;
+  readonly advanceTo: (timeMs: number) => void;
+} {
+  let currentTimeMs = 0;
+  return {
+    now: () => currentTimeMs,
+    advanceTo: (timeMs: number): void => {
+      currentTimeMs = timeMs;
+    },
+  };
+}
+
+class FixedLocator implements SessionLocator {
+  public locate(): { paneId: string } {
+    return { paneId };
+  }
+}
+
+class MutableOccurrenceLocator implements OccurrenceLocator {
+  public occurrence:
+    | Readonly<{
+        paneId: string;
+        agentId: string;
+        sessionId: string | null;
+        agentStatus?: string;
+      }>
+    | undefined;
+
+  public locateOccurrence():
+    | {
+        paneId: string;
+        agentId: string;
+        sessionId: string | null;
+        agentStatus?: string;
+      }
+    | undefined {
+    return this.occurrence === undefined ? undefined : { ...this.occurrence };
+  }
+}
+
+function createRegistry(): LeaseRegistry {
+  return new LeaseRegistry({ ttlMs: 10_000, schedule: noExpiryScheduler });
+}
+
+function claimLease(registry: LeaseRegistry, claimedOwnerId = ownerId): number {
+  const claimResult = registry.claim(leaseKey, claimedOwnerId, `claim-${claimedOwnerId}`);
+  assert.equal(claimResult.type, "lease.granted");
+  return claimResult.epoch;
+}
+
+function createHandler(
+  registry: LeaseRegistry,
+  port: DaemonInputPort,
+  observer: PaneObserver,
+  overrides: Partial<SessionInputHandlerOptions> = {},
+): SessionInputHandler {
+  return new SessionInputHandler({
+    leases: registry,
+    locator: new FixedLocator(),
+    port,
+    observer,
+    deliveryTimeoutMs: 20,
+    pollIntervalMs: 1,
+    observationLines: 40,
+    ...overrides,
+  });
+}
+
+function createKeysMessage(
+  epoch: number,
+  data: string,
+  requestId = `keys-${String(epoch)}-${String(data.length)}`,
+): SessionKeysMessage {
+  return {
+    type: "session.keys",
+    requestId,
+    nodeId: leaseKey.nodeId,
+    sessionId: leaseKey.sessionId,
+    epoch,
+    data,
+  };
+}
+
+async function deliverKeys(
+  handler: SessionInputHandler,
+  message: SessionKeysMessage,
+  claimedOwnerId: string,
+): Promise<ServerMessage> {
+  const keyHandler = handler as unknown as Partial<KeyHandlerSurface>;
+  if (keyHandler.deliverKeys !== undefined) {
+    return await keyHandler.deliverKeys(message, claimedOwnerId);
+  }
+  return await handler.handleClientMessage(message as never, claimedOwnerId);
+}
+
+function assertError(response: ServerMessage, code: ErrorMessage["code"]): ErrorMessage {
+  assert.equal(response.type, "error");
+  if (response.type !== "error") {
+    throw new Error("expected an error response");
+  }
+  assert.equal(response.code, code);
+  return response;
+}
+
+void test("a footer-only queued question refuses every raw key, text and prompt for controllers and operators", async () => {
+  const registry = createRegistry();
+  const epoch = claimLease(registry);
+  const port = new RecordingPort();
+  const handler = createHandler(registry, port, new SequenceObserver([""]), { questionNeedsOpen: () => true });
+  for (const origin of ["automation", "operator"] as const) {
+    for (const data of ["a", "\r", "\u001b[D", "\u001b[1;2D", "\u001b[1;2D\r", "Open", "\u001b[200~text\u001b[201~"]) {
+      assertError(await handler.deliverKeys(createKeysMessage(epoch, data), ownerId, origin), "operator-session-required");
+    }
+    for (const type of ["session.input", "session.prompt"] as const) {
+      assertError(await handler.handleClientMessage({
+        type, requestId: `refuse-${type}`, ...leaseKey, epoch,
+        ...(type === "session.input" ? { data: "text" } : { prompt: "text" }),
+      } as never, ownerId, undefined, undefined, undefined, origin), "operator-session-required");
+    }
+  }
+  assert.deepEqual(port.keysCalls, []);
+  assert.deepEqual(port.textCalls, []);
+  assert.deepEqual(port.promptCalls, []);
+});
+
+void test("a captured Muse approval refuses automation input", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness({ nodeId: leaseKey.nodeId });
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const handler = createHandler(registry, port, new SequenceObserver([]), {
+      inputStateFor: (nodeId, sessionId) => harness.consumer.inputStateForSession(nodeId, sessionId),
+    });
+    const message = createKeysMessage(claimLease(registry), "y");
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set("pane-keys", readPromptFixture("muse-1.4.25-approval-plain.txt"));
+      harness.source.emit(agentList([rawAgent("keys", { agent: "muse", agent_status: "blocked" })]));
+      assert.equal(harness.consumer.current(leaseKey.nodeId, "terminal-keys")?.inputState, "blocked");
+      assertError(await handler.deliverKeys(message, ownerId, "automation"), "operator-session-required");
+      await clock.flush();
+      assertError(await handler.deliverKeys(message, ownerId, "automation"), "operator-session-required");
+      assert.deepEqual(port.keysCalls, []);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a captured Antigravity approval refuses automation input", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness({ nodeId: leaseKey.nodeId });
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const handler = createHandler(registry, port, new SequenceObserver([]), {
+      inputStateFor: (nodeId, sessionId) => harness.consumer.inputStateForSession(nodeId, sessionId),
+    });
+    const message = createKeysMessage(claimLease(registry), "1");
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set("pane-keys", readPromptFixture("agy-1.5.27-approval-plain.txt"));
+      harness.source.emit(agentList([rawAgent("keys", { agent: "agy", agent_status: "blocked" })]));
+      assert.equal(harness.consumer.current(leaseKey.nodeId, "terminal-keys")?.inputState, "blocked");
+      assertError(await handler.deliverKeys(message, ownerId, "automation"), "operator-session-required");
+      await clock.flush();
+      assertError(await handler.deliverKeys(message, ownerId, "automation"), "operator-session-required");
+      assert.deepEqual(port.keysCalls, []);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+function occurrenceKeysMessage(
+  epoch: number,
+  overrides: Partial<OccurrenceKeysMessage> = {},
+): OccurrenceKeysMessage {
+  return {
+    type: "occurrence.keys",
+    requestId: "occurrence-keys",
+    nodeId: "node-keys",
+    agentId: "agent-keys",
+    occurrenceId: "occurrence-keys",
+    epoch,
+    data: "\x1b[B",
+    ...overrides,
+  };
+}
+
+void test("occurrence.keys routes local and remote panes through the input port", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+  const handler = createHandler(registry, port, new FailingObserver(), {
+    occurrenceLocator: locator,
+  });
+  const localKey = occurrenceLeaseKey("node-keys", "occurrence-keys");
+  const localClaim = registry.claim(localKey, ownerId, "local-claim");
+  assert.equal(localClaim.type, "lease.granted");
+  if (localClaim.type !== "lease.granted") {
+    throw new Error("expected the local occurrence lease to be granted");
+  }
+  const localResponse = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(localClaim.epoch, { requestId: "local-keys" }),
+    ownerId,
+  );
+  assert.deepEqual(localResponse, {
+    type: "keys.accepted",
+    requestId: "local-keys",
+    nodeId: "node-keys",
+    occurrenceId: "occurrence-keys",
+  });
+  assert.deepEqual(port.keysCalls, [{ nodeId: "node-keys", paneId, keys: ["down"] }]);
+
+  const remoteKey = occurrenceLeaseKey("remote-node", "occurrence-keys");
+  const remoteClaim = registry.claim(remoteKey, ownerId, "remote-claim");
+  assert.equal(remoteClaim.type, "lease.granted");
+  if (remoteClaim.type !== "lease.granted") {
+    throw new Error("expected the remote occurrence lease to be granted");
+  }
+  const remoteResponse = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(remoteClaim.epoch, {
+      requestId: "remote-keys",
+      nodeId: "remote-node",
+    }),
+    ownerId,
+  );
+  assert.deepEqual(remoteResponse, {
+    type: "keys.accepted",
+    requestId: "remote-keys",
+    nodeId: "remote-node",
+    occurrenceId: "occurrence-keys",
+  });
+  assert.deepEqual(port.keysCalls, [
+    { nodeId: "node-keys", paneId, keys: ["down"] },
+    { nodeId: "remote-node", paneId, keys: ["down"] },
+  ]);
+});
+
+void test("occurrence.keys submits a complete prompt through the daemon prompt primitive", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+  const handler = createHandler(registry, port, new FailingObserver(), {
+    occurrenceLocator: locator,
+  });
+  const key = occurrenceLeaseKey("node-keys", "occurrence-keys");
+  const claim = registry.claim(key, ownerId, "prompt-claim");
+  assert.equal(claim.type, "lease.granted");
+  if (claim.type !== "lease.granted") {
+    throw new Error("expected the occurrence lease to be granted");
+  }
+
+  const response = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, {
+      requestId: "occurrence-prompt",
+      data: "Print the marker exactly.\r",
+    }),
+    ownerId,
+  );
+
+  assert.deepEqual(response, {
+    type: "keys.accepted",
+    requestId: "occurrence-prompt",
+    nodeId: "node-keys",
+    occurrenceId: "occurrence-keys",
+  });
+  assert.deepEqual(port.promptCalls, [{
+    nodeId: "node-keys",
+    paneId,
+    prompt: "Print the marker exactly.",
+  }]);
+  assert.deepEqual(port.textCalls, []);
+  assert.deepEqual(port.keysCalls, []);
+});
+
+void test("occurrence.keys nudges an accepted prompt that leaves the agent idle", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = {
+    paneId,
+    agentId: "agent-keys",
+    sessionId: null,
+    agentStatus: "idle",
+  };
+  const observer = new SequenceObserver([
+    "\n› Print the marker exactly.\n  branch-name · Context 0% used\n",
+  ]);
+  const clock = createManualClock();
+  const handler = createHandler(registry, port, observer, {
+    occurrenceLocator: locator,
+    deliveryTimeoutMs: 1,
+    now: clock.now,
+  });
+  const key = occurrenceLeaseKey("node-keys", "occurrence-keys");
+  const claim = registry.claim(key, ownerId, "prompt-nudge-claim");
+  assert.equal(claim.type, "lease.granted");
+  if (claim.type !== "lease.granted") {
+    throw new Error("expected the occurrence lease to be granted");
+  }
+
+  const response = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, {
+      requestId: "occurrence-prompt-nudge",
+      data: "Print the marker exactly.\r",
+    }),
+    ownerId,
+  );
+
+  assert.deepEqual(response, {
+    type: "keys.accepted",
+    requestId: "occurrence-prompt-nudge",
+    nodeId: "node-keys",
+    occurrenceId: "occurrence-keys",
+  });
+  assert.deepEqual(port.promptCalls, [{
+    nodeId: "node-keys",
+    paneId,
+    prompt: "Print the marker exactly.",
+  }]);
+  assert.deepEqual(port.keysCalls, [{ nodeId: "node-keys", paneId, keys: ["enter"] }]);
+  assert.equal(observer.readCount, 1);
+});
+
+void test("occurrence.keys never nudges a slash prompt while the captured model picker is open", async () => {
+  const pickerPane = await readFile(
+    new URL("./fixtures/cai-1805-model-picker-pane.txt", import.meta.url),
+    "utf8",
+  );
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null, agentStatus: "idle" };
+  const observer = new SequenceObserver([pickerPane]);
+  const handler = createHandler(registry, port, observer, { occurrenceLocator: locator });
+  const key = occurrenceLeaseKey("node-keys", "occurrence-keys");
+  const claim = registry.claim(key, ownerId, "slash-picker-claim");
+  assert.equal(claim.type, "lease.granted");
+  if (claim.type !== "lease.granted") throw new Error("expected the occurrence lease to be granted");
+
+  const response = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, { data: "/model\r" }),
+    ownerId,
+  );
+
+  assert.equal(response.type, "keys.accepted");
+  assert.deepEqual(port.keysCalls, []);
+  assert.equal(observer.readCount, 0);
+});
+
+void test("session.keys translates terminal controls to daemon key names and skips observation", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const observer = new FailingObserver();
+  const handler = createHandler(registry, port, observer);
+  const epoch = claimLease(registry);
+  const inputs = ["\r", "\t", " ", "\x03", "\x1b", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"];
+  const daemonKeys = ["enter", "tab", "space", "ctrl+c", "escape", "up", "down", "right", "left"];
+
+  const responses = await Promise.all(
+    inputs.map((input, inputIndex) => deliverKeys(
+      handler,
+      createKeysMessage(epoch, input, `keys-control-${String(inputIndex)}`),
+      ownerId,
+    )),
+  );
+
+  assert.deepEqual(
+    responses,
+    inputs.map((inputValue, inputIndex) => ({
+      type: "keys.accepted",
+      requestId: `keys-control-${String(inputIndex)}`,
+      nodeId: leaseKey.nodeId,
+      sessionId: leaseKey.sessionId,
+    })),
+  );
+  assert.deepEqual(port.keysCalls, daemonKeys.map((daemonKey) => ({
+    nodeId: leaseKey.nodeId,
+    paneId,
+    keys: [daemonKey],
+  })));
+  assert.equal(observer.readCount, 0);
+});
+
+const functionKeyReadings: readonly (readonly [string, string, string | undefined])[] = [
+  ["f1", "11", "P"], ["f2", "12", "Q"], ["f3", "13", "R"], ["f4", "14", "S"],
+  ["f5", "15", undefined], ["f6", "17", undefined], ["f7", "18", undefined],
+  ["f8", "19", undefined], ["f9", "20", undefined], ["f10", "21", undefined],
+  ["f11", "23", undefined], ["f12", "24", undefined],
+];
+const modifierReadings: readonly (readonly [string, string])[] = [
+  ["2", "shift+"], ["3", "alt+"], ["4", "alt+shift+"], ["5", "ctrl+"],
+  ["6", "ctrl+shift+"], ["7", "ctrl+alt+"], ["8", "ctrl+alt+shift+"],
+];
+
+for (const [keyName, tildeCode, ss3Code] of functionKeyReadings) {
+  void test(`session.keys sends ${keyName} encodings and every xterm modifier as one herdr key`, async () => {
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const observer = new FailingObserver();
+    const handler = createHandler(registry, port, observer);
+    const epoch = claimLease(registry);
+    const readings: (readonly [string, string])[] = [[`\x1b[${tildeCode}~`, keyName]];
+    if (ss3Code !== undefined) {
+      readings.push([`\x1bO${ss3Code}`, keyName], [`\x1b[${ss3Code}`, keyName]);
+    }
+    for (const [modifier, prefix] of modifierReadings) {
+      readings.push([`\x1b[${tildeCode};${modifier}~`, `${prefix}${keyName}`]);
+      if (ss3Code !== undefined) readings.push([`\x1b[1;${modifier}${ss3Code}`, `${prefix}${keyName}`]);
+    }
+    for (const [data, expectedKey] of readings) {
+      port.keysCalls.length = 0;
+      const response = await deliverKeys(handler, createKeysMessage(epoch, data), ownerId);
+      assert.equal(response.type, "keys.accepted", JSON.stringify(data));
+      assert.deepEqual(port.keysCalls.map((call) => call.keys), [[expectedKey]], JSON.stringify(data));
+    }
+    assert.equal(observer.readCount, 0);
+  });
+}
+
+const unsupportedEscapes = [
+  "\x1b[H", "\x1b[F", "\x1bOH", "\x1bOF", "\x1b[1~", "\x1b[4~", "\x1b[5~", "\x1b[6~",
+  "\x1b[2~", "\x1b[3~", "\x1b[99~", "\x1b[1;9Q", "\x1b[1", "\x1b\x1b[A", "\x1b\x1bOA",
+];
+
+const namedKeyReadings: readonly (readonly [string, string])[] = [
+  ["\x1b[Z", "shift+tab"],
+  ["\x1b[", "alt+["], ["\x1bO", "alt+O"],
+  ["\x1br", "alt+r"], ["\x1bb", "alt+b"], ["\x1bf", "alt+f"],
+  ["\x1b\r", "alt+enter"], ["\x1b\t", "alt+tab"], ["\x1b\x7f", "alt+backspace"],
+  ["\x1b\x1b", "alt+escape"], ["\x1b ", "alt+space"], ["\x1b+", "alt+plus"],
+  ["\x1bR", "alt+R"], ["\x1b😀", "alt+😀"],
+  ["\x1bOA", "up"], ["\x1bOB", "down"], ["\x1bOC", "right"], ["\x1bOD", "left"],
+  ["\x1b[1;2A", "shift+up"], ["\x1b[1;2B", "shift+down"],
+  ["\x1b[1;2C", "shift+right"], ["\x1b[1;2D", "shift+left"],
+  ["\x1b[1;3A", "alt+up"], ["\x1b[1;3B", "alt+down"],
+  ["\x1b[1;3C", "alt+right"], ["\x1b[1;3D", "alt+left"],
+  ["\x1b[1;4A", "alt+shift+up"], ["\x1b[1;4B", "alt+shift+down"],
+  ["\x1b[1;4C", "alt+shift+right"], ["\x1b[1;4D", "alt+shift+left"],
+  ["\x1b[1;5A", "ctrl+up"], ["\x1b[1;5B", "ctrl+down"],
+  ["\x1b[1;5C", "ctrl+right"], ["\x1b[1;5D", "ctrl+left"],
+  ["\x1b[1;6A", "ctrl+shift+up"], ["\x1b[1;6B", "ctrl+shift+down"],
+  ["\x1b[1;6C", "ctrl+shift+right"], ["\x1b[1;6D", "ctrl+shift+left"],
+  ["\x1b[1;7A", "ctrl+alt+up"], ["\x1b[1;7B", "ctrl+alt+down"],
+  ["\x1b[1;7C", "ctrl+alt+right"], ["\x1b[1;7D", "ctrl+alt+left"],
+  ["\x1b[1;8A", "ctrl+alt+shift+up"], ["\x1b[1;8B", "ctrl+alt+shift+down"],
+  ["\x1b[1;8C", "ctrl+alt+shift+right"], ["\x1b[1;8D", "ctrl+alt+shift+left"],
+];
+
+for (const [data, expectedKey] of namedKeyReadings) {
+  void test(`terminal named key ${JSON.stringify(data)} reaches both routes as ${expectedKey}`, async () => {
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const observer = new FailingObserver();
+    const locator = new MutableOccurrenceLocator();
+    locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+    const handler = createHandler(registry, port, observer, { occurrenceLocator: locator });
+    const epoch = claimLease(registry);
+    const claim = registry.claim(occurrenceLeaseKey("node-keys", "occurrence-keys"), ownerId, "named-key-claim");
+    assert.equal(claim.type, "lease.granted");
+    if (claim.type !== "lease.granted") throw new Error("expected an occurrence lease");
+    const readings: (readonly [string, readonly string[]])[] = [
+      [data, [expectedKey]],
+      [`before${data}`, [..."before", expectedKey]],
+    ];
+    if (data !== "\x1b[" && data !== "\x1bO") readings.push([`before${data}after`, [..."before", expectedKey, ..."after"]]);
+    for (const [frame, expectedKeys] of readings) {
+      port.keysCalls.length = 0;
+      assert.equal((await deliverKeys(handler, createKeysMessage(epoch, frame), ownerId)).type, "keys.accepted");
+      assert.deepEqual(port.keysCalls.map((call) => call.keys), [expectedKeys]);
+      port.keysCalls.length = 0;
+      assert.equal((await handler.deliverOccurrenceKeys(occurrenceKeysMessage(claim.epoch, { data: frame }), ownerId)).type, "keys.accepted");
+      assert.deepEqual(port.keysCalls.map((call) => call.keys), [expectedKeys]);
+    }
+    assert.deepEqual(port.textCalls, []);
+    assert.deepEqual(port.promptCalls, []);
+    assert.equal(observer.readCount, 0);
+  });
+}
+
+for (const [data, expectedKeys] of [
+  ["ab", ["a", "b"]], ["a+b", ["a", "plus", "b"]], ["😀x", ["😀", "x"]],
+  ["up", ["up"]], ["a b", ["a", "space", "b"]], ["+", ["plus"]],
+  ["a".repeat(2_000), Array.from({ length: 2_000 }, () => "a")],
+] as const) {
+  void test(`plain-text frame ${JSON.stringify(data.slice(0, 12))} emits complete keys on both routes`, async () => {
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const locator = new MutableOccurrenceLocator();
+    locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+    const handler = createHandler(registry, port, new FailingObserver(), { occurrenceLocator: locator });
+    const epoch = claimLease(registry);
+    const claim = registry.claim(occurrenceLeaseKey("node-keys", "occurrence-keys"), ownerId, "plain-claim");
+    assert.equal((await deliverKeys(handler, createKeysMessage(epoch, data), ownerId)).type, "keys.accepted");
+    assert.equal((await handler.deliverOccurrenceKeys(occurrenceKeysMessage(claim.epoch, { data }), ownerId)).type, "keys.accepted");
+    assert.deepEqual(port.keysCalls.map((call) => call.keys), [expectedKeys, expectedKeys]);
+    assert.deepEqual(port.textCalls, []);
+    assert.deepEqual(port.promptCalls, []);
+  });
+}
+
+void test("session.keys refuses unsupported and incomplete escapes before writing any part of the frame", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const handler = createHandler(registry, port, new FailingObserver());
+  const epoch = claimLease(registry);
+  for (const sequence of unsupportedEscapes) {
+    for (const data of [sequence, `text\x1bOQ${sequence}tail\r`]) {
+      const error = assertError(await deliverKeys(handler, createKeysMessage(epoch, data), ownerId), "validation-failed");
+      assert.equal(error.message, "Unsupported terminal key");
+      assert.deepEqual(port.keysCalls, []);
+    }
+  }
+  assert.equal((await deliverKeys(handler, createKeysMessage(epoch, "\x1bOQ"), ownerId)).type, "keys.accepted");
+  assert.deepEqual(port.keysCalls.map((call) => call.keys), [["f2"]]);
+});
+
+for (const route of ["session", "occurrence"] as const) {
+  void test(`${route}.keys delivers an exact bracketed paste body as text`, async () => {
+    const registry = createRegistry();
+    const port = new RecordingPort();
+    const observer = new FailingObserver();
+    const locator = new MutableOccurrenceLocator();
+    locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+    const handler = createHandler(registry, port, observer, { occurrenceLocator: locator });
+    const epoch = route === "session" ? claimLease(registry)
+      : registry.claim(occurrenceLeaseKey("node-keys", "occurrence-keys"), ownerId, "paste-claim").epoch;
+    for (const [data, expectedText] of [
+      ["\x1b[200~hello\x1b[201~", "hello"],
+      ["\x1b[200~\x1b[201~", ""],
+      ["\x1b[200~line one\n😀\t\x03\x1bOQ\r\x1b[201~", "line one\n😀\t\x03\x1bOQ\r"],
+    ] as const) {
+      port.textCalls.length = 0;
+      const response = route === "session"
+        ? await deliverKeys(handler, createKeysMessage(epoch, data), ownerId)
+        : await handler.deliverOccurrenceKeys(occurrenceKeysMessage(epoch, { data }), ownerId);
+      assert.equal(response.type, "keys.accepted");
+      assert.deepEqual(port.textCalls, [{ nodeId: "node-keys", paneId, text: expectedText }]);
+      assert.deepEqual(port.keysCalls, []);
+      assert.deepEqual(port.promptCalls, []);
+    }
+    assert.equal(observer.readCount, 0);
+  });
+}
+
+void test("session.keys retains the lease and epoch fence", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const observer = new FailingObserver();
+  const handler = createHandler(registry, port, observer);
+  const firstEpoch = claimLease(registry);
+  const releaseResult = registry.release(leaseKey, ownerId, firstEpoch, "release-keys");
+  assert.equal(releaseResult.type, "lease.released");
+  const currentEpoch = claimLease(registry, "new-owner");
+
+  const staleResponse = await deliverKeys(
+    handler,
+    createKeysMessage(firstEpoch, "x", "keys-stale"),
+    ownerId,
+  );
+  const staleError = assertError(staleResponse, "stale-owner");
+  assert.equal(
+    staleError.message,
+    `Input epoch ${String(firstEpoch)} is stale for session ${leaseKey.sessionId} on node ${leaseKey.nodeId}; current owner is new-owner and current epoch is ${String(currentEpoch)}`,
+  );
+
+  const noLeaseResponse = await deliverKeys(
+    handler,
+    createKeysMessage(currentEpoch, "x", "keys-no-lease"),
+    "unleased-owner",
+  );
+  assertError(noLeaseResponse, "no-lease");
+  assert.equal(port.keysCalls.length, 0);
+  assert.equal(observer.readCount, 0);
+});
+
+void test("queued effort keys refuse an unknown state at dispatch", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  let known = true;
+  port.afterKeys = () => { known = false; };
+  const handler = createHandler(registry, port, new EchoingObserver(), { inputStateFor: () => known ? "waiting" : "unknown" });
+  const epoch = claimLease(registry);
+  const ordinary = handler.deliverKeys(createKeysMessage(epoch, "x", "ordinary"), ownerId, "operator");
+  const queued = handler.deliverKeys({ ...createKeysMessage(epoch, "\x1b[1;2A", "effort"), effort: true }, ownerId, "operator");
+  assert.equal((await ordinary).type, "keys.accepted");
+  assertError(await queued, "operator-session-required");
+  assert.deepEqual(port.keysCalls.map((call) => call.keys), [["x"]]);
+});
+
+void test("session.keys waits behind session.input on the same session", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  let resolveFirstSend: (() => void) | undefined;
+  port.firstSendGate = new Promise<void>((resolve) => {
+    resolveFirstSend = resolve;
+  });
+  const observer = new EchoingObserver();
+  const clock = createManualClock();
+  const handler = createHandler(registry, port, observer, { now: clock.now });
+  const epoch = claimLease(registry);
+
+  const firstResponsePromise = handler.handleClientMessage({
+    type: "session.input",
+    requestId: "input-first",
+    nodeId: leaseKey.nodeId,
+    sessionId: leaseKey.sessionId,
+    epoch,
+    data: "first input",
+  }, ownerId);
+  await Promise.resolve();
+  const secondResponsePromise = deliverKeys(
+    handler,
+    createKeysMessage(epoch, "second keys", "keys-second"),
+    ownerId,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(port.textCalls.map((call) => call.text), ["first input"]);
+
+  resolveFirstSend?.();
+  const [firstResponse, secondResponse] = await withTestDeadline(
+    Promise.all([
+      firstResponsePromise,
+      secondResponsePromise,
+    ]),
+    "session.keys ordering behind session.input",
+  );
+  assert.equal(firstResponse.type, "input.accepted");
+  assert.equal(secondResponse.type, "keys.accepted");
+  assert.deepEqual(port.keysCalls.map((call) => call.keys), [["s", "e", "c", "o", "n", "d", "space", "k", "e", "y", "s"]]);
+  assert.equal(observer.readCount, 2);
+});
+
+// The test above is the control: the same prompt and screen without the attach does send the Enter.
+void test("occurrence.keys sends no nudge when a session attaches between the confirmation read and its Enter", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = {
+    paneId,
+    agentId: "agent-keys",
+    sessionId: null,
+    agentStatus: "idle",
+  };
+  const observer = new SequenceObserver(
+    ["\n› Print the marker exactly.\n  branch-name · Context 0% used\n"],
+    () => {
+      // The agent's first turn reports its session while the read is in flight (CAI-2040).
+      locator.occurrence = { paneId, agentId: "agent-keys", sessionId: "session-attached", agentStatus: "idle" };
+    },
+  );
+  const clock = createManualClock();
+  const handler = createHandler(registry, port, observer, {
+    occurrenceLocator: locator,
+    deliveryTimeoutMs: 1,
+    now: clock.now,
+  });
+  const key = occurrenceLeaseKey("node-keys", "occurrence-keys");
+  const claim = registry.claim(key, ownerId, "prompt-attach-claim");
+  assert.equal(claim.type, "lease.granted");
+  if (claim.type !== "lease.granted") {
+    throw new Error("expected the occurrence lease to be granted");
+  }
+
+  await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(claim.epoch, {
+      requestId: "occurrence-prompt-attach",
+      data: "Print the marker exactly.\r",
+    }),
+    ownerId,
+  );
+
+  assert.equal(observer.readCount, 1);
+  assert.deepEqual(port.keysCalls, [], "no Enter reaches a pane whose agent now has a session");
+});
+
+void test("an agent's input waits while an operation runs in that agent's order, by session and by occurrence, and another agent's does not", async () => {
+  const registry = createRegistry();
+  const port = new RecordingPort();
+  const locator = new MutableOccurrenceLocator();
+  locator.occurrence = { paneId, agentId: "agent-keys", sessionId: null };
+  const handler = createHandler(registry, port, new FailingObserver(), { occurrenceLocator: locator });
+  const sessionEpoch = claimLease(registry);
+  const claimOccurrence = (occurrenceId: string): number => {
+    const claim = registry.claim(occurrenceLeaseKey("node-keys", occurrenceId), ownerId, `claim-${occurrenceId}`);
+    assert.equal(claim.type, "lease.granted");
+    return claim.type === "lease.granted" ? claim.epoch : 0;
+  };
+  const occurrenceEpoch = claimOccurrence("occurrence-keys");
+  const otherEpoch = claimOccurrence("occurrence-other");
+
+  let release: () => void = () => undefined;
+  const held = handler.runInAgentOrder(leaseKey.nodeId, leaseKey.sessionId, "occurrence-keys", () => new Promise<string>((resolve) => {
+    release = () => resolve("operation done");
+  }));
+  const bySession = deliverKeys(handler, createKeysMessage(sessionEpoch, "keep this draft", "keys-session"), ownerId);
+  const byOccurrence = handler.deliverOccurrenceKeys(occurrenceKeysMessage(occurrenceEpoch, { requestId: "keys-occurrence" }), ownerId);
+  const other = await handler.deliverOccurrenceKeys(
+    occurrenceKeysMessage(otherEpoch, { requestId: "keys-other", occurrenceId: "occurrence-other" }),
+    ownerId,
+  );
+  assert.equal(other.type, "keys.accepted", "another agent's input is not held");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(port.keysCalls.map((call) => call.keys.join("")), ["down"], "only the other agent's key went out");
+
+  release();
+  assert.equal(await held, "operation done");
+  const [sessionReply, occurrenceReply] = await withTestDeadline(Promise.all([bySession, byOccurrence]), "the held input after release");
+  assert.equal(sessionReply.type, "keys.accepted");
+  assert.equal(occurrenceReply.type, "keys.accepted");
+  assert.equal(port.keysCalls.length, 3);
+});

@@ -1,0 +1,141 @@
+{
+  "revision": "b86e568e32b09d814bced5e26683ff984d39d2cd",
+  "baselineTable": "# Synthetic scorecard\n\n## Running totals\n\n> Keep this quote.\n\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Notes |\n|---|---|---|---|---|---|---|---|\n| Codex (gpt-5.6-sol, since 2026-07-11) | 0 | 0 | 0 | 0 | 0 | 0 | Synthetic \\| operator note. |\n| Synthetic seat 1 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 2 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 3 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 4 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 5 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 6 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 7 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n| Synthetic seat 8 | 0 | 0 | 0 | 0 | 0 | 0 |  |\n",
+  "cases": [
+    {
+      "name": "ready",
+      "args": {
+        "repo": "other/project"
+      },
+      "document": "baseline",
+      "isError": false,
+      "sha256": [
+        "9b7edd22af0b441334764245234072b6f34cfcd704d273dbfef9d3951b4f8979",
+        "501ba59aebdecd02bdfe2f6fc8b36d6dcfb2a684f15fde30b05da2ceef87bad2"
+      ]
+    },
+    {
+      "name": "normalized path",
+      "args": {
+        "repo": "other/project",
+        "targetPath": "./_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md"
+      },
+      "document": "baseline",
+      "isError": false,
+      "sha256": [
+        "9b7edd22af0b441334764245234072b6f34cfcd704d273dbfef9d3951b4f8979",
+        "96a732b2a2cfaf45f480af2e1c8c5b377a44f706371488f166b715b25e5979c1"
+      ]
+    },
+    {
+      "name": "filtered empty ledger",
+      "args": {
+        "repo": "other/project",
+        "from": "2027-01-01T00:00:00Z"
+      },
+      "document": "baseline",
+      "isError": true,
+      "sha256": [
+        "644a2db42b47a2b66a07a8fa05afec08bbb2048ca6f9a7e6a9b3bde984e610cb",
+        "710324f42142c16c0aeba307e6757ac5e437e8af326c30468a680c26b9c63c4c"
+      ]
+    },
+    {
+      "name": "missing previous table",
+      "args": {
+        "repo": "other/project"
+      },
+      "document": "missing",
+      "isError": true,
+      "sha256": [
+        "ea9878664acb20727293d8ef3ebf0f8277de34c4127396147188dd5960a76110",
+        "1b582b2d912cc05be8204c84050b3df6b91f756394cc0cfaf1bc5ea6b1568217"
+      ]
+    },
+    {
+      "name": "stale target, full refusal",
+      "args": {
+        "repo": "other/project",
+        "targetPath": "pr-review-model-scorecard-v6-analysis.md"
+      },
+      "document": "baseline",
+      "isError": true,
+      "sha256": [
+        "3415317fa4ce40edd93a145c977cd0673947010259e600f504cc58b36a56dee2",
+        "d355815830d29797bb9de68bc6adc2ff706325bc92f85dde5863d4deb3bcecbe"
+      ]
+    },
+    {
+      "name": "oversize refusal drops markdown",
+      "args": {
+        "repo": "other/project",
+        "targetPath": "pr-review-model-scorecard-v6-analysis.md"
+      },
+      "document": "notes",
+      "count": 1250,
+      "isError": true,
+      "sha256": [
+        "4fb284ff0b041c8a3eb184e566562b248e44958aecd435aeaf190c7a082a53af",
+        "6e19ca8b4d7fa10db2b5550d07d6713161d08fe96e528b7ce480ad691d846026"
+      ]
+    },
+    {
+      "name": "oversize refusal keeps only summary",
+      "args": {
+        "repo": "other/project",
+        "targetPath": "pr-review-model-scorecard-v6-analysis.md"
+      },
+      "document": "notes",
+      "count": 26000,
+      "isError": true,
+      "sha256": [
+        "4fb284ff0b041c8a3eb184e566562b248e44958aecd435aeaf190c7a082a53af",
+        "e1d0c5e2be72b83876a93d8d10021924364407eba94e4d5096f875a7c8fd0dcf"
+      ]
+    },
+    {
+      "name": "oversize diagnostic and minimal detail",
+      "args": {
+        "repo": "other/project",
+        "targetPath": "pr-review-model-scorecard-v6-analysis.md"
+      },
+      "document": "label",
+      "count": 40000,
+      "isError": true,
+      "sha256": [
+        "8066be940af2e4f35723b95fdfb526d96525fd12ef6d9ad003b0557ee4759160",
+        "ca6b357411c82db2c464ced38dd64a8f95b55fc392e554bbdafcc552a128f05f"
+      ]
+    },
+    {
+      "name": "malformed row",
+      "args": {
+        "repo": "other/project"
+      },
+      "document": "malformed",
+      "isError": true,
+      "sha256": [
+        "3acec7eb188a9ffe30f6da012acac30a0df92049d86524b707f905f365724db2",
+        "f80af4abfe3a49e56c6c99362d8b479f3c55d8aa8c8828fb1d7f9fc39399ed1d"
+      ]
+    },
+    {
+      "name": "exact-label retirement collision",
+      "args": {
+        "repo": "other/project",
+        "retired": [
+          {
+            "label": "Codex (gpt-5.6-sol, since 2026-07-11)",
+            "reason": "rotation"
+          }
+        ]
+      },
+      "document": "baseline",
+      "isError": false,
+      "sha256": [
+        "026f4f5e34d989de39e0031d3a93350e5e8b5b3c74d585adf3c781d94f88b5ef",
+        "754ebb3964e2117c0d23f84b9c9010ecf536ddc64a8e9d2a0ed64a3ca3efa67b"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,437 @@
+import { setupGitConfig } from "./support/setup-git-config.mts";
+import { ABSENT_DOCKER } from "./support/fake-docker.mts";
+import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import { chmodSync } from "node:fs";
+import { access, chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { linkDirectory } from "../../../test-support/symlink.mts";
+import { readSetupParts, setupPartsPath } from "../src/setup-parts.ts";
+import * as runner from "../src/setup-runner.ts";
+import * as savedAnswers from "../src/setup-answers.ts";
+import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import { SETUP_CLOUDFLARE_TOKEN_PAGE } from "@cairn/contract/config";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { SteppedClock } from "./support/setup-clock.mts";
+import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.ts";
+import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { createBootstrapTemplate } from "@cairn/corpus-core";
+import { encodeSetupJoin } from "../src/setup-join.ts";
+import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
+
+const { readSetupDocument, readSavedSetupAnswers } = savedAnswers;
+const { runSetupSteps } = runner;
+let verifyRealSetupLock = false;
+let runCompletionSteps = false;
+let observed: readonly string[] = [];
+let observedBrowser: unknown;
+let savedOverride: SetupAnswers | undefined;
+let stepResult: runner.SetupResult = { exitCode: 0 };
+let afterSteps: ((steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>) => Promise<void>) | undefined;
+mock.module("../src/setup-answers.ts", { namedExports: {
+  ...savedAnswers,
+  readSetupDocument: (path: string) => readSetupDocument(path, process.platform),
+  readSavedSetupAnswers: (...request: Parameters<typeof readSavedSetupAnswers>) => savedOverride === undefined ? readSavedSetupAnswers(request[0], process.platform, request[2]) : Promise.resolve(savedOverride),
+} });
+mock.module("../src/setup-runner.ts", { namedExports: {
+  ...runner,
+  runSetupSteps: async (steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>, options?: runner.SetupOptions) => {
+    assert.equal(new Set(steps.map(step => step.id)).size, steps.length, "The runner rejects duplicate step IDs before checking applicability.");
+    observed = steps.filter(step => step.applies(context)).map(step => step.id);
+    observedBrowser = options?.browser;
+    await afterSteps?.(steps, context);
+    if (verifyRealSetupLock) return runSetupSteps([{ id: "fixture", applies: () => true,
+      check: () => Promise.resolve({ state: "done-and-ours" }), action: () => assert.fail() }], context, options);
+    if (runCompletionSteps) return runSetupSteps(steps.filter(step => step.id === "setup-parts-started"
+      || step.id === "setup-complete" || step.id.endsWith("-finished")), context, options);
+    return stepResult;
+  },
+} });
+const { runSetupCommand } = await import("../src/setup-command.ts");
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  testInputs: { uplinkUrl: string; corpusRepository: string };
+  zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
+};
+
+await test("Windows setup acquires its shared lock using the canonical home", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-home-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home"), alias = join(root, "alias");
+  await mkdir(home);
+  await linkDirectory(home, alias);
+  const file = join(root, "answers.json");
+  await writeFile(file, JSON.stringify({ confirmed: true, answers: { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: null } } }), { mode: 0o600 });
+  verifyRealSetupLock = true;
+  const lines: string[] = [];
+  try {
+    assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: alias, USERPROFILE: home, LOCALAPPDATA: join(root, "data") },
+      platform: "win32", repositoryRoot: root, steps: [], print: line => lines.push(line) }), 0, lines.join("\n"));
+  } finally { verifyRealSetupLock = false; }
+});
+
+await test("setup refuses older corpus leftovers before questions and resumes its own unfinished install", async context => {
+  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-leftovers-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
+    CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
+  const paths = resolveHostInstallPaths(environment, "host");
+  await mkdir(paths.authoringRoot, { recursive: true });
+  const local = { version: 3, root: paths.authoringRoot, temporary: join(paths.cairnState, ".cairn-corpus-pending"), nodeId: "host",
+    completed: false, phase: "moved", writeLockInitialized: false, device: "1", inode: "2", template: createBootstrapTemplate() };
+  const older = JSON.stringify({ ...local, version: 2, completed: true, phase: "complete", writeLockInitialized: true,
+    remote: "fixture-remote", commit: "a".repeat(40), tree: "b".repeat(40) });
+  await writeFile(paths.corpusBootstrapPath, older, { mode: 0o600 });
+  const lines: string[] = [];
+  const questions: string[] = [];
+  const options = { docker: ABSENT_DOCKER, environment, platform: process.platform, repositoryRoot: root, isTTY: true,
+    print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } };
+  for (const platform of ["darwin", "win32"] as const) assert.equal(await runSetupCommand([], { ...options, platform }), 1);
+  assert.deepEqual([...questions], []);
+  await assert.rejects(checkSetupPrerequisites(hostAnswers(), process.platform, environment, new AbortController().signal), /CORPUS_OLDER_INSTALL/u);
+  assert.ok(lines.includes(`CORPUS_OLDER_INSTALL: an older install left ${paths.corpusBootstrapPath} and ${paths.authoringRoot}; move them away and rerun setup`), lines.join("\n"));
+  assert.equal(await readFile(paths.corpusBootstrapPath, "utf8"), older);
+  const windowsState = join(root, ".local", "state", "cairn"), windowsRoot = join(windowsState, "authoring"), windowsPending = join(windowsState, "corpus-bootstrap.json");
+  await mkdir(windowsRoot, { recursive: true });
+  await writeFile(windowsPending, JSON.stringify({ ...JSON.parse(older), root: windowsRoot, temporary: join(windowsState, ".cairn-corpus-older") }), { mode: 0o644 });
+  assert.equal(await runSetupCommand([], { ...options, platform: "win32", environment: { HOME: root, USERPROFILE: root } }), 1);
+  assert.ok(lines.includes(`CORPUS_OLDER_INSTALL: an older install left ${windowsPending} and ${windowsRoot}; move them away and rerun setup`), lines.join("\n"));
+  assert.deepEqual([...questions], []);
+  await writeFile(paths.corpusBootstrapPath, JSON.stringify({ version: 2, root: paths.authoringRoot }));
+  await assert.doesNotReject(checkSetupPrerequisites(hostAnswers(), "win32", { ...environment, ...await setupGitConfig(root), USERPROFILE: root }, new AbortController().signal));
+  await writeFile(paths.corpusBootstrapPath, JSON.stringify(local));
+  await mkdir(dirname(resolveSetupAnswersPath(environment)), { recursive: true });
+  await writeFile(resolveSetupAnswersPath(environment), JSON.stringify(hostAnswers()), { mode: 0o600 });
+  observed = [];
+  // The resume leg runs on the host platform; a Windows runner refuses setup while its isolated HOME has long paths off.
+  const resumeEnvironment = process.platform === "win32" ? { ...environment, ...await setupGitConfig(root) } : environment;
+  assert.equal(await runSetupCommand([], { ...options, environment: resumeEnvironment, prompt: (question: string) => { questions.push(question); return Promise.resolve("yes"); } }), 0, lines.join("\n"));
+  assert.ok(questions.length > 0);
+  assert.ok(observed.includes("corpus-init"));
+  assert.equal(await readFile(paths.corpusBootstrapPath, "utf8"), JSON.stringify(local));
+});
+
+const START = ["node-version", "setup-answers", "setup-parts-started"];
+// Test contract corrected because: setup now runs the check-only webhook route plan before the tunnel step.
+const CLOUDFLARE = ["cloudflare-token", "cloudflare-account", "cloudflare-zone", "cloudflare-organization", "cloudflare-identity-provider", "cloudflare-webhook-route", "cloudflare-tunnel",
+  "cloudflare-dns-browserHostname", "cloudflare-dns-uplinkHostname", "cloudflare-access", "cloudflare-install-arguments"];
+const HOST_CORPUS = ["host-config", "corpus-init"];
+for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
+  await test(`default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+    const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-flows-"));
+    context.after(() => { afterSteps = undefined; return rm(root, { recursive: true, force: true }); });
+    const answers: SetupAnswers = {
+      version: 1, role, nodeId: role === "host" ? "test-host" : "test-member", agents: ["codex"], gatewayKinds: [],
+      destination: { hostNodeId: "test-host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "test-host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
+      ...(role === "host" ? { cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } } : {}),
+    };
+    const file = join(root, "answers.json");
+    await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
+    observed = [];
+    const lines: string[] = [];
+    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), SystemRoot: process.env.SystemRoot };
+    const options = { docker: ABSENT_DOCKER, environment, platform, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
+    if (role === "host" && platform === "darwin") {
+      await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
+      afterSteps = async (steps, setupContext) => {
+        const step = steps.find(step => step.id === "setup-answers")!, signal = new AbortController().signal, nativeContext = { ...setupContext, platform: process.platform };
+        await step.action(nativeContext, {} as Parameters<typeof step.action>[1], signal);
+        assert.deepEqual(await readSavedSetupAnswers(environment, process.platform), setupContext.answers);
+        await assert.rejects(access(setupSelectionPath(environment)), { code: "ENOENT" });
+        await mkdir(setupSelectionPath(environment)); assert.equal((await step.check(nativeContext, signal)).state, "done-and-ours");
+      };
+    }
+    assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
+    assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+    afterSteps = undefined;
+    // Today's plain order, written out by hand because the nightly install runs prove it; each part is recorded after its last step.
+    const readiness = platform === "win32" ? ["readiness-openssh"] : [];
+    assert.deepEqual(observed, role === "host" ? [...START, "setup-probe-directory", "tool-herdr", "tool-cloudflared", ...readiness, ...CLOUDFLARE, ...HOST_CORPUS, "host-install", "install-finished", "host-reachability",
+      "connect-finished", "setup-mcp-codex", "agents-finished"]
+      : [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "install-finished", "setup-mcp-codex", "agents-finished"]);
+    if (role === "member") {
+      assert.ok(lines.includes("Run cairn setup check on the host to finish."));
+      delete answers.destination.corpusRepository;
+      await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
+      assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
+      assert.deepEqual(observed, [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "install-finished", "setup-mcp-codex", "agents-finished"]);
+    }
+    if (platform === "darwin" && process.platform === "darwin") {
+      runCompletionSteps = true;
+      context.after(() => { runCompletionSteps = false; });
+      const setupContext = { environment, platform } as const;
+      for (const invocation of [[], ["agents"]]) {
+        lines.length = 0;
+        assert.equal(await runSetupCommand([...invocation, "--answers", file], options), 0, lines.join("\n"));
+        assert.ok((await readSetupParts(setupContext)).parts.agents);
+        assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+      }
+      if (role === "host" && process.getuid?.() !== 0) {
+        const directory = dirname(setupPartsPath(environment));
+        try {
+          lines.length = 0;
+          assert.equal(await runSetupCommand(["agents", "--answers", file], { ...options, now: () => {
+            chmodSync(directory, 0o500);
+            return Date.now();
+          } }), 1, lines.join("\n"));
+          assert.match(lines.join("\n"), /agents-finished: Step action failed\./u);
+          const { parts } = await readSetupParts(setupContext);
+          assert.ok(parts.install);
+          assert.equal(parts.agents, undefined);
+          assert.ok(!lines.includes("Setup complete."), lines.join("\n"));
+        } finally { await chmod(directory, 0o700); }
+      }
+      runCompletionSteps = false;
+    }
+    if (role === "member" || platform === "win32") return;
+    // CAI-3910: install alone never asks for the Cloudflare values; connect alone runs host-connect with them.
+    await mkdir(dirname(setupPartsPath(environment)), { recursive: true });
+    await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
+    let asked = 0;
+    for (const [part, hostStep, expected] of [["install", "host-install", ["setup-probe-directory", "tool-herdr", "tool-cloudflared", ...HOST_CORPUS, "host-install", "install-finished"]],
+      ["connect", "host-connect", [...CLOUDFLARE, "host-connect", "host-reachability", "connect-finished"]]] as const) {
+      afterSteps = async (steps, setupContext) => { await steps.find(step => step.id === hostStep)!.check({ ...setupContext, environment: {} }, new AbortController().signal); };
+      assert.equal(await runSetupCommand([part, "--answers", file], { ...options, hostInstallArguments: () => { asked += 1; return Promise.resolve(["--tunnel-id", "tunnel", "--tunnel-credentials-file", "file", "--access-team-domain", "team", "--access-audience-tag", "tag"]); } }), 0);
+      assert.deepEqual([observed, asked], [[...START, ...expected], part === "install" ? 0 : 1], "Only host-connect asks for the Cloudflare values.");
+    }
+  });
+}
+
+await test("CAI-3134 setup hands its browser to the runner only in an interactive terminal", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-browser-"));
+  context.after(() => { savedOverride = undefined; afterSteps = undefined; return rm(root, { recursive: true, force: true }); });
+  const answers: SetupAnswers = {
+    version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
+    cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email },
+  };
+  const browser = { open: () => Promise.resolve(true), highlight: (text: string) => text };
+  const environment = { CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const file = join(root, "answers.json");
+  await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
+  const scripted: string[] = [];
+  assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, print: line => scripted.push(line), isTTY: true, browser }), 0, scripted.join("\n"));
+  assert.equal(observedBrowser, undefined);
+
+  savedOverride = answers;
+  afterSteps = async (steps, setupContext) => {
+    const signal = new AbortController().signal;
+    const handoffs = { confirm: () => Promise.resolve(true), human: () => assert.fail("no human step"), terminal: () => assert.fail("no terminal"), secret: () => assert.fail("no secret") };
+    const step = (id: string) => steps.find(entry => entry.id === id)!;
+    await step("cloudflare-token").action(setupContext, { ...handoffs, secret: () => Promise.resolve() }, signal);
+  };
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, print: line => lines.push(line), isTTY: true, browser,
+    prompt: () => Promise.resolve("yes") }), 0, lines.join("\n"));
+  assert.equal(observedBrowser, browser);
+  assert.ok(lines.includes("Setup complete."), lines.join("\n"));
+  assert.deepEqual(lines.slice(-4), ["Delete the cairn-setup token.", "Open in a browser:", SETUP_CLOUDFLARE_TOKEN_PAGE, "No model gateway. To add one: cairn setup --add-gateway"]);
+});
+
+await test("gateway failure ends with the next step after the Cloudflare token note", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-stop-"));
+  context.after(() => { savedOverride = undefined; afterSteps = undefined; stepResult = { exitCode: 0 }; return rm(root, { recursive: true, force: true }); });
+  savedOverride = hostAnswers();
+  afterSteps = async (steps, setupContext) => {
+    const token = steps.find(step => step.id === "cloudflare-token")!;
+    await token.action(setupContext, { secret: () => Promise.resolve(), human: () => assert.fail("no human step"),
+      terminal: () => assert.fail("no terminal") }, new AbortController().signal);
+  };
+  stepResult = { exitCode: 1, stepId: "host-gateway", reason: "Gateway sign-in completion was not confirmed." };
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot: root, isTTY: true,
+    environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
+      CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) },
+    prompt: () => Promise.resolve("yes"), print: line => lines.push(line) }), 1);
+  assert.ok(lines.includes("Create a new cairn-setup token before rerunning setup."));
+  assert.equal(lines.at(-1), "Run cairn setup to continue.");
+  lines.length = 0;
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot: root, isTTY: true,
+    environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
+      CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" },
+    prompt: () => Promise.resolve("yes"), print: line => lines.push(line) }), 1);
+  assert.equal(lines.at(-1), "Rerun install.sh to continue.");
+  assert.ok(lines.includes("Create a new cairn-setup token before rerunning install.sh."));
+});
+
+function hostAnswers(): SetupAnswers {
+  return { version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
+    cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } };
+}
+
+await test("CAI-3195 a setup question waits past ten minutes for its answer", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-wait-"));
+  context.after(() => { savedOverride = undefined; return rm(root, { recursive: true, force: true }); });
+  savedOverride = hostAnswers();
+  const clock = new SteppedClock();
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<string>();
+  const lines: string[] = [];
+  const running = runSetupCommand([], { docker: ABSENT_DOCKER, environment: { CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
+    platform: "darwin", repositoryRoot: root, print: line => lines.push(line), isTTY: true, clock, prompt: () => { asked.resolve(); return answer.promise; } });
+  await asked.promise;
+  clock.advance(3_600_000);
+  answer.resolve("yes");
+  assert.equal(await running, 0, lines.join("\n"));
+});
+await test("CAI-3195 off a terminal setup refuses at once and never waits for a question", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-no-tty-"));
+  context.after(() => { savedOverride = undefined; return rm(root, { recursive: true, force: true }); });
+  for (const saved of [undefined, hostAnswers()]) {
+    savedOverride = saved;
+    const clock = new SteppedClock();
+    const lines: string[] = [];
+    assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment: { CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
+      platform: "darwin", repositoryRoot: root, print: line => lines.push(line), isTTY: false, clock, prompt: () => assert.fail("No question off a terminal") }), 3);
+    assert.deepEqual(lines, ["setup-questions: Answer the setup questions in a terminal."]);
+    assert.equal(clock.callbacks.size, 0);
+  }
+});
+
+await test("adoption stops on a rollback and never runs saved answers that differ from the chosen ones", async context => {
+  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-adopt-")));
+  context.after(() => { savedOverride = undefined; return rm(root, { recursive: true, force: true }); });
+  const answers: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex", "claude"], gatewayKinds: [], destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: "host" } };
+  await writeFile(join(root, "answers.json"), JSON.stringify({ confirmed: true, answers }), { mode: 0o600 });
+  for (const [outcome, agents, exitCode, line] of [["rolled back", answers.agents, 1, "Handoff rolled back. Rerun setup to adopt."], ["already adopted", ["codex"], 1, "Saved answers differ. Run cairn setup to change them."], ["adopted", ["claude", "codex"], 0, "Connector adopted."]] as const) {
+    const lines: string[] = [];
+    savedOverride = { ...answers, agents: [...agents] };
+    assert.equal(await runSetupCommand(["--adopt-connector", "legacy", "--adopt-herdr", "herdr", "--answers", join(root, "answers.json")], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], print: entry => lines.push(entry), isTTY: false, adopt: () => Promise.resolve(outcome) }), exitCode, lines.join("\n"));
+    assert.ok(lines.includes(line), line);
+  }
+  // A host that gained a review data host after adoption: the fresh answers carry it, the saved ones do not.
+  await writeFile(join(root, "answers.json"), JSON.stringify({ confirmed: true, answers: { ...answers, destination: { ...answers.destination, reviewDataHost: "review-host" } } }), { mode: 0o600 });
+  savedOverride = answers;
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand(["--adopt-connector", "legacy", "--adopt-herdr", "herdr", "--answers", join(root, "answers.json")], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], print: entry => lines.push(entry), isTTY: false, adopt: () => Promise.resolve("already adopted") }), 0, lines.join("\n"));
+  assert.equal(lines.includes("Saved answers differ. Run cairn setup to change them."), false);
+});
+
+const adoptedMember: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["claude", "codex"], gatewayKinds: [],
+  destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: "host" } };
+const ADOPT_FLAGS = ["--adopt-connector", "legacy", "--adopt-herdr", "herdr"];
+const SCHEDULED_QUESTION = "Repository for scheduled reviews";
+const IGNORED_SCHEDULED = "Ignored scheduledReviewRepository; set it with cairn setup --answers <file>.";
+/** Answers each setup question by its opening words and records every question asked. */
+function adoptPrompt(answersByQuestion: Readonly<Record<string, string | string[]>>) {
+  const questions: string[] = [];
+  const remaining = new Map(Object.entries(answersByQuestion).map(([question, answer]) => [question, Array.isArray(answer) ? [...answer] : answer]));
+  const prompt = (question: string, fallback: string): Promise<string> => {
+    questions.push(`${question} [${fallback}]`);
+    const answer = [...remaining].find(([opening]) => question.startsWith(opening))?.[1];
+    return Promise.resolve(answer === undefined ? "" : Array.isArray(answer) ? answer.shift() ?? "" : answer);
+  };
+  return { questions, prompt };
+}
+async function adoptRoot(context: import("node:test").TestContext, prefix: string): Promise<string> {
+  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), prefix)));
+  context.after(() => { savedOverride = undefined; afterSteps = undefined; stepResult = { exitCode: 0 }; return rm(root, { recursive: true, force: true }); });
+  stepResult = { exitCode: 0 };
+  return root;
+}
+const scheduledLines = (lines: readonly string[]) => lines.filter(line => line.startsWith("Scheduled reviews:"));
+
+await test("an interactive adopt run never asks for the scheduled review repository, passes adopt no key and shows no scheduled reviews line", async context => {
+  const root = await adoptRoot(context, "setup-adopt-ask-");
+  const joinLine = encodeSetupJoin(adoptedMember.destination);
+  const adopt = (received: SetupAnswers[]) => (_jobs: unknown, answers: SetupAnswers) => { received.push(answers); savedOverride = answers; return Promise.resolve("adopted" as const); };
+  const shared = { "Host or member?": "member", "Node ID": "member", "Host's uplink address": joinLine, [SCHEDULED_QUESTION]: "tester/review-runtime", "Change the answers?": "y" };
+  // The first and declined-summary sites: questions, then a declined summary that asks them again.
+  const declined = adoptPrompt({ ...shared, "Continue with host": ["n", "y"] });
+  const declinedAdopts: SetupAnswers[] = [];
+  const declinedLines: string[] = [];
+  assert.equal(await runSetupCommand(ADOPT_FLAGS, { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+    prompt: declined.prompt, print: line => declinedLines.push(line), adopt: adopt(declinedAdopts) }), 0, declinedLines.join("\n"));
+  assert.equal(declined.questions.filter(question => question.startsWith("Change the answers?")).length, 1);
+  // The join mismatch site: a host selection that a member join line replaces.
+  savedOverride = undefined;
+  const mismatch = adoptPrompt({ ...shared, "Your domain on Cloudflare?": recorded.zone.name, "Browser hostname?": "cairn", "Uplink hostname?": "cairn-uplink",
+    "Allowed sign-in email?": recorded.policy.include[0]!.email.email, "Continue with host": "y" });
+  const mismatchAdopts: SetupAnswers[] = [];
+  const mismatchLines: string[] = [];
+  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--join", joinLine], { docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+    environment: { HOME: root, CAIRN_SETUP_SELECTION: JSON.stringify({ role: "host", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: null }) },
+    readJoin: () => Promise.resolve(undefined), prompt: mismatch.prompt, print: line => mismatchLines.push(line), adopt: adopt(mismatchAdopts) }), 0, mismatchLines.join("\n"));
+  assert.equal(mismatch.questions.filter(question => question.startsWith("Your domain on Cloudflare?")).length, 1);
+  for (const [questions, adopts, lines] of [[declined.questions, declinedAdopts, declinedLines], [mismatch.questions, mismatchAdopts, mismatchLines]] as const) {
+    assert.deepEqual(questions.filter(question => question.startsWith(SCHEDULED_QUESTION)), []);
+    assert.equal(adopts.length, 1);
+    assert.equal(Object.hasOwn(adopts[0]!, "scheduledReviewRepository"), false);
+    assert.deepEqual(scheduledLines(lines), []);
+  }
+});
+
+await test("an adopt run drops an answers file's scheduled review repository with one notice and never refuses saved answers without it", async context => {
+  const root = await adoptRoot(context, "setup-adopt-file-");
+  const file = join(root, "answers.json");
+  await writeFile(file, JSON.stringify({ confirmed: true, answers: { ...adoptedMember, scheduledReviewRepository: "Tester/Review-Runtime" } }), { mode: 0o600 });
+  const received: SetupAnswers[] = [];
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: false,
+    print: line => lines.push(line), adopt: (_jobs, answers) => { received.push(answers); savedOverride = answers; return Promise.resolve("adopted"); } }), 0, lines.join("\n"));
+  assert.deepEqual(lines.filter(line => line.startsWith("Ignored")), [IGNORED_SCHEDULED]);
+  assert.equal(Object.hasOwn(received[0]!, "scheduledReviewRepository"), false);
+  assert.deepEqual(scheduledLines(lines), []);
+  // A rerun with the same file over answers an earlier adopt saved without the field.
+  savedOverride = adoptedMember;
+  lines.length = 0;
+  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--answers", file], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: false,
+    print: line => lines.push(line), adopt: () => Promise.resolve("already adopted") }), 0, lines.join("\n"));
+  assert.equal(lines.includes("Saved answers differ. Run cairn setup to change them."), false);
+  assert.deepEqual(lines.filter(line => line.startsWith("Ignored")), [IGNORED_SCHEDULED]);
+});
+
+await test("an adopt rerun after a plain rerun set the scheduled review repository resumes from the saved answers and leaves them unchanged", async context => {
+  const root = await adoptRoot(context, "setup-adopt-rerun-");
+  const environment = { HOME: root };
+  const saved = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(saved), { recursive: true, mode: 0o700 });
+  await writeFile(saved, `${JSON.stringify({ ...adoptedMember, scheduledReviewRepository: "tester/review-runtime" }, null, 2)}\n`, { mode: 0o600 });
+  const before = await readFile(saved);
+  await writeFile(join(root, "answers.json"), JSON.stringify({ confirmed: true, answers: adoptedMember }), { mode: 0o600 });
+  let resumed: SetupAnswers | undefined;
+  afterSteps = (_steps, setupContext) => { resumed = setupContext.answers; return Promise.resolve(); };
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--answers", join(root, "answers.json")], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, steps: [], isTTY: false,
+    print: line => lines.push(line), adopt: () => Promise.resolve("already adopted") }), 0, lines.join("\n"));
+  assert.equal(resumed?.scheduledReviewRepository, "tester/review-runtime");
+  assert.deepEqual(await readFile(saved), before);
+});
+
+await test("a later plain setup over adopted answers shows Scheduled reviews: none and, after a declined summary, asks with a blank default", async context => {
+  const root = await adoptRoot(context, "setup-adopt-later-");
+  savedOverride = adoptedMember;
+  // Declined scope: the summary shows none even when a repository was set by hand on the adopted connector.
+  const accepted = adoptPrompt({ "Continue with host": "y" });
+  const acceptedLines: string[] = [];
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+    prompt: accepted.prompt, print: line => acceptedLines.push(line) }), 0, acceptedLines.join("\n"));
+  assert.deepEqual(scheduledLines(acceptedLines), ["Scheduled reviews: none"]);
+  let installed: SetupAnswers | undefined;
+  afterSteps = (_steps, setupContext) => { installed = setupContext.answers; return Promise.resolve(); };
+  const declined = adoptPrompt({ "Continue with host": ["n", "y"], "Change the answers?": "y", "Host or member?": "member", "Node ID": "member",
+    "Host's uplink address": encodeSetupJoin(adoptedMember.destination), [SCHEDULED_QUESTION]: "Tester/Review-Runtime" });
+  const declinedLines: string[] = [];
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+    prompt: declined.prompt, print: line => declinedLines.push(line) }), 0, declinedLines.join("\n"));
+  assert.deepEqual(declined.questions.filter(question => question.startsWith(SCHEDULED_QUESTION)), ["Repository for scheduled reviews (owner/repo, Enter to skip)? []"]);
+  assert.equal(installed?.scheduledReviewRepository, "tester/review-runtime");
+  assert.deepEqual(scheduledLines(declinedLines), ["Scheduled reviews: none", "Scheduled reviews: tester/review-runtime"]);
+});
+
+await test("plain setup with an answers file and no adoption flags sets the scheduled review repository", async context => {
+  const root = await adoptRoot(context, "setup-plain-file-");
+  savedOverride = adoptedMember;
+  await writeFile(join(root, "answers.json"), JSON.stringify({ confirmed: true, answers: { ...adoptedMember, scheduledReviewRepository: "Tester/Review-Runtime" } }), { mode: 0o600 });
+  let installed: SetupAnswers | undefined;
+  afterSteps = (_steps, setupContext) => { installed = setupContext.answers; return Promise.resolve(); };
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand(["--answers", join(root, "answers.json")], { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: false,
+    print: line => lines.push(line) }), 0, lines.join("\n"));
+  assert.equal(installed?.scheduledReviewRepository, "tester/review-runtime");
+  assert.deepEqual(scheduledLines(lines), ["Scheduled reviews: tester/review-runtime"]);
+  assert.equal(lines.includes(IGNORED_SCHEDULED), false);
+});

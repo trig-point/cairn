@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import fc from "fast-check";
+import { classifyTransition, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type RefreshScope } from "../src/tracked-work.ts";
+
+const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
+const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
+const mergeScope = { role: "merge", memberRef: ref("ISSUE-1"), completion, linkGeneration: 4 } as const;
+const present = { issueRef: ref("ISSUE-1"), presence: "present", identifier: "CAI-1", title: "Read the board", url: "https://linear.app/cairn/issue/CAI-1", teamId: "team", workflowStateId: "done", workflowStateName: "Done", category: "completed", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: completion.sourceChangedAt, completedAt: completion.sourceChangedAt } as const;
+const revisions = [
+  { repositoryRef: ref("cairn", "github"), revision: "b03e5a0" },
+  { repositoryRef: ref("cairn", "github"), revision: "291b59b" },
+  { repositoryRef: ref("tare", "github"), revision: "59dfba0" },
+];
+
+void test("CAI-5369: equal scopes share one key whatever their key order or deploy revision order", () => {
+  const reordered = { linkGeneration: 4, completion: { startedAt: completion.startedAt, sequence: 3, sourceChangedAt: completion.sourceChangedAt }, memberRef: { externalId: "ISSUE-1", connectionId: "linear-work" }, role: "merge" } as const;
+  assert.equal(scopeKey(reordered), scopeKey(mergeScope));
+  const expected = scopeKey({ role: "deploy", targetKey: "host", revisions });
+  fc.assert(fc.property(fc.shuffledSubarray(revisions, { minLength: revisions.length }), (shuffled) => {
+    assert.equal(scopeKey({ role: "deploy", targetKey: "host", revisions: shuffled }), expected);
+  }));
+});
+
+void test("CAI-5369: changing any one identity field of a scope changes its key, and a key parses back to itself", () => {
+  const linksScope = { role: "links", completion } as const;
+  const deployScope = { role: "deploy", targetKey: "host", revisions } as const;
+  const oneRevisionDeploy = { role: "deploy", targetKey: "host", revisions: revisions.slice(0, 1) } as const;
+  const later = "2026-12-05T11:00:00.000Z";
+  const fieldChanges: readonly [RefreshScope, readonly string[], string, unknown][] = [
+    [linksScope, ["completion"], "sourceChangedAt", later],
+    [linksScope, ["completion"], "sequence", 9],
+    [linksScope, ["completion"], "startedAt", later],
+    [mergeScope, ["memberRef"], "connectionId", "linear-personal"],
+    [mergeScope, ["memberRef"], "externalId", "ISSUE-2"],
+    [mergeScope, ["completion"], "sourceChangedAt", later],
+    [mergeScope, ["completion"], "sequence", 9],
+    [mergeScope, ["completion"], "startedAt", later],
+    [mergeScope, [], "linkGeneration", 9],
+    [deployScope, [], "targetKey", "staging"],
+    [oneRevisionDeploy, ["revisions", "0", "repositoryRef"], "connectionId", "gitlab"],
+    [deployScope, ["revisions", "0", "repositoryRef"], "externalId", "other"],
+    [deployScope, ["revisions", "0"], "revision", "abc1234"],
+  ];
+  for (const [scope, parents, field, value] of fieldChanges) {
+    const changed = structuredClone(scope) as unknown as Record<string, unknown>;
+    parents.reduce((node, step) => node[step] as Record<string, unknown>, changed)[field] = value;
+    assert.notEqual(scopeKey(changed as unknown as RefreshScope), scopeKey(scope), `${scope.role} ${[...parents, field].join(".")}`);
+  }
+  const scopes: readonly RefreshScope[] = [{ role: "project" }, { role: "membership" }, linksScope, mergeScope, deployScope, { ...deployScope, revisions: revisions.slice(1) }];
+  assert.equal(new Set(scopes.map(scopeKey)).size, scopes.length);
+  for (const scope of scopes) {
+    assert.equal(scopeKey(JSON.parse(scopeKey(scope)) as RefreshScope), scopeKey(scope), `${scope.role} roundtrip`);
+    assert.throws(() => scopeKey({ ...scope, unexpected: true } as unknown as RefreshScope), `${scope.role} with an unexpected field`);
+  }
+});
+
+void test("CAI-5369: a merge scope names one member and a deploy scope a nonempty set of distinct revisions", () => {
+  const refused: readonly [string, unknown][] = [
+    ["merge scope over a member list", { role: "merge", members: [{ memberRef: ref("ISSUE-1"), completion, linkGeneration: 4 }] }],
+    ["empty deploy revision set", { role: "deploy", targetKey: "host", revisions: [] }],
+    ["repeated deploy revision", { role: "deploy", targetKey: "host", revisions: [revisions[0], revisions[1], revisions[0]] }],
+    ["link scope without its completion", { role: "links" }],
+  ];
+  for (const [name, scope] of refused) assert.throws(() => scopeKey(scope as RefreshScope), name);
+});
+
+void test("CAI-5369: a merged PR needs its delivered revision and a member's completion matches its category", () => {
+  assert.equal(sourceSnapshotSchemas.membership.safeParse({ members: [present, { issueRef: ref("ISSUE-1", "linear-personal"), presence: "absent" }] }).success, true);
+  assert.equal(storedSnapshotSchemas.membership.safeParse({ members: [{ ...present, completion }] }).success, true);
+  const completedWithoutFraction = { ...present, sourceChangedAt: "2026-12-05T10:00:00Z", completedAt: "2026-12-05T10:00:00Z" };
+  assert.equal(storedSnapshotSchemas.membership.safeParse({ members: [{ ...completedWithoutFraction, completion }] }).success, true, "one completion instant written two ways");
+  const refused: readonly [string, boolean][] = [
+    ["merged without a revision", sourceSnapshotSchemas.merge.safeParse({ repositoryRef: ref("cairn", "github"), state: "merged" }).success],
+    ["completed without a time", sourceSnapshotSchemas.membership.safeParse({ members: [{ ...present, completedAt: null }] }).success],
+    ["started with a time", sourceSnapshotSchemas.membership.safeParse({ members: [{ ...present, category: "started" }] }).success],
+    ["reader-supplied completion", sourceSnapshotSchemas.membership.safeParse({ members: [{ ...present, completion }] }).success],
+    ["stored completion missing", storedSnapshotSchemas.membership.safeParse({ members: [{ ...present, completion: null }] }).success],
+    ["stored completion from an earlier completion", storedSnapshotSchemas.membership.safeParse({ members: [{ ...present, completion: { ...completion, sourceChangedAt: "2026-12-04T10:00:00.000Z" } }] }).success],
+    ["stored completion a millisecond from the completion time", storedSnapshotSchemas.membership.safeParse({ members: [{ ...completedWithoutFraction, completion: { ...completion, sourceChangedAt: "2026-12-05T10:00:00.001Z" } }] }).success],
+    ["reader-supplied link generation", sourceSnapshotSchemas.links.safeParse({ links: [{ prRef: ref("7", "github"), linkGeneration: 1 }] }).success],
+    ["one issue both present and absent", sourceSnapshotSchemas.membership.safeParse({ members: [present, { issueRef: ref("ISSUE-1"), presence: "absent" }] }).success],
+    ["one stored issue both present and absent", storedSnapshotSchemas.membership.safeParse({ members: [{ ...present, completion }, { issueRef: ref("ISSUE-1"), presence: "absent" }] }).success],
+    ["one PR read twice", sourceSnapshotSchemas.links.safeParse({ links: [{ prRef: ref("7", "github") }, { prRef: ref("7", "github") }] }).success],
+    ["one PR with two generations", storedSnapshotSchemas.links.safeParse({ links: [1, 2].map((linkGeneration) => ({ prRef: ref("7", "github"), linkGeneration })) }).success],
+  ];
+  for (const [name, accepted] of refused) assert.equal(accepted, false, name);
+});
+
+void test("CAI-5480: a stored member of any category may carry retained history, which is never empty and never comes from a reader", () => {
+  const canceled = { ...present, workflowStateId: "dropped", workflowStateName: "Dropped", category: "canceled", completedAt: null, completion: null } as const;
+  const move = { fromStateId: "done", fromCategory: "completed", toStateId: "dropped", toCategory: "canceled", changedAt: "2026-12-05T11:00:00.000Z" } as const;
+  const kept = (retainedHistory: unknown) => storedSnapshotSchemas.membership.safeParse({ members: [{ ...canceled, retainedHistory }] }).success;
+  assert.deepEqual([kept({ transitions: [], completedAt: completion.sourceChangedAt }), kept({ transitions: [move], completedAt: null })], [true, true]);
+  assert.deepEqual([
+    kept({ transitions: [], completedAt: null }),
+    kept({ transitions: [move], completedAt: null, extra: true }),
+    sourceSnapshotSchemas.membership.safeParse({ members: [{ ...present, retainedHistory: { transitions: [move], completedAt: null } }] }).success,
+  ], [false, false, false], "empty, an unknown field, or supplied by a reader");
+});
+
+void test("CAI-5910: a transition parses with both state names, with null names, and without names as stored before they were read", () => {
+  const move = { fromStateId: "doing", fromCategory: "started", toStateId: "review", toCategory: "started", changedAt: "2026-12-05T11:00:00.000Z" } as const;
+  const shapes = [move, { ...move, fromStateName: "In Progress", toStateName: "In Review" }, { ...move, fromStateName: null, toStateName: null }];
+  for (const [schema, stored] of [[sourceSnapshotSchemas.membership, present], [storedSnapshotSchemas.membership, { ...present, completion }]] as const) {
+    const parsed = shapes.map((transition) => schema.parse({ members: [{ ...stored, transitions: [transition] }] }).members[0]);
+    assert.deepEqual(parsed.map((member) => (member?.presence === "present" ? member.transitions[0] : null)), shapes);
+  }
+});
+
+void test("CAI-5369: each evidence role has its own snapshot schema in both maps, and no other role's fixture parses under it", () => {
+  const prRef = ref("7", "github");
+  const fixtures = {
+    project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
+    membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
+    links: [{ links: [{ prRef }] }, { links: [{ prRef, linkGeneration: 1 }] }],
+    merge: [{ repositoryRef: ref("cairn", "github"), state: "open" }, { repositoryRef: ref("cairn", "github"), state: "open" }],
+    deploy: [{ targetKey: "host", coverage: [] }, { targetKey: "host", coverage: [] }],
+    keel: [{ sections: [], tasks: [] }, { sections: [], tasks: [] }],
+  } as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel"] as const;
+  for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
+    assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
+    for (const role of roles) {
+      for (const fixtureRole of roles) {
+        const parsed = schemas[role].safeParse(fixtures[fixtureRole][column]).success;
+        assert.equal(parsed, role === fixtureRole, `${column === 0 ? "source" : "stored"} ${role} schema, ${fixtureRole} fixture`);
+      }
+    }
+  }
+});
+
+void test("CAI-5376: a reopen needs a terminal-to-open move and a same-category move adds no event", () => {
+  const cases = [
+    ["completed", "started", "reopen"], ["canceled", "backlog", "reopen"], ["unstarted", "canceled", "cancel"],
+    ["backlog", "started", "start"], [null, "started", "start"], ["started", "completed", "complete"],
+    ["completed", "completed", "other"], ["canceled", "canceled", "other"], ["started", "backlog", "other"],
+  ] as const;
+  for (const [fromCategory, toCategory, kind] of cases) assert.equal(classifyTransition({ fromCategory, toCategory }), kind, `${fromCategory} to ${toCategory}`);
+});

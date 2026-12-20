@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
+import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
+import { isMainModule } from "./main-module.mts";
+
+export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
+  const timeout: unknown = (JSON.parse(source) as Record<string, unknown>)[key];
+  if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0) throw new Error(`ci/targets.json needs a positive ${key}`);
+  if (key === "hangCeilingMs" && timeout >= readTestTimeout(source)) throw new Error("hangCeilingMs must be below testTimeoutMs");
+  return timeout;
+}
+
+/** At most `cap`, and never above Node's and Vitest's own default of one less than the CPU count, so a cap cannot raise concurrency on a small machine. */
+export function defaultTestConcurrency(cap = 4, parallelism = availableParallelism()): number {
+  return Math.max(1, Math.min(cap, parallelism - 1));
+}
+
+/** The first set variable wins; a malformed value refuses rather than running uncapped. */
+export function readTestConcurrency(environment: NodeJS.ProcessEnv = process.env, variables = ["CAIRN_TEST_CONCURRENCY"], fallback = defaultTestConcurrency()): number {
+  for (const variable of variables) {
+    const value = environment[variable];
+    if (value === undefined || value === "") continue;
+    if (!/^[1-9]\d*$/u.test(value)) throw new Error(`${variable} must be a positive integer, got "${value}"`);
+    return Number(value);
+  }
+  return fallback;
+}
+
+/** A caller's own --test-concurrency wins, so journeys and nightly keep their 1. */
+export function withTestConcurrency(options: string[], concurrency: number): string[] {
+  const explicit = options.some((option) => option === "--test-concurrency" || option.startsWith("--test-concurrency="));
+  return explicit ? options : [...options, `--test-concurrency=${concurrency}`];
+}
+
+export function packageTestOptions(options: string[], timeout = readTestTimeout(), concurrency = readTestConcurrency()): string[] {
+  return withTestConcurrency([...options, `--test-timeout=${timeout}`], concurrency);
+}
+
+/** Vitest coverage for one suite, enabled only when CI sets CAIRN_COVERAGE_DIR; scripts/coverage-reports.mts checks the file. */
+export function vitestCoverage(suite: string, roots = ["src"], directory = process.env.CAIRN_COVERAGE_DIR) {
+  if (!directory) return { enabled: false };
+  const reporter: ["lcovonly", { file: string }] = ["lcovonly", { file: `vitest-${suite}.lcov` }];
+  // Vitest excludes only the running suite's own test files, so another suite's tests would count as source.
+  return { enabled: true, provider: "v8" as const, include: roots.map((root) => `${root}/**/*.{ts,mts,cts,tsx,js,mjs,cjs}`), exclude: ["**/*.test.*"],
+    reporter: [reporter], reportsDirectory: join(directory, relative(repositoryRoot, process.cwd()), `vitest-${suite}`) };
+}
+
+function nodeCoverageReport(directory: string | undefined, name: string): string | undefined {
+  if (!directory) return undefined;
+  const report = join(directory, relative(repositoryRoot, process.cwd()), name);
+  mkdirSync(dirname(report), { recursive: true });
+  return report;
+}
+
+function runBatch(options: string[], files: string[], coverageName: string): number {
+  if (files.length === 0) return 0;
+  const report = nodeCoverageReport(process.env.CAIRN_COVERAGE_DIR, coverageName);
+  const coverage = report === undefined ? [] : ["--experimental-test-coverage", "--test-coverage-include=src/**", "--test-coverage-exclude=**/*.test.*", "--test-reporter=lcov", `--test-reporter-destination=${report}`];
+  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...files.map((file) => resolve(repositoryRoot, file))], { stdio: "inherit", windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
+  if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);
+  return result.status ?? 1;
+}
+
+function main(): void {
+  const arguments_ = process.argv.slice(2);
+  const firstFile = arguments_.findIndex((argument) => !argument.startsWith("--") && argument.endsWith(".test.mts"));
+  if (firstFile < 0) throw new Error("Package test runner requires test file patterns");
+  const options = arguments_.slice(0, firstFile);
+  const files = globSync(arguments_.slice(firstFile)).sort();
+  if (files.length === 0) throw new Error("Package test patterns matched no files");
+  const paths = files.map((file) => relative(repositoryRoot, resolve(file)).replaceAll("\\", "/"));
+  const selected = selectTestFiles(paths, readNightlyEntries(), process.env.CAIRN_TEST_SELECTION, process.platform, []);
+  if (selected.length === 0) {
+    process.stdout.write("All package test files are reserved for nightly.\n");
+    return;
+  }
+  process.exitCode = runBatch(options, selected, "node-test.lcov");
+}
+if (isMainModule(process.argv[1], import.meta.url)) {
+  const started = process.hrtime.bigint();
+  try { main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
+  await emitHelperRun("run-package-tests.mts", started, Number(process.exitCode ?? 0), process.env);
+}

@@ -1,0 +1,1 @@
+export const CONNECTOR_TEST_HANG_CEILING_MS = 120_000;

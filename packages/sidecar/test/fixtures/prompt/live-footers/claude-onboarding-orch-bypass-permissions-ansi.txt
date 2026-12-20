@@ -1,0 +1,1 @@
+  [0m[38;2;255;107;128m⏵⏵ bypass permissions on[0m[38;2;153;153;153m (shift+tab to cycle) · ← 1 agent · 1 feedback draft[0m

@@ -1,0 +1,14 @@
+export { AgentDeparted } from "./components/AgentDeparted.tsx";
+export { AgentStuck } from "./components/AgentStuck.tsx";
+export {
+  AgentSurface,
+} from "./components/AgentSurface.tsx";
+export type {
+  AgentSurfaceKillProps,
+  AgentSurfaceProps,
+} from "./components/AgentSurface.tsx";
+export type { AgentQuestion, KillEvidence, KillState, StartingKillState } from "./surfaceState.ts";
+export { startingKillState, withResumeSettling } from "./surfaceState.ts";
+export { useStopControl } from "./useStopControl.ts";
+export { ComposerDraftReleaser } from "./composerDrafts.ts";
+export type { StopControl } from "./useStopControl.ts";

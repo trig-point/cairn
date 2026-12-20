@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@cairn/contract": [
+        "../contract/src/index.ts"
+      ],
+      "@cairn/contract/config": [
+        "../contract/src/config.ts"
+      ],
+      "@cairn/contract/fleet": [
+        "../contract/src/fleet.ts"
+      ],
+      "@cairn/contract/protocol": [
+        "../contract/src/protocol.ts"
+      ],
+      "@cairn/core": [
+        "../core/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

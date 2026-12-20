@@ -1,0 +1,14 @@
+
+⏺ #2569 is parked, so the rewrite-and-postmortem and scope decisions are going to the director; I'm extending the
+  existing CAI-5152 postmortem rather than starting a new one. · summary
+
+  Calling cairn-corpus…
+  ⎿  "CAI-5152 v2 store upgrade rollback round cap"
+
+· Actioning… (40s · ↓ 2.6k tokens)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  cairn │ ⎇ main ⚠main-tree │ Ctx: 46% │ Opus 5.5 │ ⚡ xhigh │ 🧠
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← 1 agent

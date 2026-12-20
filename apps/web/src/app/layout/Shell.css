@@ -1,0 +1,133 @@
+/* The app bar: Cairn, the page's counts, and the menu. */
+.cairn-app-bar {
+  display: flex;
+  min-width: 0;
+  min-height: 60px;
+  align-items: center;
+  gap: var(--spacing-3);
+  border-bottom: 1px solid var(--color-border);
+  padding: var(--spacing-2) var(--spacing-2) var(--spacing-2) var(--spacing-4);
+}
+
+.cairn-app-bar__home {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.cairn-app-bar__home:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.cairn-app-bar__content {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-4);
+}
+
+.cairn-app-bar:has([data-status-counts]) {
+  min-height: 48px;
+  padding-block: var(--spacing-1);
+}
+
+[data-layout-range="phone"] .cairn-app-bar__content:has([data-status-counts]) {
+  column-gap: var(--spacing-2);
+}
+
+.cairn-app-bar__menu-button {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  color: var(--color-ink-2);
+  background: transparent;
+}
+
+.cairn-app-bar__menu-button svg {
+  width: 22px;
+  height: 22px;
+}
+
+.cairn-app-bar__menu-button[data-state="open"] {
+  color: var(--color-accent);
+}
+
+.cairn-app-bar__menu {
+  z-index: 50;
+  display: flex;
+  width: 220px;
+  flex-direction: column;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  padding: var(--spacing-1);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  box-shadow: 0 2px 8px var(--color-border-strong);
+}
+
+.cairn-app-bar__menu-item {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-3);
+  color: var(--color-ink);
+  font-size: var(--step-1);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+
+.cairn-app-bar__menu-item[data-highlighted] {
+  background: var(--color-bg-sunk);
+}
+
+.cairn-app-bar__menu-item[data-disabled] {
+  color: var(--color-ink-3);
+  cursor: default;
+}
+
+.cairn-app-bar__menu-separator {
+  height: 1px;
+  margin: var(--spacing-1) 0;
+  background: var(--color-border);
+}
+
+/* Back to the agents view; the app bar's is a full touch target, the corpus row's stays compact. */
+.cairn-back-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--spacing-1);
+  text-decoration: none;
+}
+
+.cairn-back-link svg {
+  width: 1em;
+  height: 1em;
+}
+
+.cairn-app-bar .cairn-back-link {
+  min-height: 44px;
+}
+
+.cairn-app-bar .cairn-back-link svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cairn-back-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

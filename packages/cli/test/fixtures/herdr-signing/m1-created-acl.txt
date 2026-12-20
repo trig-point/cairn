@@ -1,0 +1,23 @@
+access: 4 entries
+    entry 0:
+        authorizations (6): decrypt derive export_clear export_wrapped mac sign
+        don't-require-password
+        description: transfer
+        applications (1):
+            0: /usr/bin/codesign (OK)
+                requirement: identifier "com.apple.security.codesign" and anchor apple
+    entry 1:
+        authorizations (1): encrypt
+        don't-require-password
+        description: transfer
+        applications: <null>
+    entry 2:
+        authorizations (1): partition_id
+        don't-require-password
+        description: apple-tool:, apple:
+        applications: <null>
+    entry 3:
+        authorizations (1): change_acl
+        don't-require-password
+        description: transfer
+        applications (0):

@@ -1,0 +1,6 @@
+  Skills: 112 loaded · 1 warning · 2 details hidden (ctrl+o to expand)
+
+── Voice input (⌥ + v to start) ────────────────────────────────────────────────────────────────────────────────────────
+❯ Run the shell command: rm notes.txt
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+  muse-wonder-1.0 · high · /tmp/project · Auto-review

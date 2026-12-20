@@ -1,0 +1,11 @@
+{
+  "list": "/zones/22222222222222222222222222222222/dns_records",
+  "count": 23,
+  "result_info": {
+    "page": 1,
+    "per_page": 50,
+    "count": 23,
+    "total_count": 24,
+    "total_pages": 1
+  }
+}

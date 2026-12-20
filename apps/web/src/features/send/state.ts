@@ -1,0 +1,365 @@
+import type {
+  EncodedPromptAttachment,
+  ErrorMessage,
+  InputAcceptedMessage,
+  KeysAcceptedMessage,
+  PromptAcceptedMessage,
+  PromptDeliveredMessage,
+  PromptPendingMessage,
+  ServerMessage,
+} from "@cairn/contract";
+import { isSlashPrompt } from "@cairn/contract";
+
+export type SendKind = "input" | "prompt";
+/** Pane acknowledgements track progress; a transcript receipt marks a prompt as seen. */
+type SendStatus =
+  | "sent"
+  | "delivered"
+  | "started"
+  | "pending"
+  | "seen"
+  | "not-seen"
+  | "unconfirmed"
+  | "failed"
+  | "unknown";
+
+export interface SendRecord {
+  readonly id: string;
+  readonly requestId: string;
+  readonly kind: SendKind;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly occurrenceId?: string;
+  readonly targetOccurrenceId?: string;
+  readonly text: string;
+  /** How many images went with the prompt; the bytes stay in the store, not the record. */
+  readonly attachmentCount?: number;
+  readonly sentAt: string;
+  readonly status: SendStatus;
+  readonly errorCode?: ErrorMessage["code"];
+  /** The sidecar's line for a refused image send, which is short enough to show as written. */
+  readonly errorMessage?: string;
+  readonly unknownReason?: string;
+  readonly deliveryNote?: string;
+  readonly startedBy?: PromptAcceptedMessage["startedBy"];
+  readonly waitedMs?: number;
+}
+
+export interface BeginSendInput {
+  readonly requestId: string;
+  readonly kind: SendKind;
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly occurrenceId?: string;
+  readonly targetOccurrenceId?: string;
+  readonly text: string;
+  readonly attachments?: readonly EncodedPromptAttachment[];
+}
+
+export interface SendStateStoreOptions {
+  readonly now?: () => string;
+  readonly schedule?: (callback: () => void, delayMs: number) => () => void;
+  readonly onProtocolError?: (error: Error) => void;
+}
+
+export type SendStateListener = () => void;
+
+type SendAcknowledgement = InputAcceptedMessage | PromptAcceptedMessage | KeysAcceptedMessage;
+type PromptStageMessage = PromptDeliveredMessage | PromptPendingMessage;
+
+const SLASH_PENDING_NOTE = "slash command delivered; only a change to working shows it started";
+export const PROMPT_RECEIPT_TIMEOUT_MS = 10 * 60_000;
+
+export class SendStateStore {
+  private readonly records = new Map<string, SendRecord>();
+  // Held until the request leaves sent, which a lease-recovery retry never does, so a retry
+  // always finds the batch it first sent.
+  private readonly attachmentBatches = new Map<string, readonly EncodedPromptAttachment[]>();
+  private readonly listSnapshots = new Map<string, readonly SendRecord[]>();
+  private readonly listeners = new Set<SendStateListener>();
+  private readonly now: () => string;
+  private readonly schedule: (callback: () => void, delayMs: number) => () => void;
+  private readonly receiptTimers = new Map<string, () => void>();
+  private readonly onProtocolError: (error: Error) => void;
+
+  public constructor(options: SendStateStoreOptions = {}) {
+    this.now = options.now ?? (() => new Date().toISOString());
+    this.schedule = options.schedule ?? ((callback, delayMs) => {
+      const timer = setTimeout(callback, delayMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      return () => clearTimeout(timer);
+    });
+    this.onProtocolError = options.onProtocolError ?? (() => undefined);
+  }
+
+  public subscribe(listener: SendStateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public get(requestId: string): SendRecord | undefined {
+    return this.records.get(requestId);
+  }
+
+  public attachmentsFor(requestId: string): readonly EncodedPromptAttachment[] | undefined {
+    return this.attachmentBatches.get(requestId);
+  }
+
+  public list(nodeId: string, sessionId: string): readonly SendRecord[] {
+    const listKey = JSON.stringify([nodeId, sessionId]);
+    const cachedRecords = this.listSnapshots.get(listKey);
+    if (cachedRecords !== undefined) {
+      return cachedRecords;
+    }
+
+    const records = Array.from(this.records.values())
+      .filter((record) => record.nodeId === nodeId && record.sessionId === sessionId)
+      .sort((leftRecord, rightRecord) => leftRecord.sentAt.localeCompare(rightRecord.sentAt));
+    this.listSnapshots.set(listKey, records);
+    return records;
+  }
+
+  public begin(input: BeginSendInput): boolean {
+    if (this.records.has(input.requestId)) {
+      this.onProtocolError(new Error(`Send request ${input.requestId} was already recorded`));
+      return false;
+    }
+
+    const { attachments, ...recordInput } = input;
+    this.records.set(input.requestId, {
+      id: input.requestId,
+      ...recordInput,
+      ...(attachments === undefined ? {} : { attachmentCount: attachments.length }),
+      sentAt: this.now(),
+      status: "sent",
+    });
+    if (attachments !== undefined) {
+      this.attachmentBatches.set(input.requestId, attachments);
+    }
+    if (input.kind === "prompt" && !isSlashPrompt(input.text)) {
+      this.receiptTimers.set(input.requestId, this.schedule(() => {
+        this.receiptTimers.delete(input.requestId);
+        const record = this.records.get(input.requestId);
+        if (record === undefined || record.status === "seen" || record.status === "failed") return;
+        // A missing receipt does not prove the agent never received the prompt.
+        this.records.set(input.requestId, {
+          ...record, status: "failed", errorMessage: "Receipt not confirmed",
+        });
+        this.publish();
+      }, PROMPT_RECEIPT_TIMEOUT_MS));
+    }
+    this.publish();
+    return true;
+  }
+
+  public receive(message: ServerMessage): boolean {
+    if (!isSendAcknowledgement(message) && !isPromptStage(message) && message.type !== "error") {
+      return false;
+    }
+
+    const requestId = message.requestId;
+    if (requestId === undefined) {
+      return false;
+    }
+    const currentRecord = this.records.get(requestId);
+    if (currentRecord === undefined) {
+      return false;
+    }
+
+    if (message.type === "error") {
+      return this.receiveError(currentRecord, message);
+    }
+    if (message.type === "prompt.delivered" || message.type === "prompt.pending" || message.type === "prompt.accepted") {
+      return this.receivePromptStage(currentRecord, message);
+    }
+
+    if (currentRecord.status !== "sent" || !acknowledgementMatchesRecord(currentRecord, message)) {
+      return false;
+    }
+
+    this.records.set(requestId, acknowledgedRecord(currentRecord, message));
+    this.publish();
+    return true;
+  }
+
+  /** Late pane replies cannot undo a transcript receipt or an expired wait. */
+  private receivePromptStage(
+    currentRecord: SendRecord,
+    message: PromptStageMessage | PromptAcceptedMessage,
+  ): boolean {
+    if (currentRecord.kind !== "prompt" || !promptStageMatchesRecord(currentRecord, message)) {
+      return false;
+    }
+    const inFlight = currentRecord.status === "sent" || currentRecord.status === "delivered";
+    const lateSettlement = (currentRecord.status === "not-seen" || currentRecord.status === "unconfirmed")
+      && message.type === "prompt.pending";
+    if (!inFlight && !lateSettlement) {
+      return false;
+    }
+    if (message.type === "prompt.delivered") {
+      if (currentRecord.status !== "sent") {
+        return false;
+      }
+      this.records.set(currentRecord.requestId, { ...currentRecord, status: "delivered" });
+    } else if (message.type === "prompt.accepted") {
+      this.records.set(currentRecord.requestId, {
+        ...currentRecord,
+        status: "started",
+        startedBy: message.startedBy,
+      });
+    } else {
+      const slashNote = isSlashPrompt(currentRecord.text) ? SLASH_PENDING_NOTE : undefined;
+      const deliveryNote = message.deliveryNote ?? slashNote;
+      this.records.set(currentRecord.requestId, {
+        ...currentRecord,
+        status: "pending",
+        waitedMs: message.waitedMs,
+        ...(deliveryNote === undefined ? {} : { deliveryNote }),
+      });
+    }
+    this.publish();
+    return true;
+  }
+
+  private receiveError(currentRecord: SendRecord, message: ErrorMessage): boolean {
+    if (currentRecord.status !== "sent") {
+      return false;
+    }
+    // An image send may be typed before its files are confirmed written, which does not count as sent.
+    const unconfirmedStatus = currentRecord.attachmentCount === undefined ? "not-seen" : "unconfirmed";
+    const nextRecord: SendRecord = message.code === "delivery-unconfirmed"
+      ? {
+          ...currentRecord,
+          status: unconfirmedStatus,
+          deliveryNote: message.message,
+        }
+      : {
+          ...currentRecord,
+          status: "failed",
+          errorCode: message.code,
+          ...(currentRecord.attachmentCount === undefined ? {} : { errorMessage: message.message }),
+        };
+    this.records.set(currentRecord.requestId, nextRecord);
+    this.publish();
+    return true;
+  }
+
+  public markConnectionLost(reason = "connection lost while pending"): void {
+    let changed = false;
+    for (const [requestId, record] of this.records) {
+      if (record.status !== "sent" && record.status !== "delivered") {
+        continue;
+      }
+      this.records.set(requestId, {
+        ...record,
+        status: "unknown",
+        unknownReason: record.status === "delivered"
+          ? `${reason}; the prompt was delivered and not yet seen starting`
+          : reason,
+      });
+      changed = true;
+    }
+    if (changed) {
+      this.publish();
+    }
+  }
+
+  public markRequestUnknown(requestId: string, reason: string): boolean {
+    const currentRecord = this.records.get(requestId);
+    if (currentRecord === undefined || currentRecord.status !== "sent") {
+      return false;
+    }
+    this.records.set(requestId, {
+      ...currentRecord,
+      status: "unknown",
+      unknownReason: reason,
+    });
+    this.publish();
+    return true;
+  }
+
+  public reset(): void {
+    for (const cancel of this.receiptTimers.values()) cancel();
+    this.receiptTimers.clear();
+    this.records.clear();
+    this.publish();
+  }
+
+  public confirmReceipt(requestId: string): boolean {
+    const record = this.records.get(requestId);
+    if (record?.kind !== "prompt" || record.status === "seen" || record.status === "failed") return false;
+    this.records.set(requestId, { ...record, status: "seen" });
+    this.publish();
+    return true;
+  }
+
+  private publish(): void {
+    for (const [requestId, cancel] of this.receiptTimers) {
+      const status = this.records.get(requestId)?.status;
+      if (status === "seen" || status === "failed") {
+        cancel();
+        this.receiptTimers.delete(requestId);
+      }
+    }
+    for (const requestId of this.attachmentBatches.keys()) {
+      if (this.records.get(requestId)?.status !== "sent") {
+        this.attachmentBatches.delete(requestId);
+      }
+    }
+    this.listSnapshots.clear();
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+function isSendAcknowledgement(message: ServerMessage): message is SendAcknowledgement {
+  return message.type === "input.accepted"
+    || message.type === "keys.accepted"
+    || message.type === "prompt.accepted";
+}
+
+function isPromptStage(message: ServerMessage): message is PromptStageMessage {
+  return message.type === "prompt.delivered" || message.type === "prompt.pending";
+}
+
+function promptStageMatchesRecord(
+  currentRecord: SendRecord,
+  message: PromptStageMessage | PromptAcceptedMessage,
+): boolean {
+  if (currentRecord.occurrenceId === undefined) {
+    return "sessionId" in message && currentRecord.sessionId === message.sessionId;
+  }
+  return "occurrenceId" in message
+    && currentRecord.nodeId === message.nodeId
+    && currentRecord.occurrenceId === message.occurrenceId;
+}
+
+function acknowledgementMatchesRecord(
+  currentRecord: SendRecord,
+  message: InputAcceptedMessage | KeysAcceptedMessage,
+): boolean {
+  const expectedKind: SendKind = message.type === "input.accepted" ? "input" : "prompt";
+  if (currentRecord.kind !== expectedKind) {
+    return false;
+  }
+  return message.type === "keys.accepted"
+    ? "occurrenceId" in message
+      && currentRecord.nodeId === message.nodeId
+      && currentRecord.occurrenceId === message.occurrenceId
+    : currentRecord.sessionId === message.sessionId;
+}
+
+function acknowledgedRecord(
+  currentRecord: SendRecord,
+  message: InputAcceptedMessage | KeysAcceptedMessage,
+): SendRecord {
+  const keysDeliveryNote = message.type === "keys.accepted" ? message.deliveryNote : undefined;
+  return {
+    ...currentRecord,
+    status: message.type === "keys.accepted" ? "delivered" : "seen",
+    ...(keysDeliveryNote === undefined ? {} : { deliveryNote: keysDeliveryNote }),
+  };
+}

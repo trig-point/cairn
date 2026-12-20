@@ -1,0 +1,9 @@
+{
+  "name": "cairn-page-deploy",
+  "private": true,
+  "description": "Pinned tools for publishing the public downloads page and install guide.",
+  "devDependencies": {
+    "mermaid": "12.3.0",
+    "wrangler": "4.155.0"
+  }
+}

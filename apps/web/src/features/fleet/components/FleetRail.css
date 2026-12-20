@@ -1,0 +1,554 @@
+.fleet-rail {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  background: var(--color-bg);
+  color: var(--color-ink);
+  --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 7%, var(--color-surface));
+}
+
+/* The design lifts the tint a little in dark mode, where 7% barely reads against the surface. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fleet-rail {
+    --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
+  }
+}
+
+:root[data-theme="dark"] .fleet-rail {
+  --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
+}
+
+.fleet-rail .name {
+  font-weight: 600;
+}
+
+.fleet-rail .quieter {
+  color: var(--color-ink-3);
+}
+
+.fleet-rail .num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-rail .state {
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.04em;
+}
+
+/* One status word per row (CAI-2685); each tone is the colour token it names. */
+.fleet-rail .status--ok {
+  color: var(--color-ok);
+}
+
+.fleet-rail .status--ink-2 {
+  color: var(--color-ink-2);
+}
+
+/* A pending check or a screen Cairn never reads is a steady reading, not a demand on the operator. */
+.fleet-rail .status--ink-3 {
+  color: var(--color-ink-3);
+}
+
+.fleet-rail .status--caution {
+  color: var(--color-caution);
+  font-weight: 600;
+}
+
+.fleet-rail .status--needs-human {
+  color: var(--color-needs-human);
+  font-weight: 600;
+}
+
+/* The dot carries the status colour when the narrow band has no room for the word. */
+.fleet-rail__state-dot {
+  display: inline-block;
+  width: var(--spacing-2);
+  height: var(--spacing-2);
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fleet-rail__hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fleet-rail .tag {
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-1);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.fleet-rail .tag--stale,
+.fleet-rail .tag--frozen,
+.fleet-rail .tag--starting,
+.fleet-rail .caution {
+  color: var(--color-caution);
+}
+
+.fleet-rail .tag--frozen {
+  border-style: dashed;
+}
+
+.fleet-rail .sel .name {
+  color: var(--color-accent);
+}
+
+.fleet-rail__group-header,
+.fleet-rail__row-primary,
+.fleet-rail__row-meta,
+.fleet-rail__summary,
+.fleet-rail__foot-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-2);
+}
+
+.fleet-rail__group-header {
+  justify-content: space-between;
+}
+
+.fleet-rail__foot-line {
+  margin: 0;
+}
+
+/* Rows meet the box's rounded edge, so the box clips their square corners. */
+.fleet-rail__group {
+  flex: none;
+  overflow: hidden;
+}
+
+.fleet-rail__group-header {
+  min-width: 0;
+  align-items: stretch;
+  border-top: 0;
+}
+
+.fleet-rail__row {
+  min-width: 0;
+  /* A row scrolled into view lands clear of the container's edge, not flush against it. */
+  scroll-margin-block: var(--spacing-3);
+  border: 0;
+  border-radius: var(--radius);
+  padding: var(--spacing-1);
+  color: var(--color-ink);
+  background: transparent;
+  font: inherit;
+  font-size: var(--step-0);
+  text-align: left;
+  cursor: pointer;
+}
+
+/*
+ * A disabled button shows no tooltip, so a disabled row's title sits on this wrapper. The button
+ * passes the pointer through, which makes the wrapper the element under it and the hover target.
+ */
+.fleet-rail__row-tip {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.fleet-rail__group-header > .fleet-rail__row-tip {
+  flex: 1;
+  width: auto;
+}
+
+.fleet-rail__row-tip > .fleet-rail__row {
+  flex: 1;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.fleet-rail__row:hover {
+  background: var(--color-bg-sunk);
+}
+
+.fleet-rail__row:focus-visible,
+.fleet-rail__group-toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.fleet-rail__row.sel {
+  background: var(--color-surface);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+
+/* A hairline between agents in a box; the box itself frames its head. */
+.fleet-rail__lane-row {
+  border-top: 1px solid var(--color-border);
+}
+
+.fleet-rail__group-row,
+.fleet-rail__lane-row {
+  padding: var(--spacing-1) var(--spacing-2);
+}
+
+/* Square corners keep the hairline straight to the row's edges. */
+.fleet-rail__lane-row {
+  border-radius: 0;
+}
+
+/* The selected row keeps its own background; the tint marks the rows the operator has not opened. */
+.fleet-rail__row.fleet-rail__row--needs:not(.sel) {
+  background: var(--fleet-rail-needs-tint);
+}
+
+.fleet-rail__row.fleet-rail__row--needs:not(.sel):hover,
+.fleet-rail__row-tip:hover > .fleet-rail__row {
+  background: var(--color-bg-sunk);
+}
+
+.fleet-rail__group-row {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.fleet-rail__stuck-row {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.fleet-rail__stuck-row > :is(.fleet-rail__row, .rail-row-menu__anchor),
+.fleet-rail__stuck-row > .fleet-rail__row-tip > :is(.fleet-rail__row, .rail-row-menu__anchor) {
+  width: 100%;
+  cursor: default;
+}
+
+.fleet-rail__row-primary,
+.fleet-rail__row-meta {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.fleet-rail__row-meta {
+  justify-content: flex-end;
+}
+
+/* Wrapping keeps long status text inside the row; right-aligned nowrap text overflows. */
+.fleet-rail__row-status {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: var(--spacing-1);
+}
+
+.fleet-rail__row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fleet-rail__bypass-mark {
+  flex: none;
+  color: var(--color-caution);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.fleet-rail__stuck-copy {
+  flex-basis: 100%;
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
+
+.fleet-rail__stuck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--spacing-2);
+  padding-inline: var(--spacing-1);
+}
+
+/* The global button rule keeps a pointer and a hover border on disabled buttons too. */
+.fleet-rail__stuck-action:disabled,
+.fleet-rail__stuck-action:disabled:hover {
+  border-color: var(--color-border);
+  color: var(--color-ink-3);
+  background: var(--color-bg-sunk);
+  cursor: not-allowed;
+}
+
+.fleet-rail__stuck-notice {
+  flex-basis: 100%;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+}
+
+.fleet-rail__summary {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
+}
+
+.fleet-rail__summary-part + .fleet-rail__summary-part::before {
+  content: "·";
+  margin-right: var(--spacing-2);
+}
+
+.fleet-rail__group-disclosure {
+  flex: none;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  line-height: 1;
+}
+
+.fleet-rail__group-toggle {
+  flex: none;
+  align-self: flex-start;
+  border: 0;
+  border-radius: var(--radius);
+  padding: var(--spacing-1);
+  color: var(--color-ink-2);
+  background: transparent;
+  font: inherit;
+  font-size: var(--step--1);
+  line-height: 1;
+}
+
+.fleet-rail__group-toggle:not(:disabled) {
+  cursor: pointer;
+}
+
+.fleet-rail__group-toggle:not(:disabled):hover {
+  color: var(--color-accent);
+  background: var(--color-bg-sunk);
+}
+
+.fleet-rail__group-toggle:disabled {
+  color: var(--color-ink-3);
+}
+
+/* Lane rows start at the guide line, so their hairlines run from it to the box's edge. */
+.fleet-rail__lane-tree {
+  --group-box-guide-x: 15px;
+  --group-box-lanes-start: 16px;
+
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.fleet-rail__lane-row {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--spacing-2);
+  flex-wrap: wrap;
+}
+
+.fleet-rail__foot {
+  display: flex;
+  margin-top: auto;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--spacing-3);
+}
+
+.fleet-rail__foot-line {
+  flex-wrap: wrap;
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
+
+/* A reserved strip beside the scroll container, never over its scrollbar. */
+.fleet-rail__resize-handle {
+  width: var(--spacing-2);
+  flex: none;
+  align-self: stretch;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* The grab area is wider than the line it draws, so the affordance stays thin. */
+.fleet-rail__resize-handle:hover,
+.fleet-rail__resize-handle:focus-visible {
+  box-shadow: inset -2px 0 0 var(--color-accent);
+}
+
+.fleet-rail__resize-handle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.fleet-rail--narrow .fleet-rail__row-primary {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+}
+
+.fleet-rail--narrow .fleet-rail__row-meta {
+  flex: none;
+}
+
+.fleet-rail--narrow .fleet-rail__row-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Keyboard focus is the only place a truncated name must reveal itself without a pointer. */
+.fleet-rail--narrow .fleet-rail__row:focus-visible .fleet-rail__row-name {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.fleet-rail--narrow .fleet-rail__lane-tree {
+  --group-box-guide-x: 7px;
+  --group-box-lanes-start: 8px;
+}
+
+.fleet-rail__groups-status {
+  display: flex;
+  margin: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-2);
+  color: var(--color-caution);
+  font-size: var(--step--1);
+}
+
+.fleet-rail__named-group-row .fleet-rail__row-primary {
+  min-width: 0;
+}
+
+.fleet-rail__needs-you-badge {
+  color: var(--color-needs-human);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.fleet-rail__group-name-row {
+  display: flex;
+  cursor: auto;
+}
+
+.fleet-rail__group-name-input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  padding: 0 var(--spacing-1);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  font: inherit;
+}
+
+/* user-select inherits, so one rule on the root covers the page for the drag. */
+.cairn-rail-resizing {
+  user-select: none;
+}
+
+/* The agent's last line of output: always one line, under the rest of the row. */
+.fleet-rail__row-output {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-rail__row-output--unavailable {
+  color: var(--color-caution);
+  font-family: var(--font-sans);
+}
+
+@media (pointer: coarse) {
+  .fleet-rail__row,
+  .fleet-rail__group-name-input {
+    min-width: 44px;
+  }
+
+  /* A finger gets a 44 px grab area that takes only the mouse strip's width from the rail: the rest
+     overlaps the rail's edge and never reaches the main pane. The overlap takes no taps, so the
+     controls under it keep them; a sideways drag that starts there resizes (RailResizeHandle). */
+  /* The width is floored at the global 44 px touch minimum, so below 100% zoom the margin pulls back
+     the floored width, not the scaled one. */
+  .fleet-rail__resize-handle {
+    position: relative;
+    width: max(44px, calc(var(--spacing-1) * 11));
+    margin-left: calc(var(--spacing-2) - max(44px, calc(var(--spacing-1) * 11)));
+    pointer-events: none;
+  }
+
+  .fleet-rail__resize-handle::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    width: var(--spacing-2);
+    pointer-events: auto;
+  }
+
+  /* The rail keeps vertical scrolling and pinch zoom; a sideways finger is left to the band drag. */
+  :has(> .fleet-rail__resize-handle) > :first-child {
+    touch-action: pan-y pinch-zoom;
+  }
+
+  /* A long-press on a row opens its menu without triggering text selection or the browser callout. */
+  .fleet-rail__row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .fleet-rail__row :is(input, textarea) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  /* The chevron leads, as on a named group, so every Row menu button ends the row. */
+  .fleet-rail__group-header > .fleet-rail__group-toggle {
+    order: -1;
+  }
+}
+
+/* The way back to the fleet overview, at the rail's top. */
+.fleet-rail__overview-row {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 var(--spacing-4);
+  color: var(--color-ink-2);
+  font-size: var(--step-0);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.fleet-rail__overview-row:hover {
+  color: var(--color-accent);
+}

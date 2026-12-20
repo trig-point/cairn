@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { askSetupSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath } from "../src/setup-selection.ts";
+import { setupAnswersStep } from "../src/setup-answers.ts";
+import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
+import { encodeSetupJoin } from "../src/setup-join.ts";
+import type { SetupHandoffs } from "../src/setup-handoffs.ts";
+import { runSetupSteps } from "../src/setup-runner.ts";
+import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { refusePublication } from "./support/publication-refusal.mts";
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
+
+void test("saved selections offer Enter reuse, n replacement, or one notice before new questions", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-selection-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, SystemRoot: process.env.SystemRoot }, selection = { role: "host" as const, nodeId: "host", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
+  assert.equal(await readSavedSetupSelection(environment, assert.fail), undefined);
+  const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+    testInputs: { uplinkUrl: string }; zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] } };
+  const destination = { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", modelGatewayMachine: null };
+  const hostAnswers = parseSetupAnswers({ version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [], destination,
+    cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } });
+  const saveAnswers = (answers: SetupAnswers, expected?: SetupAnswers): Promise<void> =>
+    setupAnswersStep(answers, expected).action({ answers, environment, platform: process.platform, repositoryRoot: root }, {} as SetupHandoffs, new AbortController().signal);
+  // "complete": setup saved its complete answers, removed the selection, then stopped at a later step; Enter keeps the saved node ID.
+  for (const [saved, replies, nodeId] of [["selection", [""], "host"], ["selection", ["n", "host", "changed", "n", "y", "n", "n"], "changed"],
+    ["malformed", ["host", "changed", "n", "y", "n", "n"], "changed"], ["complete", ["n", "host", "", "n", "y", "n", "n"], "host"]] as const) {
+    if (saved === "complete") await removeSavedSetupSelection(environment).then(() => saveAnswers(hostAnswers));
+    else await saveSetupSelection(selection, environment, process.platform);
+    if (saved === "malformed") await writeFile(setupSelectionPath(environment), "{");
+    const lines: string[] = [], pending = [...replies];
+    const previous = await readSavedSetupSelection(environment, line => lines.push(line));
+    const result = await askSetupSelection((question, fallback) => { if (question === "Use these answers?") assert.equal(fallback, "Y/n"); assert.ok(pending.length); return Promise.resolve(pending.shift()!); }, "default", new AbortController().signal, undefined, previous, undefined, line => lines.push(line));
+    assert.deepEqual([result, pending.length], [{ ...selection, nodeId }, 0]);
+    assert.deepEqual(lines, saved === "malformed" ? ["Cannot read saved answers."] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
+  }
+  const member = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
+  await saveAnswers(member, hostAnswers);
+  // Answers saved by older builds still carry publicationMarker; the rebuilt join must match the host's.
+  const answersPath = join(dirname(setupSelectionPath(environment)), "setup-answers.json");
+  await writeFile(answersPath, JSON.stringify({ ...member, destination: { ...member.destination, publicationMarker: "old" } }));
+  const saved = await readSavedSetupSelection(environment, assert.fail);
+  assert.deepEqual([saved?.nodeId, saved?.join], ["m1", encodeSetupJoin(member.destination)]);
+});
+
+void test("saving setup answers stops the step on a refused or unconfirmed write", async context => {
+  for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
+    const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-answers-publication-"));
+    context.after(() => rm(root, { recursive: true, force: true }));
+    const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+    const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as { testInputs: { uplinkUrl: string } };
+    const destination = { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", modelGatewayMachine: null };
+    const prior = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
+    const next = parseSetupAnswers({ ...prior, agents: ["codex"] });
+    const path = resolveSetupAnswersPath(environment);
+    await setupAnswersStep(prior, undefined).action({ answers: prior, environment, platform: process.platform, repositoryRoot: root }, {} as SetupHandoffs, new AbortController().signal);
+    const result = await runSetupSteps([setupAnswersStep(next, prior)], { answers: next, environment, platform: process.platform, repositoryRoot: root,
+      writeOperations: refusePublication(path, outcome, process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined) }, { print: () => undefined });
+    assert.deepEqual([result.exitCode, result.stepId, result.reason?.split(" Log: ")[0]], [1, "setup-answers", outcome + ": move at " + path]);
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), outcome === "confirmed-refused" ? prior : next);
+  }
+});
+
+void test("selection asks fleet gateway choices and the machine once when needed", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-selection-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+  const cases: [("claude" | "codex")[], ("claude" | "codex")[]][] = [[["claude"], []], [["codex"], []], [["claude", "codex"], []],
+    [["claude"], ["codex"]], [["claude", "codex"], ["codex"]], [["claude", "codex"], ["claude"]], [["claude", "codex"], ["claude", "codex"]]];
+  for (const [agents, gatewayKinds] of cases) {
+    const questions: string[] = [];
+    const replies = ["host", "m1", agents.includes("claude") ? "y" : "n", agents.includes("codex") ? "y" : "n",
+      ...["claude", "codex"].map(agent => gatewayKinds.includes(agent as "claude" | "codex") ? "y" : "n"), ...(gatewayKinds.length ? ["gateway"] : [])];
+    const selection = await askSetupSelection(question => {
+      questions.push(question); const reply = replies.shift(); assert.notEqual(reply, undefined, question); return Promise.resolve(reply!);
+    }, "default", new AbortController().signal);
+    assert.deepEqual(questions, ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?",
+      "Gateway for Claude Code?", "Gateway for Codex?", ...(gatewayKinds.length ? ["Gateway machine's node ID?"] : [])]);
+    assert.deepEqual(selection, { role: "host", nodeId: "m1", agents, gatewayKinds, modelGatewayMachine: gatewayKinds.length ? "gateway" : null });
+    await saveSetupSelection(selection, environment, process.platform);
+    const saved = await readSavedSetupSelection(environment, assert.fail);
+    assert.deepEqual(saved, selection);
+    assert.deepEqual(await askSetupSelection(question => { assert.equal(question, "Use these answers?"); return Promise.resolve(""); },
+      "default", new AbortController().signal, undefined, saved, undefined, () => {}), selection);
+  }
+});
+
+void test("old saved selections and complete answers map gateway defaults without more questions", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-old-gateway-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+  const old = { role: "host" as const, nodeId: "host", agents: ["claude"] as const, modelGatewayMachine: "gateway" };
+  await saveSetupSelection({ ...old, agents: [...old.agents] }, environment, process.platform);
+  for (const machine of [null, "gateway"]) {
+    await writeFile(setupSelectionPath(environment), JSON.stringify({ ...old, modelGatewayMachine: machine }));
+    const saved = await readSavedSetupSelection(environment, assert.fail);
+    assert.deepEqual(saved?.gatewayKinds, machine === null ? [] : ["claude", "codex"]);
+    assert.deepEqual(await askSetupSelection(question => { assert.equal(question, "Use these answers?"); return Promise.resolve(""); },
+      "default", new AbortController().signal, undefined, saved, undefined, () => {}), saved);
+  }
+  await removeSavedSetupSelection(environment);
+  await writeFile(join(dirname(setupSelectionPath(environment)), "setup-answers.json"), JSON.stringify({ ...old, gatewayKinds: ["codex"], destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
+  assert.deepEqual((await readSavedSetupSelection(environment, assert.fail))?.gatewayKinds, ["codex"]);
+});
+
+void test("member selection accepts member and legacy fleet answers and defaults to member on rerun", async () => {
+  const data = Buffer.from(JSON.stringify({ version: 1, destination: { modelGatewayMachine: null } })).toString("base64url");
+  const join = `${data}.${createHash("sha256").update(data).digest("hex")}`;
+  const previous = { role: "member" as const, nodeId: "member", agents: ["codex" as const], modelGatewayMachine: null, join };
+  for (const answer of ["member", "fleet", ""]) {
+    const replies = [answer, "", "", "", ""];
+    const selection = await askSetupSelection((question, fallback) => {
+      if (question === "Host or member?") assert.equal(fallback, "member");
+      const reply = replies.shift(); assert.notEqual(reply, undefined, `Unexpected prompt: ${question}`);
+      return Promise.resolve(reply!);
+    }, "default", new AbortController().signal, undefined, previous);
+    assert.deepEqual(selection, previous);
+  }
+});
+
+void test("joined selection skips host questions and uses the gateway from the host", async () => {
+  const replies = ["member", "no", "yes"];
+  const selection = await askSetupSelection(question => { assert.ok(!question.includes("gateway") && !question.startsWith("Host")); return Promise.resolve(replies.shift()!); }, "default", new AbortController().signal, { modelGatewayMachine: "gateway" });
+  assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["codex"], modelGatewayMachine: "gateway" });
+});
+
+void test("a member typing the host's address gets the host's join line", async () => {
+  const UPLINK = ["uplink", "example", "test"].join(".");
+  const destination = { hostNodeId: "host", uplinkUrl: `wss://${UPLINK}/connector`, reviewResearchHost: "host", modelGatewayMachine: "gateway" };
+  const replies = ["member", "member", "", "", UPLINK];
+  const selection = await askSetupSelection(() => Promise.resolve(replies.shift()!), "default", new AbortController().signal, undefined, undefined, undefined, undefined,
+    value => Promise.resolve(value === UPLINK ? destination : undefined));
+  assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });
+  await assert.rejects(resolveSetupJoin(`${UPLINK}:8443`, () => Promise.resolve(undefined), new AbortController().signal), { message: "Use the host's uplink hostname or its join line." });
+});
+
+void test("missing, empty and malformed selections refuse before checks", () => {
+  for (const value of [undefined, {}, { role: "host", nodeId: "m1", agents: [], modelGatewayMachine: null }, { role: "host", nodeId: "m1", agents: ["other"], modelGatewayMachine: null }]) assert.throws(() => readSetupSelection(value));
+  for (const gatewayKinds of [null, "codex", ["other"], ["codex", "codex"], []]) {
+    assert.throws(() => readSetupSelection({ role: "host", nodeId: "m1", agents: ["codex"], modelGatewayMachine: "gateway", gatewayKinds }));
+  }
+});

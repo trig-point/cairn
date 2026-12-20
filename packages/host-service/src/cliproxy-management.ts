@@ -1,0 +1,148 @@
+import { transportDebugEnabled } from "./transport-debug.ts";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+export type CliproxyDocker = Readonly<{
+  run: (args: readonly string[], mode?: "capture", signal?: AbortSignal) => Promise<Readonly<{ exitCode: number; stdout: string; stderr?: string }>>;
+  runWithInput?: (args: readonly string[], input: (signal: AbortSignal) => Promise<string>,
+    signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<Readonly<{ exitCode: number }>>;
+}>;
+
+export const CLIPROXY_CURL_IMAGE = "curlimages/curl@sha256:1501f7cbeae5e1669b57df757eae2ffa1530e143d957c46e2a60e37da93c7bf7";
+const CONTAINER_ID = /^[0-9a-f]{64}$/u;
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
+const CONFIG_ETAG = /^"[0-9a-f]{64}"$/u;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const CLIPROXY_GEMINI_POOL_PATH = "/config/api-keys/gemini";
+export const CLIPROXY_CLIENT_KEYS_PATH = "/config/access/api-keys";
+export const CLIPROXY_HELPER_FAILURE = "CLIProxyAPI management helper failed.";
+export const CLIPROXY_DEBUG_REFUSAL = "Disable NODE_DEBUG for CLIProxyAPI management.";
+
+export function assertCliproxyDebugSafe(environment: Readonly<NodeJS.ProcessEnv> = process.env): void {
+  if (transportDebugEnabled(environment)) {
+    throw new CliproxyReadError(CLIPROXY_DEBUG_REFUSAL, "management-unavailable");
+  }
+}
+
+export function cliproxyDeadline(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(25_000);
+  return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+}
+
+export type CliproxyReadFailure =
+  | "authentication-failed" | "unreachable" | "malformed-response" | "missing-etag"
+  | "install-record-unavailable" | "container-stopped" | "container-identity-mismatch" | "management-secret-unavailable"
+  | "management-unavailable" | "http-client-error" | "http-server-error" | "unexpected-http-status";
+
+export class CliproxyReadError extends Error {
+  readonly reason: CliproxyReadFailure;
+
+  constructor(message: string, reason: CliproxyReadFailure) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+export function cliproxyHttpReadFailure(status: number): CliproxyReadFailure {
+  if (status === 401 || status === 403) return "authentication-failed";
+  if (status >= 500) return "http-server-error";
+  if (status >= 400) return "http-client-error";
+  return "unexpected-http-status";
+}
+
+export function cliproxyReadFailure(error: unknown): CliproxyReadFailure {
+  return error instanceof CliproxyReadError ? error.reason : "unreachable";
+}
+
+type ManagementRequest =
+  | Readonly<{ method: "GET"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH | "/config.yaml" | "/observability/usage/api-keys" | "/credentials" }>
+  | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH; ifMatch: string; body: unknown }>;
+
+type ManagementResponse = Readonly<{ status: number; etag?: string; body: string }>;
+
+export function validCliproxyManagementSecret(value: string): boolean {
+  return /^[A-Za-z0-9_-]{32,72}$/u.test(value);
+}
+
+/** Successful bodies can contain credentials. Keep them out of diagnostics. */
+export function createCliproxyManagement(
+  adapter: CliproxyDocker, containerId: string, managementSecret: string,
+  expectedName: string = MODEL_GATEWAY_CONTAINER_NAMES.gemini, environment?: Readonly<NodeJS.ProcessEnv>,
+): CliproxyManagement {
+  return async (request, signal) => {
+    assertCliproxyDebugSafe(environment);
+    if (!validCliproxyManagementSecret(managementSecret)) throw new CliproxyReadError("Invalid CLIProxyAPI management credential.", "management-secret-unavailable");
+    const runWithInput = adapter.runWithInput;
+    if (runWithInput === undefined) throw new CliproxyReadError("CLIProxyAPI management requires Docker stdin.", "management-unavailable");
+    if (!await verifiedTarget(adapter, containerId, expectedName, signal)) throw new Error("CLIProxyAPI container identity could not be verified.");
+    const input = curlConfig(request, managementSecret);
+    const args = ["run", "--rm", "-i", "--network", `container:${containerId}`,
+      "--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", CLIPROXY_CURL_IMAGE,
+      "--disable", "--silent", "--show-error", "--include", "--http1.1", "--globoff", "--noproxy", "*", "--max-time", "15", "--config", "-"];
+    let stdout = "";
+    let bytes = 0;
+    try {
+      const result = await runWithInput(args, () => Promise.resolve(input), signal, (chunk, stream) => {
+        if (stream !== "stdout" || bytes > MAX_RESPONSE_BYTES) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes <= MAX_RESPONSE_BYTES) stdout += chunk;
+      });
+      if (result.exitCode !== 0) throw new Error();
+    } catch {
+      throw new Error(CLIPROXY_HELPER_FAILURE);
+    }
+    if (bytes > MAX_RESPONSE_BYTES) throw new CliproxyReadError("CLIProxyAPI management response exceeded its size limit.", "malformed-response");
+    return parseResponse(stdout, request.method);
+  };
+}
+
+export class CliproxyInvalidWriteReceipt extends CliproxyReadError {
+  public constructor() { super("Invalid CLIProxyAPI management ETag.", "malformed-response"); }
+}
+
+export type CliproxyManagement = (request: ManagementRequest, signal?: AbortSignal) => Promise<ManagementResponse>;
+
+async function verifiedTarget(adapter: CliproxyDocker, id: string, expectedName: string, signal: AbortSignal | undefined): Promise<boolean> {
+  if (!CONTAINER_ID.test(id)) return false;
+  try {
+    const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", MODEL_GATEWAY_IMAGES.gemini.repoDigest], "capture", signal);
+    const imageId = image.stdout.trim();
+    if (image.exitCode !== 0 || !IMAGE_ID.test(imageId)) return false;
+    const live = await adapter.run(["container", "inspect", "--format", "{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}", id], "capture", signal);
+    return live.exitCode === 0 && live.stdout.trim() === `${id}|${imageId}|true|bridge|/${expectedName}`;
+  } catch {
+    return false;
+  }
+}
+
+function curlConfig(request: ManagementRequest, managementSecret: string): string {
+  const lines = [
+    `url = ${JSON.stringify(`http://127.0.0.1:${CLIPROXYAPI_HOST_PORT}/v8/management${request.path}`)}`,
+    `request = ${JSON.stringify(request.method)}`,
+    `header = "Authorization: Bearer ${managementSecret}"`,
+  ];
+  if (request.method === "PUT") {
+    if (!CONFIG_ETAG.test(request.ifMatch)) throw new Error("Invalid CLIProxyAPI management ETag.");
+    let body: string | undefined;
+    try { body = JSON.stringify(request.body); } catch { throw new Error("Invalid CLIProxyAPI management body."); }
+    if (body === undefined) throw new Error("Invalid CLIProxyAPI management body.");
+    lines.push(`header = ${JSON.stringify(`If-Match: ${request.ifMatch}`)}`, 'header = "Content-Type: application/json"',
+      'header = "Expect:"', `data-binary = ${JSON.stringify(body)}`);
+  }
+  return lines.join("\n");
+}
+
+function parseResponse(stdout: string, method: ManagementRequest["method"]): ManagementResponse {
+  const headerEnd = stdout.indexOf("\r\n\r\n");
+  if (headerEnd < 0) throw new CliproxyReadError("Invalid CLIProxyAPI management response.", "malformed-response");
+  const [statusLine, ...headers] = stdout.slice(0, headerEnd).split("\r\n");
+  const statusMatch = /^HTTP\/1\.[01] ([2-5][0-9]{2})(?: |$)/u.exec(statusLine ?? "");
+  if (statusMatch === null) throw new CliproxyReadError("Invalid CLIProxyAPI management response.", "malformed-response");
+  const status = Number(statusMatch[1]);
+  const etags = headers.filter(header => /^etag:/iu.test(header)).map(header => header.slice(5).trim());
+  const etag = etags[0];
+  if (etags.length > 1 || (etag !== undefined && !CONFIG_ETAG.test(etag))) {
+    if (method === "PUT" && status === 200) throw new CliproxyInvalidWriteReceipt();
+    throw new CliproxyReadError("Invalid CLIProxyAPI management ETag.", "malformed-response");
+  }
+  return { status, ...(etag === undefined ? {} : { etag }), body: status < 300 ? stdout.slice(headerEnd + 4) : "" };
+}

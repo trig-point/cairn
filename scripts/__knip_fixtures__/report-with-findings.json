@@ -1,0 +1,12 @@
+{
+  "issues": [
+    {
+      "file": "src/entry.ts",
+      "dependencies": ["unused-dependency"],
+      "duplicates": [[{"name": "duplicate-a"}, {"name": "duplicate-b"}]],
+      "exports": [{"name": "unused-export"}],
+      "files": [{"name": "src/entry.ts"}]
+    }
+  ],
+  "files": [{"name": "src/dead.ts"}]
+}

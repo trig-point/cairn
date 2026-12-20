@@ -1,0 +1,14 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 35, the interval unit's service after the timer started it",
+  "call": [
+    "systemctl",
+    "--user",
+    "show",
+    "--property=LoadState,ActiveState,SubState,FragmentPath,UnitFileState,MainPID,Restart,RestartUSec,StartLimitIntervalUSec",
+    "--",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "LoadState=loaded\nActiveState=activating\nSubState=start\nFragmentPath=/home/cairn-agent/.config/systemd/user/cairn-lane-smoke-cai-2058.service\nUnitFileState=static\nStartLimitIntervalUSec=0\nRestart=no\nRestartUSec=100ms\nMainPID=3078317\n",
+  "stderr": ""
+}

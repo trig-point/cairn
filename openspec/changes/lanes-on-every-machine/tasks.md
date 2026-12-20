@@ -1,0 +1,526 @@
+Every open ticket in Linear project P-CAI-121 appears once below. Sections group the tasks; a task waits on another only through a `depends on` edge, and every edge is a real dependency. Wave 1 targets the cells that failed in the Dec 9 lane matrix, starting with CAI-5711, plus lane work already in flight. Section 2 holds follow-ups and deploy-dependent work; its tasks with no `depends on` edge can start now, the rest wait on their wave 1 prerequisite. Wave 3 re-runs the matrix. Section 4 holds the rest of the project: the tasks that still carry a link to 3.1 wait on that run, which decides whether they still matter, and the others can start now. Wave 5 revisits the report-delivery menu refusal once the prompt-handling tickets are done. Sections 6 to 11 each hold one workstream.
+
+## 1. Wave 1: the lanes moving now
+
+- [x] 1.1 CAI-5711 Send lane reports and operator answers at once, with no hold
+  - Cells: M5 claude, M1 codex, WSL codex (exit 7, not confirmed). Done (cairn #2799 and agent-config #461 merged).
+- [x] 1.2 CAI-5719 A Codex lane on member-b reports with cairn-report instead of exiting 2 on text given on the command line
+  - Cell: member-b codex. Done (agent-config #463 merged); not one of the unfinished lanes.
+- [x] 1.3 CAI-5717 A Claude lane started in a new folder on M1, WSL or member-b takes its brief instead of stopping on folder trust
+  - Cells: M1 claude, WSL claude, member-b claude.
+- [x] 1.4 CAI-5663 A Claude lane on WSL gets its brief instead of startup-unrecognized
+  - Cell: WSL claude, together with 1.3.
+- [ ] 1.5 CAI-4728 lane-start's kickoff ends with the parent route, and the DONE recipe sends one report to it
+  - In flight, agent-config.
+- [x] 1.6 CAI-5596 An orchestrator is told when one of its lanes finished its turn with no report
+  - Done (cairn #2758 merged on round 2's behaviour, operator ask c986e38c). Makes a red report cell visible without reading screens.
+- [x] 1.7 CAI-5631 cairn-report sent to the wrong machine names the machine the agent is on
+  - Done (agent-config #448 merged, 9fc9c876).
+- [x] 1.8 CAI-5750 A lane session's hook refuses pkill -f, pkill by name and killall, so one lane cannot kill another lane's processes
+  - Filed by the director after the M1 incident on Dec 10 (a lane's pkill -f matched every package test run on the machine). No prerequisite.
+
+- [x] 1.9 CAI-5756 OPS (no PR): run deploy 20 (cairn 2330fd49) on the Windows host and upgrade the members to its build
+  - The operator runs deploy 20 on Dec 10, 2026; 2.2 (CAI-5720) waits on it.
+  - Canceled in Linear.
+- [x] 1.11 CAI-5753 An orchestrator's lane-finished notice detects a lane's turn from a signal that covers every prompt source
+  - The rewrite the operator chose for CAI-5596 (ask c986e38c); judgment, approach gate first.
+- [x] 1.12 CAI-5759 The kill guard refuses only real kill commands, not an absolute kill path or command -p kill written inside a here-doc or quoted text
+  - Found by the review of 1.8 (it predates that change); no prerequisite.
+- [x] 1.13 CAI-5766 agent-config: both commit gates register as pinned-node <gate>.mts with onFailure: block, so a broken Node or a missing gate file blocks a commit instead of letting it through
+  - Needs the TypeScript commit gate from agent-config #485, which belongs to another project; that prerequisite is a Linear blocked-by link, not an edge here.
+- [x] 1.14 CAI-5773 The Windows install sets the user's HERDR_SOCKET_PATH to the socket path Herdr's task already uses, so a Herdr CLI call outside a pane finds the server
+  - Found tonight: the Windows launcher carries the installer's config folder, so callers without it see no Herdr; judgment, approach gate first. Done (cairn #2828 merged): the socket, session.json and config.toml do not move; only `herdr agent list`-style calls are claimed, and new windows and scheduled tasks wait on a replica or operator check.
+- [x] 1.15 CAI-5774 Hooks run inside a lane resolve a lane's real GitHub repository through the lane Git wrapper, and refuse when they cannot
+  - Done when the Claude round gate reads the stored origin and refuses an unresolved repository, a resolved repository with zero runs counts 0, and the ledger gate is CAI-5776. No prerequisite.
+- [x] 1.16 CAI-5776 The PR ledger gate resolves a lane's repository from the relay URL, and the Codex copy names the real cause
+  - No prerequisite.
+- [x] 1.17 CAI-5775 A Herdr config command on Windows edits the file the running server reads, or refuses and names it
+  - No prerequisite; the fix belongs in Cairn, since no upstream Herdr issue matches.
+- [x] 1.18 CAI-5782 cairn-report delivers a report to a Gemini (agy) agent, instead of refusing
+  - No Linear blocker; it relates to 2.2 (CAI-5720) but does not wait on it.
+- [x] 1.20 CAI-5788 cairn-tooling resolves @cairn/contract from the installed Cairn release, or refuses loudly, never from a developer checkout
+  - No prerequisite; agent-config.
+- [x] 1.21 CAI-5789 The first cairn lane start after a Herdr or host restart is not refused with stale-fence, or the CLI retries the refusal, instead of leaving an empty pane
+  - No prerequisite. Reuses the member upgrade's stale-fence retry; Cairn.
+- [x] 1.22 CAI-5796 cairn-report finishes inside the lane's tool timeout and names the send id on every failure
+  - No prerequisite; related to 1.6 (the lane-finished notice), no edge. Judgment class (its label changed on Dec 10), approach gate first.
+- [x] 1.23 CAI-5797 Rebuild the lane-finished notice state from each complete roster list
+  - Done (cairn #2916 merged, 45b2bda1b).
+  - Judgment, approach gate first. CAI-5417 waits on that gate so it builds on the settled notice shape.
+- [x] 1.25 CAI-5799 SPIKE (no PR): audit Cairn's 131 commands by real use
+  - Decides which commands beyond the core 11 become MCP tools; no code and no PR. Relates to CAI-5800, no edge.
+- [x] 1.29 CAI-5803 Lanes and orchestrators can read tracked work over the uplink: the tracked-work read types join the lane list, and mayRead accepts a current lane credential, with no write access
+  - Owned by tracker-orch. Judgment: it changes host authorization, so the approach gate carries the security review. Done.
+- [x] 1.30 CAI-5804 A guard hook whose module is missing blocks with one named line instead of failing open, and a pull of the primary checkout cannot leave linked hooks pointing at unlinked files
+  - Standard. In agent-config. Linear lists no blockers, only related links; no edge.
+- [ ] 1.31 CAI-5805 The plane's report log names the sending and target lane
+  - Judgment, approach gate approved Dec 10. The Dec 10 log probe is done: every loss was the hold deploy 20 removed, so the scope narrowed to naming the lanes in the log. Plane half of 1.22's lost-report work; Linear lists only related links (CAI-5796, CAI-5797, CAI-5711), so no edge.
+- [x] 1.32 CAI-5812 The silent-success commit gate acts only on a real git commit, not on a command whose heredoc text to a file names commits
+  - Done (agent-config #524 merged, ec06f7518). CAI-5878 retired the commit gate.
+  - Standard. In agent-config. Linear blocks it on CAI-5772, whose row is in the review keel (move-pr-review-service section 6), so no edge here; it builds on that ticket's shared command tokenizer.
+- [x] 1.34 CAI-5817 A spawn is admitted only when the model balancer answers with an HTTP status, not on a bare TCP connect to the gateway port
+  - Child of CAI-5815 (a parent link, not an edge). Merged (#2870). Linear carries no class label; the ticket body says standard, so the complexity is left empty here.
+- [x] 1.35 CAI-5818 The gateway's key admin and setup use one configured, authenticated Docker endpoint, with no fallback through WSL
+  - Judgment (credentials and Docker admin access). The Linear title names the WSL launcher program; it is written out here because the config guard reads that file name as a hostname. Child of CAI-5815 (a parent link, not an edge). Merged (#2869).
+- [x] 1.36 CAI-5816 OPS (no PR): WSL's keep-alive comes back by itself after any WSL restart
+  - The fix is an OPS step: install Cairn's own WSL holder task on the gateway host, with no code. Related to CAI-5815 but not blocked by it, so no edge.
+- [x] 1.38 CAI-5825 A member upgrade keeps a Gemini lane's saved flags instead of refusing the Herdr restart
+  - Standard. Planned upgrades only; reboots and crashes are 4.22 (CAI-5692) and CAI-5273, which has no row here. Linear lists only related links; no edge.
+- [x] 1.39 CAI-5826 agent-config: the review round gate answers a branch-scoped panel dispatch within its hook timeout on a machine with a large review run store, so it can block on failure
+  - Standard. In agent-config. Linear lists only related links (CAI-5696, CAI-5804); no edge.
+- [x] 1.40 CAI-5827 agent-config: remove the unused `lane-amend.mts stats` subcommand
+  - Standard. Done. Linear relates it to 1.25 (CAI-5799), the command audit; no edge.
+- [x] 1.42 CAI-5830 agent-config: the Codex rules upgrade accepts AGENTS.md linked to the Cairn profile's current copy, and still refuses every other foreign link
+  - Standard. In agent-config. Child of CAI-5621, which it blocks. Its other Linear links are related only; no edge from them.
+- [x] 1.44 CAI-5832 A zero-file agent profile refuses before any workspace write, and the host import's digests are re-pinned at a named agent-config commit
+  - Judgment. Done (cairn #2892 merged). Child of CAI-5829 (a parent link, not an edge). Related to 1.45 (CAI-5833), 1.46 (CAI-5834) and 4.25 (CAI-5835), no edge.
+- [x] 1.45 CAI-5833 The host sidecar's real isolation check reports "not isolated", and publish, rollback and restore reach operator confirmation under the accepted lane gap with a one-line notice
+  - Judgment. Done. Child of CAI-5829 (a parent link, not an edge). Related to CAI-5621, 1.44 (CAI-5832) and 4.25 (CAI-5835), no edge.
+- [ ] 1.46 CAI-5834 A member's agent profile store is created and synced from the host starting from an absent store, with no torn window and with rollback carried
+  - Judgment. Child of CAI-5829 (a parent link, not an edge). Related to 1.44 (CAI-5832) and 4.25 (CAI-5835), no edge.
+- [x] 1.47 CAI-5837 The composer's slash-command picker for a Gemini (agy) lane lists agy's built-in commands and the machine's user and workspace skills
+  - Standard. Done (cairn #2788 merged, 760432f34), opened Dec 9 before the ticket existed. Related to 1.18 (CAI-5782) and 1.38 (CAI-5825), no edge.
+- [x] 1.48 CAI-5838 The top bar and fleet rail show a Gemini (agy) lane's model and effort, read from its transcript, launch flags and settings
+  - Standard. Merged (#2789), opened Dec 9 before the ticket existed; its review round reconciles with 1.38 (CAI-5825, Done), but Linear holds only a related link, no edge.
+- [x] 1.49 CAI-5845 A member upgrade accepts a connector plist whose PATH puts the Claude shim first, instead of refusing it as "service-modified"
+  - Done (cairn #2902 merged, 06c095e76).
+  - Standard. Related to CAI-5435 (Done; no row here), which already keeps the winning claude across an upgrade but not in the install record. Linear lists no blockers, so no edge.
+- [x] 1.51 CAI-5850 Cairn's install turns off agy's feedback survey on every machine, so a Herdr prompt is never dropped onto the survey
+  - Standard. Done (cairn #2935 merged, c83399ce2). Linear lists only related links (1.47, 1.48); no edge.
+- [x] 1.52 CAI-5851 A Gemini (agy) lane launch passes effort the way agy accepts it for its model, instead of --effort that agy rejects for Neon
+  - Standard. Done (cairn #2930 merged, a144d056d). Linear lists only related links (1.48, 1.38); no edge.
+- [x] 1.53 CAI-5852 A guided member upgrade's gateway port check owns the connector the same way the service check does, so a shim-first plist does not refuse as gateway-client-port-in-use (depends on: 1.49)
+  - Done (cairn #2908 merged, f27f01887).
+  - Standard. Blocked by 1.49 (CAI-5845). Related to CAI-5435 (no row here), no edge.
+- [x] 1.54 CAI-5853 The M5 go script backs up the host's tracked work store before the cutover and restores it on rollback, so a release that migrates the store can be undone
+  - Done (cairn #2962 merged, 91f4bb931).
+  - Standard. Blocked by CAI-5656, which has no row here, so no edge. Related to CAI-5651 (no row here), no edge.
+- [x] 1.55 CAI-5874 A lane started with --parent cairn-director-gem groups under the director, instead of being refused and showing under "no orchestrator"
+  - Done (cairn #2925 merged, 4661913b6).
+  - Judgment. Linear lists only related links; no edge.
+- [x] 1.56 CAI-5897 The Herdr restart check reads the config home from a Windows launcher with CRLF line endings, instead of refusing with "Cannot verify the running Herdr session"
+  - Canceled: not a defect; the evidence is on CAI-5897.
+- [x] 1.57 CAI-5909 The slash-command picker on Windows lists Claude skills linked from outside home, instead of the connector refusing them as escaped links
+  - Judgment. Done (cairn #2929 merged, 9b9df4e3c). Related to 1.47 (CAI-5837), no edge.
+- [x] 1.59 CAI-5913 A guarded or managed cairn lane start right after a Herdr or host restart retries a stale-fence refusal, instead of failing with the refusal the relay drops
+  - Done (cairn #3054 merged, d6b838222).
+  - Standard. Follows 1.55 (CAI-5874) in the same files; Linear lists only related links, so no edge.
+- [x] 1.60 CAI-5919 A Gemini lane started with an effort and no model passes the effort the way agy's default model accepts it, instead of --effort that a Neon default refuses
+  - Canceled: the refusal does not reproduce on the current agy; the evidence is on CAI-5919.
+- [x] 1.61 CAI-5920 A managed cairn lane start refuses with a retry line while a searched machine's feed is down, instead of grouping under another machine's namesake orchestrator
+  - Done (cairn #3110 merged, 22a22ebb5).
+  - Standard. Follows 1.55 (CAI-5874) in managed-lane-start.ts; related to 1.59 (CAI-5913), no edge.
+- [x] 1.63 CAI-5922 A lane's completion report is recognised by one strict DONE-line matcher, shared by Cairn and the report recipe
+  - Standard. Done (cairn #2937 merged, 7144c4eab). Part of CAI-5798 (a parent link, not an edge).
+- [x] 1.64 CAI-5923 A lane's connector closes the lane only when it is idle and has taken no input since its report turn ended
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Judgment. Approach re-run on 1.72's trace and approved; split into 1.73 to 1.75 plus this ticket, which builds the guarded close action. Part 2 of 5 of CAI-5798. Blocked by 1.73 (CAI-5947), 1.74 (CAI-5948), 1.75 (CAI-5949), 1.76 (CAI-5951), 1.78 (CAI-5953), 1.80 (CAI-5958) and 1.81 (CAI-5959).
+- [x] 1.65 CAI-5924 cairn lane reopen resumes a closed lane for a fix round, and lane start --keep-open keeps a lane from closing itself
+  - Done (cairn #2991 merged, 9adce04c5).
+  - Judgment (raised from standard after its second review round). Part of CAI-5798.
+- [x] 1.66 CAI-5925 The sidecar closes a lane about 30 s after its DONE report is written to its parent, behind a switch that is off by default (depends on: 1.63, 1.65)
+  - Done (cairn #3037 merged, e9c0e91e4).
+  - Judgment, approach approved on CAI-5798. Part of CAI-5798. Blocked by 1.63 and 1.65 (CAI-5922, CAI-5924).
+- [x] 1.68 CAI-5918 A lane launch on a machine with no Git identity names both git config commands, instead of refusing with launch-precondition-failed
+  - Standard. Done (cairn #2936 merged, 0927c4835). Related to CAI-5520 (Done; no row here), no edge.
+- [x] 1.69 CAI-5928 A lane's DONE report opens with the exact line Cairn's completion matcher reads, with a test that pins the recipe to that grammar
+  - Standard. Done (agent-config #530 merged, f0b5d4638). Blocks CAI-5926. Related to 1.63 (CAI-5922), no edge.
+- [x] 1.70 CAI-5931 cairn lane reopen and lane recent read the saved lane row through the sidecar relay, so they work from any machine (depends on: 1.65)
+  - Done (cairn #3038 merged, 4549bfab3).
+  - Standard. Blocked by 1.65 (CAI-5924); blocks CAI-5926. Related to 1.66 (CAI-5925) and 1.71 (CAI-5944), no edge.
+- [x] 1.71 CAI-5944 cairn lane reopen restores a parent orchestrator on a third machine, because the saved lane row keeps the parent's machine as well as its name (depends on: 1.65)
+  - Done (cairn #3039 merged, dc10cfc53).
+  - Standard. Blocked by 1.65 (CAI-5924). Related to 1.70 (CAI-5931), no edge.
+- [x] 1.72 CAI-5945 SPIKE (no PR): can Herdr's pane revision and state_change_seq prove a lane took no input since its turn ended, for Claude, Codex and Gemini
+  - Standard. Done: the verdict and trace are on CAI-5945. Blocks 1.64 (CAI-5923).
+- [x] 1.73 CAI-5947 SPIKE (no PR): on Herdr 0.9.5, what a focused pane's turn end reports, and whether Codex background work outlives a turn
+  - Standard. Done: the findings are on CAI-5947. Blocks 1.64 (CAI-5923).
+- [x] 1.74 CAI-5948 The connector records every write to a pane, so a guarded close can refuse a pane that took plane input since a turn ended
+  - Judgment (write path), approach approved on 1.64. Done (#2951 merged, ae4bf8710).
+  - Its code was removed by CAI-6009 under upgrade-members-not-compat.
+- [x] 1.75 CAI-5949 The connector reads whether a Claude or Codex composer is provably empty, from recorded screens, so a guarded close never discards a draft
+  - Judgment (raised after review round 2 of #2950), approach approved. Done (#2950 merged, 37383e271).
+  - Its code was removed by CAI-6009 under upgrade-members-not-compat.
+- [x] 1.76 CAI-5951 The connector proves a lane's harness image and reads its version from that image
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Judgment, approach approved. Split after the build plan: capture and evidence moved to 1.80 (CAI-5958), close recheck and reader wiring to 1.81 (CAI-5959). Blocks 1.64 (CAI-5923) and 1.80 (CAI-5958).
+- [x] 1.77 CAI-5952 A recording script captures the Claude and narrow-pane close-reader screens, and the Claude tuple joins the recorded-environment table
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Standard. Runs on a test box.
+- [x] 1.78 CAI-5953 herdr-client binds each close read to the exact Herdr release from the ping reply and returns one typed read result
+  - Judgment, approach approved on 1.76. Done (#2955 merged, f5070ec47).
+  - Its code was removed by CAI-6009 under upgrade-members-not-compat.
+- [x] 1.79 CAI-5954 On Windows, the connector captures a lane's harness version from the running process, so a Windows lane can close itself
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Judgment. Blocked by 1.76 (CAI-5951). Related to 1.64 (CAI-5923), no edge.
+- [x] 1.80 CAI-5958 The connector captures each marked-start lane's harness image and version after launch and keeps the evidence for its close
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Judgment, approach approved on 1.76. Blocked by 1.76 (CAI-5951); blocks 1.81 (CAI-5959) and 1.64 (CAI-5923).
+- [x] 1.81 CAI-5959 The connector rechecks a lane's captured harness image around each close read and gives the close readers one verified environment
+  - Canceled: guarded close removed under upgrade-members-not-compat (CAI-6009).
+  - Judgment, approach approved on 1.76. Blocked by 1.80 (CAI-5958); blocks 1.64 (CAI-5923). Its done-when run uses marked recording lanes started by the orchestrator.
+
+## 2. Follow-ups and deploy-dependent work
+
+Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is canceled. Task 2.7 is In Progress.
+
+- [x] 2.1 CAI-5718 A Codex lane started on the M5 takes its brief instead of stopping on hooks review
+  - Cell: M5 codex. Needs the member upgrade that 1.1's deploy carries (CAI-5654's fix reaching the M5). Closes as a duplicate if the cause is CAI-5195, 4.7 or 4.8.
+- [ ] 2.2 CAI-5720 cairn lane start --kind gemini starts a lane on M5, M1, WSL and member-b (depends on: 1.1, 1.9)
+  - Cells: all four gemini cells. A member upgrade plus an agy check per machine; the upgrade target ships with 1.1's deploy.
+- [x] 2.3 CAI-5658 A lane on a Windows machine with no repository can still use the user's gh login
+  - Done (cairn #2755 merged).
+- [x] 2.4 CAI-5609 A gateway-routed Codex lane holds no gateway key
+  - Done (cairn #2757 merged).
+- [ ] 2.5 CAI-5121 A Codex or Claude session whose herdr session report is rejected fails visibly at start
+  - In flight, agent-config. Same lane-start path as 1.5.
+- [x] 2.6 CAI-5418 On WSL, Cairn's Herdr service runs from the installed release
+  - Done (cairn #2674 merged); its live check on WSL runs after the next deploy.
+- [ ] 2.7 CAI-5585 Every fleet machine runs the Codex version the installed release declares
+  - In flight. CAI-5620 is Canceled: the operator chose the small Codex design on Dec 8.
+- [x] 2.8 CAI-5734 gemini-prose has no key on WSL lanes
+  - A WSL lane's outbound prose goes unchecked. Overlaps CAI-5269 (agent-config, gateway route for gemini-prose); close as covered if that lands first.
+  - Canceled in Linear.
+- [x] 2.9 CAI-5736 A Claude lane on the M1 opens its PR with the lane gh instead of answering "GitHub token unavailable"
+  - Cell: M1 claude. Done.
+- [x] 2.13 CAI-5748 Native Windows Codex starts use pane-cli-probe.ts for the one-line version refusal (depends on: 2.7)
+  - Follow-up to 2.7. The native Windows Codex launch check uses the shared connector module pane-cli-probe.ts (CAI-6201).
+  - Done (cairn #3148 merged, 1f2027d7d).
+- [ ] 2.14 CAI-5749 Claude starts use pane-cli-probe.ts for the one-line version refusal (depends on: 2.7)
+  - Use the shared connector module pane-cli-probe.ts (CAI-6201) for the Claude launch check.
+- [x] 2.15 CAI-5765 The identical-tokens fixture covers a here-doc with a backtick substitution, and the kill guard's shell option parser skips the operands of the rc-file, init-file and emulate options
+  - Follow-up to 1.12; builds on its fixture and option parser.
+- [x] 2.16 CAI-5768 The lane-finished notice records a Herdr 0.9.1 focused-pane turn and counts idle as a finish if 0.9.1 ends a focused turn that way
+  - Follow-up to 1.11; extends its fallback detector.
+- [x] 2.17 CAI-5777 Both review round gate copies resolve the repository through one shared resolver that reads the stored origin URL
+  - Builds on 1.15's stored-URL read; depends on 1.15.
+
+Related, not scheduled here: CAI-5477 (Herdr restores closed lanes' workspaces; 76 on the Windows host) belongs to another Linear project, which this board does not read. Scheduling it here would mean moving it into P-CAI-121 with its owner's agreement.
+
+## 3. Wave 3: re-run the matrix
+
+- [ ] 3.1 CAI-5722 OPS (no PR): re-run the lane matrix after the cell tasks and record every cell (depends on: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.6, 2.7, 2.9)
+  - New failing cells get tickets in P-CAI-121 and join the plan by their real links, not a fixed wave.
+  - Only the kept 4.x tasks (4.2, 4.10, 4.11, 4.12, 4.19, 4.24) wait on this re-run, because it decides which of them should exist: afterwards, confirmed ones lose this link and the rest are canceled.
+
+## 4. After the re-run, or freed from it
+
+The director freed 4.3, 4.7, 4.8, 4.13, 4.14, 4.15, 4.16, 4.20 and 4.22 (and CAI-5417 and CAI-5621, since moved out) from the re-run on Dec 10; On Dec 19 the director also released 4.9 and CAI-5407 (now 6.1) from 3.1. The remaining explicit dependencies below still apply.
+
+Report path:
+
+- [x] 4.2 CAI-5642 SPIKE (no PR): what Claude and Codex do with text typed into a pane mid-turn (depends on: 3.1)
+  - CAI-5711 dropped this spike as a prerequisite. Cancel unless the re-run shows a mid-turn report lost or misread.
+  - Canceled in Linear.
+- [x] 4.3 CAI-4966 OPS (no PR): WSL lanes report with cairn-report
+  - Canceled in Linear.
+- [ ] 4.4 CAI-5896 A cairn-report to an idle orchestrator or director is delivered, instead of exit 6 "its input state is unknown" until the pane wakes
+  - Standard. Linear lists only related links (CAI-5380, 1.31 CAI-5805, CAI-6071); no edge.
+
+Start-up screens:
+
+- [ ] 4.5 CAI-6242 On native Windows, a Codex lane on a native codex.exe with a plugin hook needing review gets the hook-trust flag and plugin switch-off, instead of the quote guard keeping the prompt (depends on: 4.9)
+  - Standard. Blocked by 4.9 (CAI-5194) in Linear. Related to CAI-5195 (Web V1 fast follows), no edge.
+- [ ] 4.7 CAI-5496 The hourly sync keeps Codex trust for installer-owned hooks
+- [x] 4.8 CAI-4713 The agent-config installer leaves the Codex hooks it installs already trusted
+- [x] 4.9 CAI-5194 Managed Codex launches on Windows and the fallback start get the hook-trust check using the Herdr agent.start probe from CAI-6201
+  - Done (cairn #3169 merged, 3da655e4c).
+- [x] 4.10 CAI-5193 A Codex lane in a new worktree or subfolder opens without the directory trust prompt (depends on: 3.1)
+  - Canceled: no code needed; the evidence is on CAI-5193.
+- [x] 4.11 CAI-5197 Claude folder trust is seeded into the config folder the lane launches with (depends on: 3.1)
+  - Done (cairn #3150 merged, 5dd8417f7).
+- [x] 4.12 CAI-5196 A managed Claude lane in bypass mode opens without the bypass warning (depends on: 3.1)
+  - Done (cairn #3160 merged, 3d27ec255).
+- [ ] 4.13 CAI-5199 A lane stuck on a start-up screen Cairn can't answer becomes an operator ask
+  - Still gets its approach gate before a lane starts.
+- [x] 4.14 CAI-5127 agent-config: name the Codex SessionStart and Stop hooks that print "Failed" in a codex exec run on the M5, and fix the cause
+
+Lane start and versions:
+
+- [x] 4.15 CAI-5200 Starting an agent in a pane opened a moment earlier retries on agent_pane_busy
+- [x] 4.16 CAI-5622 A live lane start whose pane gets a new terminal is credited again
+- [x] 4.17 CAI-6094 A Codex lane start on the M5 delivers its brief, instead of every start refusing with "Agent CLI resolved to a script" because the only codex on the connector PATH is the npm codex.js
+  - Done (cairn #3142 merged, ae0598af8).
+- [x] 4.18 CAI-6128 After the host publishes an agent profile, a direct agent.spawn of Codex on a Windows or Linux member starts instead of being refused with profile-unsupported
+  - Done (cairn #3143 merged, b0f7184fd).
+- [x] 4.19 CAI-5586 Every machine that dispatches lanes has the model registry and ladder state (depends on: 3.1)
+  - Done (cairn #3145 merged, daf97bb97; its agent-config half, CAI-6193, is agent-config #597, f6430b3f1).
+- [x] 4.20 CAI-5695 Cairn starts Claude lanes with tui default on every host
+
+gemini lanes and machines:
+
+- [x] 4.22 CAI-5692 A restored gemini lane comes back with its permission bypass after a restart
+  - Done (cairn #3008 merged, 212411bb3).
+  - Linear blocks it on CAI-5273, which has no row here (it sits in another project), so no edge.
+- [x] 4.23 CAI-6006 OPS (no PR): read-only CLI and member inventory on m1, m5, member-b and mac, and removal of review-2982's leftover M1 worktrees
+  - Canceled in Linear.
+- [ ] 4.24 CAI-5105 OPS (no PR): Windows host lanes, native and WSL, fetch and push through the GitHub relay (depends on: 3.1)
+- [x] 4.25 CAI-5835 agent-config: the Codex rules --check and uninstall accept AGENTS.md linked to the Cairn profile, so the Codex source install's macOS preflight passes on a machine with a profile
+  - Standard. Done. In agent-config. Child of CAI-5621 (a parent link, not an edge). Related to 1.42 (CAI-5830), CAI-5831, 1.44 (CAI-5832), 1.45 (CAI-5833), 1.46 (CAI-5834) and CAI-5829, no edge.
+
+Lane start refusals:
+
+- [x] 4.26 CAI-6142 A managed lane start or set-parent that searches a machine the plane does not hold names it as unknown, instead of saying feed unavailable; retry
+  - Done (cairn #3133 merged, 70794b87e).
+- [x] 4.27 CAI-6143 A web spawn or an unticketed lane start refuses while a searched machine's feed is down, instead of grouping under a namesake on another machine
+  - Standard. Related to 1.61 (CAI-5920), no edge.
+  - Done (cairn #3210 merged, 629d5c7).
+- [ ] 4.28 CAI-6146 SPIKE (no PR): why cairn lane start on the Windows host prints "brief not delivered" for a brief that was submitted
+  - Related to 4.17 (CAI-6094), no edge.
+- [x] 4.29 CAI-6259 On native Windows, every agent start fails with internal because readSocketIdentity lstats Herdr's named pipe and gets EBUSY
+  - Standard. Done (cairn #3184 merged, 591009228). Linear lists only related links; no edge.
+
+Lane GitHub access:
+
+- [ ] 4.30 CAI-5884 A lane's gh can read a PR's check runs, instead of a 403 on the M1
+  - Standard. Related to 2.3 (CAI-5658) and 2.9 (CAI-5736), no edge.
+- [x] 4.31 CAI-6012 cairn-loop-token refuses, instead of exiting 0, when a lane's git sends the push through the connector relay as the operator
+  - Done (agent-config #596 merged, 13769c366).
+- [ ] 4.32 CAI-6297 cairn lane stop closes a lane's pane on any machine through the plane's agent.kill and prints the kill report
+  - Standard. Builds on the plane's existing agent.kill and kill report and on set-parent's roster lookup; no prerequisite. Draft PR cairn #3204.
+- [x] 4.33 CAI-6305 The sidecar's named-parent search treats a machine whose feed reopened but whose roster has not arrived as not ready (depends on: 4.27)
+  - Done (cairn #3219 merged, 5c6c420e5). Found in the CAI-6143 R1 panel (cairn #3210). The CLI half moved to 4.37. Linear: CAI-6143 blocks CAI-6305.
+- [ ] 4.34 CAI-6306 cairn lane start says whether a typed brief sat in the composer or was submitted without a seen start
+  - Standard. Fix from the CAI-6146 spike. Draft PR cairn #3215.
+- [x] 4.35 CAI-6308 Flake: sidecar "a disconnected DONE report stays unconfirmed and leaves the lane open" fails on the macOS CI runner
+  - Done (cairn #3221 merged, 9725edc83). The test waited on nothing between the report and the turn end; it now waits for the connector to receive the report.
+- [ ] 4.36 CAI-6309 The input layer reads a Codex composer without a "Context N% used" footer (depends on: 4.34)
+  - Standard. Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
+- [ ] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
+  - Standard. Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
+
+## 5. Wave 5: after the prompt-handling tickets
+
+- [x] 5.1 CAI-5731 Revisit the menu refusal in report delivery once lanes never stop on prompts (depends on: 1.3, 1.4, 2.1, 2.6, 4.9, 4.10, 4.11, 4.12, 4.13, 6.1)
+  - CAI-5711 keeps one immediate refusal when the target's screen shows a menu (the /model picker). The operator chose that for now and asked to revisit it after the prompt problems are tackled. Decide whether it stays, changes or goes, and do it.
+  - Canceled in Linear.
+
+Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt alerts its orchestrator) and CAI-5195 (Codex profile hook trust) block 5.1; both moved to Web V1 fast follows on Dec 19.
+
+## 6. Harness CLI reporting
+
+6.1 (CAI-5407) is the harness report ticket, and 6.2 to 6.4 are its PRs 2 to 4. Its PR 1, CAI-6201 (the shared pane CLI probe, merged as #3161), has no row here and blocks 6.2 and 6.3. 6.1 also blocks CAI-5408 and CAI-5409, which sit outside this project.
+
+- [ ] 6.1 CAI-5407 The connector reads each harness CLI from the same path a lane's pane runs, and reports any other copies it finds
+  - Judgment. Linear lists no blockers.
+- [x] 6.2 CAI-6216 On macOS and Linux, the harness report reads each CLI from the pane's PATH and lists the service's other copies as alternates (CAI-5407 PR 2)
+  - Done (cairn #3167 merged, ce8a235ce).
+- [ ] 6.3 CAI-6217 On native Windows, the hourly harness report reads each CLI from a pane and lists the service's other copies (CAI-5407 PR 3) (depends on: 6.2)
+- [ ] 6.4 CAI-6218 Cairn Web shows where each member's CLI reading came from and lists the other copies found (CAI-5407 PR 4) (depends on: 6.2)
+- [ ] 6.5 CAI-6251 Antigravity (agy) is a first-class CLI in the harness report: its version, path, source and other copies reach the Fleet versions panel (depends on: 6.3, 6.4)
+  - Standard. Blocked by 6.3 (CAI-6217) and 6.4 (CAI-6218) in Linear.
+
+## 7. The CAI-6196 audit and the protocol floor cut
+
+7.1 (CAI-6196) is the container for the Dec 19 audit and is never worked directly. Its children are 7.3 and 8.1 to 8.6, and 7.2 is a child of its child CAI-6208 (parent links, not edges). The audit moved 34 tickets to Web V1 fast follows on Dec 19, and their rows left this keel: CAI-5829, CAI-5831, CAI-5847, CAI-5621, CAI-5195, CAI-5999, CAI-5983, CAI-5964, CAI-5963, CAI-5908, CAI-5859, CAI-5857, CAI-5856, CAI-5787, CAI-5740, CAI-5815, CAI-5800, CAI-5801, CAI-5802, CAI-5798, CAI-5926, CAI-6003, CAI-6147, CAI-6148, CAI-5979, CAI-5921, CAI-5912, CAI-5417, CAI-5259, CAI-5970, CAI-5823, CAI-5757, CAI-4831 and CAI-5708.
+
+Blockers outside this keel: CAI-6208 (done) blocks 7.2.
+
+- [ ] 7.1 CAI-6196 Audit and cut bloat in Lanes of every kind tickets and lane/cross-machine communication packages
+- [ ] 7.2 CAI-6212 Source cut (CAI-6208 part 2): remove the remaining below-58 protocol branches in connector, cli, web and mcp
+  - Its PR, #3181, is held, so the row stays open.
+- [ ] 7.3 CAI-6252 Source cut: the refusals, fixtures and smoke left behind by the protocol floor 58 cut go, and the input-inference smoke runs at the current protocol (depends on: 7.2)
+  - Standard. Blocked by 7.2 (CAI-6212) in Linear.
+
+## 8. Retiring lane-start.mts
+
+- [x] 8.1 CAI-6232 agent-config: lane-start.mts's check, merge-check and roster-unlock commands run from their own entry point
+  - Done (agent-config #618 merged, 257c1bb).
+- [x] 8.2 CAI-6233 cairn lane start --ticket approves through agent-config's ticket check entry point (depends on: 8.1)
+  - Done (cairn #3211 merged, 0f9987f49).
+- [ ] 8.3 CAI-6234 cairn lane start --pane starts a briefed lane in an existing Herdr pane
+- [ ] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3)
+- [ ] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
+- [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
+- [ ] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND, CAIRN_PARENT_AGENT_ID and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
+  - Standard. lane-start.mts sets the kind and parent today, so 8.5 deletes it only after the connector sets them.
+- [x] 8.8 CAI-6302 agent-config: lane-start.mts sets the same compaction window as the connector until it is deleted
+  - Done (agent-config #617 merged, 812471c).
+- [ ] 8.9 CAI-6304 A web or CLI resume of a designated director starts it with CAIRN_AGENT_KIND=director (depends on: 8.7)
+  - Standard. Found in the CAI-6301 R1 panel; the spawn resume has no Cairn ID at the sidecar once the agent leaves the roster. Linear: CAI-6301 blocks CAI-6304.
+- [ ] 8.10 CAI-6318 Starts, restarts and resumes send the agent's role and parent on agent.start as known, none or unknown
+  - Standard. Part A of 8.7, split off cairn #3207 at 856 lines; 8.7 keeps the connector pane stamping and waits for it. Linear: CAI-6318 blocks CAI-6301.
+
+## 9. Gemini lane state and the Fleet restart menu
+
+- [x] 9.1 CAI-6004 The Fleet menu's Switch to bypass permissions works for Gemini (agy) lanes, instead of being grayed out
+  - Done (cairn #3146 merged, 04ebca29a).
+- [x] 9.2 CAI-6214 A restart that aborts after /exit is acknowledged and before Enter settles its journal row
+  - Done (cairn #3171 merged, 9e2789a4f).
+- [x] 9.3 CAI-6215 The Fleet restart menu picks its switch direction from the live permission mode
+  - Done (cairn #3170 merged, 1e338246d).
+- [x] 9.4 CAI-6238 The connector reports a Gemini (agy) lane's live permission mode
+  - Done (cairn #3172 merged, edd59aabb).
+- [x] 9.5 CAI-6243 An agy lane with a background task strip reads as working during a turn, instead of Input state unknown
+  - Done (cairn #3176 merged, 64aacee1d).
+
+## 10. Orchestrator skill checks
+
+- [x] 10.1 CAI-6144 agent-config: the orchestrator skill runs one mutant per build requirement before a panel, so a requirement test that cannot fail is sent back to the lane first
+  - Done (agent-config #607 merged, 37b66299e).
+- [x] 10.2 CAI-6145 agent-config: the orchestrator skill's preflight lists test cases that reach host services, so a brief runs only the other cases on a live host
+  - Done (agent-config #608 merged, 18305eedf).
+
+## 11. Keeping this keel in sync
+
+- [x] 11.1 CAI-6166 The lanes-on-every-machine keel has a row for every open ticket in Lanes of every kind on every machine, with its Linear blocking edges
+  - Done (cairn #3130 merged, 6f49240ca).
+- [x] 11.2 CAI-6240 The lanes-on-every-machine keel has a row for every open ticket in Lanes of every kind on every machine
+  - Done (cairn #3174 merged, e72cc3b4d).
+- [ ] 11.3 CAI-6283 The lanes-on-every-machine keel groups its tickets by workstream, not by the day they were added, and ticks every merged row
+  - Standard. Linear lists only related links; no edge.
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-5711", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.2", "ticket": "CAI-5719", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-5717", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-5663", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.5", "ticket": "CAI-4728", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.6", "ticket": "CAI-5596", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "1.7", "ticket": "CAI-5631", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.8", "ticket": "CAI-5750", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.9", "ticket": "CAI-5756", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.11", "ticket": "CAI-5753", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.12", "ticket": "CAI-5759", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.13", "ticket": "CAI-5766", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.14", "ticket": "CAI-5773", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.15", "ticket": "CAI-5774", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.16", "ticket": "CAI-5776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.17", "ticket": "CAI-5775", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.18", "ticket": "CAI-5782", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.20", "ticket": "CAI-5788", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.21", "ticket": "CAI-5789", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.22", "ticket": "CAI-5796", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.23", "ticket": "CAI-5797", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.25", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.29", "ticket": "CAI-5803", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.30", "ticket": "CAI-5804", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.31", "ticket": "CAI-5805", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.32", "ticket": "CAI-5812", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.34", "ticket": "CAI-5817", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "1.35", "ticket": "CAI-5818", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.36", "ticket": "CAI-5816", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.38", "ticket": "CAI-5825", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.39", "ticket": "CAI-5826", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.40", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.42", "ticket": "CAI-5830", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.44", "ticket": "CAI-5832", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.45", "ticket": "CAI-5833", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.46", "ticket": "CAI-5834", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.47", "ticket": "CAI-5837", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.48", "ticket": "CAI-5838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.49", "ticket": "CAI-5845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.51", "ticket": "CAI-5850", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.52", "ticket": "CAI-5851", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.53", "ticket": "CAI-5852", "noPr": null, "dependsOn": ["1.49"], "complexity": "standard", "gate": "none" },
+    { "task": "1.54", "ticket": "CAI-5853", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.55", "ticket": "CAI-5874", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.56", "ticket": "CAI-5897", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.57", "ticket": "CAI-5909", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.59", "ticket": "CAI-5913", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.60", "ticket": "CAI-5919", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.61", "ticket": "CAI-5920", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.63", "ticket": "CAI-5922", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.64", "ticket": "CAI-5923", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.65", "ticket": "CAI-5924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.66", "ticket": "CAI-5925", "noPr": null, "dependsOn": ["1.63", "1.65"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.68", "ticket": "CAI-5918", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.69", "ticket": "CAI-5928", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.70", "ticket": "CAI-5931", "noPr": null, "dependsOn": ["1.65"], "complexity": "standard", "gate": "none" },
+    { "task": "1.71", "ticket": "CAI-5944", "noPr": null, "dependsOn": ["1.65"], "complexity": "standard", "gate": "none" },
+    { "task": "1.72", "ticket": "CAI-5945", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.73", "ticket": "CAI-5947", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.74", "ticket": "CAI-5948", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.75", "ticket": "CAI-5949", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.76", "ticket": "CAI-5951", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.77", "ticket": "CAI-5952", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.78", "ticket": "CAI-5953", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.79", "ticket": "CAI-5954", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.80", "ticket": "CAI-5958", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.81", "ticket": "CAI-5959", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-5718", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9"], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-5658", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-5609", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-5121", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-5418", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-5585", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.8", "ticket": "CAI-5734", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-5736", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.13", "ticket": "CAI-5748", "noPr": null, "dependsOn": ["2.7"], "complexity": "standard", "gate": "none" },
+    { "task": "2.14", "ticket": "CAI-5749", "noPr": null, "dependsOn": ["2.7"], "complexity": "standard", "gate": "none" },
+    { "task": "2.15", "ticket": "CAI-5765", "noPr": null, "dependsOn": ["1.12"], "complexity": "standard", "gate": "none" },
+    { "task": "2.16", "ticket": "CAI-5768", "noPr": null, "dependsOn": ["1.11"], "complexity": "standard", "gate": "none" },
+    { "task": "2.17", "ticket": "CAI-5777", "noPr": null, "dependsOn": ["1.15"], "complexity": "standard", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-5722", "noPr": "OPS", "dependsOn": ["1.1", "1.2", "1.3", "1.4", "2.1", "2.2", "2.6", "2.7", "2.9"], "complexity": "standard", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-5642", "noPr": "SPIKE", "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.3", "ticket": "CAI-4966", "noPr": "OPS", "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-5896", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-6242", "noPr": null, "dependsOn": ["4.9"], "complexity": "standard", "gate": "none" },
+    { "task": "4.7", "ticket": "CAI-5496", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-4713", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-5194", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.10", "ticket": "CAI-5193", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.11", "ticket": "CAI-5197", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.12", "ticket": "CAI-5196", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.13", "ticket": "CAI-5199", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.14", "ticket": "CAI-5127", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.15", "ticket": "CAI-5200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.16", "ticket": "CAI-5622", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "4.17", "ticket": "CAI-6094", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.18", "ticket": "CAI-6128", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.19", "ticket": "CAI-5586", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.20", "ticket": "CAI-5695", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.22", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.23", "ticket": "CAI-6006", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5105", "noPr": "OPS", "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
+    { "task": "4.25", "ticket": "CAI-5835", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.26", "ticket": "CAI-6142", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.27", "ticket": "CAI-6143", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.28", "ticket": "CAI-6146", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.29", "ticket": "CAI-6259", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.30", "ticket": "CAI-5884", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.31", "ticket": "CAI-6012", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.32", "ticket": "CAI-6297", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.33", "ticket": "CAI-6305", "noPr": null, "dependsOn": ["4.27"], "complexity": "standard", "gate": "none" },
+    { "task": "4.34", "ticket": "CAI-6306", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.35", "ticket": "CAI-6308", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.36", "ticket": "CAI-6309", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
+    { "task": "4.37", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["4.33"], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["1.3", "1.4", "2.1", "2.6", "4.9", "4.10", "4.11", "4.12", "4.13", "6.1"], "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-5407", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-6216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.3", "ticket": "CAI-6217", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-6218", "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
+    { "task": "6.5", "ticket": "CAI-6251", "noPr": null, "dependsOn": ["6.3", "6.4"], "complexity": "standard", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.2", "ticket": "CAI-6212", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.3", "ticket": "CAI-6252", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "none" },
+    { "task": "8.1", "ticket": "CAI-6232", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-6233", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
+    { "task": "8.3", "ticket": "CAI-6234", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "8.4", "ticket": "CAI-6235", "noPr": null, "dependsOn": ["8.2", "8.3"], "complexity": "standard", "gate": "none" },
+    { "task": "8.5", "ticket": "CAI-6236", "noPr": null, "dependsOn": ["8.4", "8.7"], "complexity": "standard", "gate": "none" },
+    { "task": "8.6", "ticket": "CAI-6237", "noPr": null, "dependsOn": ["8.5"], "complexity": "standard", "gate": "none" },
+    { "task": "8.7", "ticket": "CAI-6301", "noPr": null, "dependsOn": ["8.10"], "complexity": "standard", "gate": "none" },
+    { "task": "8.8", "ticket": "CAI-6302", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "8.9", "ticket": "CAI-6304", "noPr": null, "dependsOn": ["8.7"], "complexity": "standard", "gate": "none" },
+    { "task": "8.10", "ticket": "CAI-6318", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.4", "ticket": "CAI-6238", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.5", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "10.1", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "10.2", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.1", "ticket": "CAI-6166", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.2", "ticket": "CAI-6240", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.3", "ticket": "CAI-6283", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+  ]
+}
+```

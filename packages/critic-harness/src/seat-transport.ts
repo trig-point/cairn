@@ -1,0 +1,338 @@
+import { spawn } from "node:child_process";
+import { releaseReviewProcess, reviewProcessCommand, type SeatProcessGate } from "./seat-cli-process.ts";
+import { closeSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
+import { fileURLToPath } from "node:url";
+import {
+  credentialEndpoint, credentialTempLocation, openCredentialHeader, privateCredentialDirectory, SeatRouteUnavailable, verifyPrivateAccess,
+  type CredentialKind,
+} from "./seat-credential.ts";
+import { LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
+import { windowsDirectory } from "./windows-directory.ts";
+import { runWindowsReviewJob } from "./review-job-windows.ts";
+
+export { SeatRouteUnavailable };
+export class SeatRequestNotSent extends SeatRouteUnavailable {}
+/** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
+export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
+
+const listenerGuard = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./seat-listener-guard.mts" : "./seat-listener-guard.mjs", import.meta.url));
+
+const noSocket = () => {};
+// macOS holds a Unix socket path in 104 bytes, terminator included.
+const MAX_SOCKET_PATH_BYTES = 103;
+
+function removal(directory: string) {
+  return () => {
+    // A throwing callback would end this process, so a leftover private directory is reported instead.
+    try { rmSync(directory, { recursive: true, force: true }); } catch { process.emitWarning("Seat relay directory could not be removed"); }
+  };
+}
+
+function relayDirectory(): string {
+  const temp = credentialTempLocation();
+  if (Buffer.byteLength(join(temp, "csl-XXXXXX", "s")) > MAX_SOCKET_PATH_BYTES) throw new SeatRouteUnavailable("Seat relay path is too long");
+  // Curl resolves the relay path after the owner check, so no ancestor ACL may let another account replace it.
+  for (let ancestor = temp; ; ancestor = dirname(ancestor)) {
+    verifyPrivateAccess(ancestor, true);
+    if (dirname(ancestor) === ancestor) break;
+  }
+  const directory = mkdtempSync(join(temp, "csl-"));
+  try { privateCredentialDirectory(directory); }
+  catch (error) { removal(directory)(); throw error; }
+  return directory;
+}
+
+// Plain HTTP runs curl behind the guard, over a private Unix socket this process creates and removes.
+function curlLaunch(endpoint: string, protocol: string, curlArguments: string[], ownerCeilingMs: number) {
+  if (protocol === "https") return { command: "/usr/bin/curl", args: curlArguments, removeSocket: noSocket, guarded: false };
+  const url = new URL(endpoint);
+  let directory: string;
+  try { directory = relayDirectory(); }
+  catch (error) {
+    // A relay that could not be prepared sent nothing, whatever the filesystem error was.
+    throw error instanceof SeatRouteUnavailable ? error : new SeatRouteUnavailable("Seat relay could not be prepared");
+  }
+  return { command: process.execPath, args: [listenerGuard, url.hostname.replace(/^\[|\]$/gu, ""), url.port || "80",
+    directory, String(ownerCeilingMs), "--", "/usr/bin/curl", ...curlArguments], removeSocket: removal(directory), guarded: true };
+}
+
+const PROVIDER_IDLE_MS = 20 * 60 * 1000;
+const DRAIN_MS = 3_000;
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+const curlExecutable = "curl" + ".exe";
+export const windowsGatewayReason = "Windows gateway review seats require PR 2";
+
+export function windowsCurlDirectory(): string {
+  const root = process.env.SystemRoot;
+  if (!root || !/^[a-z]:\\/iu.test(root) || !isAbsolute(root)) throw new SeatRouteUnavailable("Windows SystemRoot is unavailable");
+  try {
+    const directory = windowsDirectory(join(root, "System32"));
+    const report = process.report.getReport() as { sharedObjects: string[] };
+    if (!report.sharedObjects.some(path => path.toLowerCase() === join(directory, "ntdll.dll").toLowerCase())) {
+      throw new Error("SystemRoot does not match the loaded system directory");
+    }
+    if (!lstatSync(join(directory, curlExecutable)).isFile()) throw new Error("Expected a system executable");
+    return directory;
+  } catch (cause) { throw new SeatRouteUnavailable("Windows system curl is unavailable", { cause }); }
+}
+
+type WindowsTransport = { cwd: string; deadline: number; start?: Parameters<typeof runWindowsReviewJob>[2] };
+type SeatTransportOptions = { readonly ownerCeilingMs?: number | undefined };
+
+export interface CredentialProviderRoute {
+  readonly kind: CredentialKind;
+  readonly baseUrl: string;
+  /** Private per-run file from the credential owner, kept unchanged until the seat settles. */
+  readonly credentialHeaderFile: string;
+}
+
+export interface SeatProviderRoute extends CredentialProviderRoute {
+  readonly kind: "gateway" | "direct";
+}
+
+export function providerEndpoint(route: CredentialProviderRoute): URL {
+  return credentialEndpoint(route.kind, route.baseUrl);
+}
+
+function safeResponseBody(status: number, body: string): string | null {
+  if (status === 204 || status === 205) return null;
+  if (status < 400) return body;
+  const retryHint = parseRetryHintFromBody(body);
+  return retryHint !== null && Number.isFinite(retryHint) ? `Retry in ${retryHint / 1000}s` : "";
+}
+
+function parseResponse(output: string): Response {
+  let remaining = output;
+  for (;;) {
+    const separator = remaining.indexOf("\r\n\r\n");
+    const [statusLine, ...lines] = remaining.slice(0, separator).split("\r\n");
+    const status = Number(/^HTTP\/\S+ (\d{3})(?: |$)/u.exec(statusLine ?? "")?.[1]);
+    if (separator < 0 || !Number.isInteger(status) || status < 100 || status > 599) {
+      throw new SeatRouteUnavailable("Seat route returned an invalid HTTP response");
+    }
+    remaining = remaining.slice(separator + 4);
+    if (status < 200) continue;
+    if (status === 401 || status === 403 || (status >= 300 && status < 400)) {
+      throw new SeatRouteUnavailable("Seat route rejected access");
+    }
+    const headers = new Headers();
+    for (const line of lines) {
+      const colon = line.indexOf(":");
+      const name = line.slice(0, colon).toLowerCase();
+      if (colon > 0 && (name === "retry-after" || name === "content-type")) {
+        headers.append(name, line.slice(colon + 1));
+      }
+    }
+    return new Response(safeResponseBody(status, remaining), { headers, status });
+  }
+}
+
+function requestArguments(endpoint: string, protocol: string, headerFile: string): string[] {
+  return [
+    "-q", "--silent", "--no-buffer", "--suppress-connect-headers", "--dump-header", "-",
+    "--noproxy", "*", "--no-netrc", "--no-netrc-optional", "--proto", "=" + protocol, "--no-location", "--max-redirs", "0",
+    "--globoff", "--connect-timeout", "10", "--header", "@" + headerFile,
+    "--header", "Content-Type: application/json", "--data-binary", "@-", "--url", endpoint,
+  ];
+}
+
+function sendWindowsSeatRequest(endpoint: string, header: string, check: () => void, body: string, signal: AbortSignal,
+  gate: SeatProcessGate, windows: WindowsTransport, unverifiedDrain?: () => void, activity?: () => void): Promise<Response> {
+  return gate(async record => {
+    const idle = new AbortController();
+    const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
+    const requestSignal = AbortSignal.any([signal, idle.signal]);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let checks = 0;
+    try {
+      const job = await runWindowsReviewJob({
+        cwd: windows.cwd, command: join(windows.cwd, curlExecutable), args: requestArguments(endpoint, "https", header),
+        env: { SystemRoot: dirname(windows.cwd) }, input: body, deadline: windows.deadline, record,
+        checkLaunch() { check(); checks += 1; },
+        ...(activity && { onStarted: activity }),
+        capture({ stdout, stderr }, fail) {
+          stderr.resume();
+          stdout.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_RESPONSE_BYTES) return fail(new SeatRouteUnavailable("Seat response exceeded the output limit"));
+            chunks.push(chunk);
+            idleTimer.refresh();
+            activity?.();
+          });
+        },
+      }, requestSignal, windows.start);
+      if (!job.drained) unverifiedDrain?.();
+      if (checks < 2) {
+        throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
+      }
+      if (!job.started || !job.drained || job.failure !== undefined || job.code !== 0 || requestSignal.aborted) {
+        throw new SeatRouteUnavailable(idle.signal.aborted ? "Seat route stopped sending data" : "Seat route could not be reached");
+      }
+      try { return parseResponse(Buffer.concat(chunks, size).toString("utf8")); }
+      catch (error) {
+        if (error instanceof SeatRouteUnavailable) throw error;
+        throw new SeatRouteUnavailable("Seat route returned an invalid HTTP response");
+      }
+    } finally { clearTimeout(idleTimer); }
+  });
+}
+
+function sendSeatRequest(
+  endpoint: string, protocol: string, openHeader: () => number, body: string, signal: AbortSignal, ownerCeilingMs: number,
+  gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
+): Promise<Response> {
+  const start = (record: (pid: number | undefined) => void) => new Promise<Response>((resolve, reject) => {
+    const idle = new AbortController();
+    const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
+    const requestSignal = AbortSignal.any([signal, idle.signal]);
+    let drainTimer: NodeJS.Timeout | undefined;
+    let removeSocket = noSocket;
+    const failed = () => {
+      removeSocket();
+      clearTimeout(idleTimer);
+      clearTimeout(drainTimer);
+      reject(new SeatRouteUnavailable(idle.signal.aborted ? "Seat route stopped sending data" : "Seat route could not be reached"));
+    };
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let oversized = false;
+    let descriptor: number | undefined;
+    let attempted = false;
+    let started = false;
+    let guarded = false;
+    try {
+      requestSignal.throwIfAborted();
+      const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3"), ownerCeilingMs);
+      ({ removeSocket, guarded } = target);
+      descriptor = openHeader();
+      // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
+      // guard relays curl's request bytes; this process reads only the response.
+      const launch = reviewProcessCommand(target.command, target.args, supervised ? 4 : undefined);
+      attempted = true;
+      const child = spawn(launch.command, launch.args, { env: {},
+        stdio: supervised ? ["pipe", "pipe", "ignore", descriptor, "pipe"] : ["pipe", "pipe", "ignore", descriptor],
+        signal: requestSignal, killSignal: "SIGKILL", windowsHide: true });
+      started = true;
+      closeSync(descriptor);
+      descriptor = undefined;
+      const waitForClose = () => {
+        if (child.pid === undefined) return failed();
+        if (drainTimer !== undefined) return;
+        drainTimer = setTimeout(() => {
+          removeSocket();
+          unverifiedDrain?.();
+          child.stdout?.destroy();
+          child.stdin?.destroy();
+          child.unref();
+          failed();
+        }, DRAIN_MS);
+      };
+      child.on("error", waitForClose);
+      requestSignal.addEventListener("abort", waitForClose, { once: true });
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (oversized) return;
+        size += chunk.length;
+        if (size > MAX_RESPONSE_BYTES) {
+          oversized = true;
+          child.kill("SIGKILL");
+          waitForClose();
+          return;
+        }
+        chunks.push(chunk);
+        idleTimer.refresh();
+        activity?.();
+      });
+      // Curl can close stdin after receiving an early HTTP response.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(body);
+      activity?.();
+      child.once("close", (code) => {
+        removeSocket();
+        clearTimeout(idleTimer);
+        clearTimeout(drainTimer);
+        requestSignal.removeEventListener("abort", waitForClose);
+        if (guarded && code === LISTENER_UNCONFIRMED_EXIT && !requestSignal.aborted) {
+          return reject(new SeatListenerUnconfirmed("Seat route listener could not be confirmed"));
+        }
+        if (guarded && code === LISTENER_NOT_SENT_EXIT && !requestSignal.aborted) {
+          return reject(new SeatRequestNotSent("Seat route could not be reached"));
+        }
+        if (code !== 0 || requestSignal.aborted || oversized) return failed();
+        try { resolve(parseResponse(Buffer.concat(chunks, size).toString("utf8"))); }
+        catch (error: unknown) {
+          reject(error instanceof SeatRouteUnavailable
+            ? error : new SeatRouteUnavailable("Seat route returned an invalid HTTP response"));
+        }
+      });
+      try {
+        record(child.pid);
+        requestSignal.throwIfAborted();
+        if (supervised) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
+      }
+      catch { child.kill("SIGKILL"); waitForClose(); }
+      if (requestSignal.aborted) waitForClose();
+    } catch (error) {
+      if (!started) removeSocket();
+      if (!attempted) { clearTimeout(idleTimer); record(undefined); }
+      if (error instanceof SeatRouteUnavailable) {
+        clearTimeout(idleTimer);
+        reject(attempted ? error : new SeatRequestNotSent(error.message));
+      }
+      else failed();
+    } finally { if (descriptor !== undefined) closeSync(descriptor); }
+  });
+  return gate ? gate(start) : start(() => {});
+}
+
+export function openSeatTransport(
+  route: CredentialProviderRoute,
+  endpoint: URL,
+  signal: AbortSignal,
+  gate?: SeatProcessGate,
+  unverifiedDrain?: () => void,
+  supervised = false,
+  activity?: () => void,
+  windows?: WindowsTransport,
+  { ownerCeilingMs = OWNER_CEILING_MS }: SeatTransportOptions = {},
+): (url: string, init: RequestInit) => Promise<Response> {
+  const { credentialHeaderFile, kind } = route;
+  if (process.platform === "win32") {
+    if (kind === "gateway") throw new SeatRouteUnavailable(windowsGatewayReason);
+    if (kind !== "direct") throw new SeatRouteUnavailable("Windows supports only direct API review seats");
+    if (!gate || !windows || !Number.isSafeInteger(windows.deadline) || windows.deadline <= Date.now() ||
+        windows.cwd?.toLowerCase() !== windowsCurlDirectory().toLowerCase()) {
+      throw new SeatRouteUnavailable("Windows seat transport requires admission, a deadline and the system curl directory");
+    }
+  }
+  const endpointUrl = providerEndpoint(route).href;
+  if (endpoint.href !== endpointUrl) throw new SeatRouteUnavailable("Seat route endpoint does not match its credential");
+  const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl);
+  if (initial.kind === "descriptor") closeSync(initial.descriptor);
+  return async (url, init) => {
+    if (new URL(url).href !== endpointUrl || init.method !== "POST" || typeof init.body !== "string") {
+      throw new Error("Request does not match the selected seat route");
+    }
+    if ([...new Headers(init.headers).keys()].some((name) => name !== "content-type")) {
+      throw new Error("Unsupported seat request headers");
+    }
+    signal.throwIfAborted();
+    const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity);
+    if (initial.kind === "path") {
+      if (!gate || !windows) throw new SeatRouteUnavailable("Windows seat transport requires admission");
+      return sendWindowsSeatRequest(endpointUrl, initial.path, () => {
+        const checked = openHeader();
+        if (checked.kind !== "path" || checked.path !== initial.path) throw new SeatRouteUnavailable("Seat credential changed during the run");
+      }, init.body, signal, gate, windows, unverifiedDrain, activity);
+    }
+    const openDescriptor = () => {
+      const header = openHeader();
+      if (header.kind !== "descriptor") throw new SeatRouteUnavailable("Seat credential descriptor is unavailable");
+      return header.descriptor;
+    };
+    return sendSeatRequest(endpointUrl, kind === "gateway" ? "http" : "https", openDescriptor, init.body, signal,
+      ownerCeilingMs, gate, unverifiedDrain, supervised, activity);
+  };
+}

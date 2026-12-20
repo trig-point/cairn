@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { buildPanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
+
+interface CapturedReview {
+  envelope: { selectedSeatIds: string[]; seats: { id: string; outcome: unknown }[]; billing: { chargedPools: string[] } };
+  transcripts: { "codex-exec-review": string; glm: string };
+  accepted: unknown;
+  malformed: unknown;
+  missing: unknown;
+  disagreement: unknown;
+  incomplete: unknown;
+}
+
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/pinned-review.json", import.meta.url), "utf8")) as CapturedReview;
+const { envelope, transcripts, accepted, malformed, missing, disagreement, incomplete } = fixture;
+
+void test("maps every seat and verdict from the pinned adapter", () => {
+  assert.deepEqual(adaptReviewEnvelope(envelope, transcripts), accepted);
+});
+
+void test("keeps typed Muse failures out of version ten envelopes", () => {
+  for (const status of ["signed_out", "quota_exhausted"] as const) {
+    const changed = structuredClone(envelope);
+    changed.seats[1]!.outcome = { status, reason: "Muse could not review" };
+    assert.equal(adaptReviewEnvelope({ ...changed, version: 11 }, { ...transcripts, glm: "" }).ok, false);
+    changed.seats[1]!.id = changed.selectedSeatIds[1] = "musewonder-1.0";
+    const captures = { "codex-exec-review": transcripts["codex-exec-review"], "musewonder-1.0": "" };
+    assert.equal(adaptReviewEnvelope(changed, captures).ok, false);
+    const parsed = adaptReviewEnvelope({ ...changed, version: 11 }, captures);
+    if (!parsed.ok) assert.fail(parsed.rejection.reason);
+    assert.deepEqual(parsed.value.seats[1]?.state, { kind: status, reason: "Muse could not review" });
+    assert.deepEqual(parsed.value.inventory.unavailable, [{ kind: "unavailable", seat: "musewonder-1.0", reason: "Muse could not review" }]);
+  }
+});
+
+void test("refuses a reordered seat roster like the pinned adapter", () => {
+  assert.deepEqual(adaptReviewEnvelope({ ...envelope, selectedSeatIds: [...envelope.selectedSeatIds].reverse() }, transcripts), malformed);
+});
+
+void test("refuses a missing transcript like the pinned adapter", () => {
+  assert.deepEqual(adaptReviewEnvelope(envelope, { "codex-exec-review": transcripts["codex-exec-review"] }), missing);
+});
+
+void test("refuses a reviewed seat when its transcript disagrees with the envelope", () => {
+  assert.deepEqual(adaptReviewEnvelope(envelope, { ...transcripts, "codex-exec-review": "VERDICT: HOLD\n" }), disagreement);
+});
+
+void test("preserves under-delivery and the seat's dispatch evidence", () => {
+  const changed = structuredClone(envelope);
+  changed.seats[1]!.outcome = {
+    status: "under_delivered", verdict: null, text: "Partial review", reason: "Findings were incomplete",
+    announcedCount: 2, deliveredCount: 1, usage: null, observedModel: "glm-served",
+  };
+  assert.deepEqual(adaptReviewEnvelope(changed, { ...transcripts, glm: "Partial review" }), incomplete);
+});
+
+void test("accepts per-tool call counts on a reviewed seat and refuses a negative count", () => {
+  for (const [toolCalls, ok] of [[{ cairn_search: 2, read_file: 0 }, true], [{ cairn_search: -1 }, false], [[2], false]] as const) {
+    const changed = structuredClone(envelope);
+    changed.seats[0]!.outcome = { ...(changed.seats[0]!.outcome as object), toolCalls };
+    assert.equal(adaptReviewEnvelope(changed, transcripts).ok, ok, JSON.stringify(toolCalls));
+  }
+});
+
+void test("returns a refusal when a thrown value cannot be inspected", () => {
+  const thrownValue = new Proxy(new Error("unreadable"), {
+    get() { throw new Error("getter failed"); },
+    getPrototypeOf() { throw new Error("prototype lookup failed"); },
+  });
+  const input = { ...envelope, get version(): never { throw thrownValue; } };
+  assert.deepEqual(adaptReviewEnvelope(input, transcripts), {
+    ok: false, rejection: { kind: "unreadable-input", reason: "review adapter input could not be read: <unreadable thrown value>" },
+  });
+});
+
+void test("reports blank pool entries before unknown pool names", () => {
+  const input = { ...envelope, billing: { ...envelope.billing, chargedPools: ["unknown", ""] } };
+  assert.deepEqual(adaptReviewEnvelope(input, transcripts), {
+    ok: false, rejection: { kind: "invalid-billing-field", field: "billing.chargedPools.1",
+      reason: "billing.chargedPools must contain non-empty strings" },
+  });
+});
+
+void test("reads a serialized stall through the review adapter", () => {
+  const seat = { id: "gemini-4-neon", displayName: "Gemini", model: "gemini-4-neon", metered: true, transport: "agentic-harness" } as const;
+  const serialized = buildPanelEnvelope([{
+    seat, startedAt: "2026-12-10T00:00:00.000Z", durationMs: 600_000, durationSource: "measured", timedOut: false,
+    idleStalls: ["tool", "provider"], outcome: { status: "no_output", reason: "Seat stalled waiting for a provider reply", usage: null },
+  }], {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: { headSha: "a".repeat(40), treeClean: true },
+    billing: { detected: "personal", requested: "personal", overridden: false, useGateway: false, chargedPools: [], warnings: [] },
+    selectedSeatIds: [seat.id], expectedSeats: 1,
+  });
+  const record: unknown = JSON.parse(JSON.stringify(serialized));
+  const parsed = adaptReviewEnvelope(record, { [seat.id]: "" });
+  if (!parsed.ok) assert.fail(parsed.rejection.reason);
+  assert.deepEqual(serialized.seats[0]?.outcome.idleStalls, ["tool", "provider"]);
+  assert.equal(parsed.value.inventory.unavailable[0]?.seat, seat.id);
+});

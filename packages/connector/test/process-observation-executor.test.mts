@@ -1,0 +1,1107 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { herdrSessionSourceFor } from "@cairn/contract";
+import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
+import { runScript, withSharedPowerShell } from "@cairn/host-service";
+import {
+  parseConnectorFrame,
+  parseSidecarFrame,
+  type ConnectorActionReplyFrame,
+  type ConnectorActionRequestFrame,
+  type ReReadProcessRow,
+  type RawAgentSnapshot,
+} from "@cairn/contract/fleet";
+import {
+  ActionExecutor,
+  type ActionControlLink,
+  type ActionDaemonRequestClient,
+  type ActionTimer,
+  type ProcessTablePort,
+} from "../src/actions/executor.ts";
+import { StartAttempts } from "../src/actions/start-attempts.ts";
+import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
+import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
+import { readWindowsProcessStatuses, type WindowsStatusRead } from "../src/windows-process-end.ts";
+import { expectedGetterRows, statusScriptWithUncertainGetters } from "./support/windows-status-fixture.mts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
+
+const NODE_ID = "node-a";
+
+/** The Mac Claude install path, taken from the committed capture rather than written out here. */
+const MAC_CLAUDE_ARGV = (JSON.parse(readFileSync(new URL("./fixtures/process-info-mac-claude-cli.json", import.meta.url), "utf8")) as {
+  result: { process_info: { foreground_processes: Array<{ pid: number; argv: string[] }> } };
+}).result.process_info.foreground_processes.find((process) => process.pid === 45428)?.argv ?? [];
+
+type HeldCall = Readonly<{
+  method: string;
+  options: DaemonRequestOptions;
+  resolve(result: Readonly<Record<string, unknown>>): void;
+  reject(error: Error): void;
+}>;
+
+/** Every daemon call is admitted at once and held until the test answers it. */
+class HeldDaemonClient implements ActionDaemonRequestClient {
+  public readonly calls: HeldCall[] = [];
+
+  public request(
+    _nodeId: string,
+    method: string,
+    _params: Readonly<Record<string, unknown>>,
+    _expectedResultType: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<Readonly<Record<string, unknown>>> {
+    const { promise, resolve, reject } = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+    const verdict = options.admission?.admit();
+    if (verdict !== undefined && verdict.kind !== "ok") {
+      reject(new Error(`admission refused: ${verdict.kind}`));
+      return promise;
+    }
+    options.onAdmitted?.(7);
+    this.calls.push({ method, options, resolve, reject });
+    return promise;
+  }
+}
+
+class StepClock {
+  public nowMs = 0;
+  private readonly timers: Array<{ dueMs: number; callback: () => void; cancelled: boolean }> = [];
+  public readonly clock = (): number => this.nowMs;
+  public readonly timer: ActionTimer = (callback, delayMs) => {
+    const entry = { dueMs: this.nowMs + delayMs, callback, cancelled: false };
+    this.timers.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+
+  public advance(milliseconds: number): void {
+    this.nowMs += milliseconds;
+    for (const entry of this.timers) {
+      if (!entry.cancelled && entry.dueMs <= this.nowMs) {
+        entry.cancelled = true;
+        entry.callback();
+      }
+    }
+  }
+}
+
+type TableRead = Readonly<{ timeoutMs: number; resolve(read: ProcessTableRead): void }>;
+type StatusRead = Readonly<{ pids: readonly number[]; signal: AbortSignal; resolve(read: WindowsStatusRead): void }>;
+
+function world(options: Readonly<{
+  maxOutstandingActions?: number;
+  maxObservationActions?: number;
+  processTable?: boolean;
+  wallClockIso?: string;
+  wallClock?: () => Date;
+  windows?: boolean;
+  onReply?: (reply: ConnectorActionReplyFrame) => void;
+}> = {}) {
+  const client = new HeldDaemonClient();
+  const clock = new StepClock();
+  const replies: ConnectorActionReplyFrame[] = [];
+  const tableReads: TableRead[] = [];
+  const statusReads: StatusRead[] = [];
+  const ended: Readonly<{ pid: number; startedAtMs: number }>[] = [];
+  const diagnostics: string[] = [];
+  const link = {
+    send: (text: string) => {
+      const frame = parseConnectorFrame(text);
+      if (frame.type === "connector.action.reply") {
+        replies.push(frame);
+        options.onReply?.(frame);
+      }
+    },
+  };
+  const holdRead: NonNullable<ProcessTablePort["read"]> = (timeoutMs) => {
+    const { promise, resolve } = Promise.withResolvers<ProcessTableRead>();
+    tableReads.push({ timeoutMs, resolve });
+    return promise;
+  };
+  const processTable: ProcessTablePort = {
+    platform: options.windows === true ? "windows" : "posix",
+    identityPlatform: options.windows === true ? "windows" : "mac",
+    maxBufferBytes: 1_000_000,
+    read: holdRead,
+    readStatuses: (pids, signal) => {
+      const { promise, resolve } = Promise.withResolvers<WindowsStatusRead>();
+      statusReads.push({ pids, signal, resolve });
+      return promise;
+    },
+  };
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID,
+    client,
+    maxBudgetMilliseconds: 10_000,
+    maxOutstandingActions: options.maxOutstandingActions ?? 4,
+    ...(options.maxObservationActions === undefined ? {} : { maxObservationActions: options.maxObservationActions }),
+    ...(options.processTable === false ? {} : { processTable }),
+    endProcesses: (targets) => { ended.push(...targets); return Promise.resolve({ ended: targets.map((target) => target.pid), failures: [] }); },
+    isCurrentLink: (candidate) => candidate === link,
+    clock: clock.clock,
+    timer: clock.timer,
+    wallClock: options.wallClock ?? (() => new Date(options.wallClockIso ?? "2026-09-27T21:00:00.000Z")),
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  return { client, clock, replies, tableReads, statusReads, link, executor, ended, diagnostics };
+}
+
+let requestCounter = 0;
+
+function request(action: ConnectorActionRequestFrame["action"], payload: unknown, budgetMs = 2_000): ConnectorActionRequestFrame {
+  requestCounter += 1;
+  return {
+    type: "connector.action.request",
+    requestId: `request-${String(requestCounter)}`,
+    nodeId: NODE_ID,
+    budgetMs,
+    fence: 1,
+    daemonGeneration: 7,
+    action,
+    payload,
+  } as ConnectorActionRequestFrame;
+}
+
+const captureRequest = (budgetMs = 2_000): ConnectorActionRequestFrame =>
+  request("pane.processes", { paneId: "w1:p1", agentKind: "claude", maxProcesses: 16 }, budgetMs);
+
+function row(pid: number, parentPid: number, basename: string, startedAtMs = pid * 1_000): ProcessTableRow {
+  return { kind: "valid", pid, parentPid, startedAtMs, state: "S", basename };
+}
+
+const tableOk = (rows: readonly ProcessTableRow[]): ProcessTableRead => ({ kind: "ok", rows, durationMs: 40 });
+
+async function turns(count = 5): Promise<void> {
+  for (let index = 0; index < count; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+void test("a capture runs in its own pool: a full main pool does not refuse it, and a full pool does not refuse a close", async () => {
+  const { executor, link, replies, client } = world({ maxOutstandingActions: 1, maxObservationActions: 1 });
+  executor.receive(request("pane.close", { paneId: "w1:p9" }), link);
+  executor.receive(captureRequest(), link);
+  assert.equal(executor.outstandingCount, 1);
+  assert.equal(executor.observationCount, 1);
+  executor.receive(captureRequest(), link);
+  await turns();
+  assert.deepEqual(replies.map((reply) => [reply.action, reply.outcome]), [["pane.processes", "refused"]]);
+  assert.deepEqual(replies[0]?.outcome === "refused" ? replies[0].reason : undefined, { code: "busy" });
+  assert.deepEqual(client.calls.map((call) => call.method), ["pane.close", "pane.process_info"]);
+});
+
+void test("the observation slot is held until the table command ends, even after the reply went out", async () => {
+  const { executor, link, replies, clock, tableReads, client } = world({ maxObservationActions: 1 });
+  executor.receive(captureRequest(1_000), link);
+  assert.equal(tableReads[0]?.timeoutMs, 1_000);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  clock.advance(1_000);
+  await turns();
+  assert.deepEqual(replies.map((reply) => reply.outcome), ["unknown"]);
+  assert.equal(executor.observationCount, 1);
+  executor.receive(captureRequest(), link);
+  await turns();
+  assert.deepEqual(replies.at(-1)?.outcome === "refused" ? replies.at(-1) : undefined, {
+    type: "connector.action.reply",
+    requestId: replies.at(-1)?.requestId,
+    action: "pane.processes",
+    outcome: "refused",
+    reason: { code: "busy" },
+  });
+  tableReads[0]?.resolve({ kind: "failed", reason: "timeout", detail: "killed", durationMs: 1_000 });
+  await turns(10);
+  assert.equal(executor.observationCount, 0);
+  assert.equal(replies.length, 2);
+});
+
+void test("a capture labels the pane's tree and reports the command time as execution", async () => {
+  const { executor, link, replies, clock, tableReads, client } = world();
+  executor.receive(captureRequest(), link);
+  clock.advance(30);
+  client.calls[0]?.resolve({
+    process_info: {
+      shell_pid: 10,
+      foreground_processes: [
+        { pid: 11, name: "2.1.282", argv: MAC_CLAUDE_ARGV },
+      ],
+    },
+  });
+  tableReads[0]?.resolve(tableOk([row(1, 1, "init"), row(10, 1, "zsh"), row(11, 10, "2.1.282"), row(12, 11, "node")]));
+  await turns(10);
+  const reply = replies[0];
+  assert.equal(reply?.outcome, "ok");
+  assert.ok(reply?.outcome === "ok" && reply.action === "pane.processes");
+  assert.deepEqual(reply.result, {
+    status: "observed",
+    sampledAt: "2026-09-27T21:00:00.000Z",
+    shellPid: 10,
+    agent: { kind: "identified", pid: 11 },
+    processes: [
+      { pid: 10, parentPid: 1, identity: { kind: "valid", startedAtMs: 10_000, state: "S", basename: "zsh" }, label: "other-process-in-pane" },
+      { pid: 11, parentPid: 10, identity: { kind: "valid", startedAtMs: 11_000, state: "S", basename: "2.1.282" }, label: "agent", foregroundName: "2.1.282" },
+      { pid: 12, parentPid: 11, identity: { kind: "valid", startedAtMs: 12_000, state: "S", basename: "node" }, label: "started-by-agent" },
+    ],
+  });
+  assert.ok((reply.executionDurationMs ?? 0) >= 30);
+});
+
+void test("Gemini process capture reports bypass from argv", async () => {
+  const { executor, link, replies, tableReads, client } = world({ windows: true });
+  const executable = join(tmpdir(), "AppData", "Local", "agy", "bin", "agy.exe");
+  executor.receive(request("pane.processes", { paneId: "w1:p1", agentKind: "gemini", maxProcesses: 16 }, 1_000), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10,
+    foreground_processes: [{ pid: 11, name: "agy.exe", argv: [executable, "--dangerously-skip-permissions"] }] } });
+  tableReads[0]?.resolve(tableOk([row(10, 1, "pwsh.exe"), row(11, 10, "agy.exe")]));
+  await turns(10);
+  const reply = replies[0];
+  assert.ok(reply?.action === "pane.processes" && reply.outcome === "ok" && reply.result.status === "observed");
+  assert.deepEqual(reply.result.agent, { kind: "identified", pid: 11, provider: "antigravity", permissionMode: "bypass" });
+});
+
+void test("marked Gemini capture survives reconnect while recovery requires the launch leg", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-agent-a1-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const generation = 7;
+  const identity = { pid: 11, startedAtMs: 11_000 };
+  const argv = [join(root, "agy"), "--model", "gemini"];
+  const childEnv = geminiChildEnvironment("http://127.0.0.1:18470");
+  const launch = { link: argv[0]!, script: join(root, "launch"), childEnv, leg: "original-leg",
+    argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex"), notBeforeMs: identity.startedAtMs };
+  assert.equal(attempts.consumeCreate("attempt", generation), true);
+  attempts.bind("attempt", generation, pane);
+  assert.equal(attempts.consumeStart("attempt", generation, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch }), true);
+  let daemonIdentity = "16777231:148652560:1797211873161958255";
+  attempts.sampleStart("attempt", generation, pane.paneId, identity, true, undefined, daemonIdentity);
+  await writeFile(join(root, "pid"), String(identity.pid));
+  const info = { shell_pid: 10, foreground_process_group_id: identity.pid, foreground_processes: [{ pid: identity.pid, name: "agy", argv }] };
+  const clock = new StepClock();
+  const diagnostics: string[] = [];
+  const requestBounds: number[] = [];
+  const processBounds: ProcessReadBounds[] = [];
+  const canary = "test-machine-client-key-5996";
+  let failCall: number | undefined;
+  let currentGeneration = generation;
+  let link: ActionControlLink = { send() {} };
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 1, platform: "darwin", startAttempts: attempts,
+    clock: clock.clock, timer: clock.timer, onDiagnostic: message => diagnostics.push(message),
+    isCurrentLink: candidate => candidate === link, currentLaunchConnection: () => ({ link, generation: currentGeneration }),
+    client: { readSocketIdentity: () => daemonIdentity, request: (_node, method, _params, _replyType, options) => {
+      requestBounds.push(options?.deadline?.atMs ?? -1);
+      if (requestBounds.length === failCall) return Promise.reject(new Error(canary));
+      if (requestBounds.length === 1) clock.advance(100);
+      return Promise.resolve(method === "pane.get"
+        ? { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } } : { process_info: info });
+    } },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info),
+      readStartedAtMs: (pid, bounds) => {
+        if (bounds !== undefined) processBounds.push(bounds);
+        return Promise.resolve(pid === identity.pid ? identity.startedAtMs : undefined);
+      } }),
+    hasGeminiChildEnvironment: (pid, expected, bounds) => {
+      if (bounds !== undefined) processBounds.push(bounds);
+      assert.equal(pid, identity.pid);
+      assert.deepEqual(expected, childEnv);
+      return Promise.resolve(true);
+    },
+    processTable: { platform: "posix", identityPlatform: "mac", maxBufferBytes: 1_000_000,
+      read: () => Promise.resolve(tableOk([row(10, 1, "zsh"), row(identity.pid, 10, "agy")])) },
+  });
+  executor["managedLaunchLegs"].set(link, launch.leg);
+  assert.deepEqual(await executor.readLaunchProof(pane), { ...pane, attemptId: "attempt" });
+  link = { send() {} };
+  assert.equal(await executor.readLaunchProof(pane), undefined);
+  executor["managedLaunchLegs"].set(link, launch.leg);
+  currentGeneration += 1;
+  assert.equal(await executor.readLaunchProof(pane), undefined);
+  const capture = async () => {
+    requestBounds.length = 0;
+    const reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+    link = { send: text => reply.resolve(parseConnectorFrame(text)) };
+    const action = request("pane.processes", { paneId: pane.paneId, agentKind: "gemini", maxProcesses: 16 }, 1_000);
+    executor.receive({ ...action, daemonGeneration: currentGeneration }, link);
+    const frame = await reply.promise;
+    assert.ok(frame.type === "connector.action.reply" && frame.action === "pane.processes" && frame.outcome === "ok");
+    return frame.result;
+  };
+  const captured = await capture();
+  assert.equal(captured.status, "observed");
+  assert.deepEqual(captured.agent, { kind: "identified", pid: identity.pid, provider: "antigravity", permissionMode: "default" });
+  await context.test("Gemini capture spends the remaining action deadline", () => {
+    assert.equal(requestBounds.length, 6);
+    assert.ok(requestBounds.every(bound => bound === requestBounds[0]));
+    assert.deepEqual(processBounds.map(bounds => bounds.timeoutMs), [900, 900]);
+    assert.ok(processBounds.every(bounds => bounds.signal?.aborted === true));
+  });
+  await context.test("Gemini capture reports redacted diagnostics for each failed daemon read stage", async () => {
+    for (const [call, message] of [[2, "Gemini capture could not read the pane"], [3, "Gemini capture proof could not be read"]] as const) {
+      failCall = call;
+      diagnostics.length = 0;
+      const result = await capture();
+      assert.equal(result.status, "observed");
+      assert.deepEqual(result.agent, { kind: "unknown", reason: "no-match" });
+      assert.deepEqual(diagnostics, [message]);
+      assert.equal(JSON.stringify(result).includes(canary), false);
+    }
+    failCall = undefined;
+  });
+  await context.test("Gemini capture rejects a reused pane after a daemon restart", async () => {
+    daemonIdentity = "16777231:148652569:1797211873755148812";
+    currentGeneration += 1;
+    const afterRestart = await capture();
+    assert.equal(afterRestart.status, "observed");
+    assert.deepEqual(afterRestart.agent, { kind: "unknown", reason: "no-match" });
+  });
+});
+
+void test("Gemini gateway detector refuses and stops only a session-matched unrouted agy", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-agy-detector-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  const detectorAttempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => { detectorAttempts.close(); attempts.close(); await rm(root, { recursive: true, force: true }); });
+  const current = { workspaceId: "work", paneId: "w1:p1", terminalId: "original-terminal" };
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const foreignSession = "22222222-2222-4222-8222-222222222222";
+  const session = { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: sessionId } as const;
+  const markerPath = join(root, "agy");
+  const markedArgv = [markerPath, "--model", "gemini-3.1-pro"];
+  const baseUrl = "http://127.0.0.1:18470";
+  const launch = { link: markerPath, script: join(root, "launch"), leg: "leg",
+    childEnv: geminiChildEnvironment(baseUrl), notBeforeMs: 1_000,
+    argvDigest: createHash("sha256").update(JSON.stringify(markedArgv)).digest("hex") };
+  const daemonIdentity = "16777231:148652560:1797211873161958255";
+  const readLane = () => attempts.geminiGatewayLane(current, daemonIdentity, sessionId);
+  for (let index = 0; index < 18; index += 1) {
+    const id = "old-" + index;
+    assert.equal(attempts.consumeCreate(id, 7), true);
+    attempts.bind(id, 7, { ...current, terminalId: id });
+    assert.equal(attempts.consumeStart(id, 7, current.paneId, id,
+      { result: { paneId: current.paneId, agentId: id, sessionId: foreignSession }, launch, daemonIdentity: "old" }), true);
+  }
+  assert.equal(attempts.consumeCreate("gateway", 7), true);
+  attempts.bind("gateway", 7, current);
+  assert.equal(attempts.consumeStart("gateway", 7, current.paneId, current.terminalId,
+    { result: { paneId: current.paneId, agentId: current.terminalId, sessionId: null }, launch, daemonIdentity }), true);
+  await writeFile(join(root, "pid"), "11\n");
+  const clock = new StepClock();
+  const signalLog: [number, string][] = [];
+  const diagnoses: string[] = [];
+  let coverage: boolean | undefined = true;
+  let birthChecks = 0;
+  let listedAgent: string | undefined;
+  let processReads = 0;
+  let paneReads = 0;
+  let paneReadable = true;
+  let socketReadable = true;
+  let pane: RawAgentSnapshot = { pane_id: current.paneId, workspace_id: current.workspaceId,
+    terminal_id: current.terminalId, agent: "agy", agent_status: "idle" as const, agent_session: session, interactive_ready: true };
+  let processPid = 11;
+  let processArgv = markedArgv;
+  let birthMs = -11_000;
+  let changingBirth = false;
+  let unread = false;
+  let present = true;
+  let generation = 7;
+  let oldPaneRead: ReturnType<typeof Promise.withResolvers<{ pane: RawAgentSnapshot }>> | undefined;
+  const stopDelays: number[] = [];
+  const term = Promise.withResolvers<void>();
+  const kill = Promise.withResolvers<void>();
+  const exited = Promise.withResolvers<void>();
+  let unconfirmed = Promise.withResolvers<void>();
+  let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
+  const link = { send: (text: string) => {
+    const frame = parseConnectorFrame(text);
+    if (frame.type === "connector.action.reply") reply.resolve(frame);
+  } };
+  const processInfo = () => ({ shell_pid: 10, foreground_process_group_id: processPid,
+    foreground_processes: [{ pid: processPid, name: "agy", argv: processArgv }] });
+  const client: ActionDaemonRequestClient = { request: async (_node, method, _params, _replyType, options) => {
+    if (method === "pane.get") {
+      paneReads += 1;
+      if (!paneReadable) throw new Error("pane unavailable");
+      return oldPaneRead !== undefined && options?.expectedGeneration === 7 ? oldPaneRead.promise : { pane };
+    }
+    if (method === "pane.process_info") {
+      processReads += 1;
+      if (unread) throw new Error("test-key-canary");
+      return { process_info: processInfo() };
+    }
+    if (method === "agent.prompt") {
+      await options?.beforeWrite?.();
+      return { agent: pane };
+    }
+    throw new Error("Unexpected action " + method);
+  } };
+  const detector = new UnroutedGemini({
+    attempts: detectorAttempts, clock: clock.clock, generation: () => generation, processStartResolutionMs: 1_000,
+    timer: (callback, delay) => { stopDelays.push(delay); return clock.timer(callback, delay); },
+    read: (method, params, expected, bounds) => client.request(NODE_ID, method, params, expected, bounds),
+    coverage: () => ({ served: coverage, baseUrl }), daemonIdentity: () => socketReadable ? daemonIdentity : undefined,
+    listedAgent: () => listedAgent === undefined ? undefined : { agent: listedAgent },
+    wallClock: clock.clock,
+    readBirth: pid => {
+      birthChecks += 1;
+      return Promise.resolve(pid !== processPid ? undefined : { pid, startedAtMs: changingBirth ? ++birthMs : birthMs });
+    },
+    diagnose: message => {
+      diagnoses.push(message);
+      if (message.endsWith("exit unconfirmed")) unconfirmed.resolve();
+    },
+    readEnvironment: () => Promise.resolve(true),
+    signal: (pid, signal) => {
+      if (signal !== 0) signalLog.push([pid, signal]);
+      if (signal === "SIGTERM") term.resolve();
+      if (signal === "SIGKILL") { present = false; kill.resolve(); }
+      if (signal === 0 && !present) { exited.resolve(); throw Object.assign(new Error(), { code: "ESRCH" }); }
+    },
+  });
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 5_000, maxOutstandingActions: 2, clock: clock.clock, timer: clock.timer,
+    platform: "darwin", startAttempts: attempts, isCurrentLink: candidate => candidate === link,
+    currentLaunchConnection: () => ({ link, generation }), client, unroutedGemini: detector,
+  });
+  const action = async (name: ConnectorActionRequestFrame["action"], paneId = current.paneId) => {
+    reply = Promise.withResolvers<ConnectorActionReplyFrame>();
+    executor.receive({ ...request(name, { paneId, text: "hello", kind: "gemini", args: [], name: "test" }, 5_000),
+      daemonGeneration: generation }, link);
+    return await reply.promise;
+  };
+  const refusal = async (name: ConnectorActionRequestFrame["action"], code: string) => {
+    const result = await action(name);
+    assert.equal(result.outcome, "refused");
+    if (result.outcome === "refused") assert.equal(result.reason.code, code);
+  };
+  await context.test("an unreadable gateway receipt store refuses a prompt", { skip: process.getuid?.() === 0 }, async () => {
+    await chmod(root, 0o600);
+    try { await refusal("agent.prompt", "agy-could-not-check"); }
+    finally { await chmod(root, 0o700); }
+  });
+  await context.test("a non-agy prompt and new pane readiness bypass gateway checks", async () => {
+    const initialPaneReads = paneReads;
+    listedAgent = "claude";
+    assert.equal((await action("agent.prompt")).outcome, "ok");
+    assert.equal(paneReads, initialPaneReads);
+    listedAgent = undefined;
+    const priorReads = paneReads;
+    processPid = 10;
+    processArgv = [];
+    const readiness = await action("pane.readiness");
+    assert.ok(readiness.outcome === "ok" && readiness.action === "pane.readiness" && !readiness.result.ready);
+    assert.equal(paneReads, priorReads);
+    assert.equal(processReads, 1);
+    processPid = 11;
+    processArgv = markedArgv;
+    paneReadable = false;
+    try {
+      assert.equal((await action("agent.prompt", "unknown-pane")).outcome, "ok");
+      await refusal("agent.prompt", "agy-could-not-check");
+    } finally { paneReadable = true; }
+  });
+  await context.test("verified marked and Own-login Gemini prompts remain available", async () => {
+    assert.equal((await action("agent.prompt")).outcome, "ok");
+    assert.equal(readLane()?.sessionId, sessionId);
+    coverage = false;
+    processArgv = ["/usr/local/bin/agy", "--conversation", sessionId];
+    assert.equal((await action("agent.prompt")).outcome, "ok");
+    coverage = true;
+    assert.deepEqual(signalLog, []);
+  });
+  await context.test("foreign agy is neither adopted nor stopped", async () => {
+    pane = { ...pane, terminal_id: "foreign-terminal", agent_session: { ...session, value: foreignSession } };
+    processArgv = ["/usr/local/bin/agy", "--conversation", foreignSession];
+    pane = { ...pane, workspace_id: "other-workspace" };
+    assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, true);
+    assert.equal((await action("agent.prompt")).outcome, "ok");
+    assert.deepEqual(signalLog, []);
+    assert.equal(readLane()?.sessionId, sessionId);
+    paneReadable = false;
+    detector.observe([pane], generation);
+    await turns(10);
+    assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, false);
+    paneReadable = true;
+    await turns(10);
+  });
+  await context.test("unreadable agy foreground refuses with its own redacted status", async () => {
+    pane = { ...pane, workspace_id: current.workspaceId, terminal_id: current.terminalId, agent_session: session };
+    unread = true;
+    await refusal("agent.prompt", "agy-could-not-check");
+    assert.deepEqual(signalLog, []);
+    assert.ok(diagnoses.some(message => message.endsWith("agy-could-not-check")));
+    assert.ok(diagnoses.every(message => !message.includes("test-key-canary")));
+    assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, false);
+    unread = false;
+    await action("agent.prompt");
+    socketReadable = false;
+    assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, false);
+    socketReadable = true;
+  });
+  await context.test("unknown coverage and pane-only sessions refuse without authorizing a stop", async () => {
+    coverage = undefined;
+    processArgv = ["/usr/local/bin/agy", "--conversation=" + sessionId];
+    await refusal("agent.prompt", "agy-could-not-check");
+    coverage = true;
+    processArgv = ["/usr/local/bin/agy"];
+    const before = birthChecks;
+    await refusal("agent.prompt", "unrouted-agy");
+    assert.equal(birthChecks, before + 1);
+    assert.deepEqual(signalLog, []);
+  });
+  await context.test("a changing birth time keeps the pane refused without signaling", async () => {
+    processArgv = ["/usr/local/bin/agy", "--conversation=" + sessionId];
+    changingBirth = true;
+    await refusal("agent.prompt", "unrouted-agy");
+    await unconfirmed.promise;
+    assert.deepEqual(signalLog, []);
+    changingBirth = false;
+  });
+  await context.test("a future birth or generation change aborts the ownership wait", async () => {
+    for (const offset of [2_000, 0]) {
+      unconfirmed = Promise.withResolvers<void>();
+      birthMs = clock.nowMs + offset;
+      stopDelays.length = 0;
+      const diagnosticCount = diagnoses.length;
+      await refusal("agent.prompt", "unrouted-agy");
+      assert.deepEqual(stopDelays, offset === 0 ? [50] : []);
+      if (offset === 0) {
+        generation += 1;
+        detector.generationChanged();
+        clock.advance(50);
+      }
+      await turns();
+      assert.deepEqual(diagnoses.slice(diagnosticCount), [`Gemini gateway pane ${pane.pane_id}: unrouted-agy, exit unconfirmed`]);
+      await unconfirmed.promise;
+      assert.deepEqual(signalLog, []);
+      await turns();
+    }
+  });
+  await context.test("generation checks stop a session-matched replacement and guard every action", async () => {
+    pane = { ...pane, terminal_id: "restored-terminal" };
+    processPid = 21;
+    birthMs = clock.nowMs;
+    processArgv = ["/usr/local/bin/agy", "--conversation", sessionId];
+    generation = 7;
+    oldPaneRead = Promise.withResolvers<{ pane: RawAgentSnapshot }>();
+    detector.observe([pane], generation);
+    generation += 1;
+    detector.generationChanged();
+    detector.observe([pane], generation);
+    await refusal("agent.prompt", "unrouted-agy");
+    assert.deepEqual(signalLog, []);
+    clock.advance(2_000);
+    await term.promise;
+    oldPaneRead.resolve({ pane });
+    assert.deepEqual(signalLog, [[21, "SIGTERM"]]);
+    assert.equal(detector.observe([pane], generation)[0]?.interactive_ready, false);
+    await refusal("agent.prompt", "unrouted-agy");
+    await refusal("pane.readiness", "unrouted-agy");
+    await refusal("agent.start", "unrouted-agy");
+    clock.advance(2_000);
+    await kill.promise;
+    await exited.promise;
+    assert.deepEqual(signalLog, [[21, "SIGTERM"], [21, "SIGKILL"]]);
+  });
+});
+
+void test("a failed table read makes the capture unobserved, never a short tree", async () => {
+  const { executor, link, replies, tableReads, client } = world();
+  executor.receive(captureRequest(), link);
+  client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [] } });
+  tableReads[0]?.resolve({ kind: "failed", reason: "max-buffer", detail: "cut", durationMs: 5 });
+  await turns(10);
+  const reply = replies[0];
+  assert.ok(reply?.outcome === "ok" && reply.action === "pane.processes");
+  assert.deepEqual(reply.result, {
+    status: "unobserved",
+    sampledAt: "2026-09-27T21:00:00.000Z",
+    reason: "table-max-buffer",
+    diagnostic: [],
+  });
+});
+
+void test("a daemon refusal of the pane is answered only after the table command has ended", async () => {
+  const { executor, link, replies, tableReads, client } = world();
+  executor.receive(captureRequest(), link);
+  client.calls[0]?.reject(new HerdrDaemonResponseError("pane_not_found", "gone"));
+  await turns(10);
+  assert.equal(replies.length, 0);
+  assert.equal(executor.observationCount, 1);
+  tableReads[0]?.resolve(tableOk([row(10, 1, "zsh")]));
+  await turns(10);
+  assert.deepEqual(replies.map((reply) => reply.outcome === "refused" ? reply.reason.code : reply.outcome), ["not-found"]);
+  assert.equal(executor.observationCount, 0);
+});
+
+void test("a re-read answers each requested pid once as absent, valid or unread", async () => {
+  const { executor, link, replies, tableReads } = world();
+  executor.receive(request("process.status", { pids: [10, 11, 12, 13] }), link);
+  tableReads[0]?.resolve(tableOk([
+    row(10, 1, "zsh"),
+    { kind: "unread", pid: 12, parentPid: 1, basename: undefined, reason: "start time is not Www Mmm d hh:mm:ss yyyy" },
+    row(13, 1, "node"),
+    row(13, 1, "node"),
+  ]));
+  await turns(10);
+  const reply = replies[0];
+  assert.ok(reply?.outcome === "ok" && reply.action === "process.status");
+  assert.deepEqual(reply.result, {
+    status: "read",
+    sampledAt: "2026-09-27T21:00:00.000Z",
+    rows: [
+      { pid: 10, kind: "valid", parentPid: 1, startedAtMs: 10_000, state: "S", basename: "zsh" },
+      { pid: 11, kind: "absent" },
+      { pid: 12, kind: "unread", reason: "start time is not Www Mmm d hh:mm:ss yyyy" },
+      { pid: 13, kind: "unread", reason: "the table holds this pid more than once" },
+    ],
+  });
+});
+
+void test("a re-read whose table read failed says so rather than listing pids as absent", async () => {
+  const { executor, link, replies, tableReads } = world();
+  executor.receive(request("process.status", { pids: [10] }), link);
+  tableReads[0]?.resolve({ kind: "failed", reason: "timeout", detail: "killed", durationMs: 2_000 });
+  await turns(10);
+  const reply = replies[0];
+  assert.ok(reply?.outcome === "ok" && reply.action === "process.status");
+  assert.deepEqual(reply.result, { status: "failed", reason: "timeout" });
+});
+
+void test("Windows status fits the deadline with one batch per read in the shared session", async (context) => {
+  const first = Promise.withResolvers<ConnectorActionReplyFrame>();
+  const second = Promise.withResolvers<ConnectorActionReplyFrame>();
+  const third = Promise.withResolvers<ConnectorActionReplyFrame>();
+  const pending = [first, second, third];
+  const { executor, link, tableReads, clock, diagnostics } = world({ windows: true, onReply: (reply) => pending.shift()?.resolve(reply) });
+  const transport = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const scripts: string[] = [];
+  const batch = [
+    { pid: 10, kind: "identity", startedAt: "2026-09-27T20:59:59.1234569Z" },
+    { pid: 11, kind: "identity", startedAt: "2026-09-27T20:59:59.1234570Z" },
+    { pid: 12, kind: "absent" },
+    { pid: 13, kind: "unread", reason: "access-denied" },
+    ...[14, 15, 16].map((pid) => ({ pid, kind: "unread", reason: "identity-unreadable", read: "start-time", exceptionType: "System.InvalidOperationException" })),
+  ];
+  const retry = [
+    { pid: 14, kind: "absent" },
+    { pid: 15, kind: "identity", startedAt: "2026-09-27T20:59:59.0000000Z" },
+    { pid: 16, kind: "unread", reason: "identity-unreadable", read: "exit-state", exceptionType: "System.InvalidOperationException" },
+  ];
+  stdin.on("data", (chunk: Buffer) => {
+    const { script, id } = JSON.parse(chunk.toString()) as { script: string; id: number };
+    scripts.push(script);
+    clock.advance(id === 4 ? 2_800 : 400);
+    const answer = { status: "done", rows: [batch, retry, [], [batch[4]]][id - 1] };
+    const output = { id, exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(answer)}\n`, stderr: "" };
+    stdout.write(`cairn-task-result:${JSON.stringify(output)}\n`);
+  });
+  const toStatus = (pids: number[]) => {
+    const frame = parseSidecarFrame(JSON.stringify(request("process.status", { pids, identityOnly: true }, 3_000)));
+    assert.equal(frame.type, "connector.action.request");
+    return frame;
+  };
+  let starts = 0;
+  await withSharedPowerShell(async () => {
+    executor.receive(toStatus([10, 11, 12, 13, 14, 15, 16]), link);
+    if (tableReads.length > 0) clock.advance(3_000);
+    const reply = await first.promise;
+    assert.equal(reply.outcome, "ok", reply.outcome === "refused" ? reply.reason.code : undefined);
+    assert.ok(reply.outcome === "ok" && reply.action === "process.status");
+    assert.equal(reply.result.status, "read");
+    const epochSecondMs = Date.parse("2026-09-27T20:59:59Z");
+    assert.equal(reply.result.sampledAt, "2026-09-27T21:00:00.000Z");
+    assert.deepEqual(reply.result.rows.slice(0, 4), [
+      { pid: 10, kind: "identity", startedAtMs: (epochSecondMs * 1_000 + 123_456) / 1_000 },
+      { pid: 11, kind: "identity", startedAtMs: (epochSecondMs * 1_000 + 123_457) / 1_000 },
+      batch[2], batch[3],
+    ]);
+    const { rows } = reply.result;
+    await context.test("Windows status settles an unreadable PID that exited", () => {
+      assert.deepEqual(rows[4], retry[0]);
+    });
+    await context.test("Windows status settles an unreadable PID that is still running", () => {
+      assert.deepEqual(rows[5], { pid: 15, kind: "identity", startedAtMs: epochSecondMs });
+    });
+    await context.test("Windows status leaves a twice unreadable PID unread", () => {
+      assert.deepEqual(rows[6], { pid: 16, kind: "unread", reason: "identity-unreadable" });
+      assert.ok(diagnostics.some((line) => line.includes('"read":"exit-state"') && line.includes('"exceptionType":"System.InvalidOperationException"')));
+    });
+    assert.equal(clock.nowMs, 800);
+    executor.receive(toStatus([12]), link);
+    const incomplete = await second.promise;
+    assert.ok(incomplete.outcome === "ok" && incomplete.action === "process.status");
+    assert.deepEqual(incomplete.result, { status: "failed", reason: "unparsed" });
+    executor.receive(toStatus([14]), link);
+    const outOfTime = await third.promise;
+    assert.ok(outOfTime.outcome === "ok" && outOfTime.action === "process.status" && outOfTime.result.status === "read");
+    assert.deepEqual(outOfTime.result.rows, [{ pid: 14, kind: "unread", reason: "identity-unreadable" }]);
+    assert.ok(diagnostics.some((line) => line.includes('"retry":"skipped","reason":"no-time"')));
+  }, {
+    platform: "win32",
+    startProcess: () => {
+      starts += 1;
+      return Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") });
+    },
+  });
+  assert.equal(starts, 1);
+  assert.equal(scripts.length, 4);
+  assert.match(scripts[0] ?? "", /ConvertFrom-Json '\[10,11,12,13,14,15,16\]'/u);
+  assert.match(scripts[1] ?? "", /ConvertFrom-Json '\[14,15,16\]'/u);
+  assert.match(scripts[2] ?? "", /ConvertFrom-Json '\[12\]'/u);
+  assert.match(scripts[3] ?? "", /ConvertFrom-Json '\[14\]'/u);
+  assert.deepEqual(tableReads, []);
+});
+
+void test("expired Windows status reads release their slots and leave later helper work runnable", async () => {
+  const active = Promise.withResolvers<void>();
+  const expired = [Promise.withResolvers<ConnectorActionReplyFrame>(), Promise.withResolvers<ConnectorActionReplyFrame>()];
+  const { executor, link, clock } = world({ windows: true, onReply: (reply) => expired.shift()?.resolve(reply) });
+  const [queuedReply, activeReply] = expired;
+  assert.ok(queuedReply && activeReply);
+  const requests: string[][] = [];
+  const killed: number[] = [];
+  let finishActive: (() => void) | undefined;
+  const status = (pid: number, budgetMs: number) => request("process.status", { pids: [pid], identityOnly: true }, budgetMs);
+  await withSharedPowerShell(async () => {
+    executor.receive(status(10, 3_000), link);
+    await active.promise;
+    executor.receive(status(11, 1_000), link);
+    const following = runScript(undefined, "independent", "Emit @{}");
+    try {
+      clock.advance(1_000);
+      assert.equal((await queuedReply.promise).outcome, "refused");
+      await turns(10);
+      assert.equal(executor.observationCount, 1, "the queued read's slot is released at its own deadline");
+      assert.deepEqual(killed, [], "expiring a queued request leaves the active helper alone");
+      clock.advance(2_000);
+      assert.equal((await activeReply.promise).outcome, "refused");
+      assert.deepEqual(killed, [0], "expiring the active read retires its helper");
+      assert.deepEqual(await following, { answer: { status: "done" } });
+      assert.equal(executor.observationCount, 0);
+      assert.deepEqual(killed, [0], "the replacement helper is still available");
+    } finally {
+      if (killed.length === 0) finishActive?.();
+    }
+  }, { platform: "win32", startProcess: () => {
+    const index = requests.length;
+    const scripts: string[] = [];
+    requests.push(scripts);
+    const transport = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    stdin.on("data", (chunk: Buffer) => {
+      const { id, script } = JSON.parse(chunk.toString()) as { id: number; script: string };
+      scripts.push(script);
+      const output = { id, exitCode: 0, stdout: 'cairn-task-result:{"status":"done"}\n', stderr: "" };
+      const answer = () => stdout.write(`cairn-task-result:${JSON.stringify(output)}\n`);
+      if (index === 0 && scripts.length === 1) { finishActive = answer; active.resolve(); }
+      else answer();
+    });
+    return Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => { killed.push(index); return transport.emit("exit"); } });
+  } });
+  assert.deepEqual(requests.map((scripts) => scripts.length), [1, 1]);
+  assert.match(requests[0]?.[0] ?? "", /ConvertFrom-Json '\[10\]'/u);
+  assert.match(requests[1]?.[0] ?? "", /cairn-operation: independent/u);
+});
+
+void test("Windows shared status verifies live and missing PIDs and rejects uncertain getters", { skip: process.platform !== "win32" }, async () => {
+  const missingPid = 2_147_483_647;
+  const signal = new AbortController().signal;
+  await withSharedPowerShell(async () => {
+    const realBatch = await readWindowsProcessStatuses([process.pid, missingPid], signal);
+    assert.equal(realBatch.status, "read");
+    assert.equal(realBatch.rows[0]?.kind, "identity");
+    assert.deepEqual(realBatch.rows[1], { pid: missingPid, kind: "absent" });
+    const single = await readWindowsProcessStatuses([process.pid], signal);
+    assert.deepEqual(single, { status: "read", rows: [realBatch.rows[0]] });
+    const synthetic = await runScript(undefined, "test-status-getters", statusScriptWithUncertainGetters());
+    assert.ok("answer" in synthetic);
+    assert.deepEqual(synthetic.answer.rows, expectedGetterRows);
+  });
+});
+
+/** The verdict's same-process test: a valid captured identity whose start repeats on re-read. */
+async function captureThenReRead(
+  options: Readonly<{ captureAtIso: string; capturedStartMs: number; reReadStartMs: number }>,
+) {
+  const { executor, link, replies, tableReads, client } = world({ wallClockIso: options.captureAtIso });
+  executor.receive(captureRequest(), link);
+  client.calls[0]?.resolve({
+    process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, name: "2.1.282", argv: MAC_CLAUDE_ARGV }] },
+  });
+  tableReads[0]?.resolve(tableOk([
+    row(10, 1, "zsh"),
+    row(11, 10, "2.1.282"),
+    row(12, 11, "node", options.capturedStartMs),
+  ]));
+  await turns(10);
+  executor.receive(request("process.status", { pids: [12] }), link);
+  tableReads[1]?.resolve(tableOk([row(12, 1, "node", options.reReadStartMs)]));
+  await turns(10);
+  const [capture, reRead] = replies;
+  assert.ok(capture?.outcome === "ok" && capture.action === "pane.processes" && capture.result.status === "observed");
+  assert.ok(reRead?.outcome === "ok" && reRead.action === "process.status" && reRead.result.status === "read");
+  const identity = capture.result.processes.find((member) => member.pid === 12)?.identity;
+  const reReadRow = reRead.result.rows[0];
+  return {
+    identity,
+    sameProcess: identity?.kind === "valid" && reReadRow?.kind === "valid"
+      && reReadRow.startedAtMs === identity.startedAtMs,
+  };
+}
+
+void test("a pid replaced within the start-time resolution of its capture never reads as the captured process", async () => {
+  // lstart keeps whole seconds: the child started at 21:00:00.2, the capture ran at 21:00:00.4,
+  // and the child's replacement under the same pid started at 21:00:00.7, so both read 21:00:00.
+  const recordedSecond = Date.UTC(2026, 8, 27, 21, 0, 0);
+  const { identity, sameProcess } = await captureThenReRead({
+    captureAtIso: "2026-09-27T21:00:00.400Z",
+    capturedStartMs: recordedSecond,
+    reReadStartMs: recordedSecond,
+  });
+  assert.equal(
+    sameProcess,
+    false,
+    "the replacement compares as the captured process, so the kill report would list it as a running survivor",
+  );
+  assert.deepEqual(identity, { kind: "unread", reason: "started-within-resolution-of-capture", basename: "node" });
+});
+
+void test("a long-lived process whose re-read repeats its start time still reads as the same process", async () => {
+  const startedMs = Date.UTC(2026, 8, 27, 18, 23, 56);
+  const { identity, sameProcess } = await captureThenReRead({
+    captureAtIso: "2026-09-27T21:00:00.400Z",
+    capturedStartMs: startedMs,
+    reReadStartMs: startedMs,
+  });
+  assert.equal(sameProcess, true);
+  assert.deepEqual(identity, { kind: "valid", startedAtMs: startedMs, state: "S", basename: "node" });
+});
+
+/** A Windows pane close: the shell 11844 and its claude.exe 12844 are read first, then only the captured pids after the close. */
+async function closeOnWindows(afterClose: readonly ReReadProcessRow[], alsoBeforeClose: readonly ProcessTableRow[] = []) {
+  let wallClockMs = Date.parse("2026-09-27T21:00:00.000Z");
+  const { executor, link, replies, tableReads, statusReads, client, ended, diagnostics, clock } = world({ windows: true, wallClock: () => new Date(wallClockMs) });
+  executor.receive(request("pane.close", { paneId: "w1:p1" }, 5_000), link);
+  wallClockMs += 2_300;
+  clock.advance(2_300);
+  assert.equal(tableReads[0]?.timeoutMs, 2_375, "a plain close keeps the half it read before CAI-4086");
+  client.calls[0]?.resolve({ process_info: { shell_pid: 11844, foreground_processes: [] } });
+  tableReads[0]?.resolve(tableOk([row(900, 1, "herdr.exe"), row(11844, 900, "powershell.exe"), row(12844, 11844, "claude.exe"), ...alsoBeforeClose]));
+  await turns(10);
+  assert.deepEqual(client.calls.map((call) => call.method), ["pane.process_info", "pane.close"]);
+  assert.equal(client.calls[1]?.options.deadline?.remainingMs(), 2_700, "the close keeps the action's whole deadline");
+  client.calls[1]?.resolve({});
+  await turns(10);
+  assert.equal(tableReads.length, 1, "the check after the close never lists every process");
+  assert.deepEqual(statusReads[0]?.pids, [11844, 12844, ...alsoBeforeClose.map(entry => entry.pid)]);
+  statusReads[0]?.resolve({ status: "read", rows: afterClose });
+  await turns(20);
+  const reply = replies[0];
+  assert.equal(replies.length, 1);
+  assert.ok(reply?.outcome === "ok" && reply.action === "pane.close");
+  assert.equal(reply.result.accepted, true);
+  assert.deepEqual(JSON.parse(diagnostics.find(message => message.includes('"action":"pane-tree-before-close"')) ?? "null"), {
+    action: "pane-tree-before-close", requestId: reply.requestId, paneId: "w1:p1", capMs: 2_375, durationMs: 2_300,
+    queueWaitMs: null, queryMs: null, queryElapsedMs: null, tableDurationMs: 40, status: "observed", processCount: 2 + alsoBeforeClose.length,
+  });
+  assert.ok(reply.result.processCapture?.status === "observed");
+  assert.equal(reply.result.processCapture.sampledAt, "2026-09-27T21:00:00.000Z");
+  assert.deepEqual(reply.result.processCapture.processes.slice(0, 2).map(member => [member.pid, member.parentPid, member.identity]), [
+    [11844, 900, { kind: "valid", startedAtMs: 11_844_000, state: "S", basename: "powershell.exe" }],
+    [12844, 11844, { kind: "valid", startedAtMs: 12_844_000, state: "S", basename: "claude.exe" }],
+  ]);
+  const present = afterClose.filter(entry => entry.kind !== "absent").length;
+  assert.ok(diagnostics.some(message => message.includes(`captured=${2 + alsoBeforeClose.length} present=${present} ending=${ended.length}`)
+    && message.includes('"parentPid":11844') && message.includes('"startedAtMs":12844000')));
+  return ended;
+}
+
+void test("on Windows, a pane process still running after the close is ended by its pid and start time", async () => {
+  assert.deepEqual(await closeOnWindows([{ pid: 11844, kind: "absent" }, { pid: 12844, kind: "absent" }]), [], "a clean close logs zero survivors");
+  const ended = await closeOnWindows([{ pid: 11844, kind: "identity", startedAtMs: 11_844_000 }, { pid: 12844, kind: "identity", startedAtMs: 12_844_000 }]);
+  assert.deepEqual(ended, [{ pid: 11844, startedAtMs: 11_844_000 }, { pid: 12844, startedAtMs: 12_844_000 }], "the pane's shell and agent outlive the close, as on the install guest");
+});
+
+void test("on Windows, a process that cannot be confirmed as the pane's own is left alone after the close", async () => {
+  // 11844 now belongs to another process; 12844 is unreadable; 7888 started 30 s before the shell whose pid it names as parent.
+  const oneDrive = row(7888, 11844, "OneDrive.exe", 11844 * 1_000 - 30_000);
+  const ended = await closeOnWindows(
+    [{ pid: 11844, kind: "identity", startedAtMs: 99_999_000 }, { pid: 12844, kind: "unread", reason: "access-denied" }, { pid: 7888, kind: "identity", startedAtMs: oneDrive.kind === "valid" ? oneDrive.startedAtMs : 0 }],
+    [oneDrive],
+  );
+  assert.deepEqual(ended, [], "a reused or unproven pid would end a process outside the pane");
+});
+
+void test("Windows close reports the requested agent and process limit from one table", async () => {
+  for (const shape of ["over-limit", "within-limit", "agent-unread"] as const) {
+    const { executor, link, replies, tableReads, statusReads, client } = world({ windows: true });
+    const maxProcesses = shape === "within-limit" ? 257 : 256;
+    const frame = request("pane.close", { paneId: "w1:p1", processCapture: { agentKind: "claude", maxProcesses } }, 5_000);
+    executor.receive(parseSidecarFrame(JSON.stringify(frame)) as ConnectorActionRequestFrame, link);
+    client.calls[0]?.resolve({ process_info: { shell_pid: 10, foreground_processes: [
+      { pid: 11, name: "claude.exe", argv: ["node_modules/@anthropic-ai/claude-code/bin/claude.exe"] },
+    ] } });
+    const agentRow: ProcessTableRow = shape === "agent-unread"
+      ? { kind: "unread", pid: 11, parentPid: 10, basename: "claude.exe", reason: "access denied" }
+      : row(11, 10, "claude.exe");
+    tableReads[0]?.resolve(tableOk([row(10, 1, "shell.exe"), agentRow,
+      ...Array.from({ length: shape === "agent-unread" ? 1 : 255 }, (_, index) => row(12 + index, 10, "worker.exe"))]));
+    await turns(10);
+    client.calls[1]?.resolve({});
+    await turns(10);
+    const statusRead = statusReads[0];
+    if (shape === "over-limit") assert.equal(statusRead, undefined, "a tree over the default limit is not ended by identity");
+    else {
+      assert.equal(statusReads.length, 1, `${shape}: the cleanup after the close still runs`);
+      if (shape === "agent-unread") assert.deepEqual(statusRead?.pids, [10, 11, 12]);
+      statusRead?.resolve({ status: "read", rows: [] });
+    }
+    await turns(10);
+    const reply = replies[0];
+    assert.ok(reply?.outcome === "ok" && reply.action === "pane.close");
+    const capture = reply.result.processCapture;
+    assert.equal(tableReads.length, 1);
+    if (shape !== "within-limit") {
+      assert.ok(capture?.status === "unobserved");
+      assert.equal(capture.reason, shape === "agent-unread" ? "agent-unread" : "too-many-processes");
+    } else {
+      assert.ok(capture?.status === "observed");
+      assert.equal(capture.processes.length, 257);
+      assert.deepEqual(capture.agent, { kind: "identified", pid: 11 });
+    }
+  }
+});
+
+void test("on Windows, a slow or failed check after the close still answers inside the reply reserve with the captured tree", async () => {
+  for (const outcome of ["slow", "failed"] as const) {
+    const { executor, link, replies, tableReads, statusReads, client, ended, diagnostics, clock } = world({ windows: true });
+    executor.receive(request("pane.close", { paneId: "w1:p1" }, 5_000), link);
+    client.calls[0]?.resolve({ process_info: { shell_pid: 11844, foreground_processes: [] } });
+    tableReads[0]?.resolve(tableOk([row(900, 1, "herdr.exe"), row(11844, 900, "powershell.exe")]));
+    await turns(10);
+    client.calls[1]?.resolve({});
+    await turns(10);
+    if (outcome === "failed") statusReads[0]?.resolve({ status: "failed", reason: "exit" });
+    else clock.advance(5_000 - 250);
+    await turns(10);
+    const reply = replies[0];
+    assert.ok(reply?.outcome === "ok" && reply.action === "pane.close", `${outcome}: the close answers rather than timing out`);
+    assert.equal(reply.result.processCapture?.status, "observed", `${outcome}: the sidecar still gets the tree to check itself`);
+    assert.equal(statusReads[0]?.signal.aborted, true, `${outcome}: the check stops once the close has answered`);
+    assert.deepEqual(ended, []);
+    assert.ok(diagnostics.some(message => message.includes("captured=1 present=unobserved")), `${outcome}: survivors stay unconfirmed`);
+  }
+});
+
+void test("a Windows pre-close read logs its cap, duration and failure reason", async () => {
+  const rows = [
+    { reason: "table-timeout", budgetMs: 5_000, capMs: 2_875 },
+    { reason: "unread-parent-chain", budgetMs: 5_000, capMs: 2_875 },
+    { reason: "failed", budgetMs: 5_000, capMs: 2_875 },
+    // Plain closes from an older sidecar keep half the budget, whether or not the shared split is larger.
+    { reason: undefined, budgetMs: 1_500, capMs: 625 },
+    { reason: undefined, budgetMs: 5_000, capMs: 2_375 },
+  ] as const;
+  for (const { reason, budgetMs, capMs } of rows) {
+    const { executor, link, client, tableReads, statusReads, replies, diagnostics } = world({ windows: true });
+    const frame = reason === undefined ? request("pane.close", { paneId: "w1:p1" }, budgetMs)
+      : request("pane.close", { paneId: "w1:p1", processCapture: { agentKind: "unknown", maxProcesses: 256 } }, budgetMs);
+    executor.receive(parseSidecarFrame(JSON.stringify(frame)) as ConnectorActionRequestFrame, link);
+    if (reason === "failed") client.calls[0]?.reject(new Error("process info unavailable"));
+    else client.calls[0]?.resolve({ process_info: { shell_pid: 11844, foreground_processes: [] } });
+    tableReads[0]?.resolve(reason === "table-timeout"
+      ? { kind: "failed", reason: "timeout", detail: "table command timed out", durationMs: 123 }
+      : reason === undefined ? tableOk([row(900, 1, "herdr.exe"), row(11844, 900, "powershell.exe")])
+      : tableOk([{ kind: "unread", pid: 11844, parentPid: undefined, basename: undefined, reason: "unread ancestry" }]));
+    await turns(10);
+    const result = JSON.parse(diagnostics.find(message => message.includes('"action":"pane-tree-before-close"')) ?? "null") as Record<string, unknown> | null;
+    assert.deepEqual([result?.status, result?.reason, result?.capMs],
+      reason === undefined ? ["observed", undefined, capMs] : ["unobserved", reason, capMs]);
+    client.calls[1]?.resolve({});
+    await turns(10);
+    assert.equal(statusReads.length, reason === undefined ? 1 : 0);
+    statusReads[0]?.resolve({ status: "read", rows: [] });
+    await turns(10);
+    const reply = replies[0];
+    assert.ok(reply?.outcome === "ok" && reply.action === "pane.close");
+    const capture = reply.result.processCapture;
+    assert.deepEqual(capture?.status === "unobserved" ? capture.reason : capture?.status,
+      reason === "failed" ? undefined : reason ?? "observed", "the stop report gets the read's own reason");
+  }
+});
+
+void test("Windows pane close captures process identity through the shared PowerShell worker", async () => {
+  const transport = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const scripts: string[] = [];
+  const diagnostics: string[] = [];
+  stdin.on("data", (chunk: Buffer) => {
+    const { script, id } = JSON.parse(chunk.toString()) as { script: string; id: number };
+    scripts.push(script);
+    const table = JSON.stringify([{ ProcessId: 11844, ParentProcessId: 900, Name: "shell.exe", CreationDate: "2026-09-27T20:59:59.1234560Z" }]);
+    const answer = { status: "done", queryMs: 29, table: scripts.length === 1 ? table : "" };
+    const output = { id, exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(answer)}\n`, stderr: "" };
+    stdout.write(`cairn-task-result:${JSON.stringify(output)}\n`);
+  });
+  await withSharedPowerShell(async () => {
+    for (const expectedIdentity of [Date.parse("2026-09-27T20:59:59Z") + 123.456, undefined]) {
+      const reply = Promise.withResolvers<ConnectorActionReplyFrame>();
+      const methods: string[] = [];
+      const link = { send: (text: string) => reply.resolve(JSON.parse(text) as ConnectorActionReplyFrame) };
+      const executor = new ActionExecutor({
+        nodeId: NODE_ID, isCurrentLink: () => true, maxBudgetMilliseconds: 10_000, maxOutstandingActions: 4,
+        onDiagnostic: (message) => diagnostics.push(message),
+        wallClock: () => new Date("2026-09-27T21:00:00Z"),
+        client: { request: (_nodeId, method, _params, _expected, options) => {
+          methods.push(method);
+          options?.admission?.admit();
+          options?.onAdmitted?.(7);
+          return Promise.resolve(method === "pane.process_info" ? { process_info: { shell_pid: 11844, foreground_processes: [] } } : {});
+        } },
+        processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096 },
+      });
+      executor.receive(request("pane.close", { paneId: "w1:p1" }, 5000), link);
+      const result = await reply.promise;
+      assert.ok(result.outcome === "ok" && result.action === "pane.close");
+      assert.deepEqual(methods, ["pane.process_info", "pane.close"]);
+      const { processCapture } = result.result;
+      if (expectedIdentity === undefined) {
+        assert.equal(processCapture, undefined);
+      } else {
+        assert.equal(processCapture?.status, "observed");
+        assert.deepEqual(processCapture.processes, [{
+          pid: 11844, parentPid: 900, label: "relationship-unknown",
+          identity: { kind: "valid", startedAtMs: expectedIdentity, basename: "shell.exe" },
+        }]);
+      }
+    }
+  }, { platform: "win32", startProcess: () =>
+    Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") }) });
+  for (const diagnostic of diagnostics.filter(message => message.includes('"action":"pane-tree-before-close"'))) {
+    const capture = JSON.parse(diagnostic) as Record<string, unknown>;
+    assert.ok(typeof capture.queueWaitMs === "number" && capture.queueWaitMs >= 0);
+    assert.equal(capture.queryMs, 29);
+  }
+  assert.equal(diagnostics.filter(message => message.includes('"action":"pane-tree-before-close"')).length, 2);
+  assert.equal(scripts.length, 3);
+  assert.match(scripts[0] ?? "", /Stopwatch\]::StartNew\(\)[\s\S]*Get-CimInstance[\s\S]*queryMs = \$queryClock\.Elapsed\.TotalMilliseconds/u);
+  assert.match(scripts[1] ?? "", /GetProcessById/u, "the check after the close reads only the captured pids in the same session");
+});

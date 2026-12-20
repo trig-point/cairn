@@ -1,0 +1,362 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+
+import {
+  readAgentIdentities,
+  recordAgentIdentity,
+  rewriteIdentityHints,
+  type AgentIdentityRecord,
+} from "../src/agent-identities.ts";
+import { label, sessionRotations, stamp, stampFeedEvent } from "../src/agent-identity-binder.ts";
+import { mergeDispatchRoster } from "../src/dispatch-roster.ts";
+
+const CLAUDE_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+const CODEX_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
+const CLAUDE_SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
+const CODEX_THREAD = "01a0edd0-1c70-7811-96b6-2015f4e5bb85";
+
+function agent(
+  terminal: string,
+  pane: string,
+  kind: "claude" | "codex",
+  session: string | undefined,
+  name: string | null = `${kind}-lane`,
+): RawAgentSnapshot {
+  return {
+    terminal_id: terminal,
+    pane_id: pane,
+    workspace_id: pane.split(":")[0] ?? "w1",
+    agent_status: "idle",
+    agent: kind,
+    name,
+    ...(session === undefined
+      ? {}
+      : { agent_session: { agent: kind, source: `herdr:${kind}`, kind: "id", value: session } }),
+  };
+}
+
+function record(
+  cairnAgentId: string,
+  kind: "claude" | "codex",
+  session: string,
+  hints: Partial<AgentIdentityRecord> = {},
+): AgentIdentityRecord {
+  return {
+    cairnAgentId,
+    herdrSession: "default",
+    agentKind: kind,
+    tuple: { agent: kind, source: `herdr:${kind}`, kind: "id", value: session },
+    launchPaneId: "w1:p1",
+    ...hints,
+  };
+}
+
+const CLAUDE_LIST = { event: "agent.list", agents: [agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)] } as const;
+const RECORDS = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { lastName: "claude-lane" }), record(CODEX_ID, "codex", CODEX_THREAD, { launchPaneId: "w2:p1" })];
+
+void test("a Claude agent binds at detection, when its recorded session is listed once", () => {
+  assert.deepEqual(stamp([agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)], RECORDS), [
+    { cairnAgentId: CLAUDE_ID, status: "bound" },
+  ]);
+});
+
+void test("a Codex agent before its first turn carries no ID and reads unproven in its launch pane", () => {
+  const list = [agent("term-2", "w2:p1", "codex", undefined)];
+  const stamps = stamp(list, RECORDS);
+  assert.deepEqual(stamps, [{ cairnAgentId: null, status: "none" }]);
+  assert.deepEqual(label(list, RECORDS, stamps), [{ cairnAgentId: null, status: "unproven" }]);
+});
+
+void test("a Codex agent binds on the first list that shows its thread after its first turn", () => {
+  assert.deepEqual(stamp([agent("term-2", "w2:p1", "codex", CODEX_THREAD)], RECORDS), [
+    { cairnAgentId: CODEX_ID, status: "bound" },
+  ]);
+});
+
+void test("a herdr rename keeps the ID", () => {
+  const before = stamp([agent("term-1", "w1:p1", "claude", CLAUDE_SESSION, "lane-a")], RECORDS);
+  const after = stamp([agent("term-1", "w1:p1", "claude", CLAUDE_SESSION, "lane-renamed")], RECORDS);
+  assert.deepEqual(after, before);
+  assert.equal(after[0]?.cairnAgentId, CLAUDE_ID);
+});
+
+void test("after a herdr restart a unique resume binds with its new terminal and pane (the 9.12 rule)", () => {
+  const agents = [
+    agent("term-restarted", "w7:p3", "claude", CLAUDE_SESSION, null),
+    agent("term-reused", "w1:p1", "claude", "other-session", null),
+    agent("term-unknown", "w2:p1", "codex", undefined, null),
+  ];
+  const { event, hints } = stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records: RECORDS }, "default");
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.agents.map((row) => [row.cairn_agent_id, row.cairn_agent_id_status, row.name, row.restored_name]),
+    [[CLAUDE_ID, "bound", null, "claude-lane"], [null, "none", null, undefined], [null, "unproven", null, undefined]]);
+  assert.deepEqual(hints, [{ cairnAgentId: CLAUDE_ID, lastBoundTerminalId: "term-restarted", lastBoundPaneId: "w7:p3" }]);
+});
+
+void test("a blank saved name falls back to a unique roster match for the bound identity and pane", () => {
+  const roster = { cairnAgentId: CLAUDE_ID, pane: "w7:p3", parentName: "orch" };
+  const agents = [agent("term-restarted", roster.pane, "claude", CLAUDE_SESSION, null)];
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { lastName: " \t" })];
+  const { event } = stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default");
+  for (const [entries, expected, scenario] of [
+    [[["lane", roster]], "lane", "unique match"],
+    [[["lane", roster], ["other", roster]], undefined, "duplicate matches"],
+    [[["lane", { ...roster, cairnAgentId: CODEX_ID }]], undefined, "wrong identity"],
+    [[["lane", { ...roster, pane: "w7:p4" }]], undefined, "wrong pane"],
+  ] as const) {
+    const merged = mergeDispatchRoster(event, new Map(entries), "mac");
+    assert.equal(merged.event === "agent.list" ? merged.agents[0]?.restored_name : assert.fail(merged.event), expected, scenario);
+  }
+});
+
+void test("two resumes of one conversation, or a tuple listed twice, bind neither", () => {
+  const list = [
+    agent("term-1", "w1:p1", "codex", CODEX_THREAD),
+    agent("term-9", "w9:p1", "codex", CODEX_THREAD),
+  ];
+  assert.deepEqual(stamp(list, RECORDS), [
+    { cairnAgentId: null, status: "unproven" },
+    { cairnAgentId: null, status: "unproven" },
+  ]);
+});
+
+void test("two records holding one tuple bind nothing", () => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION), record(CODEX_ID, "claude", CLAUDE_SESSION)];
+  assert.deepEqual(stamp([agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)], records), [
+    { cairnAgentId: null, status: "unproven" },
+  ]);
+});
+
+void test("a replacement with a new or absent session is never bound", () => {
+  const replacement = agent("term-5", "w1:p1", "claude", "fresh-session");
+  assert.equal(stamp([replacement], RECORDS)[0]?.status, "none");
+});
+
+void test("with an unrotated store, a /clear changes the session, so the agent reads unproven in its last bound terminal", () => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" })];
+  const list = [agent("term-1", "w1:p1", "claude", "26e470f8-3584-4d93-a139-7b1d0b704f1d")];
+  const stamps = stamp(list, records);
+  assert.deepEqual(stamps, [{ cairnAgentId: null, status: "none" }]);
+  assert.deepEqual(label(list, records, stamps), [{ cairnAgentId: null, status: "unproven" }]);
+});
+
+void test("a session of another agent kind never matches a record", () => {
+  const listed: RawAgentSnapshot = {
+    ...agent("term-1", "w1:p1", "codex", undefined),
+    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: CLAUDE_SESSION },
+  };
+  assert.equal(stamp([listed], RECORDS)[0]?.status, "none");
+});
+
+void test("only the list's own herdr session's records are read", () => {
+  const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "ok", records: RECORDS }, "cairn-headless");
+  assert.equal(event.event === "agent.list" ? event.agents[0]?.cairn_agent_id_status : undefined, "none");
+});
+
+void test("an unreadable store stamps every agent store-unreadable with no ID", () => {
+  const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "unreadable", reason: "not JSON" }, "default");
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual([event.agents[0]?.cairn_agent_id, event.agents[0]?.cairn_agent_id_status], [null, "store-unreadable"]);
+});
+
+void test("a finished turn's completion_seq survives stamping, readable store or not", () => {
+  const list = { event: "agent.list", agents: [{ ...CLAUDE_LIST.agents[0], completion_seq: 4785 }] } as const;
+  for (const store of [{ kind: "ok", records: RECORDS }, { kind: "unreadable", reason: "not JSON" }] as const) {
+    const { event } = stampFeedEvent(list, store, "default");
+    assert.ok(event.event === "agent.list");
+    assert.equal(event.agents[0]?.completion_seq, 4785);
+  }
+});
+
+void test("events other than a complete list pass through unstamped", () => {
+  const event = { event: "pane.closed", data: { pane_id: "w1:p1", workspace_id: "w1" } } as const;
+  assert.equal(stampFeedEvent(event, { kind: "ok", records: RECORDS }, "default").event, event);
+});
+
+const BYPASS_LAUNCH = { launchTerminalId: "term-1", permissionMode: "bypass" } as const;
+
+/** The records as a restarted connector reads them: written, hinted and read back through the store file. */
+async function reloaded(t: test.TestContext, records: readonly AgentIdentityRecord[]): Promise<readonly AgentIdentityRecord[]> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-binder-reload-"));
+  t.after(async () => await rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent-identities.json");
+  for (const entry of records) {
+    const { lastBoundTerminalId, lastBoundPaneId, ...launched } = entry;
+    assert.deepEqual(await recordAgentIdentity(path, launched, []), { kind: "recorded" });
+    if (lastBoundTerminalId !== undefined && lastBoundPaneId !== undefined) {
+      await rewriteIdentityHints(path, [{ cairnAgentId: entry.cairnAgentId, lastBoundTerminalId, lastBoundPaneId }]);
+    }
+  }
+  const read = await readAgentIdentities(path);
+  assert.equal(read.kind, "ok");
+  return read.kind === "ok" ? read.records : [];
+}
+
+void test("a bypass agent is marked on its launch terminal while its launch session is listed, and a default record adds nothing", () => {
+  const records = [
+    record(CLAUDE_ID, "claude", CLAUDE_SESSION, BYPASS_LAUNCH),
+    record(CODEX_ID, "codex", CODEX_THREAD, { launchPaneId: "w2:p1", launchTerminalId: "term-2" }),
+  ];
+  const agents = [...CLAUDE_LIST.agents, agent("term-2", "w2:p1", "codex", CODEX_THREAD)];
+  assert.deepEqual(marks(agents, records), ["bypass", undefined]);
+});
+
+void test("a later process in the bypass launch's terminal with a new session never inherits the mark, across a reload", async (t) => {
+  const replacement = agent("term-1", "w1:p1", "claude", "26e470f8-3584-4d93-a139-7b1d0b704f1d", "plain-claude");
+  const beforeFirstBind = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, BYPASS_LAUNCH)];
+  const afterHint = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { ...BYPASS_LAUNCH, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" })];
+  for (const records of [beforeFirstBind, afterHint, await reloaded(t, beforeFirstBind), await reloaded(t, afterHint)]) {
+    assert.deepEqual(marks([replacement], records), [undefined], JSON.stringify(records));
+  }
+});
+
+void test("the launch's session listed on any other terminal carries no mark, even when it binds there", () => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, BYPASS_LAUNCH)];
+  const resumedElsewhere = [agent("term-9", "w9:p1", "claude", CLAUDE_SESSION, null)];
+  assert.deepEqual(stamp(resumedElsewhere, records), [{ cairnAgentId: CLAUDE_ID, status: "bound" }]);
+  assert.deepEqual(marks(resumedElsewhere, records), [undefined]);
+});
+
+const LAUNCH_PROCESS = { pid: 4242, startedAtMs: 1_791_300_000_000 };
+const CLEARED_SESSION = "8f8a9d5e-2b1c-4e3f-9a7b-6c5d4e3f2a1b";
+const PROCESS_LAUNCH = { ...BYPASS_LAUNCH, launchProcess: LAUNCH_PROCESS };
+
+type Reading = Readonly<{ process: Readonly<{ pid: number; startedAtMs: number }>; listedSession: string | undefined }>;
+
+function marks(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  readings: Readonly<Record<string, Reading>> = {},
+): readonly (string | undefined)[] {
+  const stamped = stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default", (terminal: string) => readings[terminal]);
+  assert.ok(stamped.event.event === "agent.list");
+  return stamped.event.agents.map((listed) => listed.permission_mode);
+}
+
+void test("a /clear keeps the mark: the launch's own process, read under the new session, across repeated lists and a reload", async (t) => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, PROCESS_LAUNCH)];
+  const cleared = [agent("term-1", "w1:p1", "claude", CLEARED_SESSION)];
+  const readings = { "term-1": { process: LAUNCH_PROCESS, listedSession: CLEARED_SESSION } };
+  for (const read of [records, records, records, await reloaded(t, records)]) {
+    assert.deepEqual(marks(cleared, read, readings), ["bypass"], JSON.stringify(read));
+  }
+});
+
+void test("a replacement process in the launch terminal is unmarked, with a new session or the launch's own", () => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, PROCESS_LAUNCH)];
+  const replacement = { pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs + 60_000 };
+  for (const session of [CLEARED_SESSION, CLAUDE_SESSION]) {
+    const readings = { "term-1": { process: replacement, listedSession: session } };
+    assert.deepEqual(marks([agent("term-1", "w1:p1", "claude", session)], records, readings), [undefined], session);
+  }
+});
+
+const DEFAULT_LAUNCH = { launchTerminalId: "term-1" } as const;
+
+void test("a default launch's process is recorded from a reading under its own session, and it never gets the Bypass mark", () => {
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, DEFAULT_LAUNCH)];
+  const agents = [agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)];
+  const readings = { "term-1": { process: LAUNCH_PROCESS, listedSession: CLAUDE_SESSION } };
+  const stamped = stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default", (terminal: string) => readings[terminal as "term-1"]);
+  assert.deepEqual(stamped.launchProcesses.map((update) => [update.cairnAgentId, update.launchProcess]), [[CLAUDE_ID, LAUNCH_PROCESS]]);
+  assert.deepEqual(marks(agents, records, readings), [undefined]);
+});
+
+const NEW_CODEX_THREAD = "01a25770-aaaa-7bbb-8ccc-0123456789ab";
+const ROTATING = { ...DEFAULT_LAUNCH, launchProcess: LAUNCH_PROCESS, launchId: "launch-1" } as const;
+const OTHER_PROCESS = { pid: 1, startedAtMs: 1 };
+
+function rotationsFor(
+  agents: readonly RawAgentSnapshot[],
+  records: readonly AgentIdentityRecord[],
+  reading: Reading | "none" = { process: LAUNCH_PROCESS, listedSession: CLEARED_SESSION },
+) {
+  return sessionRotations(agents, records, (terminal) => (terminal === "term-1" && reading !== "none" ? reading : undefined));
+}
+
+function rotationTo(base: AgentIdentityRecord, session: string) {
+  return [{
+    cairnAgentId: base.cairnAgentId, fromTuple: base.tuple, tuple: { ...base.tuple, value: session },
+    launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1",
+  }];
+}
+
+void test("a record follows its own process to a new session, and any ambiguity emits nothing", () => {
+  const base = record(CLAUDE_ID, "claude", CLAUDE_SESSION, ROTATING);
+  const cleared = agent("term-1", "w1:p1", "claude", CLEARED_SESSION);
+  const sibling = record(CODEX_ID, "claude", "other-session", ROTATING);
+  const reading = (process: Reading["process"], listedSession = CLEARED_SESSION): Reading => ({ process, listedSession });
+  const table: ReadonlyArray<readonly [string, readonly RawAgentSnapshot[], readonly AgentIdentityRecord[], Reading | "none" | undefined, boolean]> = [
+    ["same process", [cleared], [base], undefined, true],
+    ["pane reuse with an older record", [cleared], [record(CODEX_ID, "claude", "older", { ...ROTATING, launchProcess: OTHER_PROCESS }), base], undefined, true],
+    ["new pid", [cleared], [base], reading({ pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs }), false],
+    ["same pid, new start", [cleared], [base], reading({ pid: LAUNCH_PROCESS.pid, startedAtMs: LAUNCH_PROCESS.startedAtMs + 1 }), false],
+    ["reading taken under the old session", [cleared], [base], reading(LAUNCH_PROCESS, CLAUDE_SESSION), false],
+    ["failed or missing reading", [cleared], [base], "none", false],
+    ["two records match", [cleared], [base, sibling], undefined, false],
+    ["new session listed twice", [cleared, agent("term-2", "w2:p1", "claude", CLEARED_SESSION)], [base], undefined, false],
+    ["new session held by another record", [cleared], [base, record(CODEX_ID, "claude", CLEARED_SESSION)], undefined, false],
+    ["old session bound elsewhere", [cleared, agent("term-9", "w9:p1", "claude", CLAUDE_SESSION)], [base], undefined, false],
+    ["two unmatched agents on one record", [cleared, agent("term-1", "w1:p2", "claude", "third-session")], [base], undefined, false],
+    ["rotated before its process was recorded", [cleared], [record(CLAUDE_ID, "claude", CLAUDE_SESSION, DEFAULT_LAUNCH)], undefined, false],
+  ];
+  for (const [name, agents, records, read, emits] of table) {
+    assert.deepEqual(rotationsFor(agents, records, read), emits ? rotationTo(base, CLEARED_SESSION) : [], name);
+  }
+  const codex = record(CODEX_ID, "codex", CODEX_THREAD, ROTATING);
+  const rotated = [agent("term-1", "w1:p1", "codex", NEW_CODEX_THREAD)];
+  const codexReading = reading(LAUNCH_PROCESS, NEW_CODEX_THREAD);
+  assert.deepEqual(rotationsFor(rotated, [codex], codexReading), rotationTo(codex, NEW_CODEX_THREAD), "codex");
+  const pinned = { ...codex, codexProfileDigest: "a".repeat(64) };
+  assert.deepEqual(rotationsFor(rotated, [pinned], codexReading), [], "a profile-pinned record keeps its session");
+  const geminiBase: AgentIdentityRecord = {
+    ...base,
+    agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: CLAUDE_SESSION },
+  };
+  const geminiCleared: RawAgentSnapshot = {
+    ...cleared,
+    agent: "agy",
+    agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: CLEARED_SESSION },
+  };
+  assert.deepEqual(rotationsFor([geminiCleared], [geminiBase]), rotationTo(geminiBase, CLEARED_SESSION), "gemini lists as agy");
+  assert.equal(stampFeedEvent({ event: "agent.list", agents: [] }, { kind: "unreadable", reason: "x" }, "default").sessionRotations.length, 0);
+});
+
+void test("a restarted process that resumes the rotated session loses the Bypass mark once its reading arrives", () => {
+  const rotatedRecord = record(CLAUDE_ID, "claude", CLEARED_SESSION, { ...PROCESS_LAUNCH, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
+  const resumed = [agent("term-1", "w1:p1", "claude", CLEARED_SESSION)];
+  const replacement = { pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs + 60_000 };
+  assert.deepEqual(marks(resumed, [rotatedRecord]), ["bypass"], "before a reading, the session fallback stays as today");
+  assert.deepEqual(marks(resumed, [rotatedRecord], { "term-1": { process: replacement, listedSession: CLEARED_SESSION } }), [undefined]);
+});
+
+void test("a Gemini record matches Herdr's agy agent and antigravity_cli session source", () => {
+  const geminiRecord: AgentIdentityRecord = {
+    cairnAgentId: CLAUDE_ID,
+    herdrSession: "default",
+    agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: CLAUDE_SESSION },
+    launchPaneId: "w1:p1",
+    ...BYPASS_LAUNCH,
+  };
+  const listed: RawAgentSnapshot = {
+    terminal_id: "term-1",
+    pane_id: "w1:p1",
+    workspace_id: "w1",
+    agent_status: "idle",
+    agent: "agy",
+    name: "agy-lane",
+    agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: CLAUDE_SESSION },
+  };
+  assert.deepEqual(stamp([listed], [geminiRecord]), [{ cairnAgentId: CLAUDE_ID, status: "bound" }]);
+  assert.deepEqual(marks([listed], [geminiRecord]), ["bypass"]);
+  const unproven: RawAgentSnapshot = { ...listed, agent_session: null };
+  assert.deepEqual(label([unproven], [geminiRecord], stamp([unproven], [geminiRecord])), [
+    { cairnAgentId: null, status: "unproven" },
+  ]);
+});

@@ -1,0 +1,715 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { approachVerdict, classifyCompletedReview, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+  type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
+import { parseApproachOptions } from "../src/review-panel/approach.ts";
+import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
+import { calibrationPanelIdentity, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { buildPanelEnvelope, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
+import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
+
+const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+const fixtureBirth = "fixture-process";
+
+function fixtureHost(now = () => 100, inspect = () => fixtureBirth) {
+  return { boot: reviewBootIdentity(), wall: () => 100, now, inspect };
+}
+
+function calibrationHost(now: () => number, inspect?: () => string, wall = now) {
+  return { ...fixtureHost(now, inspect), wall, observeLaunches: () => ({ complete: true, live: [],
+    baseline: { identities: new Set<string>(), groups: new Set<number>() } }) };
+}
+
+async function admissionFixture(context: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-admission-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, "admission");
+  await provisionReviewAdmission("review-fixture", directory);
+  return directory;
+}
+
+function snapshotService(directory: string): ReviewAdmissionService {
+  return { directory, nodeId: "review-fixture", uid: process.geteuid!() };
+}
+
+function approvalFixture(
+  profile: ReviewProfileInput = { seatIds: ["qwen3.8-gw"], gatewayUrl: "http://127.0.0.1:8123/v1" },
+  limits = { maxConcurrentPanels: 2, minStartSpacingMs: 10, expiresAt: 200 },
+) {
+  const resolved = reviewPanelProfile(profile);
+  const evidence = Buffer.from("approved fixture measurement");
+  const measurement = { workloadVersion: resolved.workloadVersion, rosterVersion: resolved.rosterVersion,
+    maxConcurrentPanels: limits.maxConcurrentPanels, minStartSpacingMs: limits.minStartSpacingMs,
+    measuredAt: 99, expiresAt: limits.expiresAt, evidenceRef: createHash("sha256").update(evidence).digest("hex") };
+  const measurementDigest = createHash("sha256").update(JSON.stringify(measurement)).digest("hex");
+  return { key: resolved.key, approval: { nodeId: "review-fixture", profile, measurement, measurementDigest }, evidence };
+}
+
+function requestSandbox(context: TestContext) {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
+  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH };
+  process.env.XDG_STATE_HOME = scratch;
+  process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  delete process.env.CRITIC_BILLING;
+  context.after(() => {
+    if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
+    if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
+    if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const prompt = join(scratch, "focus.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const args = (id: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", scratch, "--base-remote", "fixture", "--include", "qwen3.8"];
+  return { scratch, prompt, args };
+}
+
+function approachArgs(file: string, id: string) {
+  return ["--mode", "approach", "--prompt-file", file, "--request-id", id, "--ticket", "CAI-4327", "--round", "R1", "--include", "muse-wonder"];
+}
+
+void test("approach accepts brief-only rounds and requires a full commit for repository evidence", () => {
+  const args = approachArgs("brief.md", "approach-args");
+  assert.throws(() => parseApproachOptions([...args, "--repo", "."]), /full --commit SHA/u);
+  assert.throws(() => parseApproachOptions([...args, "--commit=abc"]), /full --commit SHA/u);
+  assert.throws(() => parseApproachOptions([...args, "--include", "muse-wonder"]), /unique approach/u);
+  assert.throws(() => parseApproachOptions([...args, "--timeout-ms", "0"]), /--timeout-ms/u);
+  assert.throws(() => parseApproachOptions(args.slice(0, 4)), /--request-id/u);
+  assert.throws(() => calibrationPanelIdentity(args), /mode/u);
+  const options = parseApproachOptions(args);
+  if (options === "help") assert.fail("Expected approach options");
+  assert.equal(options.round, "R1");
+  assert.deepEqual(options.seats.map(seat => seat.id), ["muse-wonder"]);
+  const commit = "d".repeat(40);
+  const repository = parseApproachOptions([...args, "--repo", ".", "--commit", commit]);
+  if (repository === "help") assert.fail("Expected approach options");
+  assert.deepEqual(repository.repository, { path: process.cwd(), commit });
+  assert.throws(() => parseApproachOptions([...args.slice(0, -1), "qwen3.8", "--repo", ".", "--commit", commit]), /needs a CLI seat/u);
+});
+
+void test("approach preserves the verdict formats for all three rounds", () => {
+  assert.equal(approachVerdict("Reason\nAPPROVE\n", "R1"), "APPROVE");
+  assert.equal(approachVerdict("F1: AGREE\nREVISE Change the command", "R2"), "REVISE Change the command");
+  assert.equal(approachVerdict("CHOICE: AC-EQUIVALENT\nWHY: Same effect.", "R3"), "CHOICE: AC-EQUIVALENT\nWHY: Same effect.");
+  assert.equal(approachVerdict("VERDICT: UNSOUND\nTOP-CONCERN: Missing result.", "R3"), "VERDICT: UNSOUND\nTOP-CONCERN: Missing result.");
+  assert.equal(approachVerdict("VERDICT: SHIP", "R1"), undefined);
+  assert.equal(approachVerdict("CHOICE: A", "R3"), undefined);
+  assert.equal(approachVerdict("APPROVE\nREVISE Change the command", "R2"), undefined);
+  assert.equal(approachVerdict("CHOICE: A\nWHY: First.\nCHOICE: B\nWHY: Second.", "R3"), undefined);
+});
+
+void test("approach replays an in-flight ID and starts a separate run for a new ID", posix, async context => {
+  const { prompt, args } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const owner = await ReviewAdmission.open(directory, fixtureHost());
+  const waiter = await ReviewAdmission.open(directory, fixtureHost());
+  const atFinish = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const sawWait = Promise.withResolvers<string>();
+  const finish = owner.finish.bind(owner);
+  context.mock.method(owner, "finish", async (...parameters: Parameters<typeof finish>) => {
+    atFinish.resolve();
+    await release.promise;
+    return finish(...parameters);
+  });
+  const admit = waiter.admit.bind(waiter);
+  context.mock.method(waiter, "admit", (...parameters: Parameters<typeof admit>) => {
+    const state = admit(...parameters);
+    sawWait.resolve(state.kind);
+    return state;
+  });
+  const output: string[] = [];
+  const retry: string[] = [];
+  const runId = "approach-first";
+  const first = runReviewPanelCommand(approachArgs(prompt, runId), line => output.push(line), { openAdmission: () => Promise.resolve(owner) });
+  await Promise.race([atFinish.promise, first.then(exit => assert.fail(`Owner stopped before finish: ${exit}`))]);
+  const second = runReviewPanelCommand(approachArgs(prompt, runId), line => retry.push(line), { openAdmission: () => Promise.resolve(waiter) });
+  let waiterState: string;
+  try {
+    waiterState = await Promise.race([sawWait.promise, second.then(exit => assert.fail(`Retry stopped before admission: ${exit}`))]);
+  } finally { release.resolve(); }
+  assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+  assert.equal(waiterState, "wait");
+  assert.deepEqual(retry, output);
+  const receipt = JSON.parse(output[0]!) as { runId: string; seats: { exitCode: number; path: string }[] };
+  assert.equal(receipt.runId, runId);
+  const artifact = receipt.seats[0]!;
+  assert.equal(artifact.exitCode, 3);
+  assert.match(readFileSync(artifact.path, "utf8"), /^SEAT_STATUS: UNAVAILABLE Muse launcher is unavailable$/mu);
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
+  assert.equal(await runReviewPanelCommand(args(runId), () => assert.fail("Cross-mode replay"), execution), 2);
+  assert.equal(await runReviewPanelCommand(approachArgs(prompt, "approach-new"), line => output.push(line), execution), 0);
+  assert.deepEqual(readdirSync(resolveReviewRunsRoot()).sort(), [runId, "approach-new"]);
+  writeFileSync(artifact.path, "Changed artifact\n");
+  assert.equal(await runReviewPanelCommand(approachArgs(prompt, runId), () => assert.fail("Corrupt artifact replay"), execution), 2);
+  assert.equal(readFileSync(artifact.path, "utf8"), "Changed artifact\n");
+});
+
+void test("approach refuses an invalid repository before publishing a receipt", posix, async context => {
+  const { prompt, scratch } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const request = [...approachArgs(prompt, "invalid-repo"), "--repo", scratch, "--commit", "a".repeat(40)];
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
+  assert.equal(await runReviewPanelCommand(request, () => {}, execution), 2);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "invalid-repo")), false);
+});
+
+void test("approach publishes artifacts before recording success", posix, async context => {
+  const { prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const owner = await ReviewAdmission.open(directory, fixtureHost());
+  const runId = "approach-crash";
+  const runDir = join(resolveReviewRunsRoot(), runId);
+  context.mock.method(owner, "finish", () => { throw new Error("Interrupted before success record"); });
+  const command = approachArgs(prompt, runId);
+  const output = () => assert.fail("Published an uncommitted receipt");
+  assert.equal(await runReviewPanelCommand(command, output, { openAdmission: () => Promise.resolve(owner) }), 2);
+  const manifest = readReviewRunManifest(runDir);
+  assert.equal(manifest.kind, "ok");
+  assert.equal(manifest.manifest.status, "completed");
+  const artifact = join(runDir, "muse-wonder.md");
+  const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
+  assert.equal(await runReviewPanelCommand(command, output, execution), 2);
+  assert.equal(createHash("sha256").update(readFileSync(artifact)).digest("hex"), digest);
+});
+
+void test("rejects an API stage outside the credential budget and invalid seat IDs", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "options-check", "--include", "qwen3.8,musewonder-1.0"];
+  const options = parseReviewPanelOptions(args);
+  if (options === "help") assert.fail("Expected review options");
+  assert.deepEqual(options.seats.map(seat => seat.id), ["musewonder-1.0", "qwen3.8-gw"]);
+  assert.equal(options.timeoutMs, 1_200_000);
+  assert.throws(() => parseReviewPanelOptions([...args, "--timeout-ms", "1200001"]), /--timeout-ms/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]), /Unknown or retired seat/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8,musewonder-1.0"]), /selection is empty/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--disposition", "needs-rewrite"]), /surviving requirements/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--base-remote", " "]), /base remote/u);
+  assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
+});
+
+void test("the default panel leaves out opt-in seats that --include still selects", () => {
+  const seatIds = (...extra: string[]) => { const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "default-seats", ...extra]); return options === "help" ? [] : options.seats.map(seat => seat.id); };
+  const defaultGateway = process.platform === "win32" ? [] : ["qwen3.8-gw"];
+  assert.deepEqual([seatIds().filter(id => /^(?:glm|kimik3|ember1|qwen3\.8)-gw$/u.test(id)), seatIds("--include", "kimik3")], [defaultGateway, ["kimik3-gw"]]);
+});
+
+function routeRecord(seats: readonly PanelSeatResult[]) {
+  return JSON.parse(JSON.stringify(buildPanelEnvelope(seats, {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+    billing: { detected: "work", requested: "work", overridden: false, useGateway: true, chargedPools: [], warnings: [] },
+    selectedSeatIds: seats.map(({ seat }) => seat.id), expectedSeats: seats.length,
+  }))) as PanelEnvelope;
+}
+
+const unavailableSeat = {
+  startedAt: "2026-12-10T00:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: true,
+  outcome: { status: "unavailable", reason: "Seat route unavailable" },
+} as const satisfies Omit<PanelSeatResult, "seat">;
+
+void test("records the shared gateway endpoint for both timed-out seats", () => {
+  const baseUrl = "http://127.0.0.1:8123/v1";
+  const seats = ["qwen3.8-gw", "glm-gw"].map(id => ({
+    ...unavailableSeat, route: { kind: "gateway" as const, baseUrl },
+    seat: { id, displayName: id, model: id, metered: true, transport: "agentic-harness" as const },
+  }));
+  const record = routeRecord(seats);
+  assert.deepEqual(record.seats.map(({ id, outcome }) => ({ id, ...outcome })), [
+    { id: "qwen3.8-gw", ...unavailableSeat.outcome, verdict: null, routeKind: "gateway", endpoint: baseUrl },
+    { id: "glm-gw", ...unavailableSeat.outcome, verdict: null, routeKind: "gateway", endpoint: baseUrl },
+  ]);
+  assert.equal(adaptReviewEnvelope(record, { "qwen3.8-gw": "", "glm-gw": "" }).ok, true);
+});
+
+void test("strips endpoint userinfo before storing a seat result", () => {
+  const seat = {
+    ...unavailableSeat, route: { kind: "direct" as const, baseUrl: "https://example-user:example-password@127.0.0.1/v1beta/openai" },
+    seat: { id: "gemini", displayName: "Gemini", model: "gemini", metered: true, transport: "agentic-harness" as const },
+  };
+  assert.deepEqual(routeRecord([seat]).seats[0]?.outcome, {
+    ...unavailableSeat.outcome, verdict: null, routeKind: "direct", endpoint: "https://127.0.0.1/v1beta/openai",
+  });
+});
+
+void test("counts a substantive review and excludes a verdict-only reply", () => {
+  assert.equal(classifyCompletedReview("VERDICT: SHIP", null).status, "under_delivered");
+  assert.equal(classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null).status, "reviewed");
+});
+
+void test("writes a complete failed census under private run and sidecar parents", posix, async (context) => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-review-command-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const priorState = process.env.XDG_STATE_HOME;
+  const priorBilling = process.env.CRITIC_BILLING;
+  process.env.XDG_STATE_HOME = scratch;
+  delete process.env.CRITIC_BILLING;
+  context.after(() => {
+    if (priorState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = priorState;
+    if (priorBilling === undefined) delete process.env.CRITIC_BILLING; else process.env.CRITIC_BILLING = priorBilling;
+  });
+  const directory = await admissionFixture(context);
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
+  const root = resolveReviewRunsRoot();
+  const sidecarRoot = join(scratch, "sidecars");
+  for (const path of [root, sidecarRoot]) {
+    mkdirSync(path, { recursive: true });
+    if (process.platform !== "win32") chmodSync(path, 0o755);
+  }
+  const prompt = join(scratch, "focus.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const output: string[] = [];
+  const args = ["--prompt-file", prompt, "--request-id", "census-request", "--repo", scratch, "--base-remote", "fixture",
+    "--include", "qwen3.8,musewonder-1.0", "--sidecar-dir", sidecarRoot];
+  process.env.CRITIC_BILLING = "wrok";
+  assert.equal(await runReviewPanelCommand(args, line => output.push(line), execution), 2);
+  assert.deepEqual(readdirSync(root), []);
+  assert.equal(output.length, 0);
+  delete process.env.CRITIC_BILLING;
+  assert.equal(await runReviewPanelCommand(args, line => output.push(line), execution), 2);
+  assert.equal(output.length, 1);
+  const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+  assert.equal(envelope.panelStatus, "failed");
+  assert.equal(envelope.headSha, null);
+  assert.equal(envelope.baseRef, "refs/remotes/fixture/main");
+  assert.deepEqual(envelope.selectedSeatIds, ["musewonder-1.0", "qwen3.8-gw"]);
+  assert.deepEqual(envelope.seats.map(seat => [seat.id, seat.outcome.status, seat.outcome.routeKind]),
+    [["musewonder-1.0", "config_error", "host"], ["qwen3.8-gw", "config_error", "gateway"]]);
+  const [runId] = readdirSync(root);
+  const manifest = readReviewRunManifest(join(root, runId!));
+  assert.equal(manifest.kind, "ok");
+  assert.equal(manifest.manifest.status, "failed");
+  assert.deepEqual(manifest.manifest.selectedSeatIds, envelope.selectedSeatIds);
+  assert.equal(envelope.sidecarRunDir, join(sidecarRoot, runId!));
+  for (const seat of envelope.seats) {
+    assert.deepEqual(JSON.parse(readFileSync(join(envelope.sidecarRunDir, `${seat.id}.json`), "utf8")), seat);
+  }
+  if (process.platform !== "win32") {
+    for (const path of [root, sidecarRoot]) assert.equal(statSync(path).mode & 0o777, 0o700);
+  }
+});
+
+async function rulesRound(context: TestContext, rules: string | undefined) {
+  const { args, scratch } = requestSandbox(context);
+  const home = join(scratch, "home");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  const rulesFile = join(home, ".claude", "AGENTS.md");
+  if (rules !== undefined) writeFileSync(rulesFile, rules);
+  const priorHome = process.env.HOME;
+  process.env.HOME = home;
+  context.after(() => { if (priorHome === undefined) delete process.env.HOME; else process.env.HOME = priorHome; });
+  const directory = await admissionFixture(context);
+  const output: string[] = [];
+  const run = (id: string) => runReviewPanelCommand(args(id), line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  return { rulesFile, output, run, warnings: async (id: string) => { await run(id); return (JSON.parse(output[0]!) as PanelEnvelope).billing.warnings; } };
+}
+
+void test("a missing installed shared rules file is named once in the round's billing warnings", posix, async context => {
+  const round = await rulesRound(context, undefined);
+  assert.deepEqual(await round.warnings("shared-rules-missing"),
+    [`Shared agent rules not offered: ${round.rulesFile} is missing, empty, too large or unreadable`]);
+});
+
+void test("an ordinary panel records the digest of the installed shared rules", posix, async context => {
+  const rules = "Never duplicate a constant.\n";
+  const round = await rulesRound(context, rules);
+  assert.deepEqual(await round.warnings("shared-rules-present"), [`Shared agent rules read, sha256 ${createHash("sha256").update(rules).digest("hex")}`]);
+});
+
+void test("a rules update does not change the request fingerprint of a same-request retry", posix, async context => {
+  const round = await rulesRound(context, "Never duplicate a constant.\n");
+  const exitCode = await round.run("shared-rules-retry");
+  writeFileSync(round.rulesFile, "Never duplicate a constant, and never inline the rules.\n");
+  assert.equal(await round.run("shared-rules-retry"), exitCode);
+  assert.equal(round.output[1], round.output[0]);
+});
+
+void test("refuses a replacement admission database even when its contents match", posix, async context => {
+  const directory = await admissionFixture(context);
+  await provisionReviewAdmission("review-fixture", directory);
+  const database = join(directory, "admission.sqlite");
+  renameSync(database, join(directory, "original.sqlite"));
+  writeFileSync(database, readFileSync(join(directory, "original.sqlite")), { mode: 0o600 });
+  await assert.rejects(ReviewAdmission.open(directory, fixtureHost()), /ownership unknown/u);
+});
+
+void test("refuses an orphaned launch intent in installed state", posix, async context => {
+  const directory = await admissionFixture(context);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { enableForeignKeyConstraints: false });
+  try { database.prepare("INSERT INTO launches (run) VALUES ('missing')").run(); }
+  finally { database.close(); }
+  await assert.rejects(ReviewAdmission.open(directory, fixtureHost()), /ownership unknown/u);
+});
+
+void test("matches a stepped reservation model for caps and start spacing", posix, async context => {
+  const directory = await admissionFixture(context);
+  let now = 100;
+  const admission = await ReviewAdmission.open(directory, fixtureHost(() => now));
+  const reader = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  context.after(() => { reader.close(); admission.close(); });
+  const phase = (id: string) => reader.prepare("SELECT phase FROM panels WHERE id=?").get(id)?.phase;
+  const { key, approval, evidence } = approvalFixture();
+  admission.activateCalibration({ ...snapshotService(directory), profile: approval.profile }, approval, evidence);
+  const signal = new AbortController().signal;
+  await admission.reserve("first", key, signal);
+  await admission.launch("first", signal, record => record(process.pid));
+  admission.endBurst("first");
+  for (const elapsed of [0, 9, 10]) {
+    now = 100 + elapsed;
+    const contender = new AbortController();
+    const waiting = admission.reserve("second", key, contender.signal);
+    assert.equal(phase("second"), elapsed < 10 ? "queued" : "reserved");
+    if (elapsed < 10) {
+      contender.abort();
+      await assert.rejects(waiting, { name: "AbortError" });
+    } else await waiting;
+  }
+  await admission.launch("second", signal, record => record(process.pid));
+  admission.endBurst("second");
+  now += 10;
+  const contender = new AbortController();
+  const waiting = admission.reserve("third", key, contender.signal);
+  assert.equal(phase("third"), "queued");
+  contender.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+});
+
+void test("reclaims a dead reservation and retains an unresolved launch", posix, async context => {
+  const directory = await admissionFixture(context);
+  let identity = "holder";
+  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
+  context.after(() => admission.close());
+  const signal = new AbortController().signal;
+  await admission.reserve("before-spawn", "unknown", signal);
+  identity = "successor";
+  await admission.reserve("after-reclaim", "unknown", signal);
+  await admission.launch("after-reclaim", signal, () => {});
+  identity = "another-successor";
+  await assert.rejects(admission.reserve("cannot-reclaim", "unknown", signal), /ownership unknown/u);
+});
+
+void test("retains calibration exclusivity through stop and recovery", posix, async context => {
+  const directory = await admissionFixture(context);
+  let now = 100;
+  let owner = fixtureBirth;
+  const admission = await ReviewAdmission.open(directory, calibrationHost(() => now, () => owner));
+  context.after(() => admission.close());
+  const signal = new AbortController().signal;
+  const step = await admission.reserveCalibration({ approval: "one", maxConcurrentPanels: 2, totalStarts: 1,
+    spacingMs: 0, durationMs: 50, recoveryMs: 10 }, signal);
+  assert.throws(() => admission.finishCalibration(step, []), /recovery pending/u);
+  await admission.reserve("calibration", "unknown", signal, step);
+  await admission.launch("calibration", signal, record => record(process.pid));
+  await admission.finish("calibration", false);
+  const { stoppedBy, drainedAt } = await superviseReviewCalibration(admission, step, signal, () => false);
+  assert.equal(stoppedBy, "safety");
+  await assert.rejects(admission.launch("calibration", signal, () => assert.fail("spawned after stop")), /calibration stopped/u);
+  const regular = new AbortController();
+  const waiting = admission.reserve("waiting", "unknown", regular.signal);
+  regular.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  now += 10;
+  const healthy = [{ at: drainedAt, healthy: true }, { at: now, healthy: true }];
+  assert.throws(() => admission.finishCalibration(step, [{ ...healthy[0]!, healthy: false }, healthy[1]!]), /recovery pending/u);
+  owner = "different-owner";
+  assert.throws(() => admission.finishCalibration(step, healthy), /owner changed/u);
+  owner = fixtureBirth;
+  const digest = admission.finishCalibration(step, healthy);
+  const receipt = JSON.parse(readFileSync(join(directory, `recovery-${step}.json`), "utf8")) as
+    { launches: { pid: number }[]; drainedAt: number };
+  assert.match(digest, /^[a-f0-9]{64}$/u);
+  assert.equal(receipt.launches[0]?.pid, process.pid);
+  assert.equal(receipt.drainedAt, drainedAt);
+  await admission.reserve("regular", "unknown", signal);
+});
+
+void test("closes the calibration launch gate on lease loss or wall expiry", posix, async context => {
+  const directory = await admissionFixture(context);
+  let now = 100;
+  let wall = 100;
+  let finalCheck = false;
+  let clockReads = 0;
+  const admission = await ReviewAdmission.open(directory, calibrationHost(
+    () => finalCheck && ++clockReads > 2 ? now + 3_000 : now, undefined, () => wall));
+  context.after(() => admission.close());
+  const signal = new AbortController().signal;
+  for (const expiry of ["lease", "wall"] as const) {
+    const step = await admission.reserveCalibration({ approval: "one", maxConcurrentPanels: 1, totalStarts: 1,
+      spacingMs: 0, durationMs: 10_000, recoveryMs: 1 }, signal);
+    await admission.reserve(expiry, "unknown", signal, step);
+    if (expiry === "lease") {
+      finalCheck = true;
+      await assert.rejects(admission.launch(expiry, signal, () => assert.fail("preparation started after intent"), "preparation"),
+        /calibration stopped/u);
+      finalCheck = false;
+      assert.equal(admission.calibrationLaunches(step)[0]?.pid, 0);
+      now += 3_000;
+    } else wall += 10_000;
+    assert.equal(admission.renewCalibration(step), false);
+    await assert.rejects(admission.launch(expiry, signal, () => assert.fail("preparation started"), "preparation"), /calibration stopped/u);
+    assert.throws(() => admission.assertCalibrationRunning(expiry), /calibration stopped/u);
+    await admission.finish(expiry, true);
+    const drainedAt = admission.markCalibrationDrained(step);
+    now += 1;
+    admission.finishCalibration(step, [{ at: drainedAt, healthy: true }, { at: now, healthy: true }]);
+  }
+  const interrupted = await admission.reserveCalibration({ approval: "interrupted", maxConcurrentPanels: 1,
+    totalStarts: 1, spacingMs: 0, durationMs: 100, recoveryMs: 1 }, signal);
+  await admission.reserve("interrupted", "unknown", signal, interrupted);
+  await admission.launch("interrupted", signal, record => record(process.pid), "preparation");
+  const successor = await ReviewAdmission.open(directory, calibrationHost(() => now, () => "new-owner"));
+  context.after(() => successor.close());
+  const contender = new AbortController();
+  const waiting = successor.reserve("regular", "unknown", contender.signal);
+  contender.abort();
+  await assert.rejects(waiting, /ownership unknown/u);
+  assert.equal(admission.calibrationLaunches(interrupted)[0]?.pid, process.pid);
+});
+
+void test("keeps preparation and calibration spacing out of regular admission", posix, async context => {
+  const directory = await admissionFixture(context);
+  let now = 100;
+  const admission = await ReviewAdmission.open(directory, calibrationHost(() => now));
+  const reader = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  context.after(() => { reader.close(); admission.close(); });
+  const signal = new AbortController().signal;
+  const { key, approval, evidence } = approvalFixture(undefined,
+    { maxConcurrentPanels: 1, minStartSpacingMs: 200, expiresAt: 1_000 });
+  admission.activateCalibration({ ...snapshotService(directory), profile: approval.profile }, approval, evidence);
+  await admission.reserve("regular", key, signal);
+  await admission.launch("regular", signal, record => record(process.pid));
+  await admission.finish("regular", true);
+  const step = await admission.reserveCalibration({ approval: "step", maxConcurrentPanels: 2, totalStarts: 2,
+    spacingMs: 10, durationMs: 60, recoveryMs: 1 }, signal);
+  await admission.reserve("first", "unknown", signal, step);
+  await admission.launch("first", signal, record => record(process.pid), "preparation");
+  assert.equal(reader.prepare("SELECT budget FROM steps WHERE id=?").get(step)?.budget, 2);
+  await admission.launch("first", signal, record => record(process.pid));
+  admission.endBurst("first");
+  now += 9;
+  const early = new AbortController();
+  const waiting = admission.reserve("early", "unknown", early.signal, step);
+  early.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  now += 1;
+  await admission.reserve("second", "unknown", signal, step);
+  await admission.launch("second", signal, record => record(process.pid));
+  assert.equal(reader.prepare("SELECT budget FROM steps WHERE id=?").get(step)?.budget, 0);
+  await assert.rejects(admission.reserve("past-budget", "unknown", signal, step), /calibration stopped/u);
+  assert.equal(reader.prepare("SELECT spacing FROM authority").get()?.spacing, 200);
+  assert.equal(reader.prepare("SELECT stamp FROM steps WHERE id=?").get(step)?.stamp, now);
+});
+
+void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
+  const { scratch, prompt, args } = requestSandbox(context);
+  const directory = join(scratch, "admission");
+  const outputs: string[] = [];
+  const run = (id: string) => runReviewPanelCommand(args(id), line => outputs.push(line),
+    { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(await run("first-request"), 2);
+  assert.equal(outputs.length, 0);
+  assert.equal(existsSync(resolveReviewRunsRoot()), false);
+  await provisionReviewAdmission("review-fixture", directory);
+  assert.equal(await run("first-request"), 2);
+  assert.equal(await run("first-request"), 2);
+  assert.equal(outputs.length, 2);
+  assert.equal(outputs[1], outputs[0]);
+  assert.deepEqual(readdirSync(resolveReviewRunsRoot()), ["first-request"]);
+  writeFileSync(prompt, "Check a different change.");
+  assert.equal(await run("first-request"), 2);
+  assert.equal(outputs.length, 2);
+  assert.equal(await run("second-request"), 2);
+  assert.deepEqual(readdirSync(resolveReviewRunsRoot()).sort(), ["first-request", "second-request"]);
+});
+
+void test("keeps calibration runs and sidecars out of production history", posix, async context => {
+  const { scratch, args } = requestSandbox(context);
+  const directory = join(scratch, "admission");
+  await provisionReviewAdmission("review-fixture", directory);
+  const host = calibrationHost(() => 100);
+  const openAdmission = () => ReviewAdmission.open(directory, host);
+  const admission = await openAdmission();
+  context.after(() => admission.close());
+  const production = "production-run";
+  assert.equal(await runReviewPanelCommand(args(production), () => {}, { openAdmission }), 2);
+  const prodManifest = join(resolveReviewRunsRoot(), production, "run.json");
+  const before = readFileSync(prodManifest);
+  const step = await admission.reserveCalibration({ approval: "fixture", maxConcurrentPanels: 1, totalStarts: 1,
+    spacingMs: 0, durationMs: 1_000, recoveryMs: 1 }, new AbortController().signal);
+  const artifactRoot = join(directory, "results");
+  const calibration = [...args("calibration-run"), "--sidecar-dir", resolveReviewRunsRoot()];
+  assert.equal(await runCalibrationPanel(calibration, calibrationPanelIdentity(calibration).identity, {
+    openAdmission, artifactRoot, calibration: step, commits: { head: "pinned-head", base: "pinned-base" },
+  }, () => {}), 2);
+  assert.deepEqual(readdirSync(resolveReviewRunsRoot()), [production]);
+  assert.deepEqual(readFileSync(prodManifest), before);
+  assert.equal(readReviewRunManifest(join(artifactRoot, "calibration-run")).kind, "ok");
+  assert.equal(existsSync(join(artifactRoot, "calibration-run", "qwen3.8-gw.json")), true);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  try { assert.deepEqual(database.prepare("SELECT id FROM requests").all().map(row => row.id), [production]); }
+  finally { database.close(); }
+});
+
+void test("finalizes a dead holder's accepted request and replays it to the waiter", posix, async context => {
+  const directory = await admissionFixture(context);
+  let identity = "holder";
+  const admission = await ReviewAdmission.open(directory, fixtureHost(undefined, () => identity));
+  context.after(() => admission.close());
+  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "queued" });
+  await admission.grant("held-request", new AbortController().signal);
+  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), { kind: "wait" });
+  assert.throws(() => admission.admit("held-request", "unknown", "print-b"), /different review/u);
+  assert.deepEqual(admission.lookup("held-request", "print-a"), { kind: "wait" });
+  identity = "successor";
+  const ended = { kind: "finished", result: { exitCode: 2, stdout: "", stderr: "Review run held-request ended without a result" } };
+  assert.deepEqual(admission.lookup("held-request", "print-a"), ended);
+  assert.deepEqual(admission.admit("held-request", "unknown", "print-a"), ended);
+});
+
+void test("activates only when no review run outside admission is still running", posix, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-activate-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const legacy = join(root, "runs", "legacy-run");
+  mkdirSync(legacy, { recursive: true });
+  writeFileSync(join(legacy, "run.json"), JSON.stringify({ runId: "legacy-run", repo: root, targetBranch: "main", baseRemote: "origin",
+    selectedSeatIds: [], expectedSeats: 0, startedAt: new Date().toISOString(), pid: process.pid }));
+  const inputs = { directory: join(root, "state", "admission"), roots: [join(root, "runs")], node: () => "review-fixture" };
+  const lines: string[] = [];
+  await assert.rejects(activateReviewAdmission([], line => lines.push(line), inputs), /legacy-run/u);
+  assert.equal(existsSync(inputs.directory), false);
+  rmSync(legacy, { recursive: true });
+  assert.equal(await activateReviewAdmission([], line => lines.push(line), inputs), 0);
+  assert.deepEqual(lines, ["Review admission active for node review-fixture"]);
+  await assert.rejects(activateReviewAdmission([], () => {}, { ...inputs, node: () => "other-node" }), /belongs to node review-fixture, not other-node/u);
+});
+
+void test("the cutover scan passes finished runs and stops on a run with no status, naming its folder", posix, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-cutover-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const runs = join(root, "runs");
+  const writeRun = (name: string, extra: object) => {
+    mkdirSync(join(runs, name), { recursive: true });
+    writeFileSync(join(runs, name, "run.json"), JSON.stringify({ runId: name, repo: root, targetBranch: "main", baseRemote: "origin",
+      selectedSeatIds: [], expectedSeats: 0, startedAt: new Date().toISOString(), pid: process.pid, ...extra }));
+  };
+  const inputs = { directory: join(root, "state", "admission"), roots: [runs], node: () => "review-fixture" };
+  for (const status of ["completed", "failed", "refused"]) {
+    writeRun(`finished-${status}`, { status, endedAt: new Date().toISOString() });
+  }
+  await verifyReviewAdmissionCutover(inputs);
+  writeRun("active-run", {});
+  mkdirSync(join(runs, "interrupted-run"));
+  writeFileSync(join(runs, "interrupted-run", ".run.json.abc.tmp"), "{}");
+  await assert.rejects(verifyReviewAdmissionCutover(inputs), error => error instanceof Error
+    && error.message.includes(join(runs, "active-run"))
+    && error.message.includes(join(runs, "interrupted-run")) && !error.message.includes("finished-"));
+});
+
+void test("capacity snapshot reads committed WAL and leaves dead reservations for admission", posix, async context => {
+  const directory = await admissionFixture(context);
+  const path = join(directory, "admission.sqlite");
+  const service = snapshotService(directory);
+  const zero = { activity: { activePanelCount: 0, observedAt: 100 }, calibration: null };
+  assert.equal(existsSync(path + "-wal"), false);
+  assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), zero);
+  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  const pending = new DatabaseSync(path);
+  const signal = new AbortController().signal;
+  try {
+    await writer.reserve("reserved", "profile", signal);
+    assert.ok(statSync(path + "-wal").size > 32);
+    pending.exec("BEGIN IMMEDIATE; UPDATE panels SET phase='unresolved'");
+    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost())).activity?.activePanelCount, 1);
+    pending.exec("ROLLBACK");
+    assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "dead")), zero);
+    assert.equal(pending.prepare("SELECT phase FROM panels").get()?.phase, "reserved");
+    assert.equal((await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => "unknown"))).activity, null);
+    const raced = await ReviewAdmission.readCapacity(service, fixtureHost(undefined, () => {
+      pending.exec("UPDATE panels SET phase='burst'; INSERT INTO launches (run, pid) VALUES ('reserved', 123)");
+      return "dead";
+    }));
+    assert.equal(raced.activity, null);
+  } finally { pending.close(); writer.close(); }
+});
+
+void test("capacity snapshot refuses missing or foreign authority without recreating it", posix, async context => {
+  const directory = await admissionFixture(context);
+  const path = join(directory, "admission.sqlite");
+  const service = snapshotService(directory);
+  const unknown = { activity: null, calibration: null };
+  assert.deepEqual(await ReviewAdmission.readCapacity({ ...service, nodeId: "other" }, fixtureHost()), unknown);
+  assert.deepEqual(await ReviewAdmission.readCapacity({ ...service, uid: service.uid + 1 }, fixtureHost()), unknown);
+  const reading = ReviewAdmission.readCapacity(service, fixtureHost());
+  renameSync(path, join(directory, "detached.sqlite"));
+  assert.deepEqual(await reading, unknown);
+  assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()), unknown);
+  assert.equal(existsSync(path), false);
+});
+
+void test("calibration activation rolls back when the approval write fails", posix, async context => {
+  const directory = await admissionFixture(context);
+  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); writer.close(); });
+  const { approval, evidence } = approvalFixture();
+  const service = { ...snapshotService(directory), profile: approval.profile };
+  assert.throws(() => writer.activateCalibration(service, approval, Buffer.from("other evidence")), /approval is invalid/u);
+  assert.throws(() => writer.activateCalibration(service, { ...approval, measurement: { ...approval.measurement, maxConcurrentPanels: 99 } }, evidence),
+    /approval is invalid/u);
+  database.exec(`CREATE TRIGGER reject_approval BEFORE INSERT ON calibration WHEN new.profile LIKE '@approval:%'
+    BEGIN SELECT RAISE(ABORT, 'fixture rejects approval'); END`);
+  assert.throws(() => writer.activateCalibration(service, approval, evidence), /fixture rejects approval/u);
+  assert.deepEqual(database.prepare("SELECT profile FROM calibration").all(), []);
+  database.exec("DROP TRIGGER reject_approval");
+  writer.activateCalibration(service, approval, evidence);
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+  database.prepare("UPDATE calibration SET value=? WHERE profile NOT LIKE '@%'")
+    .run(JSON.stringify({ ...approval.measurement, maxConcurrentPanels: 99 }));
+  assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()),
+    { calibration: null, activity: { activePanelCount: 0, observedAt: 100 } });
+});
+
+void test("launcher replacement withdraws calibration independently of zero activity", posix, async context => {
+  const directory = await admissionFixture(context);
+  const script = join(directory, "codex-fixture");
+  writeFileSync(script, "fixture version one", { mode: 0o700 });
+  const { approval, evidence } = approvalFixture({ seatIds: ["codex-gpt-6.2-sol"], codex: script });
+  const service = { ...snapshotService(directory), profile: approval.profile };
+  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => writer.close());
+  writer.activateCalibration(service, approval, evidence);
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+  writeFileSync(script, "fixture version two");
+  assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()),
+    { calibration: null, activity: { activePanelCount: 0, observedAt: 100 } });
+});
+
+void test("Muse contributor changes withdraw calibration until the setting is restored", posix, async context => {
+  const directory = await admissionFixture(context);
+  const settings = join(dirname(directory), "muse", "settings.json");
+  mkdirSync(dirname(settings));
+  context.mock.property(process, "env", { ...process.env, XDG_CONFIG_HOME: dirname(directory) });
+  const script = join(directory, "muse-bin-fixture");
+  writeFileSync(script, "fixture version", { mode: 0o700 });
+  const { approval, evidence } = approvalFixture({ seatIds: ["musewonder-1.0"], muse: script });
+  const service = { ...snapshotService(directory), profile: approval.profile };
+  const writer = await ReviewAdmission.open(directory, fixtureHost());
+  context.after(() => writer.close());
+  writer.activateCalibration(service, approval, evidence);
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+  writeFileSync(settings, '{"contributor_mode_enabled":true}', { mode: 0o600 });
+  assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()),
+    { calibration: null, activity: { activePanelCount: 0, observedAt: 100 } });
+  writeFileSync(settings, '{"contributor_mode_enabled":"true"}');
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+  writeFileSync(settings, 'malformed JSON');
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+  rmSync(settings);
+  assert.deepEqual((await ReviewAdmission.readCapacity(service, fixtureHost())).calibration, approval.measurement);
+});

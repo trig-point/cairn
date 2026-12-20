@@ -1,0 +1,162 @@
+import type { ReviewSeatResult } from "@cairn/critic-harness";
+import { join } from "node:path";
+import {
+  currentEnvelopeVersion, extractMachineVerdict, isMuseRefusal, previousReviewEnvelopeVersion, scoreBucket,
+  type ReviewDurationSource, type ReviewPool, type ScoreSemantics, type SeatOutcome,
+} from "@cairn/contract/review-panel";
+import { atomicWriteReviewArtifact, ensureReviewRunDirectory } from "./run-state.ts";
+
+type ReviewVerdict = "SHIP" | "HOLD";
+type ToolCapability = "full" | "degraded" | "undetermined";
+type Billing = "work" | "personal";
+interface SeatRoute {
+  readonly kind: "gateway" | "direct" | "host";
+  readonly baseUrl?: string | undefined;
+}
+
+export interface PanelSeatResult {
+  readonly seat: {
+    readonly id: string;
+    readonly displayName: string;
+    readonly model: string;
+    readonly metered: boolean;
+    readonly transport: "agentic-harness" | "cli";
+    readonly voteWeight?: 0;
+  };
+  readonly route?: SeatRoute;
+  readonly startedAt: string;
+  readonly durationMs: number;
+  readonly durationSource: ReviewDurationSource;
+  readonly timedOut: boolean;
+  readonly idleStalls?: NonNullable<ReviewSeatResult["idleStalls"]>;
+  readonly outcome: SeatOutcome;
+}
+
+interface SeatResultPayload extends Omit<PanelSeatResult, "seat" | "outcome" | "route" | "idleStalls"> {
+  readonly id: string;
+  readonly displayName: string;
+  readonly model: string;
+  readonly metered: boolean;
+  readonly outcome: SeatOutcome & {
+    readonly verdict: ReviewVerdict | null;
+    readonly routeKind?: SeatRoute["kind"];
+    readonly endpoint?: string;
+    readonly idleStalls?: PanelSeatResult["idleStalls"];
+  };
+  readonly score: ScoreSemantics;
+}
+
+interface FinalDisposition {
+  readonly disposition: "needs-rewrite";
+  readonly dispositionReason: string;
+  readonly survivingRequirements: string;
+}
+
+interface BillingRecord {
+  readonly detected: Billing;
+  readonly requested: Billing;
+  readonly overridden: boolean;
+  readonly useGateway: boolean;
+  readonly chargedPools: readonly ReviewPool[];
+  readonly gatewayBaseUrl?: string;
+  readonly warnings: readonly string[];
+}
+
+interface SeatSettlementError {
+  readonly seatId: string;
+  readonly reason: string;
+}
+
+interface EnvelopeInput {
+  readonly targetBranch: string;
+  readonly baseRef: string;
+  readonly snapshot: { readonly headSha: string; readonly treeClean: boolean } | null;
+  readonly billing: BillingRecord;
+  readonly selectedSeatIds: readonly string[];
+  readonly expectedSeats: number;
+  readonly toolCapability?: ToolCapability;
+  readonly finalDisposition?: FinalDisposition;
+  readonly sidecarRunDir?: string | null;
+  readonly sidecarErrors?: readonly SeatSettlementError[];
+}
+
+export interface PanelEnvelope extends Partial<FinalDisposition> {
+  readonly version: typeof currentEnvelopeVersion | typeof previousReviewEnvelopeVersion;
+  readonly targetBranch: string;
+  readonly baseRef: string;
+  readonly headSha: string | null;
+  readonly treeClean: boolean | null;
+  readonly toolCapability: ToolCapability;
+  readonly panelStatus: "passed" | "failed";
+  readonly billing: BillingRecord;
+  readonly expectedSeats: number;
+  readonly selectedSeatIds: readonly string[];
+  readonly sidecarRunDir: string | null;
+  readonly sidecarErrors: readonly SeatSettlementError[];
+  readonly seats: readonly SeatResultPayload[];
+}
+
+function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
+  if (outcome.status !== "reviewed") return null;
+  const { verdict } = extractMachineVerdict(outcome.text);
+  return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
+}
+
+function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
+  const { seat, outcome, route } = result;
+  const endpoint = route?.baseUrl === undefined ? null : URL.parse(route.baseUrl);
+  if (endpoint) {
+    endpoint.username = "";
+    endpoint.password = "";
+  }
+  return {
+    id: seat.id,
+    displayName: seat.displayName,
+    model: seat.model,
+    metered: seat.metered,
+    startedAt: result.startedAt,
+    durationMs: result.durationMs,
+    durationSource: result.durationSource,
+    timedOut: result.timedOut,
+    outcome: {
+      ...outcome, verdict: reviewVerdict(outcome),
+      ...(route && { routeKind: route.kind }),
+      ...(endpoint && { endpoint: endpoint.href }),
+      ...(result.idleStalls && { idleStalls: result.idleStalls }),
+    },
+    score: scoreBucket(outcome),
+  };
+}
+
+function panelStatus(results: readonly PanelSeatResult[], selectedSeatIds: readonly string[]): PanelEnvelope["panelStatus"] {
+  const reviewedSeatIds = new Set(results.filter(({ outcome }) => outcome.status === "reviewed").map(({ seat }) => seat.id));
+  const observerIds = new Set(results.filter(({ seat }) => seat.voteWeight === 0).map(({ seat }) => seat.id));
+  const votingSeatIds = selectedSeatIds.filter(id => !observerIds.has(id));
+  const reviewedCount = votingSeatIds.filter(id => reviewedSeatIds.has(id)).length;
+  return reviewedCount > votingSeatIds.length / 2 ? "passed" : "failed";
+}
+
+export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: EnvelopeInput): PanelEnvelope {
+  return {
+    version: results.some(({ outcome }) => isMuseRefusal(outcome.status)) ? currentEnvelopeVersion : previousReviewEnvelopeVersion,
+    targetBranch: input.targetBranch,
+    baseRef: input.baseRef,
+    headSha: input.snapshot?.headSha ?? null,
+    treeClean: input.snapshot?.treeClean ?? null,
+    toolCapability: input.toolCapability ?? "undetermined",
+    panelStatus: panelStatus(results, input.selectedSeatIds),
+    billing: input.billing,
+    expectedSeats: input.expectedSeats,
+    selectedSeatIds: [...input.selectedSeatIds],
+    sidecarRunDir: input.sidecarRunDir ?? null,
+    sidecarErrors: input.sidecarErrors ?? [],
+    ...input.finalDisposition,
+    seats: results.map(serializeSeatResult),
+  };
+}
+
+export function writeSeatSidecar(runDirectory: string, result: PanelSeatResult): void {
+  ensureReviewRunDirectory(runDirectory);
+  const filename = `${encodeURIComponent(result.seat.id)}.json`;
+  atomicWriteReviewArtifact(join(runDirectory, filename), serializeSeatResult(result));
+}

@@ -1,0 +1,315 @@
+/* Creates use the canonical writer for staging or policy-authorized direct publication. */
+import {ALL_PRE_TICKET_STATUSES, CorpusWriteLockError, isPreTicketStatus, isValidSlug, nearestSlugs, validateDocConvention, frontmatterYamlErrors, parseFrontmatterYaml, splitFrontmatter} from "@cairn/core";
+import {isMap, isScalar} from "yaml";
+import {lstat, readdir} from "node:fs/promises";
+import {dirname, join, relative} from "node:path";
+import {resolveAidbRoot} from "./aidb-root.ts";
+import {assertDestinationAuthorized, assertWriteAuthorized} from "./corpus-write-guard.ts";
+import {applyTopicMemberships} from "./inbox-publisher.ts";
+import {runInboxPromotion} from "./inbox-promotion-queue.ts";
+import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
+import {withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
+import {publishToLive} from "./stage-live.ts";
+import {redactSecrets} from "./redact.ts";
+import {isTopicCoverageFailureForSlug, loadTopics, isCorpusIgnoredDirectory} from "./corpus.ts";
+import {CorpusWriteRefusedError, formatCorpusCoverageFailures, WriteError} from "./errors.ts";
+import {logbookDispositionErrors} from "./logbook-dispositions.ts";
+import {stampProvenance} from "./frontmatter.ts";
+import {sanitizeRelativePath, MAX_CONTENT_BYTES} from "./sanitize.ts";
+import {scanForSecrets} from "./secret-scan.ts";
+import {auditLog, stageToInbox, type StageResult, type AuditEntry} from "./stage.ts";
+import {topicWarningForStage} from "./topic-warning.ts";
+import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
+import {CONVENTION_VERSION, SERVER_VERSION} from "./version.ts";
+
+// Re-exported for the writers that historically imported them from here
+// (update.ts, handoff.ts, server.ts); canonical home is version.ts.
+export {CONVENTION_VERSION, SERVER_VERSION};
+
+export interface WriteRequest {
+	directPublish?: DirectPublishAdmission;
+	/** Eventual live-tree relative path, WITHOUT the `_inbox/` prefix. */
+	relativePath: string;
+	content: string;
+	/** Writer identity, stamped as `source:` provenance. */
+	source: string;
+	/** Override the secret-scan refusal. Only set when the match is provably
+	 *  not a live credential. */
+	allowSecrets?: boolean;
+	/** CAI-294: topic slugs to propose for the doc. Validated against the live
+	 *  `_topics/` manifests; stamped as the `inbox_topics` control key. */
+	topics?: string[];
+	/** CAI-302: when true, a proposed slug that doesn't exist yet is MINTED as a
+	 *  new proposed topic (staged for human review, seeded with this doc) instead
+	 *  of being rejected. Without it, an unknown slug still fails with a
+	 *  nearest-match hint. */
+	create?: boolean;
+	/** CAI-296: a pre-ticket workflow status to propose. Validated against the
+	 *  `PreTicketStatus` enum; stamped as `inbox_status`. */
+	status?: string;
+	/** Override the AIDB root (tests). */
+	aidbRoot?: string;
+	/** Injected clock (tests). */
+	now?: () => Date;
+}
+
+export interface WriteResult extends StageResult {
+	publicationMode: "review" | "direct";
+	topicWarning?: string;
+}
+
+/**
+ * CAI-296: validate an agent-proposed workflow status against the shared
+ * `PreTicketStatus` enum (@cairn/core, the same list the app writes to SQLite).
+ * Returns the validated value; throws `UNKNOWN_STATUS` naming the valid set.
+ * Pre-validation here is also what keeps the `inbox_status` scalar injection-safe
+ * (the 8 enum values carry no colons/newlines). The app re-validates at promote.
+ */
+export function validateStatus(status: string): string {
+	if (!isPreTicketStatus(status)) {
+		throw new WriteError(
+			"UNKNOWN_STATUS",
+			`unknown status "${status}". Valid statuses: ${ALL_PRE_TICKET_STATUSES.join(", ")}.`,
+		);
+	}
+	return status;
+}
+
+/**
+ * CAI-294: validate proposed topic slugs against the live `_topics/` manifests.
+ * Every slug must be canonical (`isValidSlug`: this is what keeps the
+ * comma-separated `inbox_topics` scalar injective) AND have an existing
+ * manifest. Returns the exact-deduped list; throws `UNKNOWN_TOPIC` naming the
+ * valid slugs. Staging-time validation is a UX courtesy, not a security
+ * boundary: the app re-validates at promote time (the staged file is
+ * tamperable in between).
+ */
+export async function validateTopicSlugs(topics: string[], aidbRoot?: string): Promise<string[]> {
+	const deduped = [...new Set(topics)];
+	if (deduped.length === 0) return [];
+	const loaded = await loadTopics(aidbRoot);
+	const existing = loaded.topics;
+	const known = new Set(existing.map((topic) => topic.slug));
+	const bad = deduped.filter((slug) => !isValidSlug(slug) || !known.has(slug));
+	const missingValidSlugs = bad.filter((slug) => isValidSlug(slug) && !known.has(slug));
+	const relevantCoverageFailures = loaded.coverageFailures.filter((failure) =>
+		missingValidSlugs.some((missingSlug) => isTopicCoverageFailureForSlug(failure, loaded.root, missingSlug)),
+	);
+	if (relevantCoverageFailures.length > 0) {
+		throw new WriteError(
+			"CORPUS_INCOMPLETE",
+			`cannot validate topic slugs because topic coverage is incomplete:\n${formatCorpusCoverageFailures(relevantCoverageFailures, loaded.root)}`,
+		);
+	}
+	if (bad.length > 0) {
+		// CAI-302: point at the nearest existing slug rather than dumping the whole
+		// list: a typo ("macro-economics") should surface "macroeconomics", not a
+		// wall of slugs. Fall back to the full list only when nothing is close.
+		const candidates = existing.map((topic) => ({slug: topic.slug, title: topic.title}));
+		const nearest = [...new Set(bad.flatMap((slug) => nearestSlugs(slug, candidates)))];
+		const hint = nearest.length > 0
+			? `Did you mean: ${nearest.join(", ")}?`
+			: `Valid topics: ${[...known].sort().join(", ") || "(none: no topics exist yet)"}.`;
+		throw new WriteError(
+			"UNKNOWN_TOPIC",
+			`unknown topic slug(s): ${bad.join(", ")}. ${hint} Pass create:true (or call aidb_propose_topic) to mint a new topic, or aidb_topics to list them.`,
+		);
+	}
+	return deduped;
+}
+
+function validateDocument(cleanRel: string, content: string, allowSecrets: boolean): string | undefined {
+	const byteLen = Buffer.byteLength(content, "utf8");
+	if (byteLen > MAX_CONTENT_BYTES) {
+		throw new WriteError(
+			"CONTENT_TOO_LARGE",
+			`content is ${byteLen} bytes; max is ${MAX_CONTENT_BYTES}`,
+		);
+	}
+
+	const secretMatches = scanForSecrets(content);
+	if (secretMatches.length > 0 && !allowSecrets) {
+		const summary = secretMatches.map((m) => `${m.kind} (line ${m.line})`).join(", ");
+		throw new WriteError(
+			"SECRET_DETECTED",
+			`token-like content detected: ${summary}. Resubmit with allow_secrets:true only if this is provably not a live secret.`,
+		);
+	}
+
+	// C27.1: enforce the AIDB conventions for a recognized doc kind. An
+	// unrecognized shape passes (stages generic, design §7a); a recognized kind
+	// that breaks its rules is hard-rejected with an instructive, agent-
+	// actionable message (call aidb_conventions for the full spec).
+	const {kind, errors: kindErrors} = validateDocConvention(cleanRel, content);
+	const conventionErrors = [...kindErrors, ...logbookDispositionErrors(kind?.id, content)];
+	if (conventionErrors.length > 0) {
+		throw new WriteError(
+			"CONVENTION_VIOLATION",
+			`this "${kind?.id}" violates the AIDB conventions:\n- ${conventionErrors.join("\n- ")}\n` +
+				`Fix the filename/folder/frontmatter and resubmit. Call the aidb_conventions tool for the full per-kind spec.`,
+		);
+	}
+
+	return kind?.id;
+}
+
+function directContent(content: string, status: string | undefined): string {
+	const header = parseFrontmatterYaml(content);
+	if (!isMap(header?.contents) || header === null || frontmatterYamlErrors(header).length > 0) {
+		throw new WriteError("CONVENTION_VIOLATION", "Invalid publication frontmatter");
+	}
+	for (const pair of [...header.contents.items]) {
+		if (!isScalar(pair.key) || typeof pair.key.value !== "string") continue;
+		const key = pair.key.value.toLowerCase().replaceAll("-", "_");
+		if (["reviewed", "reviewed_at", "reviewed_by", "human_reviewed", "approved", "approved_at", "approved_by"].includes(key)) {
+			header.delete(pair.key.value);
+		}
+	}
+	if (status !== undefined) header.set("status", status);
+	return `---\n${header.toString({lineWidth: 0}).trimEnd()}\n---\n${splitFrontmatter(content).body}`;
+}
+
+function checkLivePath(path: string): void {
+	if (path.split(/[\\/]/u).slice(0, -1).some(isCorpusIgnoredDirectory)) {
+		throw new WriteError("INVALID_PATH", "This path is reserved and cannot be published");
+	}
+}
+
+async function requireNoEntry(directory: string, parts: readonly string[]): Promise<void> {
+	const [segment, ...rest] = parts;
+	if (segment === undefined) throw new WriteError("ALREADY_EXISTS", "A document already claims this destination");
+	let entries: string[];
+	try {
+		entries = await readdir(directory);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
+	const folded = segment.normalize("NFC").toLowerCase();
+	for (const entry of entries) {
+		if (entry.normalize("NFC").toLowerCase() !== folded) continue;
+		const candidate = join(directory, entry);
+		if (rest.length > 0 && (await lstat(candidate)).isSymbolicLink()) {
+			throw new WriteError("SYMLINK_IN_PATH", "A publication parent is a symbolic link");
+		}
+		await requireNoEntry(candidate, rest);
+	}
+}
+
+function safeAudit(entry: AuditEntry): boolean {
+	try {
+		auditLog(entry);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function resolveWriteTopics(req: WriteRequest, root: string): Promise<{inboxTopics?: string[]; toMint: string[]}> {
+	if (!req.topics?.length) return {toMint: []};
+	if (!req.create) return {inboxTopics: await validateTopicSlugs(req.topics, root), toMint: []};
+	const {slugs, toMint} = await resolveProposedTopicSlugs(req.topics, {aidbRoot: root});
+	return {inboxTopics: slugs, toMint};
+}
+
+async function prepareWrite(req: WriteRequest) {
+	const cleanRel = sanitizeRelativePath(req.relativePath);
+	const kind = validateDocument(cleanRel, req.content, req.allowSecrets === true);
+	const root = req.directPublish?.root ?? req.aidbRoot ?? resolveAidbRoot();
+	const {inboxTopics, toMint} = await resolveWriteTopics(req, root);
+	const inboxStatus = req.status ? validateStatus(req.status) : undefined;
+	const handoffPath = cleanRel.split("/").some((segment) => segment.replace(/\.+$/u, "") === "handoffs");
+	const admission = kind === "handoff" || handoffPath || toMint.length > 0 ? undefined : req.directPublish;
+	return {cleanRel, root, inboxTopics, inboxStatus, toMint, admission};
+}
+
+function prepareDirectContent(cleanRel: string, stamped: string, status: string | undefined): string {
+	const ready = directContent(stamped, status);
+	checkLivePath(cleanRel);
+	try {
+		assertPromotionCandidateClean(scanForSecrets, ready, cleanRel, false);
+	} catch (error) {
+		throw new WriteError(error instanceof PromoteSecretDetectedError ? "SECRET_DETECTED" : "SECRET_SCAN_FAILED",
+			"The publication secret check refused the document");
+	}
+	validateDocument(cleanRel, ready, false);
+	return ready;
+}
+
+async function writeDirect(cleanRel: string, ready: string, admission: DirectPublishAdmission): Promise<StageResult> {
+	const {root} = admission;
+	const parent = await assertDestinationAuthorized(dirname(join(root, cleanRel)));
+	checkLivePath(relative(root, join(parent, "document.md")));
+	const parts = cleanRel.split("/");
+	await requireNoEntry(root, parts);
+	await requireNoEntry(await assertDestinationAuthorized(join(root, "_inbox")), parts);
+	return publishToLive(cleanRel, ready, root, {admission});
+}
+
+async function applyDirectTopics(root: string, cleanRel: string, inboxTopics: string[] | undefined, warnings: string[]): Promise<void> {
+	if (!inboxTopics?.length) return;
+	try {
+		const topics = await applyTopicMemberships(root, {promotesTo: cleanRel, proposedTopics: inboxTopics},
+			() => undefined, () => { warnings.push("A topic membership lock could not be released."); });
+		if (topics.failed.length + topics.skipped.length > 0) warnings.push("Some topic memberships could not be applied.");
+	} catch {
+		warnings.push("Topic memberships could not be applied.");
+	}
+}
+
+function publicationError(error: unknown): WriteError {
+	if (error instanceof CorpusWriteLockError) {
+		return new WriteError("IO_ERROR", `Corpus write lock ${error.code.toLowerCase()}. Retry this write.`);
+	}
+	if (error instanceof WriteError) return new WriteError(error.code, redactSecrets(error.message).text);
+	return new WriteError("IO_ERROR", "The corpus write could not be completed");
+}
+
+export function aidbWrite(req: WriteRequest): Promise<WriteResult> {
+	return runInboxPromotion(() => writeTurn(req));
+}
+
+async function writeTurn(req: WriteRequest): Promise<WriteResult> {
+	const now = req.now?.() ?? new Date();
+	let publicationMode: WriteResult["publicationMode"] | undefined;
+	const audit = (outcome: string, fields: Partial<AuditEntry> = {}): boolean => safeAudit({
+		ts: now.toISOString(), tool: "aidb_write", source: redactSecrets(req.source).text,
+		requested: redactSecrets(req.relativePath).text, resolved: null, sha256: null,
+		publicationMode, admittedPublicationMode: req.directPublish === undefined ? "review" : "direct", outcome, ...fields,
+	});
+	try {
+		const {cleanRel, root, inboxTopics, inboxStatus, toMint, admission} = await prepareWrite(req);
+		publicationMode = admission === undefined ? "review" : "direct";
+		const stamped = stampProvenance(req.content, {
+			source: req.source, serverVersion: SERVER_VERSION, conventionVersion: CONVENTION_VERSION,
+			stagedAt: now.toISOString(),
+			...(admission === undefined ? {inboxTopics, inboxStatus} : {}),
+		});
+		const ready = admission === undefined ? stamped : prepareDirectContent(cleanRel, stamped, inboxStatus);
+		await assertWriteAuthorized(root);
+		const warnings: string[] = [];
+		const result = await withDocumentWriteLock(
+			cleanRel,
+			() => admission === undefined ? stageToInbox(cleanRel, ready, root) : writeDirect(cleanRel, ready, admission),
+			() => { warnings.push("The document write lock could not be released."); },
+		);
+		const recorded = audit(admission === undefined ? "created" : "published", {
+			resolved: redactSecrets(result.absolutePath).text, sha256: result.contentSha256, bytesWritten: result.bytesWritten,
+		});
+		if (!recorded) warnings.push("The write audit could not be recorded.");
+		if (admission === undefined) {
+			if (toMint.length > 0) warnings.push(...await mintProposedTopics(toMint, cleanRel, {source: req.source, aidbRoot: root}, now));
+			const warning = await topicWarningForStage({stage: result, aidbRoot: root});
+			if (warning !== null) warnings.push(warning);
+		} else {
+			await applyDirectTopics(root, cleanRel, inboxTopics, warnings);
+		}
+		return {...result, publicationMode, ...(warnings.length === 0 ? {} : {topicWarning: warnings.join("\n")})};
+	} catch (error) {
+		const safeError = publicationError(error);
+		const unconfirmed = safeError.code === "DURABILITY_UNCONFIRMED" && publicationMode === "direct";
+		audit(unconfirmed ? "published-unconfirmed" : "rejected", {code: safeError.code, error: safeError.message});
+		if (unconfirmed) throw new WriteError("LIVE_DURABILITY_UNCONFIRMED", "The document may have been published");
+		throw error instanceof CorpusWriteRefusedError ? error : safeError;
+	}
+}

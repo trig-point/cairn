@@ -1,0 +1,1 @@
+{"agent":"claude","agent_status":"blocked","cwd":"C:\\fixture\\mavis\\cairn","focused":false,"launch_pending":true,"name":"test","pane_id":"wH:p1","revision":2,"state_change_seq":8,"tab_id":"wH:t1","terminal_id":"term_65bf3a1aadc1dd","terminal_title":"claude","terminal_title_stripped":"claude","workspace_id":"wH"}

@@ -1,0 +1,574 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { buildGo, classifyReading, decide, factsScript, gateProblems, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, retireScript, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { parseGo } from "./host-deploy-runner.mts";
+import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
+import * as hostDeploy from "./host-deploy-go.mts";
+
+const target = "a226ca4adcd3c951edc7412736b2cbdfe297817a";
+const live = "1642a099d9e88e71de51f4706b321219d13b27b2";
+const digest = "2".repeat(64);
+const watchdog: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", receiptDir: "deploy-20261208-d17-host", mode: "live" } };
+const idle = { name: "darkroom", pane: "w01:p1", sessionId: "3382181b-7641-431a-8ed9-335679050387", status: "idle", terminalId: undefined };
+const herdrExe = String.raw`D:\Profiles\op\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`;
+const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\op''s\herdr.sock'`, `$program = '${herdrExe}'`, "$programArguments = @('server')"].join("\r\n");
+const startGuard = String.raw`$program = 'C:\node\node.exe'` + "\r\n" + String.raw`$programArguments = @('E:\x\headless-herdr-start.js', '--herdr', 'D:\tools\herdr.exe', '--socket-path', 'D:\tools\herdr.sock')`;
+const release = () => ({
+  tag_name: `build-${target}`, draft: false, created_at: "2026-12-09T03:31:23Z", author: { login: "github-actions[bot]" },
+  assets: [{ id: 7, name: `cairn-${target}.tar.gz`, state: "uploaded", digest: `sha256:${digest}`, size: 10 }, { id: 8, name: `cairn-${target}.tar.gz.sha256`, state: "uploaded", digest: `sha256:${"3".repeat(64)}`, size: 1 }],
+});
+const pipeUrl = (path: string): string => "unix:///" + encodeURIComponent(path.slice(1));
+const spawnReceipt: SpawnEvidenceReceipt = {
+  schemaVersion: 1, sha: target, installedBuildSha: target, archiveSha256: digest, platform: "win32",
+  herdrEndpoint: pipeUrl("//./pipe/C:/runtime/herdr.sock"), startedAgentId: "smoke-agent",
+  stoppedAgentId: "smoke-agent", outcome: "passed", sourceLog: "replica-run-81.log",
+};
+
+const runUrl = (id: number): string => `https://127.0.0.1/actions/runs/${String(id)}`;
+const successfulWindows = {
+  kind: "job" as const, runId: 42, attempt: 1, jobId: 81, runUrl: runUrl(42),
+  runStatus: "completed", status: "completed", conclusion: "success",
+};
+
+const facts = (candidate = target): GateFacts => ({
+  target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
+  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", served: live, watchdog, launcher: direct,
+  runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
+  windows: successfulWindows, archiveSha256: digest,
+  spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
+});
+
+void test("the Windows deploy gates require Linux CI, Windows CI and spawn evidence", () => {
+  const clean = facts();
+  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const missingEvidence = { kind: "missing" as const, path: "receipt.json", error: "receipt file is missing" };
+  assert.deepEqual({
+    redWindows: gateProblems({ ...clean, windows: { ...successfulWindows, conclusion: "failure" } }),
+    missingWindows: gateProblems({ ...clean, windows: { kind: "missing", error: "no eligible nightly run" } }),
+    allGreen: gateProblems(clean),
+    missingSpawn: gateProblems({ ...clean, spawnEvidence: missingEvidence }),
+  }, {
+    redWindows: [`windows is not green on ${target}: failure. ${dispatch}`],
+    missingWindows: [`windows is not green on ${target}: no eligible nightly run. ${dispatch}`],
+    allGreen: [],
+    missingSpawn: [`no Windows spawn evidence on ${target}: receipt file is missing`],
+  });
+  assert.deepEqual(gateProblems({ ...clean, track: "cairn", spawnEvidence: missingEvidence }),
+    [`no Windows spawn evidence on ${target}: receipt file is missing`]);
+});
+
+void test("spawn evidence must identify the deployed archive and a completed native Windows agent", () => {
+  const clean = facts();
+  const rows: [string, Partial<SpawnEvidenceReceipt>][] = [
+    ["target SHA differs", { sha: live }],
+    ["installed build SHA differs", { installedBuildSha: live }],
+    ["archive digest differs", { archiveSha256: "4".repeat(64) }],
+    ["Herdr endpoint is not a Windows named pipe", { herdrEndpoint: pipeUrl("/tmp/herdr.sock") }],
+    ["Herdr endpoint is invalid", { herdrEndpoint: "invalid endpoint" }],
+    ["platform is not win32", { platform: "linux" }],
+    ["spawn smoke did not pass", { outcome: "failed" }],
+    ["agent.start did not succeed", { startedAgentId: null }],
+    ["agent stop was not confirmed", { stoppedAgentId: null }],
+    ["agent stop was not confirmed", { stoppedAgentId: "different-agent" }],
+  ];
+  assert.deepEqual(rows.map(([, change]) => gateProblems({
+    ...clean, spawnEvidence: { kind: "receipt", path: "receipt.json", receipt: { ...spawnReceipt, ...change } },
+  })), rows.map(([problem]) => [`no Windows spawn evidence on ${target}: ${problem}`]));
+});
+
+void test("the spawn evidence reader reports absent and malformed receipts at the candidate path", () => {
+  const directory = mkdtempSync(join(tmpdir(), "host-deploy-spawn-"));
+  try {
+    const path = join(directory, target + ".json");
+    const missing = readSpawnEvidence(target, directory);
+    writeFileSync(path, "{");
+    const malformed = readSpawnEvidence(target, directory);
+    writeFileSync(path, JSON.stringify({ ...spawnReceipt, schemaVersion: 2 }));
+    const version = readSpawnEvidence(target, directory);
+    writeFileSync(path, JSON.stringify({ ...spawnReceipt, sourceLog: "" }));
+    const shape = readSpawnEvidence(target, directory);
+    const invalidFormats = [{ sha: target.slice(1) }, { installedBuildSha: "not-a-sha" }, { archiveSha256: `sha256:${digest}` }];
+    const formats = invalidFormats.map((fields) => {
+      writeFileSync(path, JSON.stringify({ ...spawnReceipt, ...fields }));
+      return readSpawnEvidence(target, directory);
+    });
+    writeFileSync(path, JSON.stringify(spawnReceipt));
+    const valid = readSpawnEvidence(target, directory);
+    assert.deepEqual({ missing, malformed, version, shape, valid }, {
+      missing: { kind: "missing", path, error: "receipt file is missing" },
+      malformed: { kind: "malformed", path, error: "receipt is not JSON" },
+      version: { kind: "malformed", path, error: "unsupported receipt schema" },
+      shape: { kind: "malformed", path, error: "receipt has invalid fields" },
+      valid: { kind: "receipt", path, receipt: spawnReceipt },
+    });
+    assert.deepEqual(formats, invalidFormats.map(() => ({ kind: "malformed", path, error: "receipt has invalid fields" })));
+    assert.deepEqual(gateProblems({ ...facts(), spawnEvidence: malformed }),
+      [`no Windows spawn evidence on ${target}: receipt is not JSON`]);
+    assert.deepEqual(gateProblems({ ...facts(), spawnEvidence: valid }), []);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+void test("deploy preflight refuses a live run with missing spawn evidence and reports it in dry mode", () => {
+  const now = Date.parse("2026-12-09T05:00:00.000Z");
+  const go = buildGo({
+    mode: "run", track: "herdr", nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest,
+    watchdog, rollbackArchiveSha256: "4".repeat(64), kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
+    agents: [idle], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64),
+  });
+  const gate = gateProblems({ ...facts(), spawnEvidence: { kind: "missing", path: "receipt.json", error: "receipt file is missing" } });
+  const problems = [`no Windows spawn evidence on ${target}: receipt file is missing`];
+  assert.deepEqual({
+    run: preflight("run", gate, go, now),
+    dry: preflight("dry", gate, { ...go, mode: "dry" }, now),
+  }, {
+    run: { refuse: true, problems },
+    dry: { refuse: false, problems },
+  });
+});
+
+const actionsPath = "repos/trig-point/cairn/actions";
+const nightlyPath = `${actionsPath}/workflows/nightly.yml/runs?head_sha=${target}&per_page=100`;
+const jobsPath = (id: number, attempt: number) => `${actionsPath}/runs/${String(id)}/attempts/${String(attempt)}/jobs?per_page=100`;
+const nightlyRun = (id: number) => ({
+  id, run_attempt: 1, html_url: runUrl(id), status: "completed",
+  created_at: new Date(Date.UTC(2026, 11, 15, 18, 0, id)).toISOString(),
+  head_sha: target, head_branch: "main", event: "schedule", display_title: "Nightly",
+});
+const windowsJob = (status = "completed", conclusion: string | null = "success") => ({ id: 81, name: "windows", status, conclusion });
+const windowsFrom = (workflowRuns: unknown[], jobPages: Record<string, unknown[]>) =>
+  readWindowsResult(target, (path) => {
+    if (path === nightlyPath) return JSON.stringify({ workflow_runs: workflowRuns });
+    const jobs = jobPages[path];
+    assert.notEqual(jobs, undefined, path);
+    return JSON.stringify({ jobs });
+  });
+
+void test("the Windows reader ignores probes, other SHAs and runs with skipped Windows jobs", () => {
+  const green = nightlyRun(42);
+  const skipped = nightlyRun(43);
+  const otherSha = { ...nightlyRun(44), head_sha: live };
+  const probe = { ...nightlyRun(45), display_title: "Runner probe", event: "workflow_dispatch" };
+  const wrongEvent = { ...nightlyRun(46), event: "push" };
+  const pages = { [jobsPath(42, 1)]: [windowsJob()], [jobsPath(43, 1)]: [windowsJob("completed", "skipped")] };
+  assert.deepEqual({
+    chosen: windowsFrom([skipped, green, otherSha, probe, wrongEvent], pages),
+    onlySkipped: windowsFrom([skipped], pages),
+  }, {
+    chosen: successfulWindows,
+    onlySkipped: { kind: "missing", error: "no eligible nightly run" },
+  });
+});
+
+void test("a Windows-only nightly dispatch on the candidate SHA counts across refs", () => {
+  const buildTag = { ...nightlyRun(42), event: "workflow_dispatch", display_title: "Nightly Windows only", head_branch: `build-${target}` };
+  const branch = { ...buildTag, head_branch: "agent/nightly-check" };
+  const fullDispatch = { ...nightlyRun(42), event: "workflow_dispatch" };
+  const pages = { [jobsPath(42, 1)]: [windowsJob()] };
+  assert.deepEqual([buildTag, branch, fullDispatch].map((run) => windowsFrom([run], pages)),
+    [successfulWindows, successfulWindows, { kind: "missing", error: "no eligible nightly run" }]);
+});
+
+void test("a pending or failed nightly Windows job refuses with the run URL or dispatch command", () => {
+  const clean = facts();
+  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const wait = `Wait for ${successfulWindows.runUrl}`;
+  const cases: [string, ReturnType<typeof windowsJob>[], string, string][] = [
+    ["queued", [], "nightly run is queued with no windows job", wait],
+    ["pending", [], "nightly run is pending with no windows job", wait],
+    ["in_progress", [], "nightly run is in_progress with no windows job", wait],
+    ["completed", [], "nightly run is completed with no windows job", dispatch],
+    ["queued", [windowsJob("queued", null)], "windows job is queued", wait],
+    ["in_progress", [windowsJob("in_progress", null)], "windows job is in_progress", wait],
+    ["in_progress", [windowsJob("completed", "failure")], "failure", dispatch],
+    ["completed", [{ ...windowsJob(), name: "windows-pair" }], "nightly run is completed with no windows job", dispatch],
+    ["completed", [windowsJob("completed", "cancelled")], "cancelled", dispatch],
+    ["completed", [windowsJob("completed", "timed_out")], "timed_out", dispatch],
+    ["completed", [windowsJob("completed", null)], "windows job has no conclusion", dispatch],
+  ];
+  assert.deepEqual(cases.map(([status, jobs]) => {
+    const windows = windowsFrom([{ ...nightlyRun(42), status }], { [jobsPath(42, 1)]: jobs });
+    return gateProblems({ ...clean, windows });
+  }), cases.map(([, , problem, next]) => [`windows is not green on ${target}: ${problem}. ${next}`]));
+});
+
+void test("a failed host read leaves the Windows and receipt readings in the deploy journal", () => {
+  const stateDirectory = mkdtempSync(join(tmpdir(), "host-deploy-journal-"));
+  try {
+    const folder = join(stateDirectory, "deploy");
+    const evidenceDirectory = join(stateDirectory, "spawn-evidence");
+    const receiptPath = join(evidenceDirectory, target + ".json");
+    mkdirSync(evidenceDirectory);
+    writeFileSync(receiptPath, JSON.stringify(spawnReceipt));
+    const responses = new Map<string, unknown>([
+      [nightlyPath, { workflow_runs: [nightlyRun(42)] }],
+      [jobsPath(42, 1), { jobs: [windowsJob()] }],
+    ]);
+    assert.throws(() => readDeployFacts({
+      target, asset: pickAsset(release(), target), mode: "run", track: "cairn", folder, evidenceDirectory,
+    }, () => { throw new Error("host transport failed"); }, (path) => {
+      assert.ok(responses.has(path), path);
+      return JSON.stringify(responses.get(path));
+    }), /host transport failed/u);
+    const first = readFileSync(join(folder, "journal.jsonl"), "utf8").split("\n")[0]!;
+    const entry = JSON.parse(first) as { step: unknown; windows: unknown; spawnEvidence: unknown };
+    assert.equal(entry.step, "gate-readings");
+    assert.deepEqual(entry.windows, successfulWindows);
+    assert.deepEqual(entry.spawnEvidence, { path: receiptPath, verdict: "passed" });
+  } finally { rmSync(stateDirectory, { recursive: true, force: true }); }
+});
+
+void test("the latest attempt of the newest nightly Windows run supersedes earlier results", () => {
+  const older = nightlyRun(41);
+  const latest = { ...nightlyRun(42), run_attempt: 2 };
+  const staleGreen = { [jobsPath(41, 1)]: [windowsJob()], [jobsPath(42, 1)]: [windowsJob()] };
+  const staleRed = { [jobsPath(41, 1)]: [windowsJob("completed", "failure")], [jobsPath(42, 1)]: [windowsJob("completed", "failure")] };
+  assert.deepEqual({
+    red: windowsFrom([older, latest], { ...staleGreen, [jobsPath(42, 2)]: [windowsJob("completed", "failure")] }),
+    green: windowsFrom([older, { ...latest, status: "in_progress" }], { ...staleRed, [jobsPath(42, 2)]: [windowsJob()] }),
+  }, {
+    red: { ...successfulWindows, attempt: 2, conclusion: "failure" },
+    green: { ...successfulWindows, attempt: 2, runStatus: "in_progress" },
+  });
+});
+
+void test("GitHub read and payload errors give a missing Windows reading", () => {
+  const badJson = readWindowsResult(target, () => "{");
+  const badRun = windowsFrom([{ ...nightlyRun(42), run_attempt: null }], {});
+  const badJob = windowsFrom([nightlyRun(42)], { [jobsPath(42, 1)]: [{ ...windowsJob(), status: null }] });
+  const failedApi = readWindowsResult(target, () => { throw new Error("GitHub API unavailable"); });
+  const run = { runId: 42, attempt: 1, runUrl: successfulWindows.runUrl, runStatus: "completed" };
+  assert.deepEqual({ badJson, badRun, badJob, failedApi }, {
+    badJson: { kind: "missing", error: "nightly run list is not JSON" },
+    badRun: { kind: "missing", error: "invalid nightly run" },
+    badJob: { kind: "missing", ...run, error: "invalid windows job" },
+    failedApi: { kind: "missing", error: "GitHub API unavailable" },
+  });
+});
+
+void test("a missing release or pruned target archive gives the operator a build to select", () => {
+  const notFound = () => { throw new Error("gh api exited 1: gh: Not Found (HTTP 404)"); };
+  const pruned = () => JSON.stringify({ ...release(), assets: [] });
+  const valid = () => JSON.stringify(release());
+  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds or a build pinned by a nightly run.`;
+  assert.deepEqual({
+    missing: readTargetArchive(target, notFound),
+    pruned: readTargetArchive(target, pruned),
+    valid: readTargetArchive(target, valid),
+  }, {
+    missing: { problem: expected },
+    pruned: { problem: expected },
+    valid: { asset: { id: 7, digest, size: 10 } },
+  });
+});
+
+void test("the CI archive asset is picked only from a workflow build release of the exact sha", () => {
+  assert.deepEqual(pickAsset(release(), target), { id: 7, digest, size: 10 });
+  const refused: [string, ReturnType<typeof release>][] = [
+    ["a release someone else published", { ...release(), author: { login: "operator" } }],
+    ["a draft", { ...release(), draft: true }],
+    ["another sha's release", { ...release(), tag_name: `build-${live}` }],
+    ["a pruned archive", { ...release(), assets: release().assets.slice(1) }],
+    ["an asset with no digest", { ...release(), assets: [{ ...release().assets[0]!, digest: "" }] }],
+  ];
+  for (const [name, reading] of refused) assert.throws(() => pickAsset(reading, target), Error, name);
+});
+
+void test("a clean fleet passes the gates, and each condition the operator used to answer refuses on its own", () => {
+  assert.deepEqual(gateProblems(facts()), []);
+  const cases: [string, Partial<GateFacts>, RegExp][] = [
+    ["red required check", { checkConclusions: ["failure"] }, /ci-result is not green/u],
+    ["no required check", { checkConclusions: [] }, /ci-result is not green/u],
+    ["not on main", { compareStatus: "diverged" }, /not on main/u],
+    ["a live review round", { processes: ["node /x/run-and-notify.mts --pane w0C:p1"] }, /1 review rounds/u],
+    ["a lane mid-push", { processes: ["git -C /w push origin agent/x"] }, /1 pushes/u],
+    ["an agent the host cannot resume", { agents: [{ ...idle, sessionId: undefined }] }, /darkroom on w01:p1 is not allowed/u],
+    ["a working agent", { agents: [{ ...idle, status: "working" }] }, /darkroom on w01:p1 is working/u],
+    ["clock skew", { skewMs: -31_000 }, /clock is -31 s off/u],
+    ["a changed runner", { runnerSha256: "e".repeat(64) }, /installed runner differs/u],
+    ["a hand-edited task action", { runnerAction: { ...facts().runnerAction, arguments: '--headless "E:\\x\\node.exe" "D:\\op\\other.mts"' } }, /task action/u],
+    ["a runner already running", { runnerState: "Running" }, /runner task is Running/u],
+    ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
+    ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
+    ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
+    ["a start-guard Herdr on the cairn track", { track: "cairn", agents: [], launcher: startGuard }, /set "track": "herdr"/u],
+  ];
+  for (const [name, change, expected] of cases) {
+    const problems = gateProblems({ ...facts(), ...change });
+    assert.equal(problems.length, 1, `${name}: ${problems.join("; ")}`);
+    assert.match(problems[0]!, expected, name);
+  }
+});
+
+void test("the host facts read Herdr and its socket from either launcher shape", () => {
+  // Mirrors the facts script's Pick: the first pattern that matches wins, and '' doubles a quote.
+  const pick = (launcher: string, patterns: string[]) => patterns.map((pattern) => new RegExp(pattern, "mu").exec(launcher)?.[1]).find((found) => found !== undefined)?.replaceAll("''", "'");
+  assert.deepEqual([pick(direct, LAUNCHER_HERDR), pick(direct, LAUNCHER_SOCKET)], [herdrExe, String.raw`D:\op's\herdr.sock`]);
+  assert.deepEqual([pick(startGuard, LAUNCHER_HERDR), pick(startGuard, LAUNCHER_SOCKET)], [String.raw`D:\tools\herdr.exe`, String.raw`D:\tools\herdr.sock`]);
+});
+
+void test("the cairn track skips the agent gate, and the herdr track takes the start guard", () => {
+  assert.deepEqual(gateProblems({ ...facts(), track: "cairn", agents: [{ ...idle, sessionId: undefined, status: "working" }] }), []);
+  assert.deepEqual(gateProblems({ ...facts(), launcher: startGuard }), []);
+});
+
+void test("--track is required, with no default", () => {
+  const base = ["--target", target, "--mode", "dry", "--node-id", "host-a", "--ssh-host", "host", "--kit", "kit", "--watchdog-state", "state.json"];
+  assert.equal(readArgs([...base, "--track", "cairn"]).track, "cairn");
+  assert.equal(readArgs([...base, "--track", "herdr"]).track, "herdr");
+  assert.throws(() => readArgs(base), /--track cairn\|herdr/u, "no --track");
+  assert.throws(() => readArgs([...base, "--track", "keep"]), /--track cairn\|herdr/u, "an unknown track");
+});
+
+void test("only the herdr track asks the host for its agent list", () => {
+  const rollback = watchdog.deploy!;
+  assert.equal(factsScript("herdr", "stage", target, rollback).includes(" agent list"), true);
+  const cairn = factsScript("cairn", "stage", target, rollback);
+  assert.equal(cairn.includes(" agent list"), false);
+});
+
+void test("the host facts script reads the launcher as a plain string on both tracks", () => {
+  for (const track of ["cairn", "herdr"] as const) {
+    const script = factsScript(track, "stage", target, watchdog.deploy!);
+    assert.match(script, /^\$launcher=\[string\]\(Get-Content -LiteralPath .+ -Raw\)$/mu, track);
+  }
+});
+
+void test("a symlinked path to the script counts as the script, and an unrelated path does not", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "host-deploy-go-main-")));
+  try {
+    const script = join(folder, "host-deploy-go.mts");
+    const link = join(folder, "linked-script.mts");
+    const other = join(folder, "other.mts");
+    writeFileSync(script, "");
+    writeFileSync(other, "");
+    symlinkSync(script, link);
+    const moduleUrl = pathToFileURL(script).href;
+    assert.equal(isMainModule(script, moduleUrl), true, "the real path");
+    assert.equal(isMainModule(link, moduleUrl), true, "a symlink to it");
+    assert.equal(isMainModule(other, moduleUrl), false, "another file");
+    assert.equal(isMainModule(undefined, moduleUrl), false, "no entry path");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+void test("the go file the M5 writes for each track is one the runner's own parser accepts", () => {
+  const now = Date.parse("2026-12-09T05:00:00.000Z");
+  for (const track of ["cairn", "herdr"] as const) {
+    const go = buildGo({
+      mode: "dry", track, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+      kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
+      agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
+    });
+    assert.deepEqual(parseGo(Buffer.from(JSON.stringify(go)), now + 1000), go, track);
+    assert.deepEqual({ track: go.track, rollback: [go.rollback.sha, go.rollback.stage], tasks: go.expectedTasks, herdr: Object.hasOwn(go, "herdr") }, { track, rollback: [live, "cairn-stage-1642a099-20261208"], tasks: ["cairn.herdr", "cairn.sidecar"], herdr: false }, track);
+    assert.deepEqual(go.allow.map((entry) => entry.name), track === "herdr" ? ["darkroom"] : [], track);
+  }
+});
+
+void test("a dropped upload leaves only a temp file, so the retry sends just what is missing", () => {
+  const archive = `cairn-${target}.tar.gz`;
+  const rollbackScript = "launch-host-rollback.ps1";
+  const files = (archiveHost: unknown, rollbackHost: unknown) => [{ name: archive, sha256: digest, host: archiveHost }, { name: rollbackScript, sha256: "5".repeat(64), host: rollbackHost }];
+  const batch = uploadBatch([{ local: "/tmp/a", remote: `/C:/work/stage/${archive}`, final: "'C:\\work\\stage\\a'", sha256: digest }], ["/C:/work/stage"]);
+  assert.equal(batch, `-mkdir /C:/work/stage\nput /tmp/a /C:/work/stage/${archive}.${digest}.tmp\n`);
+  assert.deepEqual(stagePlan(files(null, "5".repeat(64)), "run"), { problems: [], send: [archive] });
+  assert.deepEqual(stagePlan(files(digest, null), "run"), { problems: [], send: ["launch-host-rollback.ps1"] });
+  assert.deepEqual(stagePlan(files(digest, "6".repeat(64)), "run"), { problems: ["the host holds a different launch-host-rollback.ps1 under the target stage"], send: [] });
+  assert.deepEqual(stagePlan(files(digest, null), "dry").problems, ["target is not staged; a dry go stages nothing"]);
+});
+
+void test("the installing watchdog record names the go digest and expects the old release until DONE", () => {
+  const goDigest = "7".repeat(64);
+  const installing = JSON.parse(watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, "kit", 0, goDigest)) as WatchdogState;
+  const done = JSON.parse(watchdogRecord("live", target, "cairn-stage-a226ca4a-ci-20261212", watchdog.deploy!, "kit", 0, goDigest)) as WatchdogState;
+  assert.deepEqual([installing.expected, installing.deploy?.mode, (installing.deploy as { goDigest?: string }).goDigest], [live, "installing", goDigest]);
+  assert.deepEqual([done.expected, done.deploy?.mode, done.deploy?.release, done.deploy?.previous], [target, "live", target, live]);
+});
+
+void test("publish-only retries the pinned live receipt with its original rollback", () => {
+  const options = { digest, alias: "host", statePath: "state.json" };
+  assert.deepEqual(hostDeploy.readPublishOnlyArgs([
+    "--publish-only", digest, "--ssh-host", options.alias, "--watchdog-state", options.statePath,
+  ]), options);
+  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, "kit", 0, digest)) as WatchdogState;
+  const receipt = { digest, mode: "run", outcome: "DONE", target: { sha: target, stage: "target-stage" },
+    rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
+  const reading = { claimed: true, taskState: "Ready", served: target, receipt };
+  const published: string[][] = [];
+  const publish = (releaseSha: string, rollbackSha: string): string => {
+    published.push([releaseSha, rollbackSha]);
+    return "v0.24.1";
+  };
+  assert.match(gateProblems({ ...facts(), target, watchdog: state, served: target }).join("\n"), /already the live release/u);
+  assert.equal(hostDeploy.retryDeployPublication(state, digest, reading, publish), "v0.24.1");
+  for (const invalid of [
+    { ...reading, receipt: undefined },
+    { ...reading, claimed: false },
+    { ...reading, taskState: "Running" },
+    { ...reading, served: live },
+    { ...reading, receipt: { ...receipt, digest: "f".repeat(64) } },
+    { ...reading, receipt: { ...receipt, mode: "dry" } },
+    { ...reading, receipt: { ...receipt, outcome: "ROLLED-BACK" } },
+    { ...reading, receipt: { ...receipt, rollback: { ...receipt.rollback, sha: "f".repeat(40) } } },
+  ]) {
+    assert.throws(() => hostDeploy.retryDeployPublication(state, digest, invalid, publish), /live deploy receipt/u);
+  }
+  assert.throws(() => hostDeploy.retryDeployPublication(watchdog, digest, reading, publish), /live deploy receipt/u);
+  assert.deepEqual(published, [[target, live]]);
+});
+
+void test("first publication waits for a stopped runner and matching live readback", async () => {
+  const state = JSON.parse(watchdogRecord("live", target, "target-stage", watchdog.deploy!, "kit", 0, digest)) as WatchdogState;
+  const receipt = { digest, mode: "run", outcome: "DONE", target: { sha: target, stage: "target-stage" },
+    rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
+  const ready = { claimed: true, taskState: "Ready", served: target, receipt };
+  const running = { ...ready, taskState: "Running" };
+  const events: string[] = [];
+  const publish = (releaseSha: string, rollbackSha: string) => {
+    events.push("publish");
+    assert.equal(releaseSha, target);
+    assert.equal(rollbackSha, live);
+    return "v0.24.1";
+  };
+  const wait = () => { events.push("wait"); return Promise.resolve(); };
+  const answers = [running, { ...ready, served: live }, ready];
+  const tag = await hostDeploy.publishAfterReadback(state, digest, () => {
+    const answer = answers.shift()!;
+    events.push("read");
+    return answer;
+  }, wait, publish);
+  assert.equal(tag, "v0.24.1");
+  assert.deepEqual(events, ["read", "wait", "read", "wait", "read", "publish"]);
+
+  events.length = 0;
+  await assert.rejects(hostDeploy.publishAfterReadback(state, digest, () => {
+    events.push("read");
+    return running;
+  }, wait, publish), /live deploy receipt.*3 attempts/u);
+  assert.deepEqual(events, ["read", "wait", "read", "wait", "read"]);
+});
+
+void test("the poll reads the claim, then the task state, then the receipt", () => {
+  const script = pollScript(digest);
+  const order = ["$claimed=", "$state=", "$receipt="].map((marker) => script.indexOf(marker));
+  assert.ok(order.every((index) => index >= 0), order.join(","));
+  assert.deepEqual([...order].sort((left, right) => left - right), order);
+});
+
+// The same table as the PR body, written out by hand: U untouched, R restore, K keep, L live, then the exit code.
+// Columns are the retire's reading: confirmed, contradicted, unread. Receipt rows are split by the receipt's outcome.
+const UNWIND_SPEC: Record<"run" | "dry", Record<string, [string, string, string]>> = {
+  run: {
+    "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
+    armed: ["R1", "K1", "K1"], published: ["R2", "K1", "K1"], started: ["R1", "K1", "K1"], claimed: ["K1", "K1", "K1"],
+    "receipt DONE": ["L0", "L0", "L1"], "receipt REFUSED": ["R2", "R2", "R2"], "receipt FAILED": ["K1", "K1", "K1"], "receipt DRY": ["K1", "K1", "K1"],
+    "receipt ROLLED-BACK": ["R1", "R1", "R1"],
+  },
+  dry: {
+    "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
+    armed: ["U1", "U1", "U1"], published: ["U2", "U1", "U1"], started: ["U1", "U1", "U1"], claimed: ["U1", "U1", "U1"],
+    "receipt DONE": ["U1", "U1", "U1"], "receipt REFUSED": ["U2", "U2", "U2"], "receipt FAILED": ["U1", "U1", "U1"], "receipt DRY": ["U0", "U0", "U1"],
+    "receipt ROLLED-BACK": ["U1", "U1", "U1"],
+  },
+};
+
+void test("every step reached and host reading has one watchdog result and exit code", () => {
+  const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L" };
+  const readings: Reading[] = ["confirmed", "contradicted", "unread"];
+  const rows = [...STEPS.filter((step) => step !== "receipt"), ...["DONE", "REFUSED", "FAILED", "DRY", "ROLLED-BACK"].map((outcome) => `receipt ${outcome}`)];
+  for (const mode of ["run", "dry"] as const) {
+    assert.deepEqual(Object.keys(UNWIND_SPEC[mode]).sort(), [...rows].sort(), mode);
+    for (const row of rows) {
+      const [step, outcome] = row.split(" ") as [(typeof STEPS)[number], string | undefined];
+      const actual = readings.map((reading) => {
+        const plan = decide(mode, step, reading, outcome, 0);
+        return `${letter[plan.watchdog]}${String(plan.exitCode)}`;
+      });
+      assert.deepEqual(actual, UNWIND_SPEC[mode][row], `${mode} ${row}`);
+    }
+  }
+  // A dry go with M5 problems cannot pass, though its outcome stays DRY.
+  assert.deepEqual(decide("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
+});
+
+void test("the retire reading confirms only a host that shows the runner went no further and is not running", () => {
+  assert.equal(classifyReading("armed", { claimed: false, taskState: "Ready" }), "confirmed");
+  assert.equal(classifyReading("published", { claimed: true, taskState: "Ready" }), "contradicted");
+  assert.equal(classifyReading("started", { claimed: false, taskState: "Running" }), "contradicted");
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready" }), "confirmed");
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Running" }), "contradicted");
+  assert.equal(classifyReading("receipt", { claimed: true, taskState: "Ready" }), "confirmed");
+  assert.equal(classifyReading("armed", { claimed: false }), "contradicted");
+  assert.equal(classifyReading("armed", undefined), "unread");
+});
+
+void test("the poll follows the host to the furthest step and stops only on evidence or the deadline", () => {
+  const read = (claimed: boolean, taskState: string, outcome?: string) => ({ claimed, taskState, receipt: outcome === undefined ? null : { outcome } });
+  const next = (reached: (typeof STEPS)[number], poll: Parameters<typeof pollNext>[1], sinceStartMs = 10_000, sinceArmMs = 10_000) => pollNext({ reached }, poll, sinceStartMs, sinceArmMs);
+  const cases: [string, ReturnType<typeof pollNext>, ReturnType<typeof pollNext>][] = [
+    ["an unread host after an unacknowledged publish", next("armed", undefined), { progress: { reached: "armed" }, done: false }],
+    ["an idle host after an unacknowledged publish", next("armed", read(false, "Ready")), { progress: { reached: "armed" }, done: true }],
+    ["a runner that started before the ssh drop", next("armed", read(false, "Running")), { progress: { reached: "started" }, done: false }],
+    ["a published go not started yet", next("published", read(false, "Ready"), 30_000), { progress: { reached: "published" }, done: false }],
+    ["a published go never started", next("published", read(false, "Ready"), 90_000), { progress: { reached: "published" }, done: true }],
+    ["a runner that stopped before its claim", next("started", read(false, "Ready")), { progress: { reached: "started" }, done: true }],
+    ["a claimed runner still working", next("published", read(true, "Running")), { progress: { reached: "claimed" }, done: false }],
+    ["a claimed runner that died", next("published", read(true, "Ready")), { progress: { reached: "claimed" }, done: true }],
+    ["a receipt", next("claimed", read(true, "Ready", "DONE")), { progress: { reached: "receipt", outcome: "DONE" }, done: true }],
+    ["a receipt the runner rolled back itself", next("claimed", read(true, "Ready", "ROLLED-BACK")), { progress: { reached: "receipt", outcome: "ROLLED-BACK" }, done: true }],
+    ["a receipt with an unknown outcome", next("claimed", read(true, "Ready", "MAYBE")), { progress: { reached: "receipt", outcome: "FAILED" }, done: true }],
+    ["the deadline", next("claimed", undefined, 16 * 60_000, 16 * 60_000), { progress: { reached: "claimed" }, done: true }],
+  ];
+  for (const [name, actual, expected] of cases) assert.deepEqual(actual, expected, name);
+});
+
+void test("a go file the runner would refuse stops a dry go and a run before anything is staged", () => {
+  const now = Date.parse("2026-12-09T05:00:00.000Z");
+  const input = {
+    mode: "run" as const, track: "herdr" as const, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+    kit: [{ path: "cairn-stage-a226ca4a-ci-20261209/desktop-receipts/launch-host-rollback.ps1", sha256: "5".repeat(64) }],
+    agents: [idle], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64),
+  };
+  // A stage name reused from the live deploy, as `--target-stage` from shell history would give.
+  const reused = buildGo({ ...input, targetStage: "cairn-stage-1642a099-20261208" });
+  assert.deepEqual(preflight("dry", [], reused, now), { refuse: true, problems: ["go.target.stage does not name go.target.sha"] });
+  assert.deepEqual(preflight("run", [], buildGo({ ...input, tasks: { "cairn.herdr": "Ready" } }), now), { refuse: true, problems: ["go.expectedTasks must include cairn.herdr"] });
+  // Other M5 problems stop a run, while a dry go still goes on to the runner's preflight.
+  assert.deepEqual(preflight("dry", ["1 pushes are running"], buildGo(input), now), { refuse: false, problems: ["1 pushes are running"] });
+  assert.deepEqual(preflight("run", ["1 pushes are running"], buildGo(input), now), { refuse: true, problems: ["1 pushes are running"] });
+  assert.deepEqual(preflight("run", [], buildGo(input), now), { refuse: false, problems: [] });
+});
+
+void test("the retire removes the temp file, moves the go file aside, then reads the claim, the task state and the receipt", () => {
+  const script = retireScript(digest);
+  assert.ok(script.includes(`go.json.${digest}.tmp`), "names the temp file sendGo writes");
+  const order = ["Remove-Item", "Move-Item", "$claimed=", "$state=", "$receipt="].map((marker) => script.indexOf(marker));
+  assert.ok(order.every((index) => index >= 0), order.join(","));
+  assert.deepEqual([...order].sort((left, right) => left - right), order);
+});
+
+void test("a receipt read at the retire is the result when the last polls were unread", () => {
+  // The host was unreadable until the deadline and readable again at the retire, after the runner finished.
+  const finished = unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome: "DONE" } });
+  assert.deepEqual(finished, { step: "receipt", reading: "confirmed", outcome: "DONE" });
+  assert.deepEqual(decide("run", finished.step, finished.reading, finished.outcome, 0), { watchdog: "live", exitCode: 0 });
+  assert.deepEqual(unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null }), { step: "claimed", reading: "confirmed", outcome: undefined });
+  assert.deepEqual(unwindFrom({ reached: "receipt", outcome: "REFUSED" }, undefined), { step: "receipt", reading: "unread", outcome: "REFUSED" });
+});
+
+void test("a Queued or Unknown task keeps the watchdog armed and the poll waiting", () => {
+  for (const taskState of ["Queued", "Unknown"]) {
+    for (const step of ["armed", "published", "started"] as const) {
+      const reading = classifyReading(step, { claimed: false, taskState });
+      assert.equal(reading, "contradicted", `${taskState} at ${step}`);
+      assert.deepEqual(decide("run", step, reading, undefined, 0), { watchdog: "keep", exitCode: 1 }, `${taskState} at ${step}`);
+    }
+    assert.equal(classifyReading("claimed", { claimed: true, taskState }), "contradicted", taskState);
+    assert.equal(pollNext({ reached: "armed" }, { claimed: false, taskState, receipt: null }, 10_000, 10_000).done, false, taskState);
+    assert.equal(pollNext({ reached: "published" }, { claimed: true, taskState, receipt: null }, 10_000, 10_000).done, false, taskState);
+  }
+  assert.equal(classifyReading("armed", { claimed: false, taskState: "Disabled" }), "confirmed");
+});

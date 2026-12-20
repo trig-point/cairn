@@ -1,0 +1,13 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, capture-extra-root: a user neither logged in nor lingering",
+  "call": [
+    "loginctl",
+    "show-user",
+    "--property=Linger",
+    "--",
+    "mavis"
+  ],
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Failed to get user: User ID 1000 is not logged in or lingering\n"
+}

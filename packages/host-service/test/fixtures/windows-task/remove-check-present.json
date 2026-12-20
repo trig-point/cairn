@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts first fix-1 run, call 90-remove-check",
+  "capturedAt": "2026-09-28T12:07:28.017Z",
+  "operation": "remove-check",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"present\"}\r\n",
+  "stderr": ""
+}

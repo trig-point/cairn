@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+import {lstat, readdir} from "node:fs/promises";
+import {join} from "node:path";
+import {corpusPaths} from "./config.mts";
+import {resolveCurrent} from "./current-pointer.mts";
+import {removeTree} from "./snapshot.mts";
+
+export interface CleanupOptions {
+	corpusHome: string;
+	stalePeriodMs: number;
+	platform?: NodeJS.Platform;
+	sleep?: (milliseconds: number) => Promise<void>;
+	/** Runs before each removal; a throw ends the pass with nothing further removed. */
+	fence?: () => Promise<void>;
+	/** Called for each snapshot that could not be removed; the pass moves on to the next one. */
+	onRemovalFailure?: (snapshotName: string, error: NodeJS.ErrnoException) => void;
+	/** Injected so a test can make one removal fail. */
+	removeTree?: (target: string, platform: NodeJS.Platform) => Promise<void>;
+}
+
+async function entries(directory: string): Promise<string[] | null> {
+	try {
+		return await readdir(directory);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		console.error(`[corpus-cleanup] cannot observe leases at ${directory}: ${(error as Error).message}`);
+		return null;
+	}
+}
+
+async function isUnleased(leaseDirectory: string): Promise<boolean> {
+	const leases = await entries(leaseDirectory);
+	return leases !== null && leases.length === 0;
+}
+
+async function currentSnapshot(corpusHome: string, platform: NodeJS.Platform): Promise<{path: string | null; observed: boolean}> {
+	try {
+		return {path: (await resolveCurrent(corpusHome, platform)).path, observed: true};
+	} catch (error) {
+		console.error(`[corpus-cleanup] cannot observe current pointer under ${corpusHome}: ${(error as Error).message}`);
+		return {path: null, observed: false};
+	}
+}
+
+/* Already gone is not an error: a concurrent cleanup removed it, which is what this pass is for. */
+async function removeIfDirectory(snapshotPath: string, remove: () => Promise<void>): Promise<boolean> {
+	let entry;
+	try {
+		entry = await lstat(snapshotPath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	if (!entry.isDirectory()) return false;
+	await remove();
+	return true;
+}
+
+export async function cleanupSnapshots(options: CleanupOptions): Promise<string[]> {
+	const platform = options.platform ?? process.platform;
+	const sleep = options.sleep ?? ((milliseconds: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, milliseconds)));
+	const remove = options.removeTree ?? removeTree;
+	const reportFailure =
+		options.onRemovalFailure ??
+		((snapshotName: string, error: NodeJS.ErrnoException) =>
+			console.error(`[corpus-cleanup] cannot remove ${snapshotName} (${error.code ?? "no code"}): ${error.message}`));
+	const paths = corpusPaths(options.corpusHome);
+	const activeBefore = await currentSnapshot(paths.home, platform);
+	if (!activeBefore.observed) return [];
+	const snapshotNames = await entries(paths.snapshots);
+	if (snapshotNames === null) return [];
+	const candidates: string[] = [];
+	for (const snapshotName of snapshotNames) {
+		if (!/^[0-9a-f]{40}$/i.test(snapshotName)) continue;
+		if (join(paths.snapshots, snapshotName) === activeBefore.path) continue;
+		if (await isUnleased(join(paths.leases, snapshotName))) candidates.push(snapshotName);
+	}
+	if (candidates.length === 0) return [];
+	// One stale period covers the whole batch: a reader that resolved `current`
+	// before the swap has written its lease by the time it ends.
+	await sleep(options.stalePeriodMs);
+	const removed: string[] = [];
+	for (const snapshotName of candidates) {
+		await options.fence?.();
+		const snapshotPath = join(paths.snapshots, snapshotName);
+		const activeAfter = await currentSnapshot(paths.home, platform);
+		if (!activeAfter.observed || snapshotPath === activeAfter.path) continue;
+		if (!(await isUnleased(join(paths.leases, snapshotName)))) continue;
+		try {
+			if (await removeIfDirectory(snapshotPath, () => remove(snapshotPath, platform))) removed.push(snapshotName);
+		} catch (error) {
+			reportFailure(snapshotName, error as NodeJS.ErrnoException);
+		}
+	}
+	return removed;
+}

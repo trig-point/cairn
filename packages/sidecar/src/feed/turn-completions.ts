@@ -1,0 +1,376 @@
+import type { AgentStateMessage } from "@cairn/contract";
+import type { ClaudeSessionStatusReading, DaemonAgentStatus } from "@cairn/contract/fleet";
+import type { CheckpointAgent, StoredMachine, TurnCheckpointStore, TurnMode } from "./turn-checkpoint.ts";
+
+/** The lane fields a notice needs; the inferred `state` is left out so nothing can detect a turn from it. */
+export type ListedLane = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "name" | "agentName" | "role" | "parentRef">;
+
+/** One agent row of an authoritative list, after the list was applied to the roster. */
+export type ListedTurn = Readonly<{
+  lane: ListedLane;
+  status: DaemonAgentStatus;
+  /** Claude's own session status as the incoming list stamped it; absent for other agents or with no reader. */
+  sessionStatus: ClaudeSessionStatusReading | undefined;
+  /** True when this list shows a turn that finished since the last one recorded for the agent. */
+  completed: boolean;
+  /** True when that finish was matched against the checkpoint saved before a sidecar restart. */
+  recovered: boolean;
+}>;
+
+/**
+ * `listed` holds every raw row's agent key. `complete` is the feed's `absenceProvenFor` answer for this list: false for a
+ * control-leg replacement's partial successor list. It only gates forgetting rows the list omits.
+ */
+export type AuthoritativeList = Readonly<{ nodeId: string; receivedAt: string; turns: readonly ListedTurn[]; listed: ReadonlySet<string>; complete: boolean }>;
+export type AuthoritativeListListener = (list: AuthoritativeList) => void;
+
+/** A launch is followed across a feed reconnect by its session; only a sessionless one falls back to its occurrence. */
+export function agentKey({ sessionId, occurrenceId }: Readonly<{ sessionId: string | null | undefined; occurrenceId: string }>): string {
+  return JSON.stringify(sessionId == null ? ["occurrence", occurrenceId] : ["session", sessionId]);
+}
+
+/**
+ * `hasSession` is false until the agent reports a session; Codex works briefly at startup without one, which is not a turn.
+ * `delivered` is false when the row has no roster message, so no notice can carry its turn.
+ */
+export type TurnRow = Readonly<{
+  key: string; status: DaemonAgentStatus; completionSeq: number | undefined; stateSeq: number | undefined; hasSession: boolean; delivered?: boolean;
+}>;
+/** `highestSeq` is the largest counter on any raw row of the list, including rows without a roster record. */
+export type ListContext = Readonly<{ highestSeq?: number | undefined; subscribed?: boolean }>;
+export type ListedCompletions = Readonly<{ completed: ReadonlySet<string>; recovered: ReadonlySet<string> }>;
+
+type AgentTurns = {
+  completionSeq: number | undefined; stateSeq: number | undefined; status: DaemonAgentStatus; sawWorking: boolean; ranTurn: boolean;
+  hasSession: boolean;
+  /** Loaded from the checkpoint and not yet compared with a delivered list. */
+  restored: boolean;
+};
+type Persisted = Omit<CheckpointAgent, "key">;
+type Loaded = { mode: TurnMode; highWater: number | undefined; lastSeenMs: number };
+type MachineTurns = {
+  generation: number | undefined;
+  sequenceMode: boolean;
+  mode: TurnMode;
+  highWater: number | undefined;
+  lastSeenMs: number | undefined;
+  agents: Map<string, AgentTurns>;
+  /** The checkpoint as loaded at startup, kept while any restored row remains. */
+  loaded: Loaded | undefined;
+  dirty: Set<string>;
+  deleted: Set<string>;
+  machineDirty: boolean;
+  rewrite: boolean;
+  lastSeenWrittenMs: number | undefined;
+  highWaterWritten: number | undefined;
+};
+
+/** A checkpoint older than this, measured from the machine's last list, is not trusted to describe the current Herdr run. */
+export const TURN_CHECKPOINT_MAX_AGE_MS = 24 * 60 * 60_000;
+/** The longest a machine's last-seen timestamp can go unwritten while nothing else in its checkpoint changes. */
+const LAST_SEEN_WRITE_MS = 5 * 60_000;
+
+const working = (status: DaemonAgentStatus): boolean => status === "working" || status === "blocked";
+// Herdr 0.9.1 has no completion field, and a focused pane ends its turn on `idle`, never `done` (CAI-5768).
+const FALLBACK_FINISHES: ReadonlySet<DaemonAgentStatus> = new Set(["done", "idle"]);
+const maxSeq = (left: number | undefined, right: number | undefined): number | undefined =>
+  left === undefined ? right : right === undefined ? left : Math.max(left, right);
+const persisted = ({ completionSeq, stateSeq, sawWorking }: AgentTurns): Persisted => ({ completionSeq, stateSeq, sawWorking });
+const samePersisted = (left: Persisted, right: Persisted): boolean =>
+  left.completionSeq === right.completionSeq && left.stateSeq === right.stateSeq && left.sawWorking === right.sawWorking;
+const expired = (lastSeenMs: number, now: number): boolean => lastSeenMs > now || now - lastSeenMs > TURN_CHECKPOINT_MAX_AGE_MS;
+
+/**
+ * Finds finished turns in Herdr's raw list rows, keyed by the caller per agent session. A machine
+ * whose list carries `completion_seq` on any row reads that field until its feed generation changes;
+ * otherwise a working or blocked agent that turns done, or a working one that turns idle, with a higher
+ * `state_change_seq` finished.
+ *
+ * With a checkpoint store, session-keyed rows on a machine in sequence mode are saved on each list and
+ * restored at construction. A restored row is compared only while a list listener is subscribed and only
+ * by a list that delivers its turn: a `completion_seq` above both its stored value and the machine's stored
+ * high-water is one finish. A restored row going down, or changing without passing that high-water, means
+ * Herdr restarted, and every restored row on the machine is re-baselined without a finish.
+ *
+ * A machine's last-seen time advances only on its agent lists, so a feed that sends no list for a day expires its
+ * checkpoint at the next restart.
+ */
+export class TurnCompletions {
+  private readonly machines = new Map<string, MachineTurns>();
+  private readonly store: TurnCheckpointStore | undefined;
+  private frozen = false;
+
+  public constructor(store?: TurnCheckpointStore) {
+    this.store = store;
+    if (store === undefined) return;
+    const now = store.nowMs();
+    for (const stored of store.load()) {
+      if (expired(stored.lastSeenMs, now)) store.forgetMachine(stored.nodeId);
+      else this.machines.set(stored.nodeId, restoredMachine(stored));
+    }
+  }
+
+  /** From here on, nothing restored is compared or written, so a list after the notices close consumes no checkpoint. */
+  public freeze(): void {
+    this.frozen = true;
+  }
+
+  /** A status event never completes a turn; a working or blocked one only records that the agent worked. */
+  public statusChanged(nodeId: string, key: string, status: DaemonAgentStatus, hasSession: boolean): void {
+    const machine = this.machines.get(nodeId);
+    const agent = machine?.agents.get(key);
+    if (machine === undefined || agent === undefined) return;
+    const before = persisted(agent);
+    if (working(status)) agent.sawWorking = true;
+    if (hasSession && status === "working") agent.ranTurn = true;
+    if (!samePersisted(before, persisted(agent))) machine.dirty.add(key);
+  }
+
+  /**
+   * Applies one authoritative list and returns the keys whose turn finished; only a complete list forgets unlisted agents,
+   * and listed rows are refreshed, never reset. Changes are committed to the checkpoint before this returns.
+   */
+  public list(nodeId: string, generation: number | undefined, rows: readonly TurnRow[], complete: boolean, context: ListContext = {}): ListedCompletions {
+    const live = (context.subscribed ?? true) && !this.frozen;
+    const machine = this.machineAt(nodeId, generation);
+    const sequenceEvidence = rows.some(row => row.completionSeq !== undefined);
+    // Age is checked on every list that compares restored rows, so neither an earlier list with no completion_seq nor
+    // a sibling compared earlier can vouch for a row that waited past the limit.
+    if (live && sequenceEvidence) this.expireStale(machine);
+    if (sequenceEvidence) machine.sequenceMode = true;
+    this.updateMode(nodeId, machine, rows, sequenceEvidence);
+    const listMax = rows.reduce<number | undefined>((max, row) => maxSeq(max, maxSeq(row.stateSeq, row.completionSeq)), context.highestSeq);
+    if (live) this.checkRestored(machine, rows, listMax);
+    const completed = new Set<string>();
+    const recovered = new Set<string>();
+    // A list with no listener or sequence evidence, or a row with no deliverable notice, leaves restored rows for a later list.
+    const compareRestored = live && sequenceEvidence;
+    for (const row of rows) {
+      const finish = this.applyRow(machine, row, compareRestored);
+      if (finish !== undefined) completed.add(row.key);
+      if (finish === "recovered") recovered.add(row.key);
+    }
+    // Herdr may list nothing just after it starts, so an empty list leaves restored rows for a later list or their age limit.
+    if (complete) prune(machine, new Set(rows.map(row => row.key)), live && rows.length > 0);
+    machine.highWater = maxSeq(machine.highWater, listMax);
+    if (machine.loaded !== undefined && ![...machine.agents.values()].some(agent => agent.restored)) machine.loaded = undefined;
+    if (this.store !== undefined) {
+      machine.lastSeenMs = this.store.nowMs();
+      if (live) this.commit(nodeId, machine);
+    }
+    return { completed, recovered };
+  }
+
+  private machineAt(nodeId: string, generation: number | undefined): MachineTurns {
+    let machine = this.machines.get(nodeId);
+    if (machine === undefined) this.machines.set(nodeId, machine = newMachine(generation));
+    if (machine.generation === generation) return machine;
+    // A restored machine's first list adopts its generation and keeps the stored high-water.
+    const reconnect = machine.generation !== undefined;
+    machine.generation = generation;
+    machine.sequenceMode = false;
+    if (!reconnect) return machine;
+    // A reconnect may follow a daemon restart where state_change_seq restarts from a low value. Restored rows keep
+    // theirs, because the restart check compares against them.
+    for (const agent of machine.agents.values()) if (!agent.restored) agent.stateSeq = undefined;
+    machine.highWater = undefined;
+    return machine;
+  }
+
+  private applyRow(machine: MachineTurns, row: TurnRow, compareRestored: boolean): "live" | "recovered" | undefined {
+    const agent = machine.agents.get(row.key);
+    if (agent === undefined) {
+      machine.agents.set(row.key, { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
+        ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });
+      machine.dirty.add(row.key);
+      return undefined;
+    }
+    const before = persisted(agent);
+    const gainedSession = row.hasSession && !agent.hasSession;
+    agent.hasSession = row.hasSession;
+    let finish: "live" | "recovered" | undefined;
+    if (agent.restored) {
+      if (!compareRestored || row.delivered === false) return undefined;
+      agent.restored = false;
+      if (restoredFinished(agent, row, machine.loaded?.highWater)) finish = "recovered";
+    } else if (machine.sequenceMode ? sequenceFinished(agent, row) : fallbackFinished(agent, row)) {
+      finish = "live";
+    }
+    if (gainedSession || !samePersisted(before, persisted(agent))) machine.dirty.add(row.key);
+    return finish;
+  }
+
+  /** Every machine with turn state, restored or live. */
+  public nodeIds(): readonly string[] {
+    return [...this.machines.keys()];
+  }
+
+  public forget(nodeId: string): void {
+    this.machines.delete(nodeId);
+    this.store?.forgetMachine(nodeId);
+  }
+
+  /** Only the upgrade direction is checked: a missing field never proves an older Herdr. */
+  private updateMode(nodeId: string, machine: MachineTurns, rows: readonly TurnRow[], sequenceEvidence: boolean): void {
+    if (sequenceEvidence && machine.mode !== "sequence") {
+      if (machine.loaded !== undefined) {
+        this.store?.logOnce(`upgrade:${nodeId}`, `Lane turn checkpoint for ${nodeId} was saved before its Herdr reported completion_seq; starting it again`);
+      }
+      machine.loaded = undefined;
+      machine.mode = "sequence";
+      machine.machineDirty = true;
+      machine.rewrite = true;
+    } else if (machine.mode === "unknown" && rows.some(row => row.status === "done" || row.status === "idle")) {
+      machine.mode = "transition";
+      machine.machineDirty = true;
+    }
+  }
+
+  /** Rows still restored past the age limit are dropped as if they had expired at load; rows already compared stay. */
+  private expireStale(machine: MachineTurns): void {
+    const { loaded } = machine;
+    if (loaded === undefined || (this.store !== undefined && !expired(loaded.lastSeenMs, this.store.nowMs()))) return;
+    const compared = [...machine.agents.values()].some(agent => !agent.restored);
+    this.dropRestored(machine, compared ? machine.highWater : undefined);
+    if (compared) return;
+    machine.mode = "unknown";
+    machine.rewrite = true;
+  }
+
+  /** The whole-list restart scan, run before deciding any restored row. */
+  private checkRestored(machine: MachineTurns, rows: readonly TurnRow[], listMax: number | undefined): void {
+    const { loaded } = machine;
+    if (loaded === undefined) return;
+    const highWater = loaded.highWater;
+    const moved = (value: number | undefined, stored: number | undefined): boolean => value !== undefined && value !== stored
+      && ((stored !== undefined && value < stored) || (highWater !== undefined && value <= highWater));
+    const restarted = rows.some((row) => {
+      const agent = machine.agents.get(row.key);
+      return agent?.restored === true && (moved(row.stateSeq, agent.stateSeq) || moved(row.completionSeq, agent.completionSeq));
+    });
+    if (!restarted) return;
+    const byKey = new Map(rows.map(row => [row.key, row]));
+    for (const [key, agent] of machine.agents) {
+      const row = agent.restored ? byKey.get(key) : undefined;
+      if (!agent.restored || row === undefined) continue;
+      Object.assign(agent, { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
+        ranTurn: row.hasSession && row.status === "working", restored: false });
+      machine.dirty.add(key);
+    }
+    this.dropRestored(machine, listMax);
+  }
+
+  private dropRestored(machine: MachineTurns, highWater: number | undefined): void {
+    for (const [key, agent] of machine.agents) {
+      if (!agent.restored) continue;
+      machine.agents.delete(key);
+      machine.deleted.add(key);
+    }
+    machine.loaded = undefined;
+    machine.highWater = highWater;
+    machine.machineDirty = true;
+  }
+
+  private commit(nodeId: string, machine: MachineTurns): void {
+    const store = this.store;
+    if (store === undefined) return;
+    const now = store.nowMs();
+    const kept = (agent: AgentTurns | undefined): agent is AgentTurns => agent !== undefined && machine.mode === "sequence" && agent.hasSession;
+    const upserts: CheckpointAgent[] = [];
+    for (const key of machine.rewrite ? machine.agents.keys() : machine.dirty.values()) {
+      const agent = machine.agents.get(key);
+      if (kept(agent)) upserts.push({ key, ...persisted(agent) });
+    }
+    const deletes = machine.rewrite ? [] : [...machine.deleted];
+    // While restored rows wait, the stored high-water and last-seen time stay at their loaded values, so a later restart
+    // still compares the rows against that high-water and they cannot renew their own age limit.
+    const { loaded } = machine;
+    const highWater = loaded === undefined ? machine.highWater : loaded.highWater;
+    const lastSeenMs = loaded?.lastSeenMs ?? machine.lastSeenMs ?? now;
+    const lastSeenDue = loaded === undefined && (machine.lastSeenWrittenMs === undefined || now - machine.lastSeenWrittenMs >= LAST_SEEN_WRITE_MS);
+    if (!machine.machineDirty && !machine.rewrite && !lastSeenDue && highWater === machine.highWaterWritten && upserts.length === 0 && deletes.length === 0) {
+      machine.dirty.clear();
+      return;
+    }
+    const outcome = store.write([{ nodeId, machine: { mode: machine.mode, highWater, lastSeenMs }, upserts, deletes, replace: machine.rewrite }]);
+    if (outcome === "failed") { machine.rewrite = true; return; }
+    machine.highWaterWritten = highWater;
+    machine.dirty.clear();
+    machine.deleted.clear();
+    machine.machineDirty = false;
+    machine.rewrite = false;
+    machine.lastSeenWrittenMs = lastSeenMs;
+  }
+}
+
+/** Deletes agents a complete list omits; restored rows are deleted only when `pruneRestored` is true. */
+function prune(machine: MachineTurns, listed: ReadonlySet<string>, pruneRestored: boolean): void {
+  for (const [key, agent] of machine.agents) {
+    if (listed.has(key) || (agent.restored && !pruneRestored)) continue;
+    machine.agents.delete(key);
+    machine.deleted.add(key);
+  }
+}
+
+function newMachine(generation: number | undefined): MachineTurns {
+  return { generation, sequenceMode: false, mode: "unknown", highWater: undefined, lastSeenMs: undefined, agents: new Map(), loaded: undefined,
+    dirty: new Set(), deleted: new Set(), machineDirty: true, rewrite: false, lastSeenWrittenMs: undefined, highWaterWritten: undefined };
+}
+
+function restoredMachine(stored: StoredMachine): MachineTurns {
+  const machine: MachineTurns = { ...newMachine(undefined), mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs,
+    machineDirty: false, lastSeenWrittenMs: stored.lastSeenMs, highWaterWritten: stored.highWater,
+    loaded: { mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs } };
+  if (stored.mode !== "sequence") return machine;
+  for (const agent of stored.agents) {
+    machine.agents.set(agent.key, { completionSeq: agent.completionSeq, stateSeq: agent.stateSeq, status: "unknown", sawWorking: agent.sawWorking,
+      ranTurn: false, hasSession: true, restored: true });
+  }
+  return machine;
+}
+
+/** A restored row finishes only on a value above both its stored value and the loaded high-water; a missing value keeps the stored value. */
+function restoredFinished(agent: AgentTurns, row: TurnRow, highWater: number | undefined): boolean {
+  agent.status = row.status;
+  if (row.stateSeq !== undefined) agent.stateSeq = row.stateSeq;
+  const value = row.completionSeq;
+  if (value === undefined) {
+    if (working(row.status)) agent.sawWorking = true;
+    return false;
+  }
+  const last = agent.completionSeq;
+  const finished = (last === undefined || value > last) && (highWater === undefined || value > highWater);
+  agent.completionSeq = value;
+  if (value !== last) { agent.sawWorking = false; agent.ranTurn = false; }
+  return finished;
+}
+
+/** A higher value is a finish; a lower one is a daemon restart, a finish only if the agent was seen working since. */
+function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
+  agent.status = row.status;
+  agent.stateSeq = row.stateSeq;
+  const value = row.completionSeq;
+  if (value === undefined) {
+    if (working(row.status)) agent.sawWorking = true;
+    return false;
+  }
+  const last = agent.completionSeq;
+  const finished = last === undefined ? agent.sawWorking : value > last || (value < last && agent.sawWorking);
+  agent.completionSeq = value;
+  if (value !== last) { agent.sawWorking = false; agent.ranTurn = false; }
+  return finished;
+}
+
+function fallbackFinished(agent: AgentTurns, row: TurnRow): boolean {
+  const sequence = row.stateSeq;
+  // An older list reaching the consumer after a newer status event carries a sequence already recorded.
+  if (sequence !== undefined && agent.stateSeq !== undefined && sequence <= agent.stateSeq) return false;
+  // Idle also follows a startup trust prompt (blocked, never working), so it counts only after a working status.
+  const worked = row.status === "idle" ? agent.ranTurn : working(agent.status) || agent.sawWorking;
+  const finished = FALLBACK_FINISHES.has(row.status) && sequence !== undefined && worked;
+  agent.status = row.status;
+  agent.stateSeq = sequence;
+  agent.sawWorking = working(row.status);
+  agent.ranTurn = row.hasSession && (row.status === "working" || (working(row.status) && agent.ranTurn));
+  return finished;
+}

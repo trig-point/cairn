@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="cairn-build" content="{{commit}}">
+<title>Download Cairn</title>
+<style>
+  :root { color-scheme: light dark; --text: #1f2328; --muted: #59636e; --link: #0b5cad; --background: #ffffff; }
+  @media (prefers-color-scheme: dark) { :root { --text: #e6edf3; --muted: #9198a1; --link: #6cb6ff; --background: #0d1117; } }
+  body { margin: 0; background: var(--background); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; padding: 3rem 1rem; }
+  a { color: var(--link); overflow-wrap: anywhere; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Download Cairn</h1>
+  <p>The installer bundle supports Apple Silicon and Intel Macs and Windows x64 PCs.</p>
+  <ul>
+    <li><a href="{{bootstrap}}">Installer bundle</a></li>
+    <li><a href="{{bootstrapChecksum}}">Installer SHA-256 checksum</a></li>
+  </ul>
+  <p>Check the bundle against its checksum before unpacking it.</p>
+  <p>Open the unpacked folder. Run <code>sh install.sh</code> from that folder on macOS or double-click <code>install.cmd</code> on Windows.</p>
+  <p>Follow the <a href="/guide/onboarding.html">install guide</a> or <a href="/guide/install-with-an-agent.html">install with an agent</a>.</p>
+  <p class="muted">Build <code>{{short}}</code>, published {{builtAt}}.</p>
+</main>
+</body>
+</html>

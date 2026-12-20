@@ -1,0 +1,84 @@
+Each task is one Linear ticket in the project "Director tier". A PR task lands in one pull request. OPS tasks, marked in the Keel block, have no PR and end in a recorded result. A container task is an OPS row with no PR of its own: it closes when its children have landed, and its children are its prerequisites in the Keel block.
+
+## 1. Registry rows and launches
+
+- [ ] 1.1 CAI-5152: registry rows carry role and crew, the fleet revocation document goes to v2, and the host's own node resolves to role host
+- [ ] 1.2 CAI-5153: the operator's join approval carries the node's role and crew, and admission commits them with the credential
+- [ ] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
+- [ ] 1.4 CAI-5156: only the plane's restart, resume and move paths declare a launch's successor, through a saved transfer that recovers after a crash
+- [ ] 1.5 CAI-4948 (container, no PR): registry rows carry a node role and crew fixed at admission, and launches are persisted
+- [ ] 1.6 CAI-6307: the sidecar writes the v2 fleet store only once no rollback route can return to a sidecar that reads v1 only
+
+## 2. Management actions, broker and setup
+
+- [ ] 2.1 CAI-4949: the plane checks every management-node action by role and crew
+- [ ] 2.2 CAI-4950: member nodes refuse management targets, and lanes report through report.post
+- [ ] 2.3 CAI-4951: staged corpus items carry their owner, and management nodes can only stage
+- [ ] 2.4 CAI-4952: a host-side GitHub broker runs typed operations for orchestrator nodes, with merge off
+- [ ] 2.5 CAI-4954: the broker merges only when GitHub enforces the reviewed verdict at the write
+- [ ] 2.6 CAI-4953: cairn setup --add-management builds the management image and opens management joins
+
+## 3. Director inbox
+
+- [ ] 3.1 CAI-6099: agent-config orchestrators report to the director through the inbox, and the status-file stopgap goes away
+- [ ] 3.2 CAI-5205: an orchestrator on any machine, the host Mac included, reaches the director through a director inbox with ask routing
+- [x] 3.3 CAI-5886: cairn ask get on a member machine finds an ask posted on the host, instead of "Ask not found"
+
+## 4. Management nodes
+
+- [ ] 4.1 CAI-4926 (container, no PR): directors and orchestrators run on their own node, and the plane checks each node's role and crew
+
+## 5. Host rulings store
+
+- [ ] 5.1 CAI-5942: every agent-config override.mts command, the sweep, config-audit and every unavailable caller switch to the host rulings store together
+- [ ] 5.2 CAI-5888 (container, no PR): operator rulings live in one store on the Cairn host, so a ruling made on any machine binds agents on every machine
+
+## 6. GitHub write lockdown
+
+- [ ] 6.1 CAI-4803 (OPS, no PR): a repo's main is locked with GitHub's own rules, required checks for everyone and the operator's review on workflow changes
+- [ ] 6.2 CAI-4792 (container, no PR): main accepts changes only through PRs with green required checks, on any repo, with no merge bot
+- [ ] 6.3 CAI-4904 (OPS, no PR): a lane on each machine pushes to the operator's personal repo with the Settings token, not the admin login
+- [ ] 6.4 CAI-4804 (OPS, no PR): every lane machine pushes with no-admin tokens, and the admin logins are revoked
+- [ ] 6.5 CAI-4793 (container, no PR): lane machines push with a no-admin token, and agents cannot get a full GitHub login back
+- [ ] 6.6 CAI-4815 (OPS, no PR): CAI-4794's four changes go live together after the installed comparison
+- [ ] 6.7 CAI-4794 (container, no PR): only the operator can take a session away from its holder, and operator-only actions need the operator's verified Access identity
+
+## 7. Director dispatch
+
+- [x] 7.1 CAI-6169: agent-config director dispatch starts a new orchestrator top-level with no parent, and lane-start.mts accepts a no-parent orchestrator start
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-5152", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.2", "ticket": "CAI-5153", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.3", "ticket": "CAI-5155", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.4", "ticket": "CAI-5156", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.5", "ticket": "CAI-4948", "noPr": "OPS", "dependsOn": ["1.1", "1.2", "1.3", "1.4", "1.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.6", "ticket": "CAI-6307", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.1", "ticket": "CAI-4949", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.2", "ticket": "CAI-4950", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.3", "ticket": "CAI-4951", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.4", "ticket": "CAI-4952", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.5", "ticket": "CAI-4954", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "2.6", "ticket": "CAI-4953", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.1", "ticket": "CAI-6099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-5888", "noPr": "OPS", "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-4803", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-4792", "noPr": "OPS", "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.3", "ticket": "CAI-4904", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-4804", "noPr": "OPS", "dependsOn": ["6.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.5", "ticket": "CAI-4793", "noPr": "OPS", "dependsOn": ["6.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.6", "ticket": "CAI-4815", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.7", "ticket": "CAI-4794", "noPr": "OPS", "dependsOn": ["6.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-6169", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+  ]
+}
+```

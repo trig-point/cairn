@@ -1,0 +1,599 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import { HerdrDaemonGenerationError, HerdrDaemonResponseError, type Deadline } from "@cairn/herdr-client";
+import { claudeResumeShellArguments } from "../src/claude-resume-pane.ts";
+import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, readyRow } from "../src/managed-pane-launch.ts";
+
+import { envProbeCodexFrame, readEnvProbeFrame } from "../src/env-probe-frame.ts";
+import {
+  ENV_PROBE_CLOSE_MILLISECONDS,
+  ENV_PROBE_RECONNECT_MIN_MILLISECONDS,
+  ENV_PROBE_WORK_MILLISECONDS,
+  EnvironmentProbe,
+  envProbeCommandLine,
+  envProbeLabel,
+  quoteForPosixShell,
+  type EnvironmentProbeDaemon,
+} from "../src/environment-probe.ts";
+
+const NODE_PATH = "/opt/node/bin/node";
+const HELPER_PATH = "/opt/cairn-release/packages/connector/dist/env-probe.js";
+const HOME = "/srv/operator";
+const SENTINEL = "sentinel-made-up-anthropic-key-cai2048";
+const nonceFor = (index: number): string => index.toString(16).padStart(32, "0");
+
+void test("a managed launcher identifies only its exact native invocation", { skip: process.platform === "win32" }, async context => {
+  const resolved = await nativeLaunchTarget(process.execPath);
+  assert.equal(resolved?.kind, "native");
+  const target = resolved.executable;
+  const launcher = await prepareManagedLauncher("codex", target, "pane", ["resume", "thread"], () => "exit 0");
+  context.after(() => launcher.finish());
+  const { marker } = launcher;
+  const foreground = (argv: string[]) => ({
+    shell_pid: 1, foreground_process_group_id: 42, foreground_processes: [{ pid: 42, argv }],
+  });
+  assert.equal(markedProcess(foreground([marker.link, "resume", "thread"]), marker), 42);
+  for (const path of [target, `${marker.link}-replacement`, ""]) {
+    assert.equal(markedProcess(foreground([path, "resume", "thread"]), marker), undefined);
+  }
+  assert.equal(markedProcess(foreground([marker.link, "resume", "other"]), marker), undefined);
+  assert.equal(launcher.command.includes(marker.link), false);
+  assert.equal(await nativeLaunchTarget(marker.script), undefined);
+  await launcher.finish();
+  assert.equal(await launcher.armed(), false);
+});
+
+void test("a ready reading needs the attempt's own pane row idle after a fresh state change", () => {
+  const expected = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace", kind: "codex", name: "lane",
+    allowUnnamed: false, baseline: 4 } as const;
+  const row: RawAgentSnapshot = { pane_id: "pane", terminal_id: "terminal", workspace_id: "workspace", agent: "codex", name: "lane",
+    agent_status: "idle", state_change_seq: 5 };
+  const without = (key: keyof RawAgentSnapshot) => Object.fromEntries(Object.entries(row).filter(([name]) => name !== key)) as RawAgentSnapshot;
+  const shell = without("agent");
+  const unsequenced = without("state_change_seq");
+  assert.equal(readyRow([row], expected), row);
+  assert.equal(readyRow([{ ...row, agent_status: "done" }], expected)?.agent_status, "done");
+  assert.equal(readyRow([{ ...row, state_change_seq: 0 }], { ...expected, baseline: null })?.state_change_seq, 0);
+  assert.equal(readyRow([{ ...row, name: null }], { ...expected, allowUnnamed: true })?.name, null);
+  for (const [label, agents] of [
+    ["idle shell pane", []], ["shell row", [shell]], ["other kind", [{ ...row, agent: "claude" }]],
+    ["working", [{ ...row, agent_status: "working" }]], ["blocked", [{ ...row, agent_status: "blocked" }]],
+    ["stale sequence", [{ ...row, state_change_seq: 4 }]], ["no sequence", [unsequenced]],
+    ["other name", [{ ...row, name: "other" }]], ["unnamed", [{ ...row, name: null }]], ["other workspace", [{ ...row, workspace_id: "other" }]],
+    ["moved terminal", [{ ...row, terminal_id: "other" }]], ["shared terminal", [row, { ...row, pane_id: "sibling" }]],
+  ] as const satisfies readonly (readonly [string, readonly RawAgentSnapshot[]])[]) assert.equal(readyRow(agents, expected), undefined, label);
+});
+
+void test("a winning launcher claim remains until settlement commits", { skip: process.platform === "win32" }, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-fence-state-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const launcher = await prepareManagedLauncher("codex", process.execPath, "pane", [], () => "exit 0", root);
+  const owner = join(dirname(launcher.marker.link), "pid");
+  await launcher.finish(undefined, fenced => {
+    assert.equal(fenced, true);
+    assert.match(readFileSync(owner, "utf8"), /^fenced:cairn-agent-/u);
+    return false;
+  });
+  assert.equal(existsSync(owner), true);
+  await launcher.finish(undefined, fenced => fenced);
+  assert.equal(existsSync(dirname(owner)), false);
+});
+
+type Call = Readonly<{
+  method: string;
+  params: Readonly<Record<string, unknown>>;
+  deadlineAtMs: number;
+  calledAtMs: number;
+  expectedGeneration: number;
+  recordOnCall: string;
+}>;
+
+type Workspace = { workspace_id: string; label: string };
+
+/** A clock and timers that move only when the test says so. */
+class ManualTime {
+  public nowMs = 0;
+  private timers: Array<{ dueMs: number; callback: () => void; cancelled: boolean }> = [];
+
+  public readonly clock = (): number => this.nowMs;
+
+  public readonly timer = {
+    setTimeout: (callback: () => void, delayMilliseconds: number): unknown => {
+      const entry = { dueMs: this.nowMs + delayMilliseconds, callback, cancelled: false };
+      this.timers.push(entry);
+      return entry;
+    },
+    clearTimeout: (handle: unknown): void => {
+      if (handle !== undefined) {
+        (handle as { cancelled: boolean }).cancelled = true;
+      }
+    },
+  };
+
+  public nextDueMs(): number | undefined {
+    const live = this.timers.filter((entry) => !entry.cancelled);
+    return live.length === 0 ? undefined : Math.min(...live.map((entry) => entry.dueMs));
+  }
+
+  public advanceTo(targetMs: number): void {
+    this.nowMs = Math.max(this.nowMs, targetMs);
+    const due = this.timers.filter((entry) => !entry.cancelled && entry.dueMs <= this.nowMs);
+    this.timers = this.timers.filter((entry) => !due.includes(entry));
+    for (const entry of due) {
+      entry.callback();
+    }
+  }
+}
+
+async function flush(rounds = 30): Promise<void> {
+  for (let round = 0; round < rounds; round += 1) {
+    await Promise.resolve();
+  }
+}
+
+/** Runs the promise to completion by firing timers in order, never past the given limit. */
+async function settle<T>(time: ManualTime, promise: Promise<T>, limitMs = ENV_PROBE_CLOSE_MILLISECONDS + 1): Promise<T> {
+  let done = false;
+  let value: T | undefined;
+  void promise.then((result) => {
+    done = true;
+    value = result;
+  });
+  await flush();
+  while (!done) {
+    const due = time.nextDueMs();
+    if (due === undefined || due > limitMs) {
+      throw new Error(`run did not settle by ${limitMs} ms (now ${time.nowMs})`);
+    }
+    time.advanceTo(due);
+    await flush();
+  }
+  return value as T;
+}
+
+class FakeHerdr implements EnvironmentProbeDaemon {
+  public readonly calls: Call[] = [];
+  public generation = 1;
+  public workspaces: Workspace[] = [];
+  public keyStatus: "present" | "absent" | "silent" = "present";
+  public paneNoise = "";
+  public foreground: ReadonlyArray<Record<string, unknown>> = [{ pid: 100, name: "-zsh" }];
+  public readonly overrides = new Map<
+    string,
+    (params: Readonly<Record<string, unknown>>) => Promise<Record<string, unknown>> | Record<string, unknown>
+  >();
+  public typedLines: string[] = [];
+  private nextWorkspace = 1;
+  private readonly time: ManualTime;
+  private readonly statePath: string;
+
+  public constructor(time: ManualTime, statePath: string) {
+    this.time = time;
+    this.statePath = statePath;
+  }
+
+  public async request(
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    _expectedResultType: string,
+    options: Readonly<{ deadline: Deadline; expectedGeneration: number }>,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    this.calls.push({
+      method,
+      params,
+      deadlineAtMs: options.deadline.atMs,
+      calledAtMs: this.time.nowMs,
+      expectedGeneration: options.expectedGeneration,
+      recordOnCall: existsSync(this.statePath) ? readFileSync(this.statePath, "utf8") : "",
+    });
+    if (options.expectedGeneration !== this.generation) {
+      throw new HerdrDaemonGenerationError(method, "node-a", options.expectedGeneration, this.generation);
+    }
+    const override = this.overrides.get(method);
+    if (override !== undefined) {
+      return await override(params);
+    }
+    switch (method) {
+      case "workspace.list":
+        return { type: "workspace_list", workspaces: this.workspaces.map((workspace) => ({ ...workspace })) };
+      case "workspace.create": {
+        const workspaceId = `w${this.nextWorkspace}`;
+        this.nextWorkspace += 1;
+        this.workspaces.push({ workspace_id: workspaceId, label: String(params.label) });
+        return {
+          type: "workspace_created",
+          workspace: { workspace_id: workspaceId, label: params.label },
+          root_pane: { pane_id: `${workspaceId}:p1` },
+        };
+      }
+      case "pane.process_info":
+        return { type: "pane_process_info", process_info: { shell_pid: 100, foreground_processes: this.foreground } };
+      case "pane.send_input":
+        this.typedLines.push(String(params.text));
+        return { type: "ok" };
+      case "pane.read": {
+        const typed = this.typedLines.at(-1) ?? "";
+        const nonce = /[a-f0-9]{32}/u.exec(typed)?.[0] ?? "";
+        const frame = this.keyStatus === "silent" ? "" : `${nonce}:${this.keyStatus}:${nonce}\n`;
+        return { type: "pane_read", read: { text: `${this.paneNoise}% ${typed}\n${frame}% `, truncated: false } };
+      }
+      case "workspace.close":
+        this.workspaces = this.workspaces.filter((workspace) => workspace.workspace_id !== params.workspace_id);
+        return { type: "ok" };
+      default:
+        throw new Error(`unexpected ${method}`);
+    }
+  }
+
+  public methods(): string[] {
+    return this.calls.map((call) => call.method);
+  }
+}
+
+type World = Readonly<{
+  time: ManualTime;
+  herdr: FakeHerdr;
+  probe: EnvironmentProbe;
+  diagnostics: string[];
+  statePath: string;
+  directory: string;
+}>;
+
+function world(
+  options: Readonly<{ platform?: NodeJS.Platform; directory?: string; firstNonce?: number; helperPath?: string; probeCodex?: boolean }> = {},
+): World {
+  const directory = options.directory ?? mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  const statePath = join(directory, "env-probe.json");
+  const time = new ManualTime();
+  const herdr = new FakeHerdr(time, statePath);
+  const diagnostics: string[] = [];
+  let nonceIndex = options.firstNonce ?? 1;
+  const probe = new EnvironmentProbe({
+    daemon: herdr,
+    statePath,
+    nodePath: NODE_PATH,
+    helperPath: options.helperPath ?? HELPER_PATH,
+    homeDirectory: HOME,
+    ...(options.probeCodex === true ? { codexProbeDirectory: HOME } : {}),
+    platform: options.platform ?? "darwin",
+    onDiagnostic: (message) => diagnostics.push(message),
+    clock: time.clock,
+    timer: time.timer,
+    newNonce: () => {
+      const nonce = nonceFor(nonceIndex);
+      nonceIndex += 1;
+      return nonce;
+    },
+  });
+  probe.generationChanged(herdr.generation);
+  return { time, herdr, probe, diagnostics, statePath, directory };
+}
+
+function recordedNonces(statePath: string): unknown {
+  return existsSync(statePath) ? (JSON.parse(readFileSync(statePath, "utf8")) as { probes: unknown }).probes : [];
+}
+
+async function started(target: World, generation = 1): Promise<void> {
+  target.probe.start();
+  target.herdr.generation = generation;
+  target.probe.generationChanged(generation);
+  await flush();
+}
+
+void test("a probe reports present, then closes its own workspace and forgets its nonce", async () => {
+  const target = world();
+  await settle(target.time, target.probe.runOnce(1));
+  target.time.advanceTo(target.time.nowMs + 2500);
+  assert.deepEqual(target.probe.current(), { anthropicApiKey: { status: "present" }, observedAgeMilliseconds: 2500 });
+  const create = target.herdr.calls.find((call) => call.method === "workspace.create");
+  assert.deepEqual(create?.params, {
+    cwd: HOME,
+    label: envProbeLabel(nonceFor(1)),
+    focus: false,
+    env: { HISTORY_IGNORE: "*env-probe.js*", HISTIGNORE: "*env-probe.js*" },
+  });
+  assert.deepEqual(target.herdr.methods(), [
+    "workspace.create", "pane.process_info", "pane.send_input", "pane.read", "workspace.close",
+  ]);
+  assert.deepEqual(target.herdr.workspaces, []);
+  assert.deepEqual(recordedNonces(target.statePath), []);
+});
+
+void test("a probe reports absent when the helper frames absent", async () => {
+  const target = world();
+  target.herdr.keyStatus = "absent";
+  await settle(target.time, target.probe.runOnce(1));
+  assert.equal(target.probe.current().anthropicApiKey.status, "absent");
+});
+
+void test("the nonce is recorded before workspace.create is sent, and the id once it answers", async () => {
+  const target = world();
+  await settle(target.time, target.probe.runOnce(1));
+  const create = target.herdr.calls.find((call) => call.method === "workspace.create");
+  assert.deepEqual(JSON.parse(create?.recordOnCall ?? "{}"), { probes: [{ nonce: nonceFor(1), closeFailures: 0 }] });
+  const processInfo = target.herdr.calls.find((call) => call.method === "pane.process_info");
+  assert.deepEqual(JSON.parse(processInfo?.recordOnCall ?? "{}"), {
+    probes: [{ nonce: nonceFor(1), closeFailures: 0, workspaceId: "w1" }],
+  });
+});
+
+void test("a path holding a single quote is quoted the POSIX way", () => {
+  assert.equal(quoteForPosixShell("/srv/o'brien/node"), "'/srv/o'\\''brien/node'");
+  assert.equal(
+    envProbeCommandLine("/srv/o'brien/node", "/opt/x.js", nonceFor(3)),
+    `'/srv/o'\\''brien/node' '/opt/x.js' ${nonceFor(3)}`,
+  );
+});
+
+void test("Claude resume shell arguments preserve literals and refuse NUL", () => {
+  assert.equal(claudeResumeShellArguments(["", "space here", "a'b", "$(touch no); $HOME"]),
+    "'' 'space here' 'a'\\''b' '$(touch no); $HOME'");
+  assert.throws(() => claudeResumeShellArguments(["bad\0arg"]), /Invalid Claude launch argument/u);
+});
+
+void test("the frame reader finds only a whole frame for this nonce, not the typed line or another nonce", () => {
+  const nonce = nonceFor(7);
+  assert.equal(readEnvProbeFrame(`% '/n' '/h' ${nonce}\nstartup noise\n${nonce}:absent:${nonce}\n`, nonce), "absent");
+  assert.equal(readEnvProbeFrame(`% '/n' '/h' ${nonce}\n`, nonce), undefined);
+  assert.equal(readEnvProbeFrame(`${nonceFor(8)}:present:${nonceFor(8)}`, nonce), undefined);
+  assert.equal(readEnvProbeFrame(`${nonce}:present:${nonce}f`, nonce), undefined);
+});
+
+void test("a login shell reported as -zsh qualifies, and a shell still running startup children is waited for", async () => {
+  const target = world();
+  let reads = 0;
+  target.herdr.overrides.set("pane.process_info", () => {
+    reads += 1;
+    return {
+      type: "pane_process_info",
+      process_info: {
+        shell_pid: 100,
+        foreground_processes: reads === 1 ? [{ pid: 200, name: "brew" }] : [{ pid: 100, name: "-zsh" }],
+      },
+    };
+  });
+  await settle(target.time, target.probe.runOnce(1));
+  assert.equal(reads, 2);
+  assert.equal(target.probe.current().anthropicApiKey.status, "present");
+});
+
+void test("a foreground shell that is not zsh, bash or sh reads shell-not-qualified and types nothing", async () => {
+  const target = world();
+  target.herdr.foreground = [{ pid: 100, name: "fish" }];
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(target.probe.current().anthropicApiKey, { status: "could-not-check", reason: "shell-not-qualified" });
+  assert.equal(target.herdr.methods().includes("pane.send_input"), false);
+  assert.equal(target.herdr.methods().at(-1), "workspace.close");
+});
+
+void test("no frame within the work deadline reads no-frame, and the workspace is still closed", async () => {
+  const target = world();
+  target.herdr.keyStatus = "silent";
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(target.probe.current().anthropicApiKey, { status: "could-not-check", reason: "no-frame" });
+  assert.ok(target.time.nowMs <= ENV_PROBE_WORK_MILLISECONDS);
+  assert.equal(target.herdr.methods().at(-1), "workspace.close");
+  assert.deepEqual(target.herdr.workspaces, []);
+});
+
+void test("a probe hanging at each call ends by 15 s, and once a workspace exists it closes with at least 3 s left", async () => {
+  for (const hungMethod of ["pane.process_info", "pane.send_input", "pane.read"]) {
+    const target = world();
+    target.herdr.overrides.set(hungMethod, () => new Promise(() => undefined));
+    await settle(target.time, target.probe.runOnce(1));
+    assert.ok(target.time.nowMs <= ENV_PROBE_CLOSE_MILLISECONDS, `${hungMethod} ended at ${target.time.nowMs}`);
+    assert.deepEqual(target.probe.current().anthropicApiKey, { status: "could-not-check", reason: "probe-timeout" });
+    const close = target.herdr.calls.find((call) => call.method === "workspace.close");
+    assert.ok(close !== undefined, `${hungMethod}: no close`);
+    assert.equal(close.deadlineAtMs, ENV_PROBE_CLOSE_MILLISECONDS);
+    assert.ok(close.deadlineAtMs - close.calledAtMs >= 3000, `${hungMethod}: close had ${close.deadlineAtMs - close.calledAtMs} ms`);
+    for (const call of target.herdr.calls.filter((entry) => entry.method !== "workspace.close")) {
+      assert.equal(call.deadlineAtMs, ENV_PROBE_WORK_MILLISECONDS);
+    }
+  }
+});
+
+void test("a probe hanging at create or at close ends by 15 s and keeps its nonce for recovery", async () => {
+  for (const hungMethod of ["workspace.create", "workspace.close"]) {
+    const target = world();
+    target.herdr.overrides.set(hungMethod, () => new Promise(() => undefined));
+    await settle(target.time, target.probe.runOnce(1));
+    assert.ok(target.time.nowMs <= ENV_PROBE_CLOSE_MILLISECONDS, `${hungMethod} ended at ${target.time.nowMs}`);
+    const records = recordedNonces(target.statePath) as Array<{ nonce: string }>;
+    assert.deepEqual(records.map((record) => record.nonce), [nonceFor(1)], hungMethod);
+  }
+});
+
+void test("with the daemon unavailable the record keeps the workspace for recovery", async () => {
+  const target = world();
+  target.herdr.overrides.set("workspace.close", () => {
+    throw new HerdrDaemonResponseError("unavailable", "daemon gone");
+  });
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(recordedNonces(target.statePath), [{ nonce: nonceFor(1), workspaceId: "w1", closeFailures: 1 }]);
+});
+
+void test("a sentinel key value in the pane's text reaches no result and no diagnostic", async () => {
+  const target = world();
+  target.herdr.paneNoise = `export ANTHROPIC_API_KEY=${SENTINEL}\n`;
+  target.herdr.keyStatus = "silent";
+  await settle(target.time, target.probe.runOnce(1));
+  target.herdr.keyStatus = "present";
+  await settle(target.time, target.probe.runOnce(1), target.time.nowMs + ENV_PROBE_CLOSE_MILLISECONDS + 1);
+  assert.equal(JSON.stringify([target.probe.current(), target.diagnostics]).includes(SENTINEL), false);
+  assert.equal(readFileSync(target.statePath, "utf8").includes(SENTINEL), false);
+});
+
+void test("a result from a generation the connector has left is dropped, and the earlier result is kept", async () => {
+  const target = world();
+  await started(target);
+  await settle(target.time, target.probe.settled());
+  assert.equal(target.probe.current().anthropicApiKey.status, "present");
+  target.herdr.keyStatus = "absent";
+  target.herdr.overrides.set("pane.read", () => {
+    target.probe.generationChanged(2);
+    return { type: "pane_read", read: { text: `${nonceFor(2)}:absent:${nonceFor(2)}`, truncated: false } };
+  });
+  await settle(target.time, target.probe.runOnce(1), target.time.nowMs + ENV_PROBE_CLOSE_MILLISECONDS + 1);
+  assert.equal(target.probe.current().anthropicApiKey.status, "present");
+});
+
+void test("Codex launch context stays local and expires with its daemon generation", async () => {
+  const target = world({ probeCodex: true });
+  const observed = { cwd: HOME, executable: "/opt/codex", codexHome: `${HOME}/.codex`, home: HOME, path: "/opt", shell: "/bin/sh" };
+  const frame = (index: number) => {
+    const encoded = envProbeCodexFrame(nonceFor(index), observed) ?? assert.fail("Missing context frame");
+    return `${encoded.slice(0, -12)}\n${encoded.slice(-12)}\n`;
+  };
+  target.herdr.paneNoise = frame(1);
+  await started(target);
+  await settle(target.time, target.probe.settled());
+  assert.deepEqual(target.probe.codexContext(), observed);
+  assert.deepEqual(target.probe.current().anthropicApiKey, { status: "present" });
+  target.herdr.paneNoise = frame(2);
+  target.herdr.generation = 2;
+  target.probe.generationChanged(2);
+  assert.equal(target.probe.codexContext(), undefined);
+  target.time.advanceTo(ENV_PROBE_RECONNECT_MIN_MILLISECONDS);
+  await settle(target.time, target.probe.settled(), target.time.nowMs + ENV_PROBE_CLOSE_MILLISECONDS);
+  assert.deepEqual(target.probe.codexContext(), observed);
+  target.probe.stop();
+});
+
+void test("two reconnects inside 10 minutes start one probe and never clear a result", async () => {
+  const target = world();
+  await started(target);
+  await settle(target.time, target.probe.settled());
+  assert.equal(target.probe.runsStarted, 1);
+  target.time.advanceTo(target.time.nowMs + 60_000);
+  target.herdr.generation = 2;
+  target.probe.generationChanged(2);
+  target.herdr.generation = 3;
+  target.probe.generationChanged(3);
+  await flush();
+  assert.equal(target.probe.runsStarted, 1);
+  assert.equal(target.probe.current().anthropicApiKey.status, "present");
+  target.time.advanceTo(ENV_PROBE_RECONNECT_MIN_MILLISECONDS + 1);
+  target.herdr.generation = 4;
+  target.probe.generationChanged(4);
+  await flush();
+  assert.equal(target.probe.runsStarted, 2);
+});
+
+void test("generation changes during an unfinished probe start no second probe within 10 minutes of its start", async () => {
+  const target = world();
+  let changes = 0;
+  target.herdr.overrides.set("pane.process_info", () => {
+    changes += 1;
+    if (changes <= 3) {
+      target.herdr.generation = 1 + changes;
+      target.probe.generationChanged(target.herdr.generation);
+    }
+    return QUALIFIED_SHELL;
+  });
+  await started(target);
+  await flush(300);
+  await settle(target.time, target.probe.settled());
+  assert.equal(target.probe.runsStarted, 1);
+  target.time.advanceTo(ENV_PROBE_RECONNECT_MIN_MILLISECONDS - 1);
+  target.herdr.generation = 10;
+  target.probe.generationChanged(10);
+  await flush();
+  assert.equal(target.probe.runsStarted, 1);
+  target.time.advanceTo(ENV_PROBE_RECONNECT_MIN_MILLISECONDS + 1);
+  target.herdr.generation = 11;
+  target.probe.generationChanged(11);
+  await flush();
+  assert.equal(target.probe.runsStarted, 2);
+});
+
+const QUALIFIED_SHELL = { type: "pane_process_info", process_info: { shell_pid: 100, foreground_processes: [{ pid: 100, name: "zsh" }] } };
+
+void test("on Windows the probe is gated off: not-qualified and no herdr call", async () => {
+  const target = world({ platform: "win32" });
+  await started(target);
+  assert.deepEqual(target.probe.current(), { anthropicApiKey: { status: "could-not-check", reason: "not-qualified" } });
+  assert.deepEqual(target.herdr.calls, []);
+});
+
+function seedRecord(statePath: string, probes: ReadonlyArray<Record<string, unknown>>): void {
+  writeFileSync(statePath, JSON.stringify({ probes }));
+}
+
+void test("after a restart a recorded workspace whose id carries its exact label is closed", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  seedRecord(join(directory, "env-probe.json"), [{ nonce: nonceFor(90), workspaceId: "w9", closeFailures: 0 }]);
+  const target = world({ directory, firstNonce: 1 });
+  target.herdr.generation = 5;
+  target.probe.generationChanged(5);
+  target.herdr.workspaces = [{ workspace_id: "w9", label: envProbeLabel(nonceFor(90)) }];
+  await settle(target.time, target.probe.runOnce(5));
+  assert.deepEqual(target.herdr.workspaces, []);
+  assert.deepEqual(recordedNonces(target.statePath), []);
+  assert.deepEqual(target.herdr.calls.find((call) => call.method === "workspace.close")?.params, { workspace_id: "w9" });
+  rmSync(directory, { recursive: true, force: true });
+});
+
+void test("a recorded id now carrying another label is dropped without closing, and a copied label survives", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  seedRecord(join(directory, "env-probe.json"), [
+    { nonce: nonceFor(90), workspaceId: "w9", closeFailures: 0 },
+    { nonce: nonceFor(91), workspaceId: "w10", closeFailures: 0 },
+  ]);
+  const target = world({ directory });
+  target.herdr.workspaces = [
+    // A replacement daemon reused the id for an unrelated workspace.
+    { workspace_id: "w9", label: "operator work" },
+    { workspace_id: "w10", label: envProbeLabel(nonceFor(91)) },
+    // Someone renamed another workspace to the same label.
+    { workspace_id: "w11", label: envProbeLabel(nonceFor(91)) },
+  ];
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(target.herdr.workspaces, [
+    { workspace_id: "w9", label: "operator work" },
+    { workspace_id: "w11", label: envProbeLabel(nonceFor(91)) },
+  ]);
+  assert.deepEqual(recordedNonces(target.statePath), []);
+  rmSync(directory, { recursive: true, force: true });
+});
+
+void test("a lost create reply is found and closed by its one labelled workspace", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  seedRecord(join(directory, "env-probe.json"), [{ nonce: nonceFor(90), closeFailures: 0 }]);
+  const target = world({ directory });
+  target.herdr.workspaces = [{ workspace_id: "w4", label: envProbeLabel(nonceFor(90)) }];
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(target.herdr.workspaces, []);
+  assert.deepEqual(recordedNonces(target.statePath), []);
+  rmSync(directory, { recursive: true, force: true });
+});
+
+void test("a recorded id that is gone while its label exists once under a new id is closed", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  seedRecord(join(directory, "env-probe.json"), [{ nonce: nonceFor(90), workspaceId: "w1", closeFailures: 0 }]);
+  const target = world({ directory });
+  target.herdr.workspaces = [{ workspace_id: "w7", label: envProbeLabel(nonceFor(90)) }];
+  await settle(target.time, target.probe.runOnce(1));
+  assert.equal(target.herdr.calls.find((call) => call.method === "workspace.close")?.params.workspace_id, "w7");
+  assert.deepEqual(recordedNonces(target.statePath), []);
+  rmSync(directory, { recursive: true, force: true });
+});
+
+void test("an unrelated cairn-env-probe workspace and another instance's nonce survive the sweep", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cai2048-probe-"));
+  seedRecord(join(directory, "env-probe.json"), [{ nonce: nonceFor(90), closeFailures: 0 }]);
+  const target = world({ directory });
+  const survivors = [
+    { workspace_id: "w2", label: "cairn-env-probe" },
+    { workspace_id: "w3", label: envProbeLabel(nonceFor(55)) },
+  ];
+  target.herdr.workspaces = [...survivors];
+  await settle(target.time, target.probe.runOnce(1));
+  assert.deepEqual(target.herdr.workspaces, survivors);
+  rmSync(directory, { recursive: true, force: true });
+});

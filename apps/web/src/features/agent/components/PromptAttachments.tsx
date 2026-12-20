@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
+import { Image as ImageIcon } from "lucide-react";
+
+import { Button } from "../../../shared/ui/index.ts";
+import { NO_MACHINE_IMAGES_NOTICE, heldImageSendOutcome, type RecentSend } from "../surfaceState.ts";
+import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
+import {
+  ATTACHMENT_HINT_TEXT,
+  type DraftAttachment,
+  type DraftImageSnapshot,
+} from "../../send/index.ts";
+
+interface PromptAttachmentsControl {
+  readonly attachments: readonly DraftAttachment[];
+  /** True while a file is still being read; sending now would leave that image behind. */
+  readonly reading: boolean;
+  readonly remove: (id: string) => void;
+  /** Empties the composer and retains the images until the send outcome is known. */
+  readonly holdForSend: (text: string, sends: readonly RecentSend[]) => void;
+}
+
+/**
+ * Holds a sent draft's images until the machine replies; a refusal restores them into an empty
+ * composer. The pending send lives on the agent's draft, so a late reply settles on return.
+ */
+function useHeldSendRestore(
+  draft: ComposerDraft,
+  options: Readonly<{ sends: readonly RecentSend[]; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
+): (held: HeldDraft) => void {
+  const [held, setHeldState] = useState<HeldDraft | null>(draft.held);
+  const setHeld = useCallback((next: HeldDraft | null): void => {
+    draft.held = next;
+    setHeldState(next);
+  }, [draft]);
+  const list = draft.images;
+  const { sends, composerEmpty, restoreText, onNotice } = options;
+  useEffect(() => {
+    // Read from the draft, not the render: a replayed effect must find the send already consumed.
+    const pending = draft.held;
+    if (held === null || pending === null) {
+      return;
+    }
+    const outcome = heldImageSendOutcome(pending, sends);
+    if (outcome.kind === "waiting") {
+      return;
+    }
+    setHeld(null);
+    const snapshot = list.snapshot;
+    if (outcome.kind === "refused" && composerEmpty && snapshot.drafts.length === 0 && !snapshot.reading) {
+      list.restore(pending.drafts);
+      restoreText(pending.text);
+    } else {
+      list.discard(pending.drafts);
+    }
+    if (outcome.notice !== undefined) {
+      onNotice(outcome.notice);
+    }
+  }, [draft, held, sends, composerEmpty, list, restoreText, onNotice, setHeld]);
+  return setHeld;
+}
+
+/** The list belongs to the agent's draft and outlives this composer, so unmounting keeps its images. */
+function usePromptAttachments(
+  draft: ComposerDraft,
+  options: Readonly<{ sends: readonly RecentSend[]; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
+): PromptAttachmentsControl & Readonly<{ addFiles: (files: readonly File[]) => Promise<string | null> }> {
+  const list = draft.images;
+  const readSnapshot = (): DraftImageSnapshot => list.snapshot;
+  const snapshot = useSyncExternalStore(list.subscribe, readSnapshot, readSnapshot);
+  const hold = useHeldSendRestore(draft, options);
+  return {
+    attachments: snapshot.drafts,
+    reading: snapshot.reading,
+    addFiles: (files) => list.add(files),
+    remove: (id) => list.remove(id),
+    holdForSend: (text, sends) => {
+      const drafts = list.release();
+      if (drafts.length === 0) {
+        return;
+      }
+      hold({
+        text,
+        imageCount: drafts.length,
+        earlierRequestIds: new Set(sends.map((send) => send.requestId)),
+        drafts,
+      });
+    },
+  };
+}
+
+function draggingFiles(dragEvent: DragEvent<HTMLElement>): boolean {
+  return Array.from(dragEvent.dataTransfer.types).includes("Files");
+}
+
+/** The short line that holds back a send carrying images to a route or machine that takes none. */
+export function imageSubmitRefusal(hasImages: boolean, attachmentsAvailable: boolean, sendRoute: string): string | null {
+  return hasImages && !attachmentsAvailable && sendRoute === "prompt" ? NO_MACHINE_IMAGES_NOTICE : null;
+}
+
+export interface ComposerImages extends PromptAttachmentsControl {
+  readonly hasImages: boolean;
+  readonly addImages: (files: readonly File[]) => void;
+  readonly onPaste: (clipboardEvent: ClipboardEvent<HTMLTextAreaElement>) => void;
+  readonly onDragOver: (dragEvent: DragEvent<HTMLFormElement>) => void;
+  readonly onDrop: (dragEvent: DragEvent<HTMLFormElement>) => void;
+}
+
+/** Paste, drop and picker input for the composer; each is inert while images are not offered. */
+export function useComposerImages(options: Readonly<{
+  draft: ComposerDraft;
+  attachmentsAvailable: boolean;
+  onRouteChosen: () => void;
+  onNotice: (notice: string | null) => void;
+  sends: readonly RecentSend[];
+  composerEmpty: boolean;
+  restoreText: (text: string) => void;
+}>): ComposerImages {
+  const { addFiles, ...control } = usePromptAttachments(options.draft, options);
+  const addImages = (files: readonly File[]): void => {
+    if (files.length === 0) {
+      return;
+    }
+    // Adding an image is choosing where the draft goes, as typing is.
+    options.onRouteChosen();
+    void addFiles(files).then(options.onNotice);
+  };
+  return {
+    ...control,
+    hasImages: control.attachments.length > 0,
+    addImages,
+    onPaste: (clipboardEvent) => {
+      const files = options.attachmentsAvailable ? Array.from(clipboardEvent.clipboardData.files) : [];
+      if (files.length > 0) {
+        clipboardEvent.preventDefault();
+        addImages(files);
+      }
+    },
+    onDragOver: (dragEvent) => {
+      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+        dragEvent.preventDefault();
+      }
+    },
+    onDrop: (dragEvent) => {
+      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+        dragEvent.preventDefault();
+        addImages(Array.from(dragEvent.dataTransfer.files));
+      }
+    },
+  };
+}
+
+export function AttachmentStrip({
+  attachments,
+  disabled,
+  onRemove,
+}: {
+  attachments: readonly DraftAttachment[];
+  disabled: boolean;
+  onRemove: (id: string) => void;
+}): React.JSX.Element | null {
+  if (attachments.length === 0) {
+    return null;
+  }
+  return (
+    <ul aria-label="Attached images" className="m-0 mb-2 flex list-none flex-wrap gap-2 p-0 pointer-coarse:gap-6" data-prompt-attachments>
+      {attachments.map((attachment) => (
+        <li className="relative" key={attachment.id}>
+          <img
+            alt={attachment.name}
+            className="block h-14 w-14 border border-border object-cover"
+            src={attachment.previewUrl}
+          />
+          <button
+            aria-label={`Remove ${attachment.name}`}
+            className="prompt-attachment-remove absolute -right-2 -top-2 h-5 w-5 rounded-full border border-border bg-surface p-0 text-step--1 leading-none"
+            disabled={disabled}
+            onClick={() => onRemove(attachment.id)}
+            type="button"
+          >
+            <span className="prompt-attachment-remove__badge">×</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function AttachImageButton({
+  visible,
+  disabled,
+  onFiles,
+  sizeClass,
+}: {
+  visible: boolean;
+  disabled: boolean;
+  onFiles: (files: readonly File[]) => void;
+  /** The icon button's size, matched to the text box beside it. */
+  sizeClass: string;
+}): React.JSX.Element | null {
+  const inputRef = useRef<HTMLInputElement>(null);
+  if (!visible) {
+    return null;
+  }
+  return (
+    <>
+      <input
+        accept="image/png,image/jpeg"
+        aria-hidden="true"
+        className="hidden"
+        data-prompt-attachment-input
+        multiple
+        onChange={(changeEvent) => {
+          const files = Array.from(changeEvent.currentTarget.files ?? []);
+          changeEvent.currentTarget.value = "";
+          onFiles(files);
+        }}
+        ref={inputRef}
+        tabIndex={-1}
+        type="file"
+      />
+      <Button
+        aria-label="Attach image"
+        className={`${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`}
+        data-walk="agent-attach"
+        disabled={disabled}
+        onClick={() => inputRef.current?.click()}
+        size="icon"
+        title={ATTACHMENT_HINT_TEXT}
+        type="button"
+        variant="outline"
+      >
+        <ImageIcon aria-hidden className="size-5!" />
+      </Button>
+    </>
+  );
+}

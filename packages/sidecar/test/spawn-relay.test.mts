@@ -1,0 +1,1122 @@
+import type { AgentSpawnedMessage, AgentSpawnMessage, AgentStateMessage, ErrorMessage, ServerMessage, SessionPromptMessage, OccurrenceKeysMessage } from "@cairn/contract";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { inspect } from "node:util";
+import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
+import { SpawnRelay } from "../src/spawn-relay.ts";
+import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
+import { CODEX_RESUME_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, START_SETTLEMENT_PROTOCOL_VERSION, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
+import { LaneReservations } from "../src/spawn/reservations.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { TEST_HANG_CEILING_MILLISECONDS, waitForTestCondition } from "./helpers.mts";
+const frame = { type: "connector.agent.spawn" as const, requestId: "request", nodeId: "target", name: "lane", kind: "codex" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "PRIVATE-CANARY" };
+const spawnFacts = { nodeId: "target", name: "lane", agentId: "agent", sessionId: "session", paneId: "pane", occurrenceId: "new", parentAgentId: null };
+const spawned = { type: "agent.spawned" as const, requestId: "request", ...spawnFacts };
+type Options = ConstructorParameters<typeof SpawnRelay>[0];
+type FeedListener = Parameters<Options["feed"]["subscribe"]>[0];
+function harness(refusal?: string, sessionId: string | null = "session", spawnReply: AgentSpawnedMessage = spawned) {
+  const leases = new LeaseRegistry({ ttlMs: 60_000, clock: () => 0, schedule: () => () => undefined });
+  const listeners = new Set<FeedListener>();
+  const calls: Array<{ message: AgentSpawnMessage | SessionPromptMessage | OccurrenceKeysMessage; ownerId: string }> = [];
+  const requesters: SpawnRequester[] = [];
+  const state = (occurrenceId: string, value: "waiting" | "running"): AgentStateMessage => ({ type: "agent.state", name: "lane", parentAgentId: null, questionId: null, agentId: "agent", occurrenceId, sessionId, paneId: "pane", state: sessionId === null && value === "waiting" ? "starting" : value, inputReady: true });
+  const emit = (occurrenceId: string, value: "waiting" | "running") => { for (const listener of [...listeners]) listener({ nodeId: "target", message: state(occurrenceId, value) }); };
+  const options: Options = {
+    spawn: { handleClientMessage: (message, requester) => { calls.push({ message, ownerId: requester!.ownerId }); requesters.push(requester!); return Promise.resolve(refusal === undefined ? spawnReply : { type: "error", requestId: "request", code: refusal as ErrorMessage["code"], message: "refused" }); } },
+    feed: { getRoster: () => [], availability: () => new Map(), absenceProvenFor: nodeId => options.feed.availability().get(nodeId) === true, subscribe(listener) { listeners.add(listener); emit("old", "waiting"); emit("new", "waiting"); return () => { listeners.delete(listener); }; } },
+    leases,
+    input: {
+      deliverOccurrenceKeys: (message, ownerId, _late, _signal, _delivered, _origin, _takeover, onWrite) => {
+        onWrite?.();
+        calls.push({ message, ownerId });
+        const held = leases.heldLeases()[0]!;
+        leases.transfer(held.key, { nodeId: "target", sessionId: "new-session" }, ownerId, held.epoch);
+        emit("new", "running"); return Promise.resolve({ type: "prompt.accepted", requestId: "request", sessionId: "session", epoch: 1, startedBy: "working" });
+      },
+      handleClientMessage: (message, ownerId, _late, _delivered, _signal, _origin, _takeover, onWrite) => {
+        onWrite?.(); calls.push({ message: message as SessionPromptMessage, ownerId }); emit("old", "running"); emit("new", "running");
+        return Promise.resolve({ type: "prompt.accepted", requestId: "request", sessionId: "session", epoch: 1, startedBy: "working" });
+      },
+    },
+  };
+  return { relay: new SpawnRelay(options), leases, calls, requesters, listeners, options, state, emit };
+}
+void test("relay uses leg identity, stamps the source parent and prompts only its new occurrence", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { relay, leases, calls, listeners } = harness();
+  assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");
+  assert.partialDeepStrictEqual(calls, [{ ownerId: "node:source", message: { type: "agent.spawn", parentNodeId: "source" } },
+    { message: { type: "session.prompt", occurrenceId: "new", prompt: `${frame.firstPrompt}\nNo parent orchestrator` } }]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
+});
+
+const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
+
+void test("the relay marks its first session prompt as a kickoff", async () => {
+  const { options } = harness();
+  const normalInput = options.input;
+  let kickoff: unknown;
+  const relay = new SpawnRelay({ ...options, input: {
+    ...normalInput,
+    handleClientMessage: (...args) => {
+      kickoff = args[9];
+      return normalInput.handleClientMessage(...args);
+    },
+  } });
+  assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");
+  assert.partialDeepStrictEqual(kickoff, { kickoff: true });
+});
+
+void test("sidecar admits a Gemini gateway offer and requires its current revision", async context => {
+  const { options } = harness();
+  const { nodeId, ...request } = frame;
+  let route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  world.capabilities.add("agent.start.attempt");
+  world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "profile-unverified" } });
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    launchRouteFor: () => ({ route: "configured", label: route.label }),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) },
+    placement: { nodes: () => [nodeId], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) } });
+  const relay = new SpawnRelay({ ...options, spawn });
+  const placement = { mode: "explicit", version: "1", nodeId, startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const signal = new AbortController().signal;
+  const launch = { ...request, kind: "gemini", profile: null, placement } as const;
+  const reply = await relay.relay("source", launch, signal);
+  assert.ok(reply.outcome === "placement" && reply.status === "confirm" && reply.offer !== undefined);
+  assert.deepEqual(reply.offer, { nodeId, startId: placement.startId, kind: "gemini", route });
+
+  route = { ...route, revision: "b".repeat(64) };
+  const changed = await relay.relay("source", { ...launch, placement: { ...placement, confirmation: reply.offer } }, signal);
+  assert.ok(changed.outcome === "placement" && changed.status === "confirm" && changed.offer !== undefined);
+  assert.deepEqual(changed.offer.route, route);
+  assert.deepEqual(world.dispatcher.actions, []);
+  await relay.relay("source", { ...launch, placement: { ...placement, confirmation: changed.offer } }, signal);
+  assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
+});
+
+void test("managed relay refuses a stale malformed or unavailable approval before spawn", async () => {
+  const identity = approvedProfile;
+  const { options, calls, relay: unavailable } = harness();
+  const expiry = new AbortController();
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: () => Promise.resolve(identity), timeoutSignal: () => expiry.signal });
+  const source = new AbortController().signal;
+  for (const [profile, code] of [[{ identity: "malformed" }, "profile-malformed"], [{}, "profile-missing"],
+    [{ identity: { ...identity, revision: "b".repeat(64) } }, "profile-unverified"]] as const) {
+    assert.deepEqual(await relay.relay("source", { ...frame, profile }, source), { relay: 1, outcome: "refused", code, message: "(not dispatched)" });
+  }
+  assert.deepEqual(await unavailable.relay("source", { ...frame, profile: { identity } }, source),
+    { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  const stalled = new SpawnRelay({ ...options, readSpawnProfile: () => new Promise(() => undefined), timeoutSignal: () => expiry.signal });
+  const reply = stalled.relay("source", { ...frame, profile: { identity } }, source);
+  expiry.abort();
+  assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  assert.deepEqual(calls, []);
+});
+
+for (const kind of ["claude", "codex"] as const) {
+  void test(`a profile-less ${kind} start on a named machine passes the relay after a profile is published`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+    const { options, requesters } = harness();
+    const relay = new SpawnRelay({ ...options, readSpawnProfile: () => Promise.resolve(approvedProfile) });
+    const reply = await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+    assert.deepEqual([reply.outcome, "code" in reply ? reply.code : undefined], ["started", undefined]);
+    assert.deepEqual(requesters.map(requester => [requester.profile, requester.profileException]), [[null, "unmanaged"]]);
+  });
+}
+
+function publishedWorld(readSpawnProfile: ReadSpawnProfile, overrides: Partial<Options> = {}, reservations?: LaneReservations) {
+  const world = spawnHarness("target", { readSpawnProfile, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, ...(reservations === undefined ? {} : { reservations }),
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const relay = new SpawnRelay({ ...harness().options, readSpawnProfile, spawn, ...overrides });
+  const create = (): Record<string, unknown> => {
+    const index = world.dispatcher.actions.indexOf("workspace.create");
+    assert.ok(index >= 0, `No workspace.create in ${JSON.stringify(world.dispatcher.actions)}`);
+    return world.dispatcher.payloads[index] as Record<string, unknown>;
+  };
+  return { world, relay, create };
+}
+const published: ReadSpawnProfile = () => Promise.resolve(approvedProfile);
+
+void test("an unmanaged Claude or Codex relay start reaches workspace.create with a null profile and no exception on the wire", async () => {
+  for (const kind of ["claude", "codex"] as const) {
+    const { relay, create } = publishedWorld(published);
+    await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+    const payload = create();
+    assert.deepEqual([Object.hasOwn(payload, "profile"), payload.profile, Object.hasOwn(payload, "profileException")], [true, null, false], kind);
+  }
+});
+
+void test("an unmanaged relay start never reads the published profile, and a profile-bearing start fails closed when it is unavailable", async () => {
+  let reads = 0;
+  const neverRead: ReadSpawnProfile = () => { reads += 1; return assert.fail("An unmanaged start read the published profile"); };
+  for (const kind of ["claude", "codex"] as const) {
+    const { relay, create } = publishedWorld(neverRead);
+    await relay.relay("source", { ...frame, kind }, new AbortController().signal);
+    assert.equal(create().profile, null, kind);
+  }
+  assert.equal(reads, 0);
+  const { relay, world } = publishedWorld(() => Promise.resolve("unavailable"));
+  assert.deepEqual(await relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("an unmanaged relay start whose relay signal is already aborted refuses profile-unverified before any workspace", async () => {
+  for (const kind of ["claude", "codex"] as const) {
+    const { relay, world } = publishedWorld(published, { timeoutSignal: () => AbortSignal.abort() });
+    assert.deepEqual(await relay.relay("source", { ...frame, kind }, new AbortController().signal),
+      { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" }, kind);
+    assert.deepEqual(world.dispatcher.actions, []);
+  }
+});
+
+void test("a confirmed managed start with no profile refuses profile-unverified and is never marked unmanaged", async context => {
+  const { nodeId, ...request } = frame;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const placement = { version: "1", mode: "explicit", nodeId, startId: "14a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const launch = { ...request, workingDirectory: ".", placement: { ...placement, confirmation: { nodeId, startId: placement.startId, kind: request.kind, route } } };
+  for (const head of [approvedProfile, "unavailable"] as const) {
+    const readSpawnProfile = () => Promise.resolve(head);
+    const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION, readSpawnProfile });
+    world.capabilities.add("agent.start.attempt");
+    const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+    context.after(() => reservations.close());
+    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+        read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+    const exceptions: unknown[] = [];
+    const relay = new SpawnRelay({ ...harness().options, readSpawnProfile, spawn: {
+      handleClientMessage: (...args: Parameters<SpawnHandler["handleClientMessage"]>) => spawn.handleClientMessage(...args),
+      handleManagedMessage: (...args: Parameters<SpawnHandler["handleManagedMessage"]>) => {
+        exceptions.push(args[1].profileException);
+        return spawn.handleManagedMessage(...args);
+      },
+    } });
+    assert.deepEqual(await relay.relay("source", launch, new AbortController().signal),
+      { relay: 1, outcome: "placement", status: "reusable", nodeId, message: "profile-unverified (not dispatched)" });
+    assert.deepEqual([exceptions, world.dispatcher.actions], [[undefined], []]);
+  }
+});
+
+void test("a Claude or Codex frame with a null profile on the wire parses as malformed and refuses profile-malformed", async () => {
+  const { options, calls } = harness();
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: published });
+  for (const kind of ["claude", "codex"] as const) {
+    const parsed = parseConnectorFrame(JSON.stringify({ ...frame, kind, profile: null })) as ConnectorAgentSpawnFrame;
+    assert.deepEqual([parsed.type, "placement" in parsed, parsed.profile, await relay.relay("source", parsed, new AbortController().signal)],
+      [frame.type, false, { identity: "malformed" }, { relay: 1, outcome: "refused", code: "profile-malformed", message: "(not dispatched)" }], kind);
+  }
+  assert.deepEqual(calls, []);
+});
+
+void test("profile-less Muse, Gemini and resume relay starts keep their own profile exception", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, requesters } = harness();
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: published });
+  const resumeSessionId = "11111111-1111-4111-8111-111111111111";
+  for (const [launch, exception] of [[{ ...frame, kind: "muse", profile: null }, "muse"], [{ ...frame, kind: "gemini", profile: null }, "gemini"],
+    [{ ...frame, kind: "claude", resumeSessionId }, "relay-resume"], [{ ...frame, resumeSessionId }, "resume"]] as const) {
+    assert.equal((await relay.relay("source", launch, new AbortController().signal)).outcome, "started", exception);
+    assert.deepEqual([requesters.at(-1)?.profile, requesters.at(-1)?.profileException], [null, exception]);
+  }
+});
+
+void test("a matching profile on a named-machine start reaches workspace.create with the verified identity", async () => {
+  for (const kind of ["claude", "codex"] as const) {
+    const { relay, create } = publishedWorld(published);
+    await relay.relay("source", { ...frame, kind, profile: { identity: approvedProfile } }, new AbortController().signal);
+    assert.deepEqual(create().profile, { harness: kind, identity: approvedProfile }, kind);
+  }
+});
+
+void test("with no published profile a profile-less start still passes and a profile-bearing start still refuses", async () => {
+  const unpublished: ReadSpawnProfile = () => Promise.resolve(null);
+  const passing = publishedWorld(unpublished);
+  await passing.relay.relay("source", frame, new AbortController().signal);
+  assert.equal(passing.create().profile, null);
+  const refusing = publishedWorld(unpublished);
+  assert.deepEqual(await refusing.relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  assert.deepEqual(refusing.world.dispatcher.actions, []);
+});
+
+void test("a ticketed Claude or Codex start on a named machine passes with a published profile and still reserves an attempt", async context => {
+  for (const kind of ["claude", "codex"] as const) {
+    const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+    context.after(() => reservations.close());
+    const { relay, world, create } = publishedWorld(published, {}, reservations);
+    world.capabilities.add("agent.start.attempt");
+    world.offered.add("agent.start.attempt");
+    await relay.relay("source", { ...frame, kind, ticket: "CAI-6093" }, new AbortController().signal);
+    const payload = create();
+    assert.deepEqual([payload.profile, typeof payload.attemptId], [null, "string"], kind);
+  }
+});
+
+void test("a sessionless start receives one prompt and releases its transferred lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { relay, leases, calls } = harness(undefined, null);
+  assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");
+  assert.partialDeepStrictEqual(calls[1]!.message, { type: "occurrence.keys", data: `${frame.firstPrompt}\nNo parent orchestrator\r` });
+  assert.deepEqual(leases.heldLeases(), []);
+});
+void test("the relay prefers the source parent, falls back to the target and names both on refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { options, state, calls } = harness(undefined, "session", { ...spawned, parentAgentId: "right",
+    parentRef: { kind: "name", node: "source", value: "crew-orch" } });
+  const sourceParent = { nodeId: "source", message: { ...state("parent-source", "waiting"), name: "display label", agentName: "parent", agentId: "right" } };
+  const targetParent = { nodeId: "target", message: { ...state("parent-target", "waiting"), name: "parent", agentName: "parent", agentId: "target-parent" } };
+  options.feed.getRoster = () => [sourceParent, targetParent];
+  const relay = new SpawnRelay(options);
+  assert.equal((await relay.relay("source", { ...frame, parentName: "parent" }, new AbortController().signal)).outcome, "started");
+  assert.partialDeepStrictEqual(calls[0]!.message, { parentAgentId: "right", parentNodeId: "source" });
+  assert.equal((calls[1]!.message as SessionPromptMessage).prompt, `${frame.firstPrompt}\nDONE report parent unverified`);
+  options.feed.getRoster = () => [targetParent, { ...targetParent, nodeId: "other", message: { ...targetParent.message, agentName: "gone" } }];
+  assert.equal((await relay.relay("source", { ...frame, parentName: "parent" }, new AbortController().signal)).outcome, "started");
+  assert.partialDeepStrictEqual(calls[2]!.message, { parentAgentId: "target-parent", parentNodeId: "target" });
+  assert.deepEqual(await relay.relay("source", { ...frame, parentName: "gone" }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "parent-not-found", message: "Searched machines source and target (not dispatched)" });
+  assert.equal(calls.length, 4);
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const { nodeId, ...launch } = frame;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
+    parentRoster: () => [{ nodeId, agentId: "target-parent", name: "parent", role: "orchestrator", parentAgentId: null }],
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => [nodeId], read: (_nodeId, kind) => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0",
+      route: kind === "muse" ? { ...route, native: "muse" } : route }) } });
+  const managed = new SpawnRelay({ ...options, spawn });
+  const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
+  assert.partialDeepStrictEqual(await managed.relay("source", { ...launch, placement, parentName: "parent" }, new AbortController().signal),
+    { outcome: "placement", status: "confirm", offer: { nodeId } });
+  await context.test("unqualified Muse placement refuses by name", async () => {
+    const muse = { ...launch, kind: "muse", profile: null, placement, parentName: "parent" } as const;
+    assert.deepEqual(await managed.relay("source", muse, new AbortController().signal),
+      { relay: 1, outcome: "placement", status: "reusable", message: "muse-unqualified" });
+  });
+  assert.deepEqual(await managed.relay("source", { ...launch, placement, parentName: "gone" }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "parent-not-found", message: "Searched machines source and target (not dispatched)" });
+  options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("unnamed", "waiting"), name: "unnamed agent (pane)" } }];
+  assert.equal((await relay.relay("source", { ...frame, parentName: "unnamed agent (pane)" }, new AbortController().signal)).outcome, "refused");
+  assert.equal((await relay.relay("source", { ...frame, parentName: "display label" }, new AbortController().signal)).outcome, "refused");
+});
+void test("a named parent search ends with a retry line at a searched machine whose feed is down", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { options, state, calls } = harness(undefined, "session", { ...spawned, parentAgentId: "target-parent" });
+  const parent = (nodeId: string, agentId: string) => ({ nodeId, message: { ...state(agentId, "waiting"), agentName: "parent", agentId } });
+  const signal = new AbortController().signal;
+  const relay = new SpawnRelay(options);
+  const feeds = (source: boolean, target: boolean, third = true) =>
+    () => new Map([["source", source], ["target", target], ["third-machine", third]]);
+  type RosterRow = ReturnType<typeof parent> & { absenceObserved?: boolean };
+  const setRoster = (roster: readonly RosterRow[], incomplete?: string) => {
+    options.feed.getRoster = ({ completedOnly = false } = {}) => completedOnly
+      ? roster.filter(row => row.nodeId !== incomplete && !row.absenceObserved)
+      : roster;
+  };
+  const absenceProvenFor = options.feed.absenceProvenFor;
+  for (const { label, available, roster, request, reply, unproven, incomplete } of [
+    { label: "reopened source awaiting its roster hides its parent", available: feeds(true, true), unproven: "source", incomplete: "source",
+      roster: [parent("target", "target-parent")], request: { ...frame, parentName: "parent" }, reply: "source feed unavailable; retry (not dispatched)" },
+    { label: "a source parent marked absent cannot decide the search", available: feeds(true, true), unproven: "source",
+      roster: [{ ...parent("source", "source-parent"), absenceObserved: true }, parent("target", "target-parent")],
+      request: { ...frame, parentName: "parent" }, reply: "source feed unavailable; retry (not dispatched)" },
+    { label: "a saved machine with an open feed and unproven absence refuses", available: feeds(true, true), unproven: "third-machine",
+      roster: [parent("source", "source-parent")], request: { ...frame, parentName: "parent", parentNode: "third-machine" },
+      reply: "third-machine feed unavailable; retry (not dispatched)" },
+    { label: "source down hides its parent", available: feeds(false, true), roster: [parent("target", "target-parent")],
+      request: { ...frame, parentName: "parent" }, reply: "source feed unavailable; retry (not dispatched)" },
+    { label: "saved machine down", available: feeds(true, true, false), roster: [parent("source", "source-parent")],
+      request: { ...frame, parentName: "parent", parentNode: "third-machine" }, reply: "third-machine feed unavailable; retry (not dispatched)" },
+    { label: "source and target down, no rows", available: feeds(false, false), roster: [],
+      request: { ...frame, parentName: "parent" }, reply: "source feed unavailable; retry (not dispatched)" },
+  ]) {
+    setRoster(roster, incomplete);
+    options.feed.availability = available;
+    options.feed.absenceProvenFor = nodeId => nodeId !== unproven && absenceProvenFor(nodeId);
+    calls.length = 0;
+    assert.deepEqual(await relay.relay("source", request, signal), { relay: 1, outcome: "refused", code: "parent-not-found", message: reply }, label);
+    assert.deepEqual(calls, [], label);
+  }
+
+  for (const { label, available, roster, node, unproven } of [
+    { label: "the source parent is listed while an unrelated absence is unproven", available: feeds(true, true), unproven: "source",
+      roster: [parent("target", "target-parent"), parent("source", "source-parent")], node: "source" },
+    { label: "an incomplete machine outside the search is ignored", available: feeds(true, true), unproven: "third-machine",
+      roster: [parent("target", "target-parent")], node: "target" },
+    { label: "every feed up, the source holds the name", available: feeds(true, true), roster: [parent("target", "target-parent"), parent("source", "source-parent")], node: "source" },
+    { label: "every feed up, only the target holds the name", available: feeds(true, true), roster: [parent("target", "target-parent")], node: "target" },
+    { label: "the source holds the name, so a down target is never searched", available: feeds(true, false), roster: [parent("source", "source-parent")], node: "source" },
+  ]) {
+    setRoster(roster);
+    options.feed.availability = available;
+    options.feed.absenceProvenFor = nodeId => nodeId !== unproven && absenceProvenFor(nodeId);
+    calls.length = 0;
+    assert.equal((await relay.relay("source", { ...frame, parentName: "parent" }, signal)).outcome, "started", label);
+    assert.partialDeepStrictEqual(calls[0]!.message, { parentAgentId: `${node}-parent`, parentNodeId: node });
+  }
+
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const { nodeId, ...launch } = frame;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: spawnHarness().port, reservations,
+    parentRoster: () => [{ nodeId, agentId: "target-parent", name: "parent", role: "orchestrator", parentAgentId: null }],
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) } });
+  options.feed.getRoster = () => [parent("target", "target-parent")];
+  options.feed.availability = feeds(false, true);
+  const placement = { mode: "explicit", version: "1", nodeId, startId: "4f1c2b7e-9a3d-4e56-8b21-0c9d7e6f5a43" } as const;
+  assert.deepEqual(await new SpawnRelay({ ...options, spawn }).relay("source", { ...launch, placement, parentName: "parent" }, signal),
+    { relay: 1, outcome: "refused", code: "parent-not-found", message: "source feed unavailable; retry (not dispatched)" });
+});
+void test("a qualified resume uses its third-machine parent and refuses when only namesakes are live", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const parentName = "crew-orch";
+  const parentNode = "third-machine";
+  const resumed = { ...frame, resumeSessionId: "11111111-1111-4111-8111-111111111111", parentName, parentNode };
+  const { relay, options, state, calls } = harness(undefined, "session", { ...spawned, groupingStatus: "grouped",
+    parentAgentId: "saved-parent", parentRef: { kind: "name", node: parentNode, value: parentName } });
+  const parent = (nodeId: string, agentId: string) => ({ nodeId, message: { ...state(agentId, "waiting"), agentName: parentName, agentId } });
+  const namesakes = [parent("source", "source-parent"), parent("target", "target-parent"), parent("other", "other-parent")];
+  const signal = new AbortController().signal;
+  options.feed.getRoster = () => [parent(parentNode, "saved-parent"), ...namesakes];
+  assert.equal((await relay.relay("source", resumed, signal)).outcome, "started");
+  assert.partialDeepStrictEqual(calls.map(call => call.message), [
+    { type: "agent.spawn", resumeSessionId: resumed.resumeSessionId, parentAgentId: "saved-parent", parentNodeId: parentNode },
+    { type: "session.prompt", prompt: `${frame.firstPrompt}\nDONE report parent {"name":"crew-orch","machine":"third-machine"}` },
+  ]);
+
+  calls.length = 0;
+  options.feed.getRoster = () => namesakes;
+  assert.partialDeepStrictEqual(await relay.relay("source", resumed, signal), { outcome: "refused", code: "parent-not-found" });
+  assert.deepEqual(calls, []);
+});
+
+void test("the real spawn handler keeps its preflights and fences create after source revocation", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const world = spawnHarness();
+  const { options, state } = harness();
+  const parent = { nodeId: "source", name: "crew-orch", agentId: "parent", parentAgentId: null, role: "orchestrator" as const };
+  options.feed.getRoster = () => [{ nodeId: parent.nodeId, message: { ...state("parent", "waiting"), agentName: parent.name, agentId: parent.agentId } }];
+  for (const [mode, pairs, code, parentName] of [["offline", 0, "machine-not-connected"], ["bypass", 0, "validation-failed"],
+    ["revoke", 32_756, "machine-not-connected"], ["oversize", 32_756, "validation-failed"],
+    ["revoke", 32_738, "machine-not-connected", parent.name], ["oversize", 32_738, "validation-failed", parent.name]] as const) {
+    const source = new AbortController();
+    const spawn = new SpawnHandler({ machines: { isConnected: () => mode !== "offline" }, port: world.port,
+      parentRoster: () => [parent], supportsQualifiedGrouping: () => true, bypassFor: () => "not-allowed", startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+      directoryResolver: { resolve: (_node, path) => { source.abort(); return Promise.resolve({ absolutePath: path }); } } });
+    const result = await new SpawnRelay({ ...options, spawn }).relay("source", { ...frame, parentName, firstPrompt: pairs === 0 ? frame.firstPrompt : "é".repeat(pairs) + (mode === "oversize" ? "x" : ""), ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}) }, source.signal);
+    assert.partialDeepStrictEqual(result, { outcome: "refused", code,
+      ...(mode === "oversize" ? { message: "Kickoff exceeds the 64 KiB input limit (not dispatched)" } : {}) });
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("a relay reservation refusal survives the wire with its pre-send dispatch detail", async context => {
+  const { options } = harness();
+  const world = spawnHarness("target");
+  const reservations = LaneReservations.open(":memory:", { ceilings: { target: 1 }, loadAllowsStart: () => true },
+    () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const claim = reservations.claim(frame, { ownerId: "node:source", admissionOwner: "node:source" });
+  assert.ok(claim !== undefined && "finish" in claim);
+  context.after(() => claim.finish());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+  const reply = await new SpawnRelay({ ...options, spawn }).relay("source", frame, new AbortController().signal);
+  assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)),
+    { outcome: "refused", code: "spawn-failed", message: "Start already pending (not dispatched)" });
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("managed relay replay keeps the stored profile refusal request ID", async context => {
+  const { options } = harness();
+  const { nodeId, ...request } = frame;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CODEX_RESUME_PROTOCOL_VERSION });
+  world.capabilities.add("agent.start.attempt");
+  world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "profile-unverified" } });
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+      read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+  const relay = new SpawnRelay({ ...options, spawn, readSpawnProfile: () => Promise.resolve(identity) });
+  const signal = new AbortController().signal;
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const placement = { version: "1", mode: "explicit", nodeId, startId } as const;
+  const launch = { ...request, workingDirectory: ".", profile: { identity }, placement };
+  const confirmation = { nodeId, startId, kind: request.kind, route };
+  const message = "profile-unverified (request=spawn-request-1)";
+  assert.deepEqual(await relay.relay("source", { ...launch, placement: { ...placement, confirmation } }, signal),
+    { relay: 1, outcome: "placement", status: "consumed", nodeId, message });
+  const replay = await relay.relay("source", { ...launch, requestId: "replay" }, signal);
+  assert.deepEqual(parseSpawnRelayReply(JSON.stringify(replay)), { relay: 1, outcome: "placement", status: "replay", nodeId, message });
+  assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
+});
+
+void test("managed relay returns an unreadable MCP list or another Codex version as a refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { nodeId, ...request } = frame;
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  for (const [reason, expected] of [
+    [{ code: "mcp-list-unavailable", cause: "Codex MCP server list timed out" }, undefined],
+    // packages/cli/test/lane-placement.test.mts injects this same reply to check its printed line and journal.
+    [{ code: "codex-version-mismatch", requiredVersion: "0.175.0", found: "0.174.0" },
+      { relay: 1, outcome: "refused", code: "codex-version-mismatch", message: "Codex 0.175.0 or newer required, found 0.174.0. (request=spawn-request-3)" }],
+  ] as const) {
+    const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+    for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+    world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+      paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+    } });
+    world.dispatcher.queue("agent.start", { outcome: "refused", reason });
+    world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "revoked",
+      pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
+    const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+    context.after(() => reservations.close());
+    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+      readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) }, placement: { nodes: () => [nodeId],
+        read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000 });
+    const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity) });
+    const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+    const confirmation = { nodeId, startId, kind: request.kind, route };
+    const reply = await relay.relay("source", { ...request, workingDirectory: ".", profile: { identity },
+      placement: { version: "1", mode: "explicit", nodeId, startId, confirmation } }, new AbortController().signal);
+    assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "refused", code: reason.code }, JSON.stringify(reply));
+    if (expected === undefined) assert.match("message" in reply ? reply.message ?? "" : "", /Codex MCP server list timed out/u);
+    else assert.deepEqual(reply, expected);
+    assert.ok(world.dispatcher.actions.includes("agent.start"));
+  }
+});
+
+void test("a relay cannot take over another owner's lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { relay, leases, calls } = harness();
+  leases.claim({ nodeId: "target", sessionId: "session" }, "other-owner", "other-request");
+  assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started-not-delivered");
+  assert.equal(calls.length, 1);
+  assert.equal(leases.heldLeases()[0]!.ownerId, "other-owner");
+  leases.release({ nodeId: "target", sessionId: "session" }, "other-owner", leases.heldLeases()[0]!.epoch, "other-request");
+});
+
+void test("a pending remote start timeout reports the pane that remains open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  let now = 0;
+  const timers = new Map<() => void, number>();
+  const clock = () => now;
+  const timer = (callback: () => void, milliseconds: number) => { timers.set(callback, now + milliseconds); return () => { timers.delete(callback); }; };
+  const world = spawnHarness("target", { clock, timer, createdEntryLifetimeMs: 60_000 });
+  world.dispatcher.pause("agent.start");
+  const entered = Promise.withResolvers<void>();
+  world.dispatcher.onDispatch = action => { if (action === "agent.start") entered.resolve(); };
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 60_000, readinessTimeoutMs: 30_000, daemonCallTimeoutMs: 10_000, clock, timer });
+  const { options } = harness();
+  const diagnostics: string[] = [];
+  const result = new SpawnRelay({ ...options, spawn, onDiagnostic: error => diagnostics.push(error.message) }).relay("source", frame, new AbortController().signal);
+  await entered.promise;
+  now = 60_000;
+  for (const [callback, due] of [...timers]) if (due <= now) { timers.delete(callback); callback(); }
+  const reply = await result;
+  world.dispatcher.resume("agent.start");
+  const message = "Starting agent lane on machine target timed out within the 60000ms spawn budget; start still pending, so pane pane-1 was left open. (request=spawn-request-3)";
+  assert.deepEqual(reply, { relay: 1, outcome: "delivery-unconfirmed", nodeId: "target", paneId: "pane-1", code: "spawn-failed", message });
+  assert.deepEqual(diagnostics.map(line => JSON.parse(line) as unknown), [{ action: "spawn-relay-start-failed", source: "source", target: "target", kind: "codex", paneId: "pane-1", code: "spawn-failed", message }]);
+  assert.equal(world.dispatcher.actions.includes("pane.close"), false);
+});
+
+void test("a fenced launch closes its empty pane and reports a safe retry", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const world = spawnHarness("target", { protocolFor: () => START_SETTLEMENT_PROTOCOL_VERSION });
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const reservations = LaneReservations.open(":memory:", { ceilings: { target: 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { target: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    world.dispatcher.queue("agent.start", { outcome: "unknown" });
+    world.dispatcher.onDispatch = action => {
+      if (action !== "agent.start") return;
+      const { attemptId } = world.dispatcher.payloads[0] as { attemptId: string };
+      const pane = { paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1" };
+      world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "consumed", pane,
+        settlement: { kind: "fenced", attemptId } } });
+    };
+    const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+      directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    const { options } = harness();
+    const reply = await new SpawnRelay({ ...options, spawn }).relay("source", frame, new AbortController().signal);
+    assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "agent-not-started", message: "Safe to retry (request=spawn-request-3)" });
+    assert.deepEqual(world.dispatcher.actions.slice(-2), ["pane.occupancy", "pane.close"]);
+    assert.deepEqual(world.dispatcher.payloads.at(-1), { paneId: "pane-1", requireEmpty: true });
+  } finally { reservations.close(); }
+});
+
+const nativeMuseRoute = { label: "Own login", revision: "a".repeat(64), native: "muse" } as const;
+
+type QueuedOutcome = Readonly<Parameters<ReturnType<typeof spawnHarness>["dispatcher"]["queue"]>>;
+
+async function refusedStart(closeFails: boolean | readonly QueuedOutcome[], reason: unknown, request: Extract<ConnectorAgentSpawnFrame, { nodeId: string }> = frame,
+  expectedRoute?: SpawnRequester["expectedRoute"], conditionalClose = false) {
+  const readSpawnProfile = () => Promise.resolve(request.kind === "muse" ? approvedProfile : null);
+  const world = spawnHarness("target", { readSpawnProfile, protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+    managedRouteFor: (_nodeId, kind) => kind === "muse" ? nativeMuseRoute : undefined });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason });
+  if (closeFails === true) world.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  if (typeof closeFails !== "boolean") for (const [action, outcome] of closeFails) world.dispatcher.queue(action, outcome);
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) }, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, conditionalCloseFor: () => conditionalClose });
+  const relay = new SpawnRelay({ ...harness().options, readSpawnProfile, spawn: expectedRoute === undefined ? spawn : {
+    handleClientMessage: (message, requester = { ownerId: "fixture" }) => spawn.handleClientMessage(message, { ...requester, expectedRoute }),
+  } });
+  return { reply: await relay.relay("source", request, new AbortController().signal), actions: world.dispatcher.actions, payloads: world.dispatcher.payloads };
+}
+
+void test("ordinary relay forwards the ticket to the connector agent start", async () => {
+  const { actions, payloads } = await refusedStart(false, { code: "daemon-unavailable" }, { ...frame, ticket: "CAI-6024" });
+  const start = actions.indexOf("agent.start");
+  assert.ok(start >= 0);
+  assert.partialDeepStrictEqual(payloads[start], { ticket: "CAI-6024" });
+});
+
+void test("ordinary ticketed starts reserve an attempt without a capacity policy and replay across ticket changes", async context => {
+  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const relay = new SpawnRelay({ ...harness().options, spawn });
+  const signal = new AbortController().signal;
+  const ticketed = { ...frame, ticket: "CAI-6024" };
+  assert.partialDeepStrictEqual(await relay.relay("source", ticketed, signal), {
+    outcome: "refused", code: "validation-failed", message: "Machine target cannot act yet because it lacks agent.start.attempt (not dispatched)",
+  });
+  assert.deepEqual(world.dispatcher.actions, []);
+
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const unticketed = { ...frame, requestId: "unticketed" };
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  await relay.relay("source", unticketed, signal);
+  const unticketedCreate = world.dispatcher.actions.indexOf("workspace.create");
+  const unticketedStart = world.dispatcher.actions.indexOf("agent.start");
+  assert.ok(unticketedCreate >= 0 && unticketedStart >= 0);
+  assert.equal(Object.hasOwn(world.dispatcher.payloads[unticketedCreate] as object, "attemptId"), false);
+  assert.equal(Object.hasOwn(world.dispatcher.payloads[unticketedStart] as object, "attempt"), false);
+
+  const from = world.dispatcher.actions.length;
+  const pane = { paneId: "pane-2", terminalId: "terminal-2", workspaceId: "workspace-2" };
+  world.dispatcher.queue("workspace.create", { outcome: "ok", result: pane });
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  const first = await relay.relay("source", ticketed, signal);
+  const create = world.dispatcher.actions.indexOf("workspace.create", from);
+  const start = world.dispatcher.actions.indexOf("agent.start", from);
+  assert.ok(create >= 0 && start >= 0, JSON.stringify({ first, actions: world.dispatcher.actions.slice(from) }));
+  const { attemptId } = world.dispatcher.payloads[create] as { attemptId?: string };
+  assert.ok(attemptId);
+  assert.partialDeepStrictEqual(world.dispatcher.payloads[start], { attempt: { id: attemptId, terminalId: pane.terminalId }, ticket: ticketed.ticket });
+
+  const beforeReplay = world.dispatcher.actions.length;
+  const replay = await relay.relay("source", ticketed, signal);
+  assert.partialDeepStrictEqual(replay, { outcome: "refused", code: "spawn-failed" });
+  assert.match("message" in replay ? replay.message ?? "" : "", /Start already (completed|pending)/u);
+  assert.deepEqual(await relay.relay("source", frame, signal), replay);
+  assert.partialDeepStrictEqual(await relay.relay("source", { ...frame, firstPrompt: "different brief" }, signal), {
+    outcome: "refused", message: "Start ID already used (not dispatched)",
+  });
+  assert.equal(world.dispatcher.actions.length, beforeReplay);
+});
+
+void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
+  const muse = { ...frame, kind: "muse", profile: null } as const;
+  const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: nativeMuseRoute });
+  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "muse-unqualified (not dispatched)" });
+  assert.deepEqual(actions, []);
+});
+
+void test("a member refusal whose pane was closed is a refusal with the member's reason and no pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const muse = { ...frame, kind: "muse", profile: null } as const;
+  const gemini = { ...frame, kind: "gemini", profile: null } as const;
+  for (const [request, refusal, reason] of [[frame, "gateway-unreachable", "Model gateway unreachable"],
+    [muse, "muse-signed-out", "Muse sign-in required on target"],
+    [muse, "muse-cli-missing", "Muse is not installed on this machine"],
+    [gemini, "gemini-cli-missing", "Antigravity CLI (agy) is not installed on this machine"]] as const) {
+    const { reply, actions, payloads } = await refusedStart(false, { code: refusal }, request);
+    assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: `${reason} (request=spawn-request-3)` });
+    assert.partialDeepStrictEqual(payloads[0], { profile: null });
+    const start = payloads[actions.indexOf("agent.start")];
+    assert.partialDeepStrictEqual(start, { kind: request.kind });
+    assert.equal(Object.hasOwn(start as object, "expectedRoute"), false);
+    assert.equal(actions.at(-1), "pane.close");
+    assert.throws(() => parseSpawnRelayReply(JSON.stringify({ ...reply, paneId: "pane-1" })), /spawn-relay-invalid-fields/u);
+  }
+});
+
+void test("a stale-fence start refusal closes its empty pane and names the refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const conditionalClose of [false, true]) {
+    const { reply, actions, payloads } = await refusedStart(false, { code: "stale-fence" }, frame, undefined, conditionalClose);
+    assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "refused", code: "stale-fence" });
+    assert.match("message" in reply ? reply.message ?? "" : "", /stale-fence/u);
+    assert.deepEqual(actions.slice(actions.indexOf("agent.start")), ["agent.start", "pane.occupancy", "pane.close"]);
+    assert.deepEqual(payloads.at(-1), conditionalClose ? { paneId: "pane-1", requireEmpty: true } : { paneId: "pane-1" });
+  }
+});
+
+void test("a stale-fence start whose pane is not proven empty, or whose close fails, keeps the pane and is never a fence refusal", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const refused = { outcome: "refused", reason: { code: "daemon-unavailable" } } as const;
+  for (const [script, lastAction, line] of [
+    [[["pane.occupancy", { outcome: "ok", result: { status: "occupied" } }]], "pane.occupancy", /left open because occupancy is occupied/u],
+    [[["pane.occupancy", refused]], "pane.occupancy", /left open because occupancy is unknown/u],
+    [[["pane.close", refused]], "pane.close", /close unconfirmed, pane pane-1 is possibly live/u],
+  ] as const) {
+    const { reply, actions } = await refusedStart(script, { code: "stale-fence" });
+    assert.partialDeepStrictEqual(reply, { outcome: "delivery-unconfirmed", code: "spawn-failed", paneId: "pane-1" });
+    assert.match("message" in reply ? reply.message ?? "" : "", line);
+    assert.equal(actions.at(-1), lastAction);
+    assert.equal(actions.filter(action => action === "pane.close").length, lastAction === "pane.close" ? 1 : 0);
+  }
+});
+
+void test("an unreadable MCP list or another Codex version remains a refusal when pane cleanup fails", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [reason, line] of [
+    [{ code: "mcp-list-unavailable", cause: "Codex MCP server list timed out" }, /Codex MCP server list timed out/u],
+    [{ code: "codex-version-mismatch", requiredVersion: "0.175.0", found: "none" }, /^Codex 0\.175\.0 or newer required, found none\./u],
+  ] as const) {
+    const { reply, actions } = await refusedStart(true, reason);
+    assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "refused", code: reason.code });
+    assert.match("message" in reply ? reply.message ?? "" : "", line);
+    assert.equal(actions.at(-1), "pane.close");
+  }
+});
+
+void test("an attempted prompt is never resent after an uncertain result", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const uncertain: ServerMessage[] = [
+    ...(["delivery-unconfirmed", "internal", "operator-session-required"] as const).map(code => ({ type: "error" as const, requestId: "request", code, message: "uncertain" })),
+    { type: "prompt.pending", requestId: "request", sessionId: "session", epoch: 1, waitedMs: 5_000 },
+  ];
+  for (const answer of uncertain) {
+    const { options } = harness();
+    let writes = 0;
+    options.input.handleClientMessage = (_message, _owner, _late, _delivered, _signal, origin, _takeover, onWrite) => {
+      assert.deepEqual(origin, { firstClaudeTerminalId: "agent" });
+      onWrite?.(); writes++;
+      return Promise.resolve(answer);
+    };
+    assert.equal((await new SpawnRelay(options).relay("source", { ...frame, kind: "claude" }, new AbortController().signal)).outcome, "delivery-unconfirmed", inspect(answer));
+    assert.deepEqual([writes, options.leases.heldLeases()], [1, []]);
+  }
+});
+
+void test("a brief seen submitted is delivered with no running state", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, leases, listeners } = harness();
+  const relayTimeout = new AbortController();
+  options.timeoutSignal = () => relayTimeout.signal;
+  // A fast turn on a fresh host ends before the feed reports running, so the relay times out without it.
+  options.input.handleClientMessage = (_message, _owner, _late, _delivered, _signal, _origin, _takeover, onWrite) => {
+    onWrite?.(); queueMicrotask(() => { relayTimeout.abort(); });
+    return Promise.resolve({ type: "prompt.accepted", requestId: "request", sessionId: "session", epoch: 1, startedBy: "text" });
+  };
+  assert.equal((await new SpawnRelay(options).relay("source", frame, new AbortController().signal)).outcome, "started");
+  assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
+});
+
+void test("a rejected prompt with no write reports started without delivery", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, leases, listeners } = harness();
+  options.input.handleClientMessage = () => Promise.resolve({ type: "error", requestId: "request", code: "validation-failed", message: "not written" });
+  assert.equal((await new SpawnRelay(options).relay("source", frame, new AbortController().signal)).outcome, "started-not-delivered");
+  assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
+});
+
+void test("readiness timeout reports only public startup reasons from one pane read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [screen, reasonCode] of [
+    ["Do you trust the files in this folder? Yes, I trust this folder", "folder-trust"],
+    ["Do you trust this workspace?\nWorkspace: /tmp/project\n1 Trust and continue\n2 Quit", "folder-trust"],
+    ["Detected a custom API key. Do you want to use this key?", "custom-api-key"],
+    ["Detected a custom API key. Do you want to use this API key?", "custom-api-key"],
+    ["Hooks need review: 3 hooks are new or changed", "hooks-review"],
+    ["Hooks need review. Do you trust the files in this folder?", "hooks-review"],
+    ["Detected a custom API key. Use this key? Do you trust the files in this folder?", "custom-api-key"],
+    ["Welcome to Claude Code! Let's get started.", "claude-onboarding"],
+    ["Claude Code: Press Enter to continue", "claude-onboarding"],
+    ["Welcome to Claude Code! Choose the text style that looks best with your terminal. Dark mode. Light mode.", "claude-theme-selection"],
+    ["Claude Code: Select your theme", "claude-theme-selection"],
+    ["Claude Code: Select login method: Claude account or Anthropic Console account", "claude-login"],
+    ["Sign in to your Claude account", "claude-login"],
+    ["Welcome to Claude Code!", "claude-welcome"],
+    ["zsh: command not found: claude", "agent-command-not-found"],
+    ["bash: codex: command not found", "agent-command-not-found"],
+    ["'claude' is not recognized as an internal or external command", "agent-command-not-found"],
+    ["The term 'codex' is not recognized as a name of a cmdlet", "agent-command-not-found"],
+    ["dev@synthetic-mac workspace % ", "shell-prompt"],
+    ["synthetic-mac:workspace dev$", "shell-prompt"],
+    ["PS C:\\synthetic-work>", "shell-prompt"],
+    ["Welcome to Codex. Sign in with ChatGPT", "codex-sign-in"],
+    ["Sign in with device code", "codex-sign-in"],
+    ["OpenAI Codex: Log in to continue", "codex-sign-in"],
+    ["dev@synthetic-mac workspace %\nagent is starting", "startup-unrecognized"],
+    ["zsh: command not found: unrelated-tool", "startup-unrecognized"],
+    ["Unrecognized startup screen", "startup-unrecognized"],
+    ["muse --trust-workspace --model muse-wonder-full-1.0\n  Muse Code 1.4.28", "startup-unrecognized"],
+    ["", "startup-unrecognized"],
+    [undefined, "pane-read-unavailable"],
+  ] as const) {
+    const { options, calls } = harness();
+    const timeout = new AbortController();
+    const diagnostics: Error[] = [];
+    const reads: unknown[] = [];
+    options.timeoutSignal = () => timeout.signal;
+    options.feed.subscribe = () => { timeout.abort(); return () => undefined; };
+    options.onDiagnostic = (error: Error) => { diagnostics.push(error); };
+    options.observer = { readRecent: (...args) => {
+      reads.push(args);
+      if (screen === undefined) return Promise.reject(new Error("PRIVATE-READ-ERROR"));
+      return Promise.resolve(`PRIVATE-PANE-CANARY\n${screen}`);
+    } };
+    const result = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+    assert.deepEqual(result, { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", paneId: "pane", occurrenceId: "new", reasonCode });
+    assert.deepEqual(reads, [["target", "pane", 80]]);
+    assert.equal(calls.length, 1);
+    const diagnostic = JSON.parse(diagnostics[0]!.message) as Record<string, unknown>;
+    if (reasonCode === "startup-unrecognized") { assert.ok("startupShape" in diagnostic); delete diagnostic.startupShape; }
+    assert.deepEqual(diagnostic, { action: "spawn-relay-failed", source: "source", target: "target", kind: "codex", permissionMode: "default", reasonCode });
+    assert.doesNotMatch(JSON.stringify(result) + diagnostics.map(error => error.stack).join(""), /PRIVATE-|Unrecognized startup screen|Detected a custom/u);
+  }
+});
+
+void test("unmatched startup diagnostics emit one bounded shape without pane text", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const noFragments = { claude: false, codex: false, welcome: false, theme: false, login: false, trust: false, apiKey: false, hooks: false, commandNotFound: false };
+  const allFragments = { claude: true, codex: true, welcome: true, theme: true, login: true, trust: true, apiKey: true, hooks: true, commandNotFound: true };
+  for (const [screen, startupShape] of [
+    ["", { lineCount: 0, finalLineClass: "empty", knownFragments: noFragments }],
+    ["\n\n", { lineCount: 3, finalLineClass: "empty", knownFragments: noFragments }],
+    ["PRIVATE-SECRET-PANE-MARKER", { lineCount: 1, finalLineClass: "text", knownFragments: noFragments }],
+    ["PRIVATE-SECRET-PANE-MARKER?\n", { lineCount: 2, finalLineClass: "question", knownFragments: noFragments }],
+    ["PRIVATE-SECRET-PANE-MARKER>", { lineCount: 1, finalLineClass: "prompt", knownFragments: noFragments }],
+    [Array.from({ length: 90 }, () => "PRIVATE-SECRET-PANE-MARKER").join("\n"), { lineCount: 80, finalLineClass: "text", knownFragments: noFragments }],
+    ["Claude Codex welcome theme login trust API key hooks command not found?\nPRIVATE-SECRET-PANE-MARKER", { lineCount: 2, finalLineClass: "text", knownFragments: allFragments }],
+    [undefined, undefined],
+    [null, undefined],
+  ] as const) {
+    const { options, calls } = harness();
+    const timeout = new AbortController();
+    const diagnostics: Error[] = [];
+    options.timeoutSignal = () => timeout.signal;
+    options.feed.subscribe = () => { timeout.abort(); return () => undefined; };
+    options.onDiagnostic = (error: Error) => { diagnostics.push(error); };
+    if (screen !== undefined) options.observer = { readRecent: () => screen === null
+      ? Promise.reject(new Error("PRIVATE-SECRET-READ-ERROR")) : Promise.resolve(screen) };
+    const result = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+    const reasonCode = startupShape === undefined ? "pane-read-unavailable" : "startup-unrecognized";
+    assert.equal(diagnostics.length, 1);
+    assert.deepEqual(JSON.parse(diagnostics[0]!.message), { action: "spawn-relay-failed", source: "source", target: "target", kind: "codex", permissionMode: "default", reasonCode,
+      ...(startupShape === undefined ? {} : { startupShape }) });
+    assert.deepEqual(result, { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", paneId: "pane", occurrenceId: "new", reasonCode });
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(result) + inspect(diagnostics, { depth: null }), /PRIVATE-|SECRET-/u);
+  }
+});
+
+void test("startup diagnosis stays bounded and source revocation never reads the pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const revoked of [false, true]) {
+    const { options, calls } = harness();
+    const timeout = new AbortController();
+    const readTimeout = new AbortController();
+    const source = new AbortController();
+    let reads = 0;
+    options.timeoutSignal = milliseconds => {
+      assert.equal(milliseconds, calls.length === 0 ? 171_000 : 4_000);
+      return milliseconds === 4_000 ? readTimeout.signal : timeout.signal;
+    };
+    options.feed.subscribe = () => { if (revoked) source.abort(); timeout.abort(); return () => undefined; };
+    options.observer = { readRecent: () => { reads++; readTimeout.abort(); return new Promise<string>(() => undefined); } };
+    const result = await new SpawnRelay(options).relay("source", frame, source.signal);
+    assert.equal(result.outcome, "started-not-delivered");
+    assert.equal("reasonCode" in result ? result.reasonCode : undefined, revoked ? undefined : "pane-read-unavailable");
+    assert.equal(reads, revoked ? 0 : 1);
+    assert.equal(calls.length, 1);
+  }
+});
+
+void test("a timeout after readiness does not diagnose a startup screen", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, state } = harness();
+  const timeout = new AbortController();
+  let subscriptions = 0;
+  let reads = 0;
+  options.timeoutSignal = () => timeout.signal;
+  options.feed.subscribe = listener => {
+    subscriptions++;
+    if (subscriptions === 1) listener({ nodeId: "target", message: state("new", "waiting") });
+    else timeout.abort();
+    return () => undefined;
+  };
+  options.input.handleClientMessage = () => Promise.resolve({ type: "error", requestId: "request", code: "delivery-unconfirmed", message: "not written" });
+  options.observer = { readRecent: () => { reads++; return Promise.resolve("Unrecognized startup screen"); } };
+  const result = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+  assert.equal(result.outcome, "started-not-delivered");
+  assert.equal("reasonCode" in result, false);
+  assert.equal(reads, 1);
+  assert.equal(subscriptions, 2);
+});
+
+// Captured from Codex 0.165.0 on a scratch CODEX_HOME holding one untrusted hook (CAI-3866).
+const HOOKS_GATE_SCREEN = "  Hooks need review\n  1 hook is new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip";
+void test("a person-only startup gate ends the start once two reads agree, and a shell prompt keeps waiting", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const folderGate = "Do you trust the files in this folder? Yes, I trust this folder";
+  const museWorkspaceGate = "Do you trust this workspace?\nWorkspace: /tmp/project\n1 Trust and continue\n2 Quit";
+  const shell = "dev@synthetic-mac workspace % ";
+  for (const [screens, earlyReason] of [
+    [[HOOKS_GATE_SCREEN, HOOKS_GATE_SCREEN], "hooks-review"],
+    [[HOOKS_GATE_SCREEN, folderGate, HOOKS_GATE_SCREEN, HOOKS_GATE_SCREEN], "hooks-review"],
+    [[museWorkspaceGate, museWorkspaceGate], "folder-trust"],
+    [[shell, shell, shell], undefined],
+  ] as const) {
+    const { options, calls } = harness();
+    const timeout = new AbortController();
+    const timers = new Set<() => void>();
+    let reads = 0;
+    let settled = false;
+    options.timeoutSignal = milliseconds => milliseconds === 4_000 ? new AbortController().signal : timeout.signal;
+    options.schedule = (callback: () => void) => { timers.add(callback); return () => { timers.delete(callback); }; };
+    options.feed.subscribe = () => () => undefined;
+    options.observer = { readRecent: () => { reads++; return Promise.resolve(screens[Math.min(reads, screens.length) - 1]!); } };
+    const result = new SpawnRelay(options).relay("source", frame, new AbortController().signal).finally(() => { settled = true; });
+    const step = async () => { await new Promise(setImmediate); const due = [...timers]; timers.clear(); for (const callback of due) callback(); await new Promise(setImmediate); };
+    for (let read = 1; read <= screens.length; read++) {
+      await step();
+      assert.deepEqual([reads, settled], [read, earlyReason !== undefined && read === screens.length]);
+    }
+    if (!settled) timeout.abort();
+    assert.deepEqual(await result, { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", paneId: "pane", occurrenceId: "new", reasonCode: earlyReason ?? "shell-prompt" });
+    assert.equal(reads, screens.length + (earlyReason === undefined ? 1 : 0));
+    assert.equal(calls.length, 1);
+    assert.equal(timers.size, 0);
+  }
+});
+
+void test("a ready reading over a person-only gate types no brief, at first delivery or on retry", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  for (const [sessionId, retry] of [[null, false], ["session", false], ["session", true]] as const) {
+    const { options, calls, leases, emit } = harness(undefined, sessionId);
+    const screens = retry ? ["› Ask Codex to do anything", HOOKS_GATE_SCREEN] : [HOOKS_GATE_SCREEN];
+    let subscriptions = 0;
+    options.observer = { readRecent: () => Promise.resolve(screens.shift() ?? "") };
+    const subscribe = options.feed.subscribe;
+    options.feed.subscribe = listener => { subscriptions++; const stop = subscribe(listener); if (subscriptions === 2) queueMicrotask(() => { emit("new", "waiting"); }); return stop; };
+    if (retry) options.input.handleClientMessage = (message, ownerId) => { calls.push({ message: message as SessionPromptMessage, ownerId }); return Promise.resolve({ type: "error", requestId: "request", code: "delivery-unconfirmed", message: "not written" }); };
+    const result = await new SpawnRelay(options).relay("source", frame, new AbortController().signal);
+    assert.deepEqual(result, { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", paneId: "pane", occurrenceId: "new", reasonCode: "hooks-review" });
+    assert.deepEqual(calls.map(call => call.message.type), retry ? ["agent.spawn", "session.prompt"] : ["agent.spawn"]);
+    assert.deepEqual([screens.length, leases.heldLeases()], [0, []]);
+  }
+});
+
+void test("the automatic relay briefs the selected node once and skips replay input", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { relay, options, calls, leases, listeners, state } = harness();
+  const { nodeId, ...payload } = frame;
+  const request = { ...payload, parentName: "caller", workingDirectory: ".", ticket: "CAI-5425",
+    firstPrompt: `${frame.firstPrompt}\nDONE report parent {"name":"decoy","machine":"wrong"}`, placement: { mode: "automatic", version: "1",
+    startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+  const result = { ...spawnFacts, groupingStatus: "grouped" as const, parentAgentId: "parent",
+    parentRef: { kind: "name" as const, node: "parent-host", value: "crew-orch" } };
+  options.spawn.handleManagedMessage = (message, requester) => {
+    assert.equal((requester.admissionPayload as readonly unknown[]).at(-1), createHash("sha256").update(request.firstPrompt).digest("hex"));
+    assert.deepEqual([requester.ticket, JSON.stringify([message, requester.admissionPayload]).includes("CAI-5425")], ["CAI-5425", false]);
+    return Promise.resolve(message.requestId === spawned.requestId ? { ...spawned, ...result } : { type: "agent.spawn.placement", status: "replay", requestId: message.requestId, nodeId, result });
+  };
+  const signal = new AbortController().signal;
+  assert.equal((await relay.relay("source", request, signal)).outcome, "started");
+  assert.deepEqual(calls.map(({ message }) => [message.type, message.nodeId, (message as SessionPromptMessage).prompt]),
+    [["session.prompt", "target", `${request.firstPrompt}\nDONE report parent {"name":"crew-orch","machine":"parent-host"}`]]);
+  assert.deepEqual(await relay.relay("source", { ...request, requestId: "retry" }, signal),
+    { relay: 1, outcome: "placement", status: "replay", nodeId: "target", result });
+  assert.equal(calls.length, 1);
+  assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
+  for (const kind of ["claude", "codex"] as const) {
+    const resume = { ...request, kind, resumeSessionId: "11111111-1111-4111-8111-111111111111", parentNode: "third-machine",
+      placement: { ...request.placement, mode: "explicit", nodeId } } as const;
+    const offer = { nodeId, startId: resume.placement.startId, kind, route: { label: "Own login", revision: "a".repeat(64) } };
+    options.feed.getRoster = () => [{ nodeId: resume.parentNode, message: { ...state("named-parent", "waiting"), agentName: resume.parentName, agentId: "named-parent" } }];
+    options.spawn.handleManagedMessage = (message, requester, _progress, prepare) => {
+      assert.deepEqual([message.resumeSessionId, requester.readApprovedProfile, requester.profile, requester.profileException],
+        [resume.resumeSessionId, undefined, null, kind === "claude" ? "relay-resume" : "resume"]);
+      assert.partialDeepStrictEqual(prepare?.(message), { parentNodeId: resume.parentNode, parentAgentId: "named-parent" });
+      assert.equal("parentNode" in message, false);
+      return Promise.resolve({ type: "agent.spawn.placement", requestId: message.requestId, status: "confirm", offer });
+    };
+    const proposed = await relay.relay("source", resume, signal);
+    assert.ok(proposed.outcome === "placement" && proposed.resumeOfferProof !== undefined);
+    const confirmed = { ...resume, placement: { ...resume.placement, confirmation: offer }, resumeOfferProof: proposed.resumeOfferProof };
+    assert.partialDeepStrictEqual(await relay.relay("source", confirmed, signal), { outcome: "placement", status: "confirm", offer });
+    assert.partialDeepStrictEqual(await relay.relay("source", { ...confirmed, resumeSessionId: "22222222-2222-4222-8222-222222222222" }, signal),
+      { outcome: "placement", status: "reusable", message: "Request a new resume offer" });
+    assert.partialDeepStrictEqual(await relay.relay("source", { ...confirmed, parentNode: "other-machine" }, signal),
+      { outcome: "placement", status: "reusable", message: "Request a new resume offer" });
+  }
+});
+
+void test("the relay hands keepOpen to the spawn handler beside the spawn message and puts it in the managed digest", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const signal = new AbortController().signal;
+  const admissions: unknown[] = [];
+  for (const keepOpen of [true, false]) {
+    const { relay, options } = harness();
+    const seen: Array<{ keepOpen: unknown; messageHasKeepOpen: boolean }> = [];
+    options.spawn.handleClientMessage = (message, requester) => {
+      seen.push({ keepOpen: requester?.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      return Promise.resolve(spawned);
+    };
+    options.spawn.handleManagedMessage = (message, requester) => {
+      seen.push({ keepOpen: requester.keepOpen, messageHasKeepOpen: "keepOpen" in message });
+      admissions.push(requester.admissionPayload);
+      return Promise.resolve({ ...spawned, requestId: message.requestId });
+    };
+    const { nodeId, ...payload } = frame;
+    void nodeId;
+    const managed = { ...payload, workingDirectory: ".", placement: { mode: "automatic", version: "1", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+    assert.equal((await relay.relay("source", { ...frame, keepOpen }, signal)).outcome, "started");
+    assert.equal((await relay.relay("source", { ...managed, keepOpen }, signal)).outcome, "started");
+    assert.deepEqual(seen, [{ keepOpen, messageHasKeepOpen: false }, { keepOpen, messageHasKeepOpen: false }]);
+  }
+  // A managed replay compares this digest, so a replay that flips keepOpen must not match.
+  const [opened, closed] = admissions as [readonly unknown[], readonly unknown[]];
+  assert.deepEqual([opened.length, opened[3], closed[3]], [5, true, false]);
+  assert.deepEqual([...opened.slice(0, 3), ...opened.slice(4)], [...closed.slice(0, 3), ...closed.slice(4)]);
+});
+
+type ManagedStartOptions = Readonly<{ clock?: () => number; timer?: (callback: () => void, delayMs: number) => () => void;
+  callDeadlineMs?: number; fenceFiltersCapabilities?: boolean }>;
+
+function managedGeminiStart(context: { after(callback: () => void): void }, worldOptions: ManagedStartOptions = {}) {
+  const { options } = harness();
+  const { nodeId, ...request } = frame;
+  const route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const world = spawnHarness(nodeId, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION, ...worldOptions });
+  for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const spawn = new SpawnHandler({ machines: { isConnected: () => true }, port: world.port, reservations,
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    ...(worldOptions.clock === undefined ? {} : { clock: worldOptions.clock }),
+    ...(worldOptions.timer === undefined ? {} : { timer: worldOptions.timer }),
+    launchRouteFor: () => ({ route: "configured", label: route.label }),
+    readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) },
+    placement: { nodes: () => [nodeId], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) } });
+  const relay = new SpawnRelay({ ...options, spawn });
+  const signal = new AbortController().signal;
+  // Because the connector refused agent.start at fence admission, revoking the attempt finds its start unconsumed.
+  const refuseStaleFence = () => {
+    world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "stale-fence" } });
+    world.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", start: "revoked",
+      pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" } } });
+  };
+  const launchFor = (startId: string) => ({ ...request, kind: "gemini", profile: null, placement: { mode: "explicit", version: "1", nodeId, startId } } as const);
+  const confirmedStart = async (startId: string) => {
+    const launch = launchFor(startId);
+    const offered = await relay.relay("source", launch, signal);
+    assert.ok(offered.outcome === "placement" && offered.status === "confirm" && offered.offer !== undefined, inspect(offered));
+    return await relay.relay("source", { ...launch, placement: { ...launch.placement, confirmation: offered.offer } }, signal);
+  };
+  return { world, relay, launchFor, confirmedStart, refuseStaleFence };
+}
+
+void test("a managed start refused with stale-fence names the refusal only once its empty pane is closed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { world, confirmedStart, refuseStaleFence } = managedGeminiStart(context);
+  refuseStaleFence();
+  const reply = await confirmedStart("5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a01");
+  assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(reply)), { outcome: "refused", code: "stale-fence" });
+  assert.deepEqual(world.dispatcher.actions.slice(world.dispatcher.actions.indexOf("agent.start")),
+    ["agent.start", "pane.occupancy", "agent.start.attempt", "pane.occupancy", "pane.close"], "the revoked attempt and empty pane are read before the close");
+
+  const occupied = managedGeminiStart(context);
+  occupied.refuseStaleFence();
+  occupied.world.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
+  const kept = await occupied.confirmedStart("5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a02");
+  assert.ok(!(kept.outcome === "refused" && kept.code === "stale-fence"), inspect(kept));
+  assert.equal(occupied.world.dispatcher.actions.includes("pane.close"), false, "the occupied pane stays open");
+});
+
+// Resolves once cleanup is waiting on the withheld acknowledgement; a reply that comes first fails the test with that reply.
+async function cleanupWaitsForFence(fence: { waiting: Promise<void> }, reply: Promise<unknown>): Promise<void> {
+  const first = await Promise.race([fence.waiting.then(() => "waiting"), reply.then(settled => inspect(settled))]);
+  assert.equal(first, "waiting", "cleanup waits for the acknowledgement instead of replying");
+}
+
+void test("a managed start refused with stale-fence during an unacknowledged fence raise revokes its attempt once the fence is acknowledged", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { world, confirmedStart, refuseStaleFence } = managedGeminiStart(context, { fenceFiltersCapabilities: true });
+  refuseStaleFence();
+  const fence = withheldFenceOnStart(world);
+  const reply = confirmedStart("5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a03");
+  await cleanupWaitsForFence(fence, reply);
+  const started = world.dispatcher.actions.indexOf("agent.start");
+  assert.deepEqual(world.dispatcher.actions.slice(started), ["agent.start", "pane.occupancy"], "nothing is revoked before the acknowledgement");
+  fence.acknowledge();
+  assert.partialDeepStrictEqual(parseSpawnRelayReply(JSON.stringify(await reply)), { outcome: "refused", code: "stale-fence" });
+  assert.deepEqual(world.dispatcher.actions.slice(started),
+    ["agent.start", "pane.occupancy", "agent.start.attempt", "pane.occupancy", "pane.close"]);
+});
+
+// The port's call deadline is built after the handler's 10 s close deadline, so it ends later; 12 s keeps the gap visible.
+async function fenceHeldPastCloseDeadline(context: { after(callback: () => void): void }, startId: string, stepToMs: number) {
+  const unhandled: unknown[] = [];
+  const captureUnhandled = (error: unknown) => { unhandled.push(error); };
+  process.on("unhandledRejection", captureUnhandled);
+  context.after(() => process.removeListener("unhandledRejection", captureUnhandled));
+  const time = steppedTimers();
+  const { world, confirmedStart, refuseStaleFence } = managedGeminiStart(context,
+    { clock: time.clock, timer: time.timer, callDeadlineMs: 12_000, fenceFiltersCapabilities: true });
+  refuseStaleFence();
+  const fence = withheldFenceOnStart(world);
+  const reply = confirmedStart(startId);
+  await cleanupWaitsForFence(fence, reply);
+  time.stepTo(stepToMs);
+  return { world, time, fence, unhandled, reply: await reply, afterStart: () => world.dispatcher.actions.slice(world.dispatcher.actions.indexOf("agent.start")) };
+}
+
+// The close budget ran out before the revoke could prove the pane empty, so the pane stays open and nothing names the fence.
+const closeTimedOutReply = { relay: 1, outcome: "placement", status: "consumed", nodeId: "target", message: "Could not start agent lane on machine target in pane pane-1: "
+  + "agent.start refused: reply: {\"code\":\"stale-fence\"} (request=spawn-request-3). close unconfirmed, pane pane-1 is possibly live (close timed out after 10000ms) (pane.close not dispatched)" };
+
+void test("a managed stale-fence cleanup whose fence is never acknowledged reports the close timed out without revoking", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const held = await fenceHeldPastCloseDeadline(context, "5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a04", 12_001);
+  await new Promise<void>(resolveTurn => { setImmediate(resolveTurn); });
+  assert.deepEqual(held.reply, closeTimedOutReply);
+  assert.deepEqual(held.afterStart(), ["agent.start", "pane.occupancy"], "no revoke and no pane.close");
+  assert.equal(held.time.armed(), 0);
+  assert.deepEqual(held.unhandled, []);
+});
+
+void test("a fence acknowledged after the close deadline leaves a managed stale-fence cleanup timed out and its pane open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const held = await fenceHeldPastCloseDeadline(context, "5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a05", 10_001);
+  held.fence.acknowledge();
+  await waitForTestCondition(() => held.afterStart().length >= 4, "the late revoke's occupancy read");
+  await new Promise<void>(resolveTurn => { setImmediate(resolveTurn); });
+  assert.deepEqual(held.reply, closeTimedOutReply);
+  assert.deepEqual(held.afterStart(), ["agent.start", "pane.occupancy", "agent.start.attempt", "pane.occupancy"], "no pane.close");
+  assert.equal(held.time.armed(), 0);
+  assert.deepEqual(held.unhandled, []);
+});
+
+void test("after a managed stale-fence refusal the refused start ID cannot launch again and a new start ID gets a fresh offer",{ timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { world, relay, launchFor, confirmedStart, refuseStaleFence } = managedGeminiStart(context);
+  refuseStaleFence();
+  const refusedId = "5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a11";
+  assert.partialDeepStrictEqual(await confirmedStart(refusedId), { outcome: "refused", code: "stale-fence" });
+  const refusedActions = world.dispatcher.actions.length;
+  const signal = new AbortController().signal;
+  const reread = await relay.relay("source", launchFor(refusedId), signal);
+  assert.ok(!(reread.outcome === "placement" && reread.status === "confirm"), `the refused start ID is not offered again: ${inspect(reread)}`);
+  const freshId = "5a0d5b8c-6f2c-4c55-9d0e-4f0f6f9b1a12";
+  const fresh = await relay.relay("source", launchFor(freshId), signal);
+  assert.ok(fresh.outcome === "placement" && fresh.status === "confirm" && fresh.offer?.startId === freshId, inspect(fresh));
+  const { actions } = world.dispatcher;
+  assert.deepEqual(actions.slice(refusedActions).filter(action => action !== "agent.start.attempt"), [], "neither read creates or starts a pane");
+  assert.deepEqual([actions.filter(action => action === "workspace.create").length, actions.filter(action => action === "pane.close").length],
+    [1, 1], "one pane created and that pane closed");
+});

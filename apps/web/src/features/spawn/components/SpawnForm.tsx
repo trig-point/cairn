@@ -1,0 +1,898 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { RecentClosedLane, SavedLaneTemplate } from "@cairn/contract";
+
+import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
+import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
+import {
+  machineSupportsDirectoryListing,
+  missingDirectoryCapability,
+  missingSpawnCapability,
+} from "../capabilities.ts";
+import {
+  clearStoredSpawnDraft,
+  draftFromRecentLane,
+  draftFromTemplate,
+  templateFromDraft,
+  emptySpawnDraft,
+  listSpawnMachineOptions,
+  listSpawnParentOptions,
+  readStoredSpawnDraft,
+  resolveSpawnParentNode,
+  spawnParentOptionValue,
+  updateSpawnDraft,
+  writeSpawnDraft,
+  type SpawnDraft,
+  type SpawnDraftField,
+  type SpawnMachineOption,
+  type SpawnParentOption,
+  type SpawnRecord,
+} from "../state.js";
+import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
+import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGeminiModelEffort } from "../launchOptions.ts";
+import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
+import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
+import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
+import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
+import { SavedLaneTemplates, type SavedLaneTemplatesProps } from "./SavedLaneTemplates.tsx";
+import {
+  spawnAcknowledgedNotice,
+  spawnDeliveredNotice,
+  spawnErrorNotice,
+  spawnPendingNotice,
+  spawnStartUnconfirmedNotice,
+  spawnStartedState,
+  spawnStartingNotice,
+  spawnTrustNotice,
+} from "../statusCopy.js";
+
+const orchestratorMark = "\u25c6";
+
+
+/** The row's own text carries its refusal, because a native option has nowhere else to put it. */
+function parentOptionText(parentOption: SpawnParentOption): string {
+  const named = parentOption.isOrchestrator
+    ? `${orchestratorMark} ${parentOption.label}`
+    : parentOption.label;
+  return parentOption.unlinkableReason === undefined
+    ? named
+    : `${named}: ${parentOption.unlinkableReason}`;
+}
+
+export interface SpawnFormProps {
+  readonly snapshot: FleetSnapshot;
+  readonly initialDraft?: Partial<SpawnDraft>;
+  readonly pendingRecord?: SpawnRecord | undefined;
+  readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; isLoading: boolean; isError: boolean }> | undefined;
+  readonly templates?: SavedLaneTemplatesProps | undefined;
+  readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
+  readonly onDiscard?: (requestId: string) => void;
+  readonly onSaveTemplate?: ((template: SavedLaneTemplate) => void) | undefined;
+}
+
+function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
+  if (record?.status !== "failed" || record.errorCode !== "validation-failed") {
+    return null;
+  }
+  return record.errorFieldPath === fieldName
+    ? record.errorMessage ?? "The sidecar rejected this field."
+    : null;
+}
+
+/** The wire names the payload field; the form names the control, so the two are bridged here. */
+function parentError(record: SpawnRecord | undefined): string | null {
+  if (record?.status !== "failed" || record.errorCode !== "validation-failed") {
+    return null;
+  }
+  return record.errorFieldPath === "parentAgentId"
+    ? record.errorMessage ?? "The sidecar rejected this parent."
+    : null;
+}
+
+function bypassError(record: SpawnRecord | undefined): string | null {
+  if (record?.status !== "failed" || record.errorCode !== "validation-failed") {
+    return null;
+  }
+  return record.errorFieldPath === "permissionMode" ? record.errorMessage ?? "Bypass was refused." : null;
+}
+
+/** Each running conversation on the machine, by session id, named as the rail names its agent. */
+function openSessionsOn(snapshot: FleetSnapshot, machine: string): ReadonlyMap<string, string> {
+  return new Map(snapshot.agents.flatMap((agent) => (
+    agent.machine === machine && agent.sessionId !== null ? [[agent.sessionId, agent.name] as const] : []
+  )));
+}
+
+function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
+  return {
+    machine: draft.machine.trim(),
+    name: draft.name.trim(),
+    kind: draft.kind.trim(),
+    workingDirectory: draft.workingDirectory.trim(),
+    parentAgentId: draft.parentAgentId,
+    parentNodeId: draft.parentNodeId,
+    model: draft.model.trim(),
+    effort: draft.effort,
+    ...(draft.bypass === true ? { bypass: true } : {}),
+    ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
+  };
+}
+
+/** A box checked while the machine still allowed it is refused here, never sent unchecked. */
+function bypassSubmitRefusal(draft: SpawnDraft, bypass: BypassAvailability): string | null {
+  return draft.bypass === true && !bypass.available ? `Bypass: ${bypass.reason}` : null;
+}
+
+const spawnSectionClass = (hasSideColumn: boolean): string => hasSideColumn
+  ? "mx-auto grid w-full max-w-5xl grid-cols-[minmax(0,1fr)] items-start gap-6 p-5 sm:p-8 lg:grid-cols-[minmax(0,48rem)_minmax(16rem,20rem)]"
+  : "mx-auto flex w-full max-w-3xl flex-col gap-5 p-5 sm:p-8";
+
+function SpawnSideColumn({ templates, recentLanes, disabled, onSelect, onStartTemplate, onSaveTemplate }: Readonly<{
+  templates: SpawnFormProps["templates"]; recentLanes: SpawnFormProps["recentLanes"]; disabled: boolean; onSelect: (lane: RecentClosedLane) => void;
+  onStartTemplate: (template: SavedLaneTemplate) => void; onSaveTemplate: ((id: string) => void) | undefined;
+}>): React.JSX.Element | null {
+  if (templates === undefined && recentLanes === undefined) return null;
+  return (
+    <div className="grid min-w-0 content-start gap-4">
+      {templates === undefined ? null : <SavedLaneTemplates {...templates} disabled={disabled} onStart={onStartTemplate} onSave={onSaveTemplate} />}
+      {recentLanes === undefined ? null : <RecentlyClosedLanes {...recentLanes} disabled={disabled} onSelect={onSelect} />}
+    </div>
+  );
+}
+
+function ResumeReadout({ sessionId, disabled, onClear }: Readonly<{
+  sessionId: string | undefined; disabled: boolean; onClear: () => void;
+}>): React.JSX.Element | null {
+  return sessionId === undefined ? null : (
+    <div className="flex items-center justify-between gap-2 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ink-2" data-walk="spawn-resume-readout">
+      <span>Resuming session {sessionId.slice(0, 8)}</span>
+      <button className="button-quiet" type="button" disabled={disabled} onClick={onClear}>Clear</button>
+    </div>
+  );
+}
+
+function BypassField({ checked, availability, isPending, refusal, onChange }: Readonly<{
+  checked: boolean;
+  availability: BypassAvailability;
+  isPending: boolean;
+  refusal: string | null;
+  onChange: (checked: boolean) => void;
+}>): React.JSX.Element {
+  return (
+    <>
+      <label className="flex items-center gap-2 text-step--1 text-ink-2 pointer-coarse:min-h-[44px]" htmlFor="spawn-bypass">
+        <input
+          data-walk="spawn-bypass"
+          id="spawn-bypass"
+          type="checkbox"
+          checked={checked && availability.available}
+          onChange={(changeEvent) => onChange(changeEvent.currentTarget.checked)}
+          disabled={isPending || !availability.available}
+        />
+        Bypass permissions
+        {availability.available ? null : <span className="text-ink-3">({availability.reason})</span>}
+      </label>
+      {refusal === null ? null : (
+        <span className="text-step--1 text-caution" role="alert">{refusal}</span>
+      )}
+    </>
+  );
+}
+
+function BypassConfirmation({ draft, onConfirm, onCancel }: Readonly<{
+  draft: SpawnDraft;
+  onConfirm: () => void;
+  onCancel: () => void;
+}>): React.JSX.Element {
+  return (
+    <div
+      data-walk="spawn-bypass-confirm"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="spawn-bypass-confirm-title"
+      className="grid gap-3 border border-caution bg-bg-sunk px-4 py-3"
+    >
+      <p id="spawn-bypass-confirm-title" className="m-0 text-step-0 text-ink">
+        Start {draft.name} on {draft.machine} with no permission prompts?
+      </p>
+      <div className="flex gap-2">
+        <button data-walk="spawn-bypass-confirm-start" className="button-primary" type="button" onClick={onConfirm}>
+          Start in bypass
+        </button>
+        <button className="button-quiet" type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function machineSelectionError(selectedMachineOption: SpawnMachineOption | undefined): string | null {
+  if (selectedMachineOption === undefined) {
+    return "The selected machine is not in the current fleet snapshot. Nothing was created.";
+  }
+  if (selectedMachineOption.feed === undefined) {
+    return "The selected machine has no feed status yet. Nothing was created.";
+  }
+  if (selectedMachineOption.feed.feed !== "live") {
+    return `The selected machine feed is ${selectedMachineOption.feed.feed}. Nothing was created.`;
+  }
+  const unavailableReason = missingSpawnCapability(selectedMachineOption.feed)
+    ?? missingDirectoryCapability(selectedMachineOption.feed);
+  if (unavailableReason !== null) {
+    return `${unavailableReason} Nothing was created.`;
+  }
+  return null;
+}
+
+function AgentKindPresenceNotice({
+  selectedMachineOption,
+  automatic,
+  machineOptions,
+}: {
+  selectedMachineOption: SpawnMachineOption | undefined;
+  automatic: boolean;
+  machineOptions: readonly SpawnMachineOption[];
+}): React.JSX.Element | null {
+  if (automatic) {
+    return machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes("gemini"))
+      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for gemini.</span>
+      : null;
+  }
+  if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
+  return <span role="status">{selectedMachineOption.feed.agentCliPresence === undefined
+    ? "Agent CLI availability is not reported." : "No agent CLI is installed."}</span>;
+}
+
+function MachineFeedSelectionNotice({
+  selectedMachineOption,
+}: {
+  selectedMachineOption: SpawnMachineOption | undefined;
+}): React.JSX.Element | null {
+  if (selectedMachineOption === undefined) {
+    return null;
+  }
+  if (selectedMachineOption.feed === undefined) {
+    return (
+      <span className="text-step--1 text-caution" role="status">
+        {selectedMachineOption.machine} has no feed status yet; it is listed for visibility but cannot be selected.
+      </span>
+    );
+  }
+  if (selectedMachineOption.feed.feed === "live") {
+    const unavailableReason = missingSpawnCapability(selectedMachineOption.feed);
+    if (unavailableReason !== null) {
+      return (
+        <span className="text-step--1 text-caution" role="status">
+          {unavailableReason}
+        </span>
+      );
+    }
+    return null;
+  }
+  return (
+    <span className="text-step--1 text-caution" role="status">
+      {selectedMachineOption.feed.machineName ?? selectedMachineOption.feed.machine} is {selectedMachineOption.feed.feed}.
+    </span>
+  );
+}
+
+function MachineFeedSubmissionCaveat({
+  selectedMachineOption,
+}: {
+  selectedMachineOption: SpawnMachineOption | undefined;
+}): React.JSX.Element | null {
+  if (selectedMachineOption === undefined) {
+    return null;
+  }
+  if (selectedMachineOption.feed === undefined) {
+    return (
+      <p className="m-0 text-step--1 text-caution" role="status">
+        The chosen machine has no feed status yet. Nothing will be created until its feed is live.
+      </p>
+    );
+  }
+  if (selectedMachineOption.feed.feed === "live") {
+    return null;
+  }
+  return (
+    <p className="m-0 text-step--1 text-caution" role="status">
+      The chosen machine dropped between selection and submission. Nothing will be created until its feed is live.
+    </p>
+  );
+}
+
+function RouteLineTerm({ label, line }: { label: string; line: RouteLine }): React.JSX.Element {
+  return <dt className="cursor-help text-ink-3 underline decoration-dotted" title={line.detail}>{label}</dt>;
+}
+
+function LaunchRouteNotice({ view }: { view: LaunchRouteView | null }): React.JSX.Element | null {
+  if (view === null) {
+    return null;
+  }
+  const routeTone = view.routeState === "unusable" || view.routeState === "unknown" ? "text-caution" : "text-ink";
+  return (
+    <section
+      data-walk="spawn-launch-route"
+      data-route-state={view.routeState}
+      className="border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ink-2"
+      aria-label="route and billing"
+    >
+      <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+        <RouteLineTerm label="Route" line={view.route} />
+        <dd data-walk="spawn-launch-route-name" className={`m-0 ${routeTone}`}>{view.route.value}</dd>
+        <RouteLineTerm label="Billing" line={view.billing} />
+        <dd data-walk="spawn-launch-billing" className="m-0">{view.billing.value}</dd>
+        {view.apiKey === null ? null : (
+          <>
+            <RouteLineTerm label="ANTHROPIC_API_KEY" line={view.apiKey} />
+            <dd
+              data-walk="spawn-launch-api-key"
+              data-api-key-state={view.apiKey.state}
+              className={view.apiKey.state === "not-set" ? "m-0" : "m-0 font-semibold text-caution"}
+            >
+              {view.apiKey.value}
+            </dd>
+          </>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
+  readonly record: SpawnRecord;
+  readonly snapshot: FleetSnapshot;
+  readonly onSubmit: SpawnFormProps["onSubmit"];
+  readonly onDiscard: SpawnFormProps["onDiscard"];
+}): React.JSX.Element {
+  const offer = record.status === "confirm" ? record.offer : undefined;
+  return (
+    <div className="grid gap-2 justify-items-start">
+      {offer === undefined ? null : (
+        <>
+          <p className="m-0 text-step--1" role="status">Confirm the route on {snapshot.feeds.find((feed) => feed.machine === offer.nodeId)?.machineName ?? offer.nodeId}.</p>
+          <LaunchRouteNotice view={offeredLaunchRoute(offer, snapshot.feeds.find((feed) => feed.machine === offer.nodeId))} />
+        </>
+      )}
+      <button className="button-primary" type="button" onClick={() => onSubmit?.(record, record.requestId)}>
+        {offer === undefined ? "Retry start" : "Confirm and start"}
+      </button>
+      {offer !== undefined || record.status === "reusable" ? (
+        <button className="button-quiet" type="button" onClick={() => onDiscard?.(record.requestId)}>Edit request</button>
+      ) : null}
+    </div>
+  );
+}
+
+function hasPlacementAction(record: SpawnRecord | undefined): record is SpawnRecord & { startId: string } {
+  return record?.startId !== undefined && (
+    record.status === "confirm" || record.status === "reusable" || record.status === "unknown" || record.status === "start-unconfirmed"
+  );
+}
+
+function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; retryArgs: [] | [string] } {
+  switch (record?.status) {
+    case "pending": return { label: "spawning", retryArgs: [] };
+    case "failed": return { label: "Retry start", retryArgs: [record.requestId] };
+    default: return { label: "spawn agent", retryArgs: [] };
+  }
+}
+
+function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
+  return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
+}
+
+function prepareSpawnDraft(
+  draft: SpawnDraft,
+  snapshot: FleetSnapshot,
+  machine: SpawnMachineOption | undefined,
+  kindAvailable: boolean,
+  bypass: BypassAvailability,
+): SpawnDraft | string {
+  const normalized = normalizedSpawnDraft(draft);
+  if (normalized.name === "" || normalized.kind === "" || normalized.workingDirectory === "") {
+    return "Enter a name, type, and working directory.";
+  }
+  const machineRefusal = normalized.machine === "" ? null : machineSelectionError(machine);
+  if (machineRefusal !== null) return machineRefusal;
+  if (!kindAvailable) return "Choose an installed agent type.";
+  const refusal = bypassSubmitRefusal(normalized, bypass) ?? launchRouteView(normalized.kind, machine?.feed)?.refusal ?? null;
+  if (refusal !== null) return refusal;
+  const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
+  if (resolvedParent.kind === "ambiguous") {
+    return `Parent agent ${resolvedParent.parentAgentId} is live on multiple machines (${resolvedParent.machines.join(", ")}). Choose one from the list.`;
+  }
+  return withModelEffort(resolvedParent.draft, machine?.feed);
+}
+
+/** Runs the same checks as the spawn button; a refusal leaves the template in the form with its reason. */
+function prepareTemplateStart(
+  templateDraft: SpawnDraft,
+  snapshot: FleetSnapshot,
+  machineOptions: readonly SpawnMachineOption[],
+): SpawnDraft | string {
+  const machineOption = machineOptions.find((option) => option.machine === templateDraft.machine);
+  const kinds = templateDraft.machine === ""
+    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
+    : availableAgentKinds(machineOption?.feed);
+  const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
+  if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
+  return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
+}
+
+/**
+ * Template clicks and saves; kept out of SpawnForm so its own branching stays readable.
+ * Exported for the bypass confirmation test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function templateHandlers({ formLocked, draft, snapshot, machineOptions, onSubmit, onSaveTemplate, setLocalError, showDraft, confirmBypass }: Readonly<{
+  formLocked: boolean; draft: SpawnDraft; snapshot: FleetSnapshot; machineOptions: readonly SpawnMachineOption[];
+  onSubmit: SpawnFormProps["onSubmit"]; onSaveTemplate: SpawnFormProps["onSaveTemplate"];
+  setLocalError: (error: string | null) => void; showDraft: (templateDraft: SpawnDraft) => void;
+  confirmBypass: (prepared: SpawnDraft) => void;
+}>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
+  const start = (template: SavedLaneTemplate): void => {
+    if (formLocked) return;
+    const templateDraft = draftFromTemplate(template);
+    const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
+    showDraft(templateDraft);
+    setLocalError(typeof prepared === "string" ? prepared : null);
+    if (typeof prepared === "string") return;
+    if (spawnSubmitStep(prepared, false) === "confirm") confirmBypass(prepared);
+    else onSubmit?.(prepared);
+  };
+  const save = onSaveTemplate === undefined ? undefined : (id: string): void => {
+    const feed = machineOptions.find((option) => option.machine === draft.machine)?.feed;
+    const template = templateFromDraft(id, withModelEffort(draft, feed));
+    setLocalError(template === undefined ? "Choose a type and working directory before saving." : null);
+    if (template !== undefined) onSaveTemplate(template);
+  };
+  return { start, save };
+}
+
+function SpawnStatusNotices({
+  pendingNotice,
+  displayedError,
+  acknowledgedNotice,
+  startingNotice,
+  trustNotice,
+}: {
+  pendingNotice: string | null;
+  displayedError: string | null;
+  acknowledgedNotice: string | null;
+  startingNotice: string | null;
+  trustNotice: string | null;
+}): React.JSX.Element | null {
+  const hasStatusNotice = pendingNotice !== null
+    || displayedError !== null
+    || acknowledgedNotice !== null
+    || startingNotice !== null
+    || trustNotice !== null;
+  if (!hasStatusNotice) {
+    return null;
+  }
+  return (
+    <div className="sticky top-0 z-10 flex flex-col gap-2 bg-bg py-2">
+      {pendingNotice === null ? null : (
+        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
+          {pendingNotice}
+        </p>
+      )}
+      {displayedError === null ? null : (
+        <p className="m-0 border border-caution bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="alert">
+          {displayedError}
+        </p>
+      )}
+      {acknowledgedNotice === null ? null : (
+        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ok" role="status">
+          {acknowledgedNotice}
+        </p>
+      )}
+      {startingNotice === null ? null : (
+        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
+          {startingNotice}
+        </p>
+      )}
+      {trustNotice === null ? null : (
+        <p
+          data-walk="spawn-trust-notice"
+          className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ink-2"
+          role="status"
+        >
+          {trustNotice}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, localError: string | null) {
+  const spawnedAgent = record?.spawnedAgent;
+  const liveSpawnedAgent = spawnedAgent === undefined
+    ? undefined
+    : snapshot.agents.find((agent) => (
+        agent.machine === spawnedAgent.nodeId
+        && agent.id === spawnedAgent.agentId
+        && agent.occurrenceId === spawnedAgent.occurrenceId
+      ));
+  const startedState = record === undefined
+    ? undefined
+    : spawnStartedState(record, liveSpawnedAgent);
+  const startingNotice = record === undefined
+    ? null
+    : spawnStartUnconfirmedNotice(record) ?? spawnStartingNotice(record, startedState);
+  const recordError = record?.status === "failed" || record?.status === "unknown" || record?.status === "reusable"
+    ? spawnErrorNotice(record) : null;
+  return {
+    displayedError: localError ?? recordError,
+    pendingNotice: record?.status === "pending" ? spawnDeliveredNotice(record) ?? spawnPendingNotice(record.status) : null,
+    acknowledgedNotice: record?.status === "acknowledged" && startingNotice === null
+      ? spawnAcknowledgedNotice(record.status, startedState) : null,
+    startingNotice,
+    trustNotice: record === undefined ? null : spawnTrustNotice(record),
+  };
+}
+
+export function SpawnForm({
+  snapshot,
+  initialDraft = {},
+  pendingRecord,
+  recentLanes,
+  templates,
+  onSubmit,
+  onDiscard,
+  onSaveTemplate,
+}: SpawnFormProps): React.JSX.Element {
+  const [draft, setDraft] = useState<SpawnDraft>(() => ({
+    ...emptySpawnDraft,
+    ...readStoredSpawnDraft(),
+    ...(pendingRecord ?? initialDraft),
+  }));
+  const skipStoredDraftWriteRef = useRef(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [bypassToConfirm, setBypassToConfirm] = useState<SpawnDraft | null>(null);
+  const machineOptions = useMemo(
+    () => listSpawnMachineOptions(snapshot),
+    [snapshot],
+  );
+  const selectedMachineOption = useMemo(
+    () => machineOptions.find((machineOption) => machineOption.machine === draft.machine),
+    [draft.machine, machineOptions],
+  );
+  const parentOptions = useMemo(() => listSpawnParentOptions(snapshot), [snapshot]);
+  const parentResolution = useMemo(
+    () => resolveSpawnParentNode(draft, snapshot),
+    [draft, snapshot],
+  );
+  const selectedParentValue = parentResolution.kind !== "resolved"
+    || parentResolution.draft.parentAgentId === null
+    || parentResolution.draft.parentNodeId === null
+    ? ""
+    : spawnParentOptionValue({
+      machine: parentResolution.draft.parentNodeId,
+      agentId: parentResolution.draft.parentAgentId,
+    });
+  const isPending = pendingRecord?.status === "pending";
+  const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
+  const hasAction = hasPlacementAction(pendingRecord);
+  const formLocked = isPending || hasAction;
+  const automatic = draft.machine === "";
+  const isParentSelectionUnavailable = parentOptions.length === 0;
+  const directoryUnavailableReason = automatic ? null : missingDirectoryCapability(selectedMachineOption?.feed);
+  const spawnUnavailableReason = automatic ? null : missingSpawnCapability(selectedMachineOption?.feed) ?? directoryUnavailableReason;
+  const canBrowseDirectories = selectedMachineOption?.feed?.feed === "live"
+    && machineSupportsDirectoryListing(selectedMachineOption.feed);
+  const bypass = bypassAvailability(selectedMachineOption?.feed);
+  const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
+  const agentKinds = automatic
+    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]
+    : availableAgentKinds(selectedMachineOption?.feed);
+  const selectedAgentKind = agentKinds.find((kind) => kind === draft.kind) ?? "";
+  const kindAvailable = selectedAgentKind.length > 0;
+  const routeView = launchRouteView(selectedAgentKind, selectedMachineOption?.feed);
+  const routeRefusal = routeView?.refusal ?? null;
+
+  useEffect(() => {
+    if (parentResolution.kind !== "none") {
+      return;
+    }
+    setDraft((currentDraft) => (
+      currentDraft.parentAgentId === null && currentDraft.parentNodeId === null
+        ? currentDraft
+        : { ...currentDraft, parentAgentId: null, parentNodeId: null }
+    ));
+  }, [draft.parentAgentId, draft.parentNodeId, parentResolution.kind]);
+
+  useEffect(() => {
+    if (parentResolution.kind === "none") {
+      return;
+    }
+    if (skipStoredDraftWriteRef.current) {
+      skipStoredDraftWriteRef.current = false;
+      return;
+    }
+    writeSpawnDraft(draft);
+  }, [draft, parentResolution.kind]);
+
+  const handleReset = (): void => {
+    clearStoredSpawnDraft();
+    skipStoredDraftWriteRef.current = true;
+    setDraft(emptySpawnDraft);
+    setLocalError(null);
+    setBypassToConfirm(null);
+  };
+
+  const handleSelectRecentLane = (lane: RecentClosedLane): void => {
+    if (formLocked || lane.kind === "muse") return;
+    skipStoredDraftWriteRef.current = false;
+    setDraft(draftFromRecentLane(lane));
+    setLocalError(null);
+    setBypassToConfirm(null);
+  };
+
+  const templateActions = templateHandlers({
+    formLocked, draft, snapshot, machineOptions, onSubmit, onSaveTemplate, setLocalError,
+    showDraft: (templateDraft) => {
+      skipStoredDraftWriteRef.current = false;
+      setDraft(templateDraft);
+      setBypassToConfirm(null);
+    },
+    confirmBypass: setBypassToConfirm,
+  });
+
+  const model = draft.model.trim();
+  const effortOptions = effortOptionsForKind(selectedAgentKind, model, selectedMachineOption?.feed);
+  const usesModelEffort = usesGeminiModelEffort(selectedAgentKind, model, selectedMachineOption?.feed);
+
+  const updateDraft = (fieldName: SpawnDraftField, fieldValue: string | null): void => {
+    skipStoredDraftWriteRef.current = false;
+    setDraft((currentDraft) => updateSpawnDraft(currentDraft, fieldName, fieldValue));
+    setLocalError(null);
+  };
+
+  const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
+    submitEvent.preventDefault();
+    if (formLocked) return;
+    const prepared = prepareSpawnDraft(draft, snapshot, selectedMachineOption, kindAvailable, bypass);
+    if (typeof prepared === "string") {
+      setLocalError(prepared);
+      return;
+    }
+    if (spawnSubmitStep(prepared, false) === "confirm") {
+      setBypassToConfirm(prepared);
+      return;
+    }
+    onSubmit?.(prepared, ...retryArgs);
+  };
+
+  const confirmBypass = (): void => {
+    const machineFeed = snapshot.feeds.find((feed) => feed.machine === bypassToConfirm?.machine);
+    if (!availableAgentKinds(machineFeed).some((kind) => kind === bypassToConfirm?.kind)) {
+      setLocalError("Choose an installed agent type.");
+      setBypassToConfirm(null);
+      return;
+    }
+    if (bypassToConfirm !== null && spawnSubmitStep(bypassToConfirm, true) === "send") {
+      onSubmit?.(withModelEffort(bypassToConfirm, machineFeed), ...retryArgs);
+    }
+    setBypassToConfirm(null);
+  };
+
+  return (
+    <section className={spawnSectionClass(recentLanes !== undefined || templates !== undefined)} aria-label="Spawn agent">
+      <div className="flex min-w-0 flex-col gap-5">
+      <header className="grid gap-2">
+        <h1 className="m-0 text-step-3 font-semibold tracking-tight text-ink">Spawn an agent</h1>
+      </header>
+
+      <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError)} />
+
+      <form className="grid grid-cols-[minmax(0,1fr)] gap-4" onSubmit={handleSubmit} aria-busy={isPending}>
+        <fieldset className="contents" disabled={formLocked}>
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-machine">
+          machine
+          <select
+            data-walk="spawn-machine"
+            id="spawn-machine"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={draft.machine}
+            onChange={(changeEvent) => updateDraft("machine", changeEvent.currentTarget.value)}
+            disabled={isPending}
+          >
+            <option value="">Automatic</option>
+            {machineOptions.map((machineOption) => (
+              <option
+                data-walk="spawn-machine-option"
+                data-machine={machineOption.machine}
+                key={machineOption.machine}
+                value={machineOption.machine}
+                disabled={machineOption.disabled}
+              >
+                {machineOption.feed?.machineName === undefined ? machineOption.machine : `${machineOption.feed.machineName} (${machineOption.machine})`} ({machineOption.statusText})
+              </option>
+            ))}
+          </select>
+          <MachineFeedSelectionNotice selectedMachineOption={selectedMachineOption} />
+        </label>
+
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-name">
+          name
+          <input
+            data-walk="spawn-name"
+            id="spawn-name"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={draft.name}
+            onChange={(changeEvent) => updateDraft("name", applyAgentNameInput(changeEvent.currentTarget, changeEvent.nativeEvent))}
+            disabled={isPending}
+          />
+          {fieldError(pendingRecord, "name") === null ? null : (
+            <span className="text-step--1 text-caution" role="alert">{fieldError(pendingRecord, "name")}</span>
+          )}
+        </label>
+
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-kind">
+          type
+          <select
+            data-walk="spawn-kind"
+            id="spawn-kind"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={selectedAgentKind}
+            onChange={(changeEvent) => updateDraft("kind", changeEvent.currentTarget.value)}
+            disabled={isPending}
+          >
+            <option value="">select a type</option>
+            {agentKinds.map((agentKind) => (
+              <option key={agentKind} value={agentKind}>{agentKind}</option>
+            ))}
+          </select>
+          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} automatic={automatic} machineOptions={machineOptions} />
+          {fieldError(pendingRecord, "kind") === null ? null : (
+            <span className="text-step--1 text-caution" role="alert">{fieldError(pendingRecord, "kind")}</span>
+          )}
+        </label>
+
+        {pendingRecord?.status === "confirm" ? null : <LaunchRouteNotice view={routeView} />}
+
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
+          model (optional)
+          <input
+            data-walk="spawn-model"
+            id="spawn-model"
+            list="spawn-model-options"
+            placeholder="the harness default"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={draft.model}
+            onChange={(changeEvent) => updateDraft("model", changeEvent.currentTarget.value)}
+            disabled={isPending}
+          />
+          <datalist id="spawn-model-options">
+            {knownModelsForKind(selectedAgentKind, selectedMachineOption?.feed).map((modelName) => (
+              <option key={modelName} value={modelName} />
+            ))}
+          </datalist>
+        </label>
+
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-effort">
+          effort (optional)
+          <select
+            data-walk="spawn-effort"
+            id="spawn-effort"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={usesModelEffort ? "" : draft.effort}
+            onChange={(changeEvent) => updateDraft("effort", changeEvent.currentTarget.value)}
+            disabled={isPending || effortOptions.length === 0}
+          >
+            <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : "the harness default"}</option>
+            {effortOptions.map((effortLevel) => (
+              <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
+            ))}
+          </select>
+        </label>
+
+        <WorkingDirectoryPicker
+          machine={draft.machine}
+          value={draft.workingDirectory}
+          disabled={isPending}
+          canBrowse={canBrowseDirectories}
+          unavailableReason={directoryUnavailableReason}
+          onChange={(value) => updateDraft("workingDirectory", value)}
+          error={fieldError(pendingRecord, "workingDirectory")}
+        />
+
+        <PastConversationsSelect
+          machine={draft.machine}
+          kind={selectedAgentKind}
+          workingDirectory={draft.workingDirectory}
+          machineFeed={selectedMachineOption?.feed}
+          value={draft.resumeSessionId ?? ""}
+          openSessions={openSessions}
+          onChange={(sessionId) => updateDraft("resume", sessionId)}
+        />
+        <ResumeReadout
+          sessionId={draft.resumeSessionId}
+          disabled={isPending}
+          onClear={() => updateDraft("resume", null)}
+        />
+
+        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
+          parent (optional)
+          <select
+            data-walk="spawn-parent"
+            id="spawn-parent"
+            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+            value={selectedParentValue}
+            onChange={(changeEvent) => updateDraft("parent", changeEvent.currentTarget.value || null)}
+            disabled={isPending || isParentSelectionUnavailable}
+          >
+            <option value="">none</option>
+            {parentOptions.map((parentOption) => (
+              <option
+                key={parentOption.value}
+                value={parentOption.value}
+                disabled={!parentOption.isLinkable}
+                // The mark is for the eye; the accessible name stays the agent and its machine.
+                aria-label={parentOption.label}
+              >
+                {parentOptionText(parentOption)}
+              </option>
+            ))}
+          </select>
+          {parentOptions.length === 0 ? (
+            <span className="text-step--1 text-ink-3">No agents are available as a parent yet.</span>
+          ) : (
+            <span className="text-step--1 text-ink-3">{orchestratorMark} orchestrator</span>
+          )}
+          {parentError(pendingRecord) === null ? null : (
+            <span className="text-step--1 text-caution" role="alert">{parentError(pendingRecord)}</span>
+          )}
+          {parentOptions.some((parentOption) => !parentOption.isLinkable) ? (
+            <span data-walk="spawn-parent-unlinkable" className="text-step--1 text-ink-3">
+              A parent must be an orchestrator or sit under one. The rest are listed with the
+              reason they cannot be chosen.
+            </span>
+          ) : null}
+        </label>
+
+        <BypassField
+          checked={draft.bypass === true}
+          availability={bypass}
+          isPending={isPending}
+          refusal={bypassError(pendingRecord)}
+          onChange={(checked) => {
+            setDraft((currentDraft) => ({ ...currentDraft, bypass: checked }));
+            setLocalError(null);
+          }}
+        />
+
+        <MachineFeedSubmissionCaveat selectedMachineOption={selectedMachineOption} />
+        </fieldset>
+        {hasAction ? (
+          <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
+        ) : bypassToConfirm === null ? (
+          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
+            {submitLabel}
+          </button>
+        ) : (
+          <BypassConfirmation draft={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)} />
+        )}
+      </form>
+      {pendingRecord?.status === "acknowledged" || formLocked ? null : (
+        <div className="grid justify-items-start gap-1 self-start">
+          <button className="button-quiet" type="button" onClick={handleReset}>
+            Reset form
+          </button>
+        </div>
+      )}
+      </div>
+      <SpawnSideColumn
+        templates={templates}
+        recentLanes={recentLanes}
+        disabled={formLocked}
+        onSelect={handleSelectRecentLane}
+        onStartTemplate={templateActions.start}
+        onSaveTemplate={templateActions.save}
+      />
+    </section>
+  );
+}

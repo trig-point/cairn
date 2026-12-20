@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import fc from "fast-check";
+import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
+import test from "node:test";
+import type { RawFeedEvent } from "@cairn/contract/fleet";
+import { CLAUDE_PERMISSION_MODES, CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
+
+void test("the Claude mapping contains every supported harness mode and nothing else", () => {
+  assert.deepEqual(CLAUDE_PERMISSION_MODES, {
+    bypassPermissions: "bypass", default: "default", plan: "plan", acceptEdits: "accept-edits", auto: "auto", dontAsk: "dont-ask",
+  });
+});
+
+void test("real recorded Claude lines replace bypass with default mid-session", async () => {
+  const bypass: unknown = JSON.parse(await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8"));
+  const normal: unknown = JSON.parse(await readFile(new URL("./fixtures/permission-mode/claude-default.jsonl", import.meta.url), "utf8"));
+  assert.equal(permissionModeFromRecord("claude", bypass), "bypass");
+  assert.equal(permissionModeFromRecord("claude", normal), "default");
+});
+
+void test("Codex bypass requires never approval and danger-full-access together", async () => {
+  const lines = (await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8")).trim().split("\n");
+  assert.equal(permissionModeFromRecord("codex", JSON.parse(lines[0]!)), "default");
+  assert.equal(permissionModeFromRecord("codex", { type: "turn_context", payload: { approval_policy: "never", sandbox_policy: { type: "danger-full-access" } } }), "bypass");
+  assert.equal(permissionModeFromRecord("codex", { type: "turn_context", payload: { approval_policy: "never", sandbox_policy: { type: "workspace-write" } } }), "default");
+  assert.equal(permissionModeFromRecord("codex", { type: "turn_context", payload: { approval_policy: "on-request", sandbox_policy: { type: "danger-full-access" } } }), "default");
+});
+
+void test("the shared Claude index follows real mode changes and clears a malformed mode", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-claude-")));
+  const sessionId = "0066eac2-e21b-4d02-aa7d-3cfd95fa2661";
+  const project = join(home, "projects", "test-project");
+  const path = join(project, `${sessionId}.jsonl`);
+  await mkdir(project, {recursive:true});
+  const bypass = await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8");
+  const normal = await readFile(new URL("./fixtures/permission-mode/claude-default.jsonl", import.meta.url), "utf8");
+  const reader = new ClaudeTranscriptReader({claudeHome:home,inlineClipBytes:1024,onDiagnostic:()=>{}});
+  try {
+    await writeFile(path, bypass);
+    assert.equal(await reader.readPermissionMode(sessionId), "bypass");
+    await appendFile(path, normal);
+    assert.equal(await reader.readPermissionMode(sessionId), "default");
+    await appendFile(path, JSON.stringify({type:"permission-mode",permissionMode:"future"})+"\n");
+    assert.equal(await reader.readPermissionMode(sessionId), undefined);
+    await writeFile(path, bypass);
+    assert.equal(await reader.readPermissionMode(sessionId), "bypass");
+    await rm(path);
+    assert.equal(await reader.readPermissionMode(sessionId), undefined);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
+
+void test("Codex reads appended contexts, holds partial lines and resets replaced or truncated rollouts", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-codex-")));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home,"sessions"));
+  const path = join(home,"sessions",`rollout-test-${sessionId}.jsonl`);
+  const defaultContext = (await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url),"utf8")).split("\n")[0]+"\n";
+  const bypassContext = (await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url),"utf8")).split("\n")[1]!;
+  let calls = 0;
+  const reader = new CodexPermissionModeReader({call:()=>{calls++;return Promise.resolve({thread:{id:sessionId,path}});}}, home);
+  try {
+    await writeFile(path,defaultContext);
+    assert.equal(await reader.read(sessionId),"default");
+    await appendFile(path,bypassContext);
+    assert.equal(await reader.read(sessionId),"default");
+    await appendFile(path,"\n");
+    assert.equal(await reader.read(sessionId),"bypass");
+    assert.equal(calls,1);
+    await writeFile(path, "{}\n");
+    assert.equal(await reader.read(sessionId),undefined);
+    await rm(path);
+    await writeFile(path, defaultContext);
+    assert.equal(await reader.read(sessionId),"default");
+    await appendFile(path,JSON.stringify({type:"turn_context",payload:{}})+"\n");
+    assert.equal(await reader.read(sessionId),undefined);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
+
+void test("feed readings update only their listed session, clear failed reads, and omit unsupported harnesses", async () => {
+  let mode: "bypass" | "default" | undefined = "bypass";
+  let fails = false;
+  const reader = new LivePermissionModeReader({
+    readClaude: () => fails ? Promise.reject(new Error("unreadable")) : Promise.resolve(mode),
+    codex: new CodexPermissionModeReader({call:()=>Promise.resolve({})}, "/missing"), onDiagnostic:()=>{},
+  });
+  const agent = {terminal_id:"terminal",pane_id:"pane",workspace_id:"workspace",agent_status:"idle" as const,agent:"claude",permission_mode:"bypass" as const,agent_session:{agent:"claude",source:"herdr:claude",kind:"id",value:"session"}};
+  const event = {event:"agent.list" as const,agents:[agent]};
+  const stampedMode = () => { const result = reader.apply(event); return result.event === "agent.list" ? result.agents[0]?.live_permission_mode : undefined; };
+  assert.equal(stampedMode(),undefined);
+  await reader.settled();
+  assert.equal(stampedMode(),"bypass");
+  await reader.settled();
+  mode = "default";
+  stampedMode();
+  await reader.settled();
+  assert.equal(stampedMode(),"default");
+  await reader.settled();
+  fails = true;
+  stampedMode();
+  await reader.settled();
+  assert.equal(stampedMode(),undefined);
+  await reader.settled();
+  const replaced = reader.apply({...event,agents:[{...agent,agent_session:{...agent.agent_session,value:"new-session"}}]});
+  assert.equal(replaced.event === "agent.list" ? replaced.agents[0]?.live_permission_mode : "wrong-event",undefined);
+  await reader.settled();
+  const unsupported = reader.apply({...event,agents:[{...agent,agent:"other",live_permission_mode:"bypass" as const}]});
+  assert.equal(unsupported.event === "agent.list" ? unsupported.agents[0]?.live_permission_mode : "wrong-event",undefined);
+});
+
+void test("generated permission records agree with the independently written harness outcomes", () => {
+  const readings = [
+    ["default", "default"], ["bypassPermissions", "bypass"], ["plan", "plan"], ["acceptEdits", "accept-edits"], ["auto", "auto"], ["dontAsk", "dont-ask"],
+  ] as const;
+  fc.assert(fc.property(fc.constantFrom(...readings), fc.jsonValue(), ([harnessMode, expected], noise) => {
+    assert.equal(permissionModeFromRecord("claude", {type:"permission-mode",permissionMode:harnessMode,noise}),expected);
+    assert.equal(permissionModeFromRecord("claude", {type:"permission-mode",permissionMode:harnessMode,isSidechain:true,noise}),undefined);
+  }));
+});
+
+void test("complete unparseable lines clear both harness readings but partial lines do not", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-malformed-")));
+  const sessionId = "0066eac2-e21b-4d02-aa7d-3cfd95fa2661";
+  const project = join(home, "projects", "test-project");
+  await mkdir(project, { recursive: true });
+  await mkdir(join(home, "sessions"));
+  const claudePath = join(project, `${sessionId}.jsonl`);
+  const codexPath = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const claude = new ClaudeTranscriptReader({ claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path: codexPath } }) }, home);
+  try {
+    await writeFile(claudePath, await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8"));
+    const bypassContext = (await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8")).split("\n")[1]!;
+    await writeFile(codexPath, `${bypassContext}\n`);
+    for (const [path, read] of [[claudePath, () => claude.readPermissionMode(sessionId)], [codexPath, () => codex.read(sessionId)]] as const) {
+      await context.test(path, async () => {
+      assert.equal(await read(), "bypass");
+      await appendFile(path, "{broken");
+      assert.equal(await read(), "bypass");
+      await appendFile(path, "\n");
+      assert.equal(await read(), undefined, path);
+      assert.equal(await read(), undefined);
+      });
+    }
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+void test("Claude finds a mode older than 200 records and carries it through later noise", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-history-")));
+  const sessionId = "0066eac2-e21b-4d02-aa7d-3cfd95fa2661";
+  const project = join(home, "projects", "test-project");
+  await mkdir(project, { recursive: true });
+  const path = join(project, `${sessionId}.jsonl`);
+  const reader = new ClaudeTranscriptReader({ claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
+  const noise = "{}\n".repeat(450);
+  try {
+    const prompt = JSON.stringify({ type: "user", uuid: "prompt", message: { role: "user", content: "hello" } }) + "\n";
+    await writeFile(path, (await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8")) + prompt + noise);
+    assert.equal(await reader.readPermissionMode(sessionId), "bypass");
+    const page = await reader.read({ sessionId, direction: "before", limit: 10, signal: new AbortController().signal });
+    assert.equal(page.entries.length, 1, "opening chat still indexes the historical prompt");
+    await appendFile(path, noise);
+    assert.equal(await reader.readPermissionMode(sessionId), "bypass");
+    await appendFile(path, (await readFile(new URL("./fixtures/permission-mode/claude-default.jsonl", import.meta.url), "utf8")) + noise);
+    assert.equal(await reader.readPermissionMode(sessionId), "default");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+const paneInfo = (paneId: string, argv: readonly string[]) => ({pane_id:paneId,shell_pid:10,foreground_process_group_id:20,foreground_processes:[{pid:20,name:"agy.exe",argv}]});
+const geminiReader = (readGeminiProcessInfo: (paneId: string) => Promise<unknown>) => new LivePermissionModeReader({
+  readClaude: () => Promise.resolve(undefined), codex: new CodexPermissionModeReader({call:()=>Promise.resolve({})}, "/missing"), onDiagnostic:()=>{}, readGeminiProcessInfo,
+});
+const geminiList = {event:"agent.list" as const,agents:[{terminal_id:"terminal",pane_id:"pane",workspace_id:"workspace",agent_status:"idle" as const,agent:"agy"}]};
+const firstLiveMode = (event: RawFeedEvent) => event.event === "agent.list" ? event.agents[0]?.live_permission_mode : "wrong-event";
+
+void test("a Gemini lane without a session reports its live agy process's mode", async () => {
+  let argv = ["agy", "--dangerously-skip-permissions"];
+  const reader = geminiReader((paneId) => Promise.resolve(paneInfo(paneId, argv)));
+  const liveMode = async () => { reader.apply(geminiList); await reader.settled(); const result = reader.apply(geminiList); await reader.settled(); return firstLiveMode(result); };
+  assert.equal(await liveMode(), "bypass");
+  argv = ["agy", "--model", "gemini-3-pro"];
+  assert.equal(await liveMode(), "default");
+});
+
+void test("a Gemini pane whose foreground leader is not agy carries no live mode", async () => {
+  const reader = geminiReader((paneId) => Promise.resolve(paneInfo(paneId, ["/bin/sh", "lane.sh", "--dangerously-skip-permissions"])));
+  reader.apply(geminiList);
+  await reader.settled();
+  assert.equal(firstLiveMode(reader.apply(geminiList)), undefined);
+  await reader.settled();
+});
+
+void test("a Gemini read that settles after its lane left does not set the live mode", async () => {
+  const answers: Array<(info: unknown) => void> = [];
+  const reader = geminiReader(() => new Promise((resolve) => { answers.push(resolve); }));
+  reader.apply(geminiList);
+  reader.apply({event:"agent.list",agents:[]});
+  answers[0]?.(paneInfo("pane", ["agy", "--dangerously-skip-permissions"]));
+  await reader.settled();
+  assert.equal(firstLiveMode(reader.apply(geminiList)), undefined);
+  answers[1]?.(paneInfo("pane", ["agy"]));
+  await reader.settled();
+  assert.equal(firstLiveMode(reader.apply(geminiList)), "default");
+  answers[2]?.(paneInfo("pane", ["agy"]));
+  await reader.settled();
+});

@@ -1,0 +1,571 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test as runTest, type TestFn } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+  errorSchema,
+  type ErrorMessage,
+  type ServerMessage,
+} from "@cairn/contract";
+import {
+  LeaseRegistry,
+  type LeaseKey,
+  type LeaseScheduler,
+} from "../src/lease/index.ts";
+import {
+  SessionInputHandler,
+  type DaemonInputPort,
+  type PaneObserver,
+  type SessionInputHandlerOptions,
+  type SessionLocator,
+} from "../src/input/index.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
+
+const test = (name: string, body: TestFn) => runTest(name, {
+  timeout: TEST_HANG_CEILING_MILLISECONDS,
+}, body);
+
+interface TextCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly text: string;
+}
+
+interface PromptCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly prompt: string;
+}
+
+interface ReadCall {
+  readonly nodeId: string;
+  readonly paneId: string;
+  readonly lines: number;
+}
+
+type ObserverResponse = string | PromiseLike<string>;
+
+function rejectWithFailure(failure: unknown): Promise<void> {
+  return Promise.resolve().then(() => {
+    throw failure;
+  });
+}
+
+class FakePort implements DaemonInputPort {
+  public readonly textCalls: TextCall[] = [];
+  public readonly promptCalls: PromptCall[] = [];
+  public textFailure: unknown;
+  public promptFailure: unknown;
+  public trace: string[] | undefined;
+  public onSend: (() => void) | undefined;
+
+  public sendText(nodeId: string, paneId: string, text: string): Promise<void> {
+    this.textCalls.push({ nodeId, paneId, text });
+    if (this.textFailure !== undefined) {
+      return rejectWithFailure(this.textFailure);
+    }
+    this.trace?.push("send");
+    this.onSend?.();
+    return Promise.resolve();
+  }
+
+  public sendKeys(nodeId: string, paneId: string, keys: readonly string[]): Promise<void> {
+    void nodeId;
+    void paneId;
+    void keys;
+    this.trace?.push("send");
+    this.onSend?.();
+    return Promise.resolve();
+  }
+
+  public submitPrompt(nodeId: string, paneId: string, prompt: string): Promise<void> {
+    this.promptCalls.push({ nodeId, paneId, prompt });
+    if (this.promptFailure !== undefined) {
+      return rejectWithFailure(this.promptFailure);
+    }
+    this.trace?.push("send");
+    this.onSend?.();
+    return Promise.resolve();
+  }
+}
+
+class FakeObserver implements PaneObserver {
+  public readonly reads: ReadCall[] = [];
+  public readonly postSendReads: ReadCall[] = [];
+  public readonly responses: ObserverResponse[] = [];
+  public failure: unknown;
+  public trace: string[] | undefined;
+  public postSend = false;
+  public onRead: (() => void) | undefined;
+
+  public readRecent(nodeId: string, paneId: string, lines: number): Promise<string> {
+    const readCall = { nodeId, paneId, lines };
+    this.reads.push(readCall);
+    if (this.postSend) {
+      this.postSendReads.push(readCall);
+    }
+    this.trace?.push("read");
+    this.onRead?.();
+    if (this.failure !== undefined) {
+      return rejectWithFailure(this.failure);
+    }
+    return Promise.resolve(this.responses.shift() ?? "");
+  }
+}
+
+class FakeLocator implements SessionLocator {
+  public readonly calls: Array<{ readonly nodeId: string; readonly sessionId: string }> = [];
+  public paneId: string | undefined = "pane-a";
+
+  public locate(nodeId: string, sessionId: string): { paneId: string } | undefined {
+    this.calls.push({ nodeId, sessionId });
+    return this.paneId === undefined ? undefined : { paneId: this.paneId };
+  }
+}
+
+const LEASE_KEY: LeaseKey = { nodeId: "node-a", sessionId: "session-a" };
+const NO_EXPIRY_SCHEDULER: LeaseScheduler = (delayMs, callback) => {
+  void delayMs;
+  void callback;
+  return () => undefined;
+};
+
+function createRegistry(): LeaseRegistry {
+  return new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
+}
+
+interface FakeMonotonicClock {
+  readonly now: () => number;
+  timer: NonNullable<SessionInputHandlerOptions["timer"]>;
+  advance(milliseconds: number): Promise<void>;
+  run<TValue>(operation: Promise<TValue>): Promise<TValue>;
+}
+
+function createFakeMonotonicClock(): FakeMonotonicClock {
+  let currentTimeMs = 0;
+  const timers = new Set<{ dueMs: number; callback: () => void }>();
+  const nextTimer = () => [...timers].sort((first, second) => first.dueMs - second.dueMs)[0];
+  const clock: FakeMonotonicClock = {
+    now: () => currentTimeMs,
+    timer: (callback, delayMs) => {
+      const scheduled = { dueMs: currentTimeMs + delayMs, callback };
+      timers.add(scheduled);
+      return () => { timers.delete(scheduled); };
+    },
+    advance: async (milliseconds) => {
+      await nextTurn();
+      const targetMs = currentTimeMs + milliseconds;
+      let scheduled = nextTimer();
+      while (scheduled !== undefined && scheduled.dueMs <= targetMs) {
+        currentTimeMs = scheduled.dueMs;
+        timers.delete(scheduled);
+        scheduled.callback();
+        await nextTurn();
+        scheduled = nextTimer();
+      }
+      currentTimeMs = targetMs;
+    },
+    run: async <TValue>(operation: Promise<TValue>): Promise<TValue> => {
+      let settled = false;
+      void operation.then(() => { settled = true; }, () => { settled = true; });
+      await nextTurn();
+      while (!settled) {
+        const scheduled = nextTimer();
+        assert.ok(scheduled, "pending operation must have a clock event to step");
+        await clock.advance(scheduled.dueMs - currentTimeMs);
+      }
+      return await operation;
+    },
+  };
+  return clock;
+}
+
+function createInputMessage(
+  overrides: Partial<{
+    readonly requestId: string;
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly epoch: number;
+    readonly data: string;
+  }> = {},
+) {
+  return {
+    type: "session.input" as const,
+    requestId: "request-input",
+    nodeId: LEASE_KEY.nodeId,
+    sessionId: LEASE_KEY.sessionId,
+    epoch: 1,
+    data: "hello world",
+    ...overrides,
+  };
+}
+
+function createPromptMessage(
+  overrides: Partial<{
+    readonly requestId: string;
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly epoch: number;
+    readonly prompt: string;
+  }> = {},
+) {
+  return {
+    type: "session.prompt" as const,
+    requestId: "request-prompt",
+    nodeId: LEASE_KEY.nodeId,
+    sessionId: LEASE_KEY.sessionId,
+    epoch: 1,
+    prompt: "hello world",
+    ...overrides,
+  };
+}
+
+function claimLease(registry: LeaseRegistry, ownerId: string): number {
+  const claimResult = registry.claim(LEASE_KEY, ownerId, `claim-${ownerId}`);
+  assert.equal(claimResult.type, "lease.granted");
+  return claimResult.epoch;
+}
+
+function assertErrorResponse(response: ServerMessage, code: ErrorMessage["code"]): ErrorMessage {
+  assert.equal(response.type, "error");
+  const errorMessage = errorSchema.parse(response);
+  assert.equal(errorMessage.code, code);
+  return errorMessage;
+}
+
+function createHandlerWithRegistry(
+  registry: LeaseRegistry,
+  locator: SessionLocator,
+  port: DaemonInputPort,
+  observer: PaneObserver,
+  overrides: Partial<SessionInputHandlerOptions> = {},
+): SessionInputHandler {
+  return new SessionInputHandler({
+    leases: registry,
+    locator,
+    port,
+    observer,
+    deliveryTimeoutMs: 100,
+    pollIntervalMs: 5,
+    observationLines: 40,
+    ...overrides,
+  });
+}
+
+void test("rejects input without a lease before locating or delivering", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+
+  const response = await handler.handleClientMessage(createInputMessage(), "owner-a");
+
+  const errorMessage = assertErrorResponse(response, "no-lease");
+  assert.equal(errorMessage.requestId, "request-input");
+  assert.equal(locator.calls.length, 0);
+  assert.equal(port.textCalls.length, 0);
+  assert.equal(observer.reads.length, 0);
+});
+
+void test("rejects an old epoch after the lease is reclaimed", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+  const firstEpoch = claimLease(registry, "owner-a");
+  const releaseResult = registry.release(LEASE_KEY, "owner-a", firstEpoch, "release-a");
+  assert.equal(releaseResult.type, "lease.released");
+  const secondEpoch = claimLease(registry, "owner-b");
+
+  const response = await handler.handleClientMessage(
+    createInputMessage({ epoch: firstEpoch }),
+    "owner-a",
+  );
+
+  const errorMessage = assertErrorResponse(response, "stale-owner");
+  assert.equal(errorMessage.requestId, "request-input");
+  assert.match(errorMessage.message, new RegExp(String(secondEpoch), "u"));
+  assert.equal(port.textCalls.length, 0);
+  assert.equal(observer.reads.length, 0);
+});
+
+void test("reads the baseline before sending and accepts newly observed input", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const trace: string[] = [];
+  port.trace = trace;
+  observer.trace = trace;
+  observer.responses.push("shell output", "shell output hello world");
+  const handler = createHandlerWithRegistry(registry, locator, port, observer, {
+    isConnectedFor: () => true,
+    observationLines: 64,
+  });
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await handler.handleClientMessage(
+    createInputMessage({ epoch, data: "hello world" }),
+    "owner-a",
+  );
+
+  assert.deepEqual(response, {
+    type: "input.accepted",
+    requestId: "request-input",
+    sessionId: LEASE_KEY.sessionId,
+    epoch,
+  });
+  assert.deepEqual(trace, ["read", "send", "read"]);
+  assert.deepEqual(port.textCalls, [{
+    nodeId: LEASE_KEY.nodeId,
+    paneId: "pane-a",
+    text: "hello world",
+  }]);
+  assert.equal(observer.reads.length, 2);
+  assert.equal(observer.reads[0]?.lines, 64);
+});
+
+void test("a disconnected prompt revalidates after reconnect or expires as machine-not-connected", async () => {
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  for (const outcome of ["delivered", "stale-owner", "not-found", "expired"] as const) {
+    const source = new ScriptedFeedSource(LEASE_KEY.nodeId);
+    const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 30_000 });
+    const registry = createRegistry();
+    const port = new FakePort();
+    const observer = new FakeObserver();
+    const clock = createFakeMonotonicClock();
+    const listening = Promise.withResolvers<void>();
+    let connected = false;
+    let stopped = false;
+    const epoch = claimLease(registry, "owner-a");
+    const handler = createHandlerWithRegistry(registry, consumer, port, observer, {
+      isConnectedFor: () => connected, now: clock.now, timer: clock.timer,
+      onReconnect: (nodeId, wake) => {
+        const unsubscribe = consumer.onRosterComplete((changedNodeId) => {
+          if (changedNodeId === nodeId) wake();
+        });
+        listening.resolve();
+        return () => { unsubscribe(); stopped = true; };
+      },
+    });
+    try {
+      source.open(1);
+      source.emit(agentList([rawAgent("a")]));
+      source.close("uplink disconnected");
+      const pending = handler.handleClientMessage(createPromptMessage({ epoch }), "owner-a");
+      await Promise.race([listening.promise, pending.then(() => assert.fail("prompt settled before reconnect"))]);
+      assert.deepEqual(port.promptCalls, []);
+      assert.deepEqual(observer.reads, []);
+      if (outcome !== "expired") {
+        if (outcome === "stale-owner") {
+          assert.equal(registry.claim(LEASE_KEY, "owner-b", "reconnect-takeover", { takeover: true }).type, "lease.granted");
+        }
+        connected = true;
+        source.open(2);
+        observer.responses.push(composer, `hello world\n${composer}`);
+        source.emit(agentList(outcome === "not-found" ? [] : [rawAgent("a")]));
+        source.emit(agentList(outcome === "not-found" ? [] : [rawAgent("a")]));
+      }
+      const response = await clock.run(pending);
+      if (outcome === "delivered") {
+        assert.equal(response.type, "prompt.accepted");
+        assert.deepEqual(port.promptCalls, [{ nodeId: LEASE_KEY.nodeId, paneId: "pane-a", prompt: "hello world" }]);
+      } else {
+        assertErrorResponse(response, outcome === "expired" ? "machine-not-connected" : outcome);
+        assert.deepEqual(port.promptCalls, []);
+        assert.deepEqual(observer.reads, []);
+      }
+      assert.equal(stopped, true);
+    } finally { consumer.close(); }
+  }
+});
+
+// Test contract corrected because: a daemon acknowledgement is the delivered stage only; a slash
+// prompt with no observed start now settles as pending (remote-agent-control, CAI-2038).
+void test("a slash prompt the daemon accepts without an echo is delivered and pending", async () => {
+  const clock = createFakeMonotonicClock();
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  observer.responses.push("shell output");
+  const handler = createHandlerWithRegistry(registry, locator, port, observer, {
+    now: clock.now,
+    timer: clock.timer,
+    deliveryTimeoutMs: 10,
+    pollIntervalMs: 3,
+  });
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await clock.run(handler.handleClientMessage(
+    createPromptMessage({ epoch, prompt: "/model" }),
+    "owner-a",
+  ));
+
+  assert.equal(response.type, "prompt.pending");
+  assert.deepEqual({ ...response, waitedMs: 0 }, {
+    type: "prompt.pending",
+    requestId: "request-prompt",
+    sessionId: LEASE_KEY.sessionId,
+    epoch,
+    waitedMs: 0,
+  });
+  assert.deepEqual(port.promptCalls, [{
+    nodeId: LEASE_KEY.nodeId,
+    paneId: "pane-a",
+    prompt: "/model",
+  }]);
+  assert.equal(observer.reads.length, 0);
+});
+
+void test("accepts a prompt observed through ANSI styling and terminal wrapping", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  observer.responses.push(composer, `\u001b[32mold output hello\nworld\u001b[0m\n${composer}`);
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await handler.handleClientMessage(
+    createPromptMessage({ epoch, prompt: "hello world" }),
+    "owner-a",
+  );
+
+  // Test contract corrected because: a started prompt now names what was seen (CAI-2038).
+  assert.deepEqual(response, {
+    type: "prompt.accepted",
+    requestId: "request-prompt",
+    sessionId: LEASE_KEY.sessionId,
+    epoch,
+    startedBy: "text",
+  });
+  assert.deepEqual(port.promptCalls, [{
+    nodeId: LEASE_KEY.nodeId,
+    paneId: "pane-a",
+    prompt: "hello world",
+  }]);
+});
+
+void test("does not confirm text that was already present before the send", async () => {
+  const clock = createFakeMonotonicClock();
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const preexistingText = "history hello world";
+  observer.responses.push(
+    preexistingText,
+    preexistingText,
+    preexistingText,
+    preexistingText,
+    preexistingText,
+  );
+  const handler = createHandlerWithRegistry(registry, locator, port, observer, {
+    now: clock.now,
+    timer: clock.timer,
+    deliveryTimeoutMs: 200,
+    pollIntervalMs: 3,
+  });
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await clock.run(handler.handleClientMessage(
+    createInputMessage({ epoch, data: "hello world" }),
+    "owner-a",
+  ));
+
+  assertErrorResponse(response, "delivery-unconfirmed");
+  assert.equal(port.textCalls.length, 1);
+  assert.ok(observer.reads.length > 1);
+});
+
+void test("re-authorizes after the baseline read before delivering", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  let resolveBaselineRead: ((text: string) => void) | undefined;
+  const baselineRead = new Promise<string>((resolve) => {
+    resolveBaselineRead = resolve;
+  });
+  observer.responses.push(baselineRead);
+  let reclaimedEpoch: number | undefined;
+  observer.onRead = () => {
+    if (observer.reads.length !== 1) {
+      return;
+    }
+    const releaseResult = registry.release(LEASE_KEY, "owner-a", 1, "release-a");
+    assert.equal(releaseResult.type, "lease.released");
+    reclaimedEpoch = claimLease(registry, "owner-b");
+    resolveBaselineRead?.("history");
+  };
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+  const firstEpoch = claimLease(registry, "owner-a");
+
+  const response = await handler.handleClientMessage(
+    createInputMessage({ epoch: firstEpoch }),
+    "owner-a",
+  );
+
+  const errorMessage = assertErrorResponse(response, "stale-owner");
+  assert.equal(reclaimedEpoch, firstEpoch + 1);
+  assert.match(errorMessage.message, new RegExp(String(reclaimedEpoch), "u"));
+  assert.equal(port.textCalls.length, 0);
+  assert.equal(observer.reads.length, 1);
+});
+
+void test("reports an input port failure as internal without acknowledging", async () => {
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  port.textFailure = new Error("daemon refused input");
+  const observer = new FakeObserver();
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+  const epoch = claimLease(registry, "owner-a");
+
+  const response = await handler.handleClientMessage(
+    createInputMessage({ epoch }),
+    "owner-a",
+  );
+
+  const errorMessage = assertErrorResponse(response, "internal");
+  assert.equal(errorMessage.requestId, "request-input");
+  assert.match(errorMessage.message, /daemon refused input/u);
+  assert.equal(observer.reads.length, 1);
+  assert.notEqual(response.type, "input.accepted");
+});
+
+void test("preserves every router error code returned by an input port", async () => {
+  const routerCodeCases: readonly Readonly<{ routerCode: unknown; expectedCode: ErrorMessage["code"] }>[] = [
+    { routerCode: "version-mismatch", expectedCode: "version-mismatch" },
+    { routerCode: "not-found", expectedCode: "not-found" },
+    { routerCode: "validation-failed", expectedCode: "validation-failed" },
+    { routerCode: "machine-not-connected", expectedCode: "machine-not-connected" },
+    { routerCode: "delivery-unconfirmed", expectedCode: "delivery-unconfirmed" },
+    { routerCode: "not-a-router-code", expectedCode: "internal" },
+  ];
+  const registry = createRegistry();
+  const locator = new FakeLocator();
+  const port = new FakePort();
+  const observer = new FakeObserver();
+  const handler = createHandlerWithRegistry(registry, locator, port, observer);
+  const epoch = claimLease(registry, "owner-a");
+
+  for (const [codeIndex, routerCodeCase] of routerCodeCases.entries()) {
+    port.textFailure = Object.assign(
+      new Error(`input port returned ${String(routerCodeCase.routerCode)}`),
+      { routerCode: routerCodeCase.routerCode },
+    );
+    const response = await handler.handleClientMessage(
+      createInputMessage({ requestId: `router-code-${String(codeIndex)}`, epoch }),
+      "owner-a",
+    );
+    const errorMessage = assertErrorResponse(response, routerCodeCase.expectedCode);
+    assert.match(errorMessage.message, new RegExp(String(routerCodeCase.routerCode), "u"));
+  }
+});

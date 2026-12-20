@@ -1,0 +1,21 @@
+{
+  "herdr": {
+    "Label": "<string>",
+    "LimitLoadToSessionType": "<string>",
+    "ProgramArguments": ["zsh", "<string>", "herdr"],
+    "RunAtLoad": false,
+    "KeepAlive": false,
+    "StandardOutPath": "<string>",
+    "StandardErrorPath": "<string>"
+  },
+  "connector": {
+    "Label": "<string>",
+    "ProgramArguments": ["node", "<string>"],
+    "WorkingDirectory": "<string>",
+    "EnvironmentVariables": {"HOME": "<string>", "XDG_CONFIG_HOME": "<string>", "XDG_STATE_HOME": "<string>", "CAIRN_INSTALLED_AGENT_KINDS": "<string>", "PATH": "<string>"},
+    "RunAtLoad": false,
+    "KeepAlive": false,
+    "StandardOutPath": "<string>",
+    "StandardErrorPath": "<string>"
+  }
+}

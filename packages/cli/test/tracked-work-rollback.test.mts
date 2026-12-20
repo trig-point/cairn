@@ -1,0 +1,452 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath, resolveFleetStateLockPath, resolveFleetStatePath } from "@cairn/contract/config";
+import { serializeConfig } from "@cairn/contract/config-writer";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "@cairn/sidecar";
+import { tryTakeRunLock } from "../src/backup/run-lock.ts";
+import { restoreStores, TRACKED_WORK_REFRESH_EXCLUSIONS } from "../src/tracked-work-rollback.ts";
+import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
+
+const versionOneDump = readFileSync(new URL("../../sidecar/test/stores/tracked-work-store-v1.sql", import.meta.url), "utf8");
+const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+const withDatabase = <Result,>(path: string, work: (database: DatabaseSync) => Result): Result => {
+  const database = new DatabaseSync(path);
+  try { return work(database); } finally { database.close(); }
+};
+
+function leftByHardStop(path: string, side: string, work: (database: DatabaseSync) => void): void {
+  const files = withDatabase(path, (database) => { work(database); return [readFileSync(path), readFileSync(`${path}${side}`)] as const; });
+  writeFileSync(path, files[0]);
+  writeFileSync(`${path}${side}`, files[1]);
+}
+
+function insertAsk(database: DatabaseSync, id: string): void {
+  database.prepare("INSERT INTO asks SELECT ?, COALESCE(MIN(position), 0) - 1, json_object('id', ?) FROM asks").run(id, id);
+}
+
+async function fixture(context: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "tracked-work-rollback-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, serializeConfig(buildInstallConfig({ role: "member", nodeId: "member", uplinkUrl: "ws://127.0.0.1:1/uplink", environment }), configPath));
+  const statePath = resolveFleetStatePath(undefined, environment);
+  const storePath = trackedWorkStorePath(statePath);
+  const asksPath = `${statePath}.operator-asks`;
+  mkdirSync(dirname(storePath), { recursive: true });
+  withDatabase(storePath, (database) => database.exec(`${versionOneDump}; PRAGMA user_version = 1`));
+  const asks = openAsks(asksPath);
+  try { insertAsk(asks, "ask-1"); } finally { asks.close(); }
+  const run = async (...args: string[]) => {
+    const lines: string[] = [];
+    return { code: await runTrackedWorkCommand(args, { environment, print: (line) => lines.push(line), warn: (line) => lines.push(line) }), lines };
+  };
+  return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
+}
+
+void test("the restore exclusion list contains only the three approved refresh entries", () => {
+  assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
+    "observations", "refresh_counter", "tracked_items.canonical_project_id",
+  ]);
+});
+
+void test("CAI-5651: a rollback puts the version 1 store and the asks back so the previous release opens them", async (context) => {
+  const { run, storePath, asksPath, folder, live } = await fixture(context);
+  const backedUp = await run("backup", folder);
+  assert.deepEqual(backedUp.lines.map((line) => line.replace(/sha256 .*/u, "")), ["Backed up tracked-work: version 1, ", "Backed up operator-asks: version 0, "]);
+  const hashes = backedUp.lines.map((line) => line.split("sha256 ")[1]);
+  const migrated = TrackedWorkStore.open(storePath);
+  if (migrated.kind === "opened") migrated.store.close();
+  withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
+  // The previous release accepts only a version 1 store.
+  const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
+  assert.throws(previousReleaseOpens, /6 !== 1/u);
+  assert.deepEqual(await run("restore", folder), { code: 0, lines: [
+    `Restored tracked-work: version 6 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
+  ] });
+  previousReleaseOpens();
+  assert.deepEqual(live(), hashes);
+});
+
+function refreshTrackedProject(storePath: string): void {
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  try {
+    const item = opened.store.item("item-1");
+    assert.ok(item);
+    const readAt = item.registeredAt;
+    const read = opened.store.beginRefresh(item.projectRef, { role: "project" }, readAt, item.itemId);
+    if (read.kind !== "begun") return assert.fail(read.kind);
+    const result = opened.store.commitRefresh(read.ticket, {
+      outcome: "read", readAt, sourceChangedAt: readAt, snapshot: { name: "Tracker", url: "https://localhost/project/tracker" },
+    }, { canonicalProjectId: randomUUID() });
+    assert.deepEqual(result, { kind: "accepted", filled: true });
+  } finally { opened.store.close(); }
+}
+
+void test("guarded restore accepts refreshed observations and a canonical project ID fill", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  refreshTrackedProject(storePath);
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual(live(), ["tracked-work", "operator-asks"].map(name => sha256(join(folder, name))));
+});
+
+void test("guarded restore refuses a new tracked item after a project refresh", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  refreshTrackedProject(storePath);
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  try {
+    assert.equal(opened.store.register({
+      projectRef: { connectionId: "linear-work", externalId: "project-3" },
+      words: "Keep this tracked item", tier: "now", doneCheck: { kind: "merged-prs" },
+    }).kind, "registered");
+  } finally { opened.store.close(); }
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."],
+  });
+  assert.deepEqual(live(), before);
+});
+
+void test("guarded restore refuses a strict edit on the row whose cached ID also changed", async (context) => {
+  const { run, storePath, asksPath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  refreshTrackedProject(storePath);
+  withDatabase(storePath, (database) => database.exec("UPDATE tracked_items SET words = 'Operator edit' WHERE item_id = 'item-1'"));
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."],
+  });
+  assert.deepEqual(live(), before);
+  assert.equal(existsSync(`${storePath}.restore`) || existsSync(`${asksPath}.restore`), false);
+});
+
+void test("guarded restore refuses an asks write held only in the WAL", async (context) => {
+  const { run, asksPath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  leftByHardStop(asksPath, "-wal", (database) => {
+    database.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+    insertAsk(database, "ask-2");
+  });
+  const before = live();
+  const wal = readFileSync(`${asksPath}-wal`);
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-asks.asks."],
+  });
+  assert.deepEqual(live(), before);
+  assert.deepEqual(readFileSync(`${asksPath}-wal`), wal);
+  assert.equal(existsSync(`${asksPath}-shm`), false);
+});
+
+void test("guarded restore accepts a migration and checkpoint without a logical write", async (context) => {
+  const { run, storePath, asksPath, folder, live } = await fixture(context);
+  const database = new DatabaseSync(asksPath);
+  try {
+    database.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+    insertAsk(database, "ask-before-backup");
+    assert.equal((await run("backup", folder)).code, 0);
+    const before = sha256(asksPath);
+    database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    assert.notEqual(sha256(asksPath), before);
+  } finally { database.close(); }
+  const migrated = TrackedWorkStore.open(storePath);
+  if (migrated.kind !== "opened") return assert.fail(migrated.kind);
+  migrated.store.close();
+  const saved = [sha256(join(folder, "tracked-work")), sha256(join(folder, "operator-asks"))];
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual(live(), saved);
+});
+
+void test("guarded restore returns an ordinary failure for a hot journal", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  leaveHotJournal(storePath);
+  const before = live();
+  const journal = readFileSync(`${storePath}-journal`);
+  const result = await run("restore", folder, "--if-unchanged");
+  assert.equal(result.code, 1);
+  assert.equal(result.lines.length, 1);
+  assert.match(result.lines[0] ?? "", /^Cannot compare the tracked-work store: .+/u);
+  assert.deepEqual(live(), before);
+  assert.deepEqual(readFileSync(`${storePath}-journal`), journal);
+});
+
+void test("guarded restore names a rulings table created after backup", async (context) => {
+  const { run, statePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const rulingsPath = `${statePath}.operator-rulings`;
+  withDatabase(rulingsPath, (database) => database.exec(`
+    CREATE TABLE ruling_store (singleton INTEGER PRIMARY KEY, store_id TEXT NOT NULL, revision INTEGER NOT NULL);
+    INSERT INTO ruling_store VALUES (1, 'new-store', 0)`));
+  const before = [...live(), sha256(rulingsPath)];
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-rulings.ruling_store."],
+  });
+  assert.deepEqual([...live(), sha256(rulingsPath)], before);
+});
+
+void test("guarded restore replaces a missing live store from the backup", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  await rm(asksPath);
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.equal(sha256(asksPath), sha256(join(folder, "operator-asks")));
+});
+
+void test("guarded restore accepts asks and rulings startup migrations", async (context) => {
+  const { run, asksPath, statePath, folder, live } = await fixture(context);
+  const rulingsPath = `${statePath}.operator-rulings`;
+  openOperatorRulings(statePath).close();
+  withDatabase(rulingsPath, database => database.exec("DROP TABLE rulings"));
+  withDatabase(asksPath, database => {
+    insertAsk(database, "ask-2");
+    database.exec(`DROP INDEX review_round_claims; DROP TABLE answers;
+      UPDATE asks SET record = json_set(record, '$.reviewReceipt', 'saved',
+        '$.reviewRound', json_object('repository', 'owner/repo', 'pr', 1, 'round', 1))`);
+  });
+  assert.equal((await run("backup", folder)).code, 0);
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  const asks = openAsks(asksPath);
+  try {
+    assert.equal(asks.prepare("SELECT count(*) AS rewritten FROM asks WHERE json_extract(record, '$.reviewClaimConflict') IS NOT NULL").get()?.rewritten, 2);
+  } finally { asks.close(); }
+  openOperatorRulings(statePath).close();
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual([...live(), sha256(rulingsPath)], ["tracked-work", "operator-asks", "operator-rulings"].map(name => sha256(join(folder, name))));
+});
+
+void test("guarded restore refuses a real ask posted after the asks migration", async (context) => {
+  const { run, asksPath, folder, live } = await fixture(context);
+  withDatabase(asksPath, database => database.exec("DROP INDEX review_round_claims; DROP TABLE answers"));
+  assert.equal((await run("backup", folder)).code, 0);
+  const asks = operatorAskDisposition(asksPath, undefined);
+  const id = randomUUID();
+  try {
+    assert.equal(asks.postInboxAsk("member", "owner", "pane", {
+      action: "post", id, crew: "build", title: "Keep this decision", body: "Choose the next step", options: ["Continue"],
+    }), undefined);
+  } finally { asks.close(); }
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-asks.asks."],
+  });
+  assert.deepEqual(live(), before);
+});
+
+void test("guarded restore returns exit 1 when the backup schema version is ahead", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  const migrated = TrackedWorkStore.open(storePath);
+  if (migrated.kind !== "opened") return assert.fail(migrated.kind);
+  migrated.store.close();
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.exec("PRAGMA user_version = 1"));
+  const before = live();
+  const result = await run("restore", folder, "--if-unchanged");
+  assert.equal(result.code, 1);
+  assert.equal(result.lines.length, 1);
+  assert.match(result.lines[0] ?? "", /tracked-work.*versions differ/u);
+  assert.deepEqual(live(), before);
+});
+
+void test("guarded restore removes its scratch copies on refusal", async (context) => {
+  const { run, root, storePath, folder } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.exec("UPDATE tracked_items SET words = 'Post-backup change' WHERE item_id = 'item-1'"));
+  const scratchRoot = join(root, "scratch");
+  await mkdir(scratchRoot);
+  const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const previous = process.env[variable];
+  try {
+    process.env[variable] = scratchRoot;
+    assert.equal(tmpdir(), scratchRoot);
+    assert.equal((await run("restore", folder, "--if-unchanged")).code, 2);
+    assert.deepEqual(readdirSync(scratchRoot), []);
+  } finally {
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
+  }
+});
+
+void test("CAI-5651: backup and restore refuse with one line while a sidecar holds the tracked work hold", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const before = live();
+  const hold = await tryTakeRunLock(trackedWorkHoldPath(storePath));
+  assert.equal(hold.kind, "held");
+  if (hold.kind !== "held") return;
+  try {
+    const refusal = { code: 1, lines: ["A sidecar holds the stores. Stop it first."] };
+    assert.deepEqual(await run("restore", folder), refusal);
+    assert.deepEqual(await run("restore", folder, "--if-unchanged"), refusal);
+    assert.deepEqual(await run("backup", `${folder}-second`), refusal);
+    assert.equal(existsSync(`${folder}-second`), false);
+    assert.deepEqual(live(), before);
+  } finally { hold.lock.release(); }
+});
+
+void test("CAI-5651: backup and restore refuse while a sidecar holds the fleet state lock and leave it for the next sidecar", async (context) => {
+  const { run, statePath, folder, live } = await fixture(context);
+  const sidecarLock = () => new DurableRevocationStore({ statePath, lockPath: resolveFleetStateLockPath(statePath) });
+  assert.equal((await run("backup", folder)).code, 0);
+  const before = live();
+  const sidecar = sidecarLock();
+  await sidecar.open();
+  try {
+    const refusal = { code: 1, lines: ["A sidecar holds the stores. Stop it first."] };
+    assert.deepEqual(await run("restore", folder), refusal);
+    assert.deepEqual(await run("restore", folder, "--if-unchanged"), refusal);
+    assert.deepEqual(await run("backup", `${folder}-second`), refusal);
+    assert.equal(existsSync(`${folder}-second`), false);
+    assert.deepEqual(live(), before);
+  } finally { await sidecar.close(); }
+  assert.equal((await run("restore", folder)).code, 0);
+  // The sidecar's own open refuses a lock file the restore left behind.
+  const next = sidecarLock();
+  await next.open();
+  await next.close();
+});
+
+void test("CAI-5651: a backup whose second copy fails prints no receipt and leaves no folder", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  writeFileSync(asksPath, "not a database");
+  const result = await run("backup", folder);
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.lines.filter((line) => line.startsWith("Backed up")), []);
+  assert.equal(existsSync(folder), false);
+});
+
+for (const [label, breakAsksStep] of [
+  ["staging the asks copy", (asksPath: string) => mkdirSync(`${asksPath}.restore`)],
+  ["moving the asks file aside", (asksPath: string) => { mkdirSync(`${asksPath}.original`); writeFileSync(join(`${asksPath}.original`, "occupied"), ""); }],
+] as const) {
+  void test(`CAI-5651: a restore that fails while ${label} puts both stores back`, async (context) => {
+    const { run, storePath, asksPath, folder, live } = await fixture(context);
+    assert.equal((await run("backup", folder)).code, 0);
+    const migrated = TrackedWorkStore.open(storePath);
+    if (migrated.kind === "opened") migrated.store.close();
+    withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
+    const before = live();
+    breakAsksStep(asksPath);
+    const result = await run("restore", folder);
+    assert.equal(result.code, 1);
+    assert.deepEqual(result.lines.filter((line) => line.startsWith("Restored")), []);
+    assert.deepEqual(live(), before);
+    assert.deepEqual([`${storePath}.restore`, `${storePath}.original`].filter(existsSync), []);
+  });
+}
+
+void test("CAI-5651: a recovery rename that a scanner denies once is retried and the original comes back", async (context) => {
+  const { run, storePath, asksPath, statePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
+  const before = live();
+  // The asks step fails after tracked work is installed, so recovery has to move its original back.
+  mkdirSync(`${asksPath}.original`);
+  writeFileSync(join(`${asksPath}.original`, "occupied"), "");
+  const deniedOnce: string[] = [];
+  const windowsRename = createNodeRevocationStateFilesystem({
+    platform: "win32",
+    wait: () => Promise.resolve(),
+    renameFile: async (from, to) => {
+      if (from === `${storePath}.original` && deniedOnce.length === 0) {
+        deniedOnce.push(from);
+        throw Object.assign(new Error("sharing violation"), { code: "EPERM" });
+      }
+      await rename(from, to);
+    },
+  });
+  const output = { print: () => undefined, warn: () => undefined };
+  // The forward failure surfaces as it is; "Restore failed" would mean a recovery move was left stuck.
+  await assert.rejects(restoreStores(statePath, folder, output, windowsRename), (error: Error) => !error.message.startsWith("Restore failed"));
+  assert.deepEqual(deniedOnce, [`${storePath}.original`]);
+  assert.deepEqual(live(), before);
+});
+
+void test("CAI-5651: a restore that cannot remove a leftover original still reports success and warns", async (context) => {
+  const { run, asksPath, folder, live } = await fixture(context);
+  const backedUp = await run("backup", folder);
+  const hashes = backedUp.lines.map((line) => line.split("sha256 ")[1]);
+  withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
+  // A directory where a journal file is expected moves aside like a file, but rmSync without recursive refuses to remove it.
+  mkdirSync(`${asksPath}-journal`);
+  const result = await run("restore", folder);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.lines.slice(0, 2).map((line) => line.split(":")[0]), ["Restored tracked-work", "Restored operator-asks"]);
+  assert.match(result.lines[2] ?? "", /^Could not remove .*operator-asks-journal\.original/u);
+  assert.equal(result.lines.length, 3);
+  assert.deepEqual(live(), hashes);
+});
+
+void test("CAI-5651: a restore from an incomplete backup folder changes nothing", async (context) => {
+  const { run, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  await rm(join(folder, "operator-asks"));
+  const before = live();
+  assert.deepEqual(await run("restore", folder), { code: 1, lines: ["The backup folder has no operator-asks file."] });
+  assert.deepEqual(live(), before);
+});
+
+function leaveHotJournal(storePath: string): void {
+  // A one-page cache spills the open transaction, which syncs the journal and makes it hot.
+  leftByHardStop(storePath, "-journal", (database) => {
+    database.exec("PRAGMA cache_size = 1; BEGIN IMMEDIATE");
+    const insert = database.prepare("INSERT INTO tracked_items VALUES (?, 'linear-work', ?, ?, 'now', '{}', NULL, '2026-12-14T17:25:00.000Z', 1)");
+    for (let row = 0; row < 40; row += 1) insert.run(`uncommitted-${row}`, `uncommitted-${row}`, "x".repeat(1000));
+  });
+}
+
+void test("CAI-6051: a backup after a hard stop rolls back an interrupted tracked work write and keeps rulings held only in the WAL", async (context) => {
+  const { run, storePath, statePath, folder } = await fixture(context);
+  const rulingsPath = `${statePath}.operator-rulings`;
+  leftByHardStop(rulingsPath, "-wal", (database) => database.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE ruling_store (singleton INTEGER PRIMARY KEY, store_id TEXT NOT NULL, revision INTEGER NOT NULL);
+    INSERT INTO ruling_store VALUES (1, 'wal-only-store', 0)`));
+  leaveHotJournal(storePath);
+  const backedUp = await run("backup", folder);
+  assert.deepEqual(backedUp.lines.map((line) => line.replace(/, sha256 .*/u, "")), [
+    "Backed up tracked-work: version 1", "Backed up operator-asks: version 0", "Backed up operator-rulings: version 0",
+  ]);
+  assert.equal(backedUp.code, 0);
+  withDatabase(join(folder, "tracked-work"), (database) => {
+    assert.deepEqual(database.prepare("SELECT item_id FROM tracked_items ORDER BY item_id").all().map((row) => row.item_id), ["item-1", "item-2"]);
+  });
+  withDatabase(join(folder, "operator-rulings"), (database) => {
+    assert.equal(database.prepare("SELECT store_id FROM ruling_store").get()?.store_id, "wal-only-store");
+  });
+});
+
+void test("backup and restore preserve the operator rulings store id", async context => {
+  const { run, statePath, folder } = await fixture(context);
+  const rulingsPath = `${statePath}.operator-rulings`;
+  const olderBackup = `${folder}-older`;
+  assert.equal((await run("backup", olderBackup)).code, 0);
+  assert.equal(existsSync(join(olderBackup, "operator-rulings")), false);
+  withDatabase(rulingsPath, database => {
+    database.exec("CREATE TABLE ruling_store (singleton INTEGER PRIMARY KEY, store_id TEXT NOT NULL, revision INTEGER NOT NULL)");
+    database.exec("INSERT INTO ruling_store VALUES (1, 'original-store', 0)");
+  });
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(rulingsPath, database => database.exec("UPDATE ruling_store SET store_id = 'replacement-store'"));
+  assert.equal((await run("restore", folder)).code, 0);
+  withDatabase(rulingsPath, database => {
+    assert.equal(database.prepare("SELECT store_id FROM ruling_store").get()?.store_id, "original-store");
+  });
+  const kept = await run("restore", olderBackup);
+  assert.equal(kept.code, 0);
+  withDatabase(rulingsPath, database => {
+    assert.equal(database.prepare("SELECT store_id FROM ruling_store").get()?.store_id, "original-store");
+  });
+  assert.deepEqual(kept.lines.filter(line => line.includes("operator-rulings")), ["Kept current operator-rulings: not in backup."]);
+});

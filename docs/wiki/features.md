@@ -1,0 +1,220 @@
+# Features
+
+The app bar's **Menu** lists **Agents**, **Spawn agent**, then items for the page you are on
+(**New group** on pages with the fleet rail, **Lanes overview** on an agent page), then **Corpus**,
+**Fleet Health**, **Usage**, **Tracked work**, **Operator asks**, **Operator answers** and
+**Settings**. **Sign out** sits at the bottom when your sign-in supports it
+(`apps/web/src/app/layout/Shell.tsx`).
+
+Related pages: [Agent states](agent-states.md) for the rail's words,
+[Fleet grouping](fleet-grouping.md) for groups, [Pane stream](pane-stream.md) and
+[Terminal frame and history](terminal-view.md) for the terminal, and
+[Session lease](session-lease.md) for who types.
+
+## Chat view
+
+The agent page has a **Terminal** and **Chat** switch. Chat shows the agent's conversation as
+messages instead of a terminal picture (`apps/web/src/features/chat/`).
+
+- Each prompt names its sender. Yours read `You`, or `You · ask answer` when it is your reply to an
+  ask, on the right. Prompts from other agents sit on the left and read `Your director`,
+  `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
+  when it is on another machine, that machine. `Automation` marks a prompt from automation, and
+  `Unverified` one with no recorded sender. A prompt you just sent shows as
+  `sent, not yet received` until the agent's session records it.
+- A divider marks where the conversation was compacted
+  (`Context compacted · earlier messages remain here`) or rewound
+  (`Rewound here · messages above were abandoned`).
+- **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
+  marker you can click. A clipped tool result offers **Show full output**.
+- Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
+- Chat works for Claude Code, Codex and Gemini (`agy`) agents. The tab reads `Chat · unavailable`
+  for a Muse agent, when the machine's feed isn't live, or when the machine's connector is too old
+  to serve conversations. It also appears when the agent kind is missing or a non-Codex pane has
+  no reported session. Use Terminal in those cases (`apps/web/src/features/chat/availability.ts`).
+- The page remembers which view you picked and whether tool calls are shown.
+
+## Typing to an agent
+
+The composer under the terminal or chat sends a prompt to the agent.
+
+- Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
+  lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
+  Enter to pick one, or Esc to close it.
+- **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
+  32 MB in all. Each thumbnail has a **Remove** button. A machine that can't take images yet says
+  `This machine can't take images yet.`
+- A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
+  agent's effort down or up while it is idle or working.
+- On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
+  (sticky), the arrow keys and `^C`, plus `⇧Tab` and a few shortcuts for Claude Code and Codex.
+  Swipe the row sideways to see them all.
+
+## Operator asks and answers
+
+An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the
+reply goes back to the agent's pane.
+
+- The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
+  page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
+- The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
+  lets you choose an option or type a reply. Select **Send reply** to submit it. For a review-round
+  ask, selecting an option sends the answer immediately. **Retry delivery** appears when a failed
+  delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
+- **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
+- The **Director** panel on the asks page picks one live agent as the director. It reads
+  `Director · <label> · <node> · <state>`, where the state is `Live`, `Gone`,
+  `Machine unavailable`, `Not set` or `Pane unavailable` (the director has no pane to reply to). The fleet rail
+  groups orchestrators under it. The director gets a copy of each reply for crews listed in
+  `sidecar.directorCopyCrews`. See [Fleet grouping](fleet-grouping.md).
+
+Agents post with the CLI (`packages/cli/src/ask-command.ts`):
+
+```
+cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
+cairn ask update <id> --body-file <path>
+cairn ask withdraw <id>
+cairn ask get <id> [--delivery]
+cairn ask receipt --pane <pane-id> --since <time> [--json]
+cairn answer post --crew <crew> --title <title> --question <text> --body-file <path> [--id <uuid>]
+cairn answer get <id>
+```
+
+`--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
+`--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
+reads this machine's record of what was posted for a pane, without asking the host.
+
+A director reads its own inbox with `cairn director`: `read`, `ack <id>`, `escalate <id>`,
+`post --kind decision|blocked|named-result --body-file <json>`, and `status` to write or `--read`
+its status. Run it from the director's pane.
+
+Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
+`--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
+[Tracked work states](tracked-work-states.md).
+
+## Model gateway
+
+By default every machine's agents use that machine's own Claude Code and Codex logins. With a model
+gateway, one machine signs in and every other machine reaches models through it via a relay on
+the host (port 8424 unless `--relay-port` changes it). Setup asks `Gateway for Claude Code?` and
+`Gateway for Codex?`, then which machine runs it. [Model routes](install/reference.md#member-model-routes)
+and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
+
+- `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
+- `cairn model-gateway login` signs the gateway in again on the gateway machine.
+- A Gemini gateway for `agy` agents is not available yet: install refuses `gemini` in
+  `--model-gateway-kinds`. An `agy` agent on its machine's own Gemini login is unaffected.
+
+## Keel wave map
+
+A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
+keel tasks as a dependency diagram, one column per wave, with the critical path marked
+(`apps/web/src/features/tracked-work/map/MapView.tsx`). Map is disabled for a project with no keel.
+
+- Each task shows **Done**, **In flight**, **Ready** or **Waiting**. In a section or wave view,
+  click a task with a linked ticket to open its panel.
+- **Show** picks **All sections and waves** (boxes per section and wave, each reading `N of M
+  done`), a single section, or a single wave. A wave can split into parts like `Wave 2a` when lanes
+  are limited.
+- The header says how many lanes are free (`3 lanes free`, `No lanes free`, `Free lanes unknown`).
+- Tasks with no dependency links sit in a **Not linked to other tasks** list.
+
+`cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
+`Valid: N tasks, M ready`, with a count of unknown ticket states when present. It exits non-zero
+with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+
+## Managed lanes
+
+`cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
+that start to an approved ticket:
+
+```
+cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
+```
+
+- `--ticket` needs `--parent`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
+  Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
+- The lane's name gains the ticket key in lower case, unless it already has it.
+- Cairn checks that the ticket is approved for a lane before it starts anything.
+- Leave out `--machine` and the host places the lane; give `--cwd` relative to the workspace.
+  Cairn prints the launch route it chose.
+- A new Claude Code or Codex lane requires a verified agent profile. Muse and Gemini lanes, and
+  `--resume`, don't. If a start is unconfirmed, retry the
+  same command with the same brief to check that request. Reusing a name after a start has finished
+  can start another lane.
+- The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
+  Needs you or Unknown.
+
+`--ticket` without `--managed` runs the same approval check but starts on the `--machine` you name.
+Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
+Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
+including `--template` for saved spawn templates.
+
+## Spawning and reopening lanes
+
+**Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
+
+- **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
+  **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
+  and `cairn lane start --template <id>` uses one.
+- **Recently closed** lists closed lanes. Select one to load it into the form and reopen
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+- The **resume** list picks a past conversation in the chosen folder instead of
+  `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
+
+The home page has a collapsed **Stuck starts** section. **Check starts** lists starts that never
+finished on each machine, with **Check pane**, **Release** and **Cancel** for each. From a
+terminal, `cairn lane starts list --machine <node>` lists them and
+`cairn lane starts clear <attempt-id> --machine <node>` clears one.
+
+## Corpus and agent documents
+
+**Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens
+`/corpus/inbox`, which lists documents agents have staged, with `N staged · review then promote or
+discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
+**Require my approval before agent docs are published** is on in Settings, new agent documents wait
+here. The inbox is open only to an operator signed in through Cloudflare Access.
+
+## Settings
+
+**Settings** has these sections, in order:
+
+- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval.
+- **Theme**: `System`, `Light` or `Dark`.
+- **Interface zoom**: `80%` to `150%`, for everything except the terminal.
+- **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
+- **Text size**: **Chat text size** and **Terminal text size**, 11 to 20.
+- **Providers**: whether each provider runs through its CLI or an API.
+- **GitHub access**: **Add organization** to connect a GitHub organization.
+- **Linear access**: **Add workspace** to connect a Linear workspace.
+- **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
+
+The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.
+
+## Releases and versions
+
+Every merge to `main` publishes a `build-<sha>` prerelease on GitHub
+(`.github/workflows/build-archive.yml`). A host deploy installs one of those builds. When the deploy
+finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
+no release yet, it first tags the commit with the next patch version and publishes that release.
+Then it republishes the Pages site.
+
+Run `cairn --version` on a machine to see its build commit. The **Settings** footer reads
+`Cairn v<version> (<short SHA>)` when the host's version can be read. Hover over the label for the
+full SHA. Use that SHA to find the matching build or versioned release in the Cairn
+repository's **Releases** on GitHub.
+
+## Usage and Fleet Health
+
+- **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
+  much is used, and when each resets.
+- **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
+  inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
+  evidence is. A live inference gateway reads **Reachable**. An unhealthy service has a **Troubleshoot**
+  section with a link to the relevant settings or service page.
+- Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
+  shows the CLI version, launch policy, auth mode and local sign-in. A review seat
+  (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
+  review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a
+  `Stale` tag.

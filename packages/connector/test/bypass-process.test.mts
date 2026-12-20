@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  AgentIdentityCache,
+  readAgentIdentities,
+  recordAgentIdentity,
+  recordLaunchProcesses,
+  recordSessionRotations,
+  resolveAgentIdentitiesPath,
+  type AgentIdentityRecord,
+  type SessionRotation,
+} from "../src/agent-identities.ts";
+import { sessionRotations, stamp, stampFeedEvent } from "../src/agent-identity-binder.ts";
+import { AgentProcessReader } from "../src/agent-process-reader.ts";
+import { agentProcessId } from "../src/launch-readback.ts";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { withSharedPowerShell } from "@cairn/host-service";
+import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, type CommandRunner } from "../src/process-table.ts";
+import { readWindowsProcessStartedAtMs } from "../src/windows-process-end.ts";
+import {
+  agentList as list, agentSnapshot as snapshot, bypassRecord, bypassStore, defaultRecord, paneProcessInfo,
+  BYPASS_AGENT_ID as FIRST_ID, BYPASS_SESSION as SESSION, BYPASS_LAUNCH_PROCESS as LAUNCH_PROCESS,
+} from "./support/agent-process-fixture.mts";
+
+async function scratchStore(t: test.TestContext): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-bypass-process-"));
+  t.after(async () => await rm(directory, { recursive: true, force: true }));
+  return resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
+}
+
+void test("a launch process is written once and survives a write and a read", async (t) => {
+  const path = await scratchStore(t);
+  assert.deepEqual(await recordAgentIdentity(path, bypassRecord(), []), { kind: "recorded" });
+  const launched = { cairnAgentId: FIRST_ID, launchId: undefined, launchTerminalId: "term-1", tuple: bypassRecord().tuple };
+  await recordLaunchProcesses(path, [{ ...launched, launchProcess: LAUNCH_PROCESS }]);
+  await recordLaunchProcesses(path, [{ ...launched, launchProcess: { pid: 9, startedAtMs: 1 } }]);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [bypassRecord({ launchProcess: LAUNCH_PROCESS })] });
+});
+
+function runnerReturning(stdout: string, error: Error | null = null): CommandRunner & { commands: string[][] } {
+  const commands: string[][] = [];
+  const run: CommandRunner = (command) => {
+    commands.push([command.executable, ...command.args]);
+    return Promise.resolve({ error, stdout, stderr: "" });
+  };
+  return Object.assign(run, { commands });
+}
+
+void test("a process's start time comes from ps for that pid alone, read as UTC", async () => {
+  const run = runnerReturning(" 4242     1 S    Wed Oct  7 06:30:01 2026     /usr/local/bin/claude\n");
+  assert.equal(await readPosixProcessStartedAtMs({ pid: 4242, timeoutMs: 1_000, maxBufferBytes: 4_096, run }), LAUNCH_PROCESS.startedAtMs);
+  assert.equal(await readLinuxProcessClockMs(() => Promise.resolve("btime 1791354599\n"), () => 2.75), LAUNCH_PROCESS.startedAtMs);
+  assert.deepEqual(run.commands, [["ps", "-o", "pid=,ppid=,stat=,lstart=,comm=", "-p", "4242"]]);
+});
+void test("a throwing Linux uptime reader leaves the process clock unavailable", async () => {
+  assert.equal(await readLinuxProcessClockMs(() => Promise.resolve("btime 1791354599\n"), () => {
+    throw new Error("uptime unavailable");
+  }), undefined);
+});
+
+void test("Windows reads one process's start time by its pid in the shared PowerShell session", async () => {
+  const answers = [{ kind: "identity", startedAt: "2026-10-07T06:30:01.0000000Z" }, { kind: "absent" }];
+  const scripts: string[] = [];
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  stdin.on("data", (chunk: Buffer) => {
+    const { script, id } = JSON.parse(chunk.toString()) as { script: string; id: number };
+    scripts.push(script);
+    const answer = { status: "done", rows: [{ pid: 4242, ...answers[scripts.length - 1] }] };
+    stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(answer)}\n`, stderr: "" })}\n`);
+  });
+  const transport = new EventEmitter();
+  const started = await withSharedPowerShell(async () => [
+    await readWindowsProcessStartedAtMs(4242, 1_000),
+    await readWindowsProcessStartedAtMs(4242, 1_000),
+  ], { platform: "win32", startProcess: () =>
+    Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") }) });
+  assert.deepEqual(started, [LAUNCH_PROCESS.startedAtMs, undefined], "a process that has gone has no start time");
+  assert.ok(scripts.every((script) => script.includes("GetProcessById") && !script.includes("Win32_Process")));
+});
+
+void test("the agent process is the foreground group leader, never the shell", () => {
+  const info = (leader: number) => ({
+    shell_pid: 42,
+    foreground_process_group_id: leader,
+    foreground_processes: [{ pid: 42, name: "zsh" }, { pid: 4242, name: "2.1.291" }],
+  });
+  assert.equal(agentProcessId(info(4242)), 4242);
+  assert.equal(agentProcessId(info(42)), undefined, "a shell alone leads its own group");
+  assert.equal(agentProcessId(info(7)), undefined, "a leader missing from the list");
+  for (const malformed of [undefined, null, "x", { foreground_process_group_id: 4242 }]) {
+    assert.equal(agentProcessId(malformed), undefined, JSON.stringify(malformed));
+  }
+});
+
+type Pending = { paneId: string; settle: (info: unknown) => void; fail: (error: Error) => void };
+
+function readerWorld() {
+  const pending: Pending[] = [];
+  const startTimes = new Map<number, number>([[4242, LAUNCH_PROCESS.startedAtMs]]);
+  const reader = new AgentProcessReader({
+    readProcessInfo: (paneId) => new Promise((settle, fail) => {
+      pending.push({ paneId, settle, fail });
+    }),
+    readStartedAtMs: (pid) => Promise.resolve(startTimes.get(pid)),
+  });
+  return { pending, startTimes, reader, leading: paneProcessInfo };
+}
+
+async function settled(): Promise<void> {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
+const STORE = bypassStore();
+
+void test("the reader reads only bypass launch terminals, once at a time, and keeps the session it read under", async () => {
+  const world = readerWorld();
+  const event = list(snapshot("term-1", "w1:p1", SESSION), snapshot("term-2", "w2:p1", "other"));
+  world.reader.observe(event, STORE, "default");
+  world.reader.observe(event, STORE, "default");
+  assert.deepEqual(world.pending.map((entry) => entry.paneId), ["w1:p1"], "one read in flight, and only the launch terminal");
+  assert.equal(world.reader.readingFor("term-1"), undefined, "nothing before the read settles");
+  world.pending[0]?.settle(world.leading(4242));
+  await settled();
+  assert.deepEqual(world.reader.readingFor("term-1"), { process: LAUNCH_PROCESS, listedSession: SESSION });
+
+  world.reader.observe(list(snapshot("term-1", "w1:p1", "after-clear")), STORE, "default");
+  assert.equal(world.pending.length, 2, "every list starts a fresh read");
+  world.pending[1]?.settle(world.leading(4242));
+  await settled();
+  assert.deepEqual(world.reader.readingFor("term-1"), { process: LAUNCH_PROCESS, listedSession: "after-clear" });
+});
+
+void test("a failed or shell-led read, or a process with no start time, leaves no reading", async () => {
+  const world = readerWorld();
+  const event = list(snapshot("term-1", "w1:p1", SESSION));
+  const outcomes: Array<(entry: Pending) => void> = [
+    (entry) => entry.settle(world.leading(4242)),
+    (entry) => entry.fail(new Error("pane gone")),
+    (entry) => entry.settle(world.leading(4242)),
+    (entry) => entry.settle(world.leading(42)),
+    (entry) => entry.settle(world.leading(4242)),
+    (entry) => entry.settle(world.leading(7)),
+  ];
+  const expected = [true, false, true, false, true, false];
+  for (const [index, outcome] of outcomes.entries()) {
+    world.reader.observe(event, STORE, "default");
+    const entry = world.pending[index];
+    assert.ok(entry !== undefined);
+    outcome(entry);
+    await settled();
+    assert.equal(world.reader.readingFor("term-1") !== undefined, expected[index], `outcome ${String(index)}`);
+  }
+});
+
+void test("the reader also reads a default launch's terminal, but never a muse record's", () => {
+  const world = readerWorld();
+  const store = bypassStore([
+    defaultRecord(),
+    bypassRecord({ cairnAgentId: "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d", agentKind: "muse", launchTerminalId: "term-2" }),
+  ]);
+  world.reader.observe(list(snapshot("term-1", "w1:p1", SESSION), snapshot("term-2", "w2:p1", "other")), store, "default");
+  assert.deepEqual(world.pending.map((entry) => entry.paneId), ["w1:p1"]);
+});
+
+const NEXT_SESSION = "8f8a9d5e-2b1c-4e3f-9a7b-6c5d4e3f2a1b";
+const THIRD_SESSION = "26e470f8-3584-4d93-a139-7b1d0b704f1d";
+const OTHER_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
+
+function tupleOf(value: string, agent = "claude") {
+  return { agent, source: `herdr:${agent}`, kind: "id", value };
+}
+
+const SEEDED = (): AgentIdentityRecord => defaultRecord({ launchId: "launch-1", launchProcess: LAUNCH_PROCESS });
+const ROTATION: SessionRotation = {
+  cairnAgentId: FIRST_ID, fromTuple: tupleOf(SESSION), tuple: tupleOf(NEXT_SESSION),
+  launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1",
+};
+
+async function seeded(t: test.TestContext, records: readonly AgentIdentityRecord[]): Promise<string> {
+  const path = await scratchStore(t);
+  for (const entry of records) {
+    assert.deepEqual(await recordAgentIdentity(path, entry, []), { kind: "recorded" });
+  }
+  return path;
+}
+
+void test("a rotation writes only the tuple; a stale, pinned or conflicting update leaves the file untouched", async (t) => {
+  const codex = defaultRecord({ agentKind: "codex", tuple: tupleOf(SESSION, "codex"), launchId: "launch-1", launchProcess: LAUNCH_PROCESS, codexProfileDigest: "b".repeat(64) });
+  const codexRotation = { ...ROTATION, fromTuple: codex.tuple, tuple: tupleOf(NEXT_SESSION, "codex") };
+  const holder = { ...SEEDED(), cairnAgentId: OTHER_ID, tuple: tupleOf(NEXT_SESSION), launchTerminalId: "term-2" };
+  const skipped: ReadonlyArray<readonly [string, readonly AgentIdentityRecord[], SessionRotation]> = [
+    ["record gone", [], ROTATION],
+    ["relaunched since the read", [{ ...SEEDED(), launchId: "launch-2" }], ROTATION],
+    ["another launch terminal", [{ ...SEEDED(), launchTerminalId: "term-2" }], ROTATION],
+    ["another process", [{ ...SEEDED(), launchProcess: { pid: 9, startedAtMs: 1 } }], ROTATION],
+    ["tuple already moved", [{ ...SEEDED(), tuple: tupleOf(THIRD_SESSION) }], ROTATION],
+    ["profile-pinned Codex", [codex], codexRotation],
+    ["new tuple held in another herdr session", [SEEDED(), { ...holder, herdrSession: "other-session" }], ROTATION],
+  ];
+  for (const [name, records, update] of skipped) {
+    const path = await seeded(t, records);
+    const before = await readFile(path, "utf8").catch(() => "");
+    await recordSessionRotations(path, [update]);
+    assert.equal(await readFile(path, "utf8").catch(() => ""), before, name);
+  }
+  const path = await seeded(t, [SEEDED()]);
+  const duplicate = { ...ROTATION, cairnAgentId: OTHER_ID };
+  await recordSessionRotations(path, [ROTATION, duplicate]);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [{ ...SEEDED(), tuple: tupleOf(NEXT_SESSION) }] });
+});
+
+void test("a launch-process update read before a relaunch cannot fill the relaunched record's slot", async (t) => {
+  const relaunched = defaultRecord({ launchId: "launch-2" });
+  const path = await seeded(t, [relaunched]);
+  const stale = { cairnAgentId: FIRST_ID, launchProcess: LAUNCH_PROCESS, launchId: "launch-1", launchTerminalId: "term-1", tuple: relaunched.tuple };
+  await recordLaunchProcesses(path, [stale, { ...stale, launchId: "launch-2", tuple: tupleOf(NEXT_SESSION) }]);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [relaunched] });
+});
+
+void test("an equal-length tuple rewrite is seen by the cached store read, and rotations repeat, including back to an earlier session", async (t) => {
+  const path = await seeded(t, [SEEDED()]);
+  const cache = new AgentIdentityCache(path, () => undefined);
+  for (const session of [NEXT_SESSION, THIRD_SESSION, SESSION]) {
+    const store = cache.current();
+    assert.ok(store.kind === "ok");
+    const agents = [snapshot("term-1", "w1:p1", session)];
+    const rotations = sessionRotations(agents, store.records, () => ({ process: LAUNCH_PROCESS, listedSession: session }));
+    assert.equal(rotations.length, 1, session);
+    await recordSessionRotations(path, rotations);
+    const after = cache.current();
+    assert.ok(after.kind === "ok");
+    assert.deepEqual(stamp(agents, after.records), [{ cairnAgentId: FIRST_ID, status: "bound" }], session);
+  }
+});
+
+void test("one process across lists: the read starts, a later list queues the write, the list after it binds, and no Bypass mark leaks", async (t) => {
+  const path = await seeded(t, [defaultRecord({ launchId: "launch-1" })]);
+  const cache = new AgentIdentityCache(path, () => undefined);
+  const world = readerWorld();
+  async function nextList(session: string) {
+    const event = list(snapshot("term-1", "w1:p1", session));
+    const store = cache.current();
+    world.reader.observe(event, store, "default");
+    const stamped = stampFeedEvent(event, store, "default", (terminal) => world.reader.readingFor(terminal));
+    await recordLaunchProcesses(path, stamped.launchProcesses);
+    await recordSessionRotations(path, stamped.sessionRotations);
+    world.pending[world.pending.length - 1]?.settle(world.leading(4242));
+    await settled();
+    const listed = stamped.event.event === "agent.list" ? stamped.event.agents[0] : undefined;
+    return { id: listed?.cairn_agent_id, mode: listed?.permission_mode, rotations: stamped.sessionRotations.length };
+  }
+  assert.deepEqual(await nextList(SESSION), { id: FIRST_ID, mode: undefined, rotations: 0 });
+  assert.deepEqual(await nextList(SESSION), { id: FIRST_ID, mode: undefined, rotations: 0 });
+  assert.deepEqual(await nextList(NEXT_SESSION), { id: null, mode: undefined, rotations: 0 }, "the reading predates the new session");
+  assert.deepEqual(await nextList(NEXT_SESSION), { id: null, mode: undefined, rotations: 1 }, "this list queues the write");
+  assert.deepEqual(await nextList(NEXT_SESSION), { id: FIRST_ID, mode: undefined, rotations: 0 }, "the next list binds");
+});

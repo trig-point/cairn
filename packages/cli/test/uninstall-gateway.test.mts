@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { runUninstallCommand } from "./support/isolated-install-commands.mts";
+import type { InstallRecord } from "../src/install-shared-types.ts";
+import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
+import { BALANCER_SIGN_OUT, discoverGateway } from "../src/uninstall-gateway.ts";
+import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
+import { finishTests, test } from "./support/shared-test-powershell.mts";
+// Direct imports keep these cases in the Windows PR selection when uninstall sources change.
+import "../src/herdr-signing/mac-tools.ts";
+import "../src/uninstall-mcp.ts";
+import "../src/uninstall-plan.ts";
+import "../src/uninstall-mux.ts";
+import "../src/uninstall-legacy-corpus.ts";
+import "../src/uninstall-bootstrap.ts";
+import "../src/snapshot-key-marker.ts";
+import "../src/host-install-materials.ts";
+import "../src/corpus-init.ts";
+import "../src/uninstall-services.ts";
+import "../src/outside-command.ts";
+import "../src/setup-command-runner.ts";
+import "../src/uninstall-command.ts";
+import "../src/uninstall-receipt.ts";
+import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeDocker } from "./support/uninstall-fixture.mts";
+
+async function gatewayHost(fixture: Fixture) {
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const publicCaPath = join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem");
+  await put(publicCaPath, "public CA\n");
+  record.modelGateway = {
+    resources: [
+      { kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], created: true },
+      { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], created: true },
+      { kind: "volume", name: "teamclaude-data", created: true },
+      { kind: "container", name: "codex-lb", image: CODEX_LB_IMAGE, volume: "codex-lb-data", ports: [2455, 1455], created: true },
+      { kind: "volume", name: "codex-lb-data", created: true },
+    ],
+    publicCaPath,
+  };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const containers = new Map([["teamclaude", TEAMCLAUDE_IMAGE], ["teamclaude-login", TEAMCLAUDE_IMAGE], ["codex-lb", CODEX_LB_IMAGE]]);
+  return { publicCaPath, containers, volumes: new Set(["teamclaude-data", "codex-lb-data"]), images: new Set([TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE]) };
+}
+
+void test("CAI-3156: a gateway host's uninstall removes the balancer containers, volumes, images and CA and says it signs them out", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  await put(join(fixture.paths.cairnState, "model-gateway", "client-key"), "synthetic gateway material\n");
+  const docker = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), docker }), 1);
+  assert.ok(fixture.output.includes("Would remove Docker volume teamclaude-data."));
+  assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+  assert.equal(fixture.output.some((line) => line.includes("gateway key")), false, fixture.output.join("\n"));
+  assert.equal(gateway.containers.size, 3);
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+  assert.deepEqual([gateway.containers.size, gateway.volumes.size, gateway.images.size], [0, 0, 0]);
+  for (const name of ["teamclaude", "teamclaude-login", "codex-lb"]) assert.ok(fixture.output.includes(`Removed Docker container ${name}.`));
+  assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+  assert.equal(fixture.output.some((line) => line.includes("gateway key")), false, fixture.output.join("\n"));
+  await assert.rejects(readFile(gateway.publicCaPath), { code: "ENOENT" });
+}));
+
+void test("CAI-3156: with Docker stopped, a gateway host's uninstall keeps the record and the containers for a rerun", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, gateway.images, false) }), 1);
+  assert.match(fixture.output.join("\n"), /Docker is unavailable/u);
+  // The rerun that finishes the balancers still needs config, the tunnel config and the keys to name what is off the machine.
+  for (const path of [fixture.paths.recordPath, fixture.paths.configPath, fixture.paths.keyPath]) assert.ok(await readFile(path), path);
+  assert.deepEqual([gateway.containers.size, gateway.volumes.size], [3, 2]);
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, gateway.images) }), 0, fixture.output.join("\n"));
+  assert.deepEqual([gateway.containers.size, gateway.volumes.size], [0, 0]);
+}));
+
+void test("CAI-3159: a record-less rerun with no balancer evidence names an unused balancer volume and image until they are gone", async () => sandbox(async (fixture) => {
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  const olderImage = `${TEAMCLAUDE_IMAGE.slice(0, TEAMCLAUDE_IMAGE.lastIndexOf(":"))}:1.0.0`;
+  const containers = new Map([["codex-lb", CODEX_LB_IMAGE]]);
+  const volumes = new Set(["teamclaude-data", "codex-lb-data"]);
+  const images = new Set([olderImage, CODEX_LB_IMAGE]);
+  const docker = fakeDocker(containers, volumes, images);
+  const named = ["Left Docker volume teamclaude-data: no container uses it. Remove it with: docker volume rm teamclaude-data",
+    `Left Docker image ${olderImage}: no container uses it. Remove it with: docker image rm ${olderImage}`];
+  for (const run of [1, 2]) {
+    fixture.output.length = 0;
+    assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+    for (const line of named) assert.ok(fixture.output.includes(line), `${String(run)}: ${line}\n${fixture.output.join("\n")}`);
+    assert.ok(!fixture.output.includes("Nothing to remove.") && !fixture.output.join("\n").includes("Removed Docker volume codex-lb-data"), fixture.output.join("\n"));
+  }
+  assert.deepEqual([volumes.size, images.size, containers.size], [2, 2, 1]);
+  volumes.delete("teamclaude-data");
+  images.delete(olderImage);
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+  assert.ok(fixture.output.some((line) => line.includes("Left Docker volume codex-lb-data")), fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Nothing to remove."));
+}));
+
+void test("CAI-3160: with Docker installed but not answering, a record-less rerun names the unchecked balancers instead of printing Nothing to remove", async () => sandbox(async (fixture) => {
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  const bin = join(fixture.root, "docker-bin");
+  const stopped = fakeDocker(new Map(), new Set(["teamclaude-data"]), new Set(), false, process.platform === "win32" ? async () => (await entryAt(join(bin, "docker")))?.isFile() === true : undefined);
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: stopped, environment: { ...fixture.context.environment, PATH: bin } }), 0, fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Nothing to remove."), `no docker program: quiet\n${fixture.output.join("\n")}`);
+  await put(join(bin, "docker"), "#!/bin/sh\n");
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: stopped, environment: { ...fixture.context.environment, PATH: bin } }), 0, fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Nothing to remove.") && fixture.output.includes("Start Docker to check balancer volumes and images."), fixture.output.join("\n"));
+  // A container listing that fails never reads as "no container uses it".
+  const docker = fakeDocker(new Map(), new Set(["teamclaude-data"]), new Set());
+  const blind: ModelGatewayDockerAdapter = { ...docker, run: (argumentsList) => argumentsList[0] === "container" && argumentsList[1] === "ls" ? Promise.resolve({ exitCode: 1, stdout: "" }) : docker.run(argumentsList) };
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: blind }), 0, fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("Docker could not list the containers using teamclaude-data; check them with: docker container ls --all --filter volume=teamclaude-data")
+    && !fixture.output.join("\n").includes("no container uses it"), fixture.output.join("\n"));
+}));
+
+void test("CAI-3180: Docker listing failures print once without local balancer evidence", async () => scratchHome(async ({ root }) => {
+  const remaining: string[] = [];
+  const docker: ModelGatewayDockerAdapter = { hostPath: (path) => Promise.resolve(path), run: (argumentsList) =>
+    Promise.resolve(argumentsList[0] === "info" ? { exitCode: 0, stdout: "27" } : { exitCode: 1, stdout: "" }) };
+  assert.equal(await discoverGateway(join(root, "state", "cairn"), docker, [], [], remaining, true), undefined);
+  assert.deepEqual(remaining, ["Docker could not list balancer volumes and images."]);
+}));
+
+await finishTests();

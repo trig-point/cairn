@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "noEmit": true,
+    "paths": {
+      "@cairn/contract": ["../contract/src/index.ts"],
+      "@cairn/contract/config": ["../contract/src/config.ts"],
+      "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
+      "@cairn/contract/protocol": ["../contract/src/protocol.ts"],
+      "@cairn/herdr-client": ["src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.mts"],
+  "exclude": ["dist"]
+}

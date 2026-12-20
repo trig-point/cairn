@@ -1,0 +1,39 @@
+› This is a disposable fixture capture. Call request_user_input_async NOW with question Which colour should the captur…
+  41. Filler.
+  42. Filler.
+  43. Filler.
+  44. Filler.
+  45. Filler.
+  46. Filler.
+  47. Filler.
+  48. Filler.
+  49. Filler.
+  50. Filler.
+  51. Filler.
+  52. Filler.
+  53. Filler.
+  54. Filler.
+  55. Filler.
+  56. Filler.
+  57. Filler.
+  58. Filler.
+  59. Filler.
+  60. Filler.
+  61. Filler.
+  62. Filler.
+  63. Filler.
+  64. Filler.
+  65. Filler.
+
+• Working (39s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+
+
+  Which colour should the capture use?
+
+  › 1. Blue
+    2. Green
+    3. Other
+
+  enter submit   ctrl+] skip   shift+→ main prompt

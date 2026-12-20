@@ -1,0 +1,666 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { isLaneTicketKey } from "@cairn/contract/fleet";
+import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { ProcessIdentity } from "../agent-identities.ts";
+import type { LaunchMarker, LaunchSample } from "../managed-pane-launch.ts";
+
+type LaunchEvidence = LaunchMarker & Readonly<{
+  notBeforeMs: number; leg: string;
+  runtime?: Readonly<{ workspaceId: string; shell: ProcessIdentity; kind: MarkedAgentKind }>;
+  ready?: Readonly<{ name: string; baseline: number | null }>;
+}>;
+export type ReadyProof = ProcessIdentity & Readonly<{ sequence: number; argvDigest: string }>;
+export type LaunchProofTarget = Pick<WorkspaceCreateActionResult, "workspaceId" | "paneId" | "terminalId">;
+type LaunchCandidate = { id: string; marker: LaunchEvidence; process: ProcessIdentity };
+type CandidateScope = { generation: number; leg: string } | { daemonIdentity: string };
+export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; sessionId: string | null; currentDaemon: boolean }>;
+const GATEWAY_LANE_ROWS = `
+  FROM start_attempts AS attempts JOIN start_receipts USING (id)
+  LEFT JOIN launch_settlements ON attempt = attempts.id
+  WHERE pane = ? AND started = 1 AND refusal IS NULL
+    AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+`;
+
+/** The verified Cairn agent ID is kept beside the public receipt, so its launches can be read in order. */
+export type AttemptReceipt = StartResultReceipt & Readonly<{ cairnAgentId?: string; daemonIdentity?: string }>;
+type ProvisionalStartReceipt = AttemptReceipt & Readonly<{ launch?: LaunchEvidence }>;
+export type FallbackStartWrite = Readonly<{
+  requestId: string; attemptId: string; generation: number; paneId: string;
+  terminalId: string; name: string; receipt: AttemptReceipt;
+}>;
+class FallbackCutoffError extends Error {}
+
+function publicStartReceipt(value: unknown): StartResultReceipt | undefined {
+  if (typeof value !== "string") return undefined;
+  const { result, expectedSessionId } = JSON.parse(value) as ProvisionalStartReceipt;
+  return { result, ...(expectedSessionId === undefined ? {} : { expectedSessionId }) };
+}
+
+export type ProfileLaunchSource = AgentProfileIdentity | Readonly<{ sessionId: string; digest: string }>;
+type ProfileBinding = Readonly<{
+  receipt: string; workspace: string; terminal: string; marker: string; cwd: string;
+  source: string; expires: number; claimed: 0 | 1;
+}>;
+export const PROFILE_BINDING_LIMIT = 128;
+
+type AttemptRow = Readonly<{
+  generation: string | null;
+  workspace: string | null;
+  pane: string | null;
+  terminal: string | null;
+  revoked: 0 | 1;
+  started: 0 | 1;
+}>;
+
+export class StartAttempts {
+  // Feed generations can repeat when a new connector process starts.
+  private readonly instance = randomUUID();
+  private readonly path: string;
+  public readonly launcherRoot: string;
+  private readonly capacity: number;
+  private database: DatabaseSync | undefined;
+  private closed = false;
+  private readonly liveWrites = new Set<string>();
+
+  public constructor(stateRoot: string, nodeId: string, capacity = 100_000) {
+    this.path = startAttemptsPath(stateRoot, nodeId);
+    this.launcherRoot = join(stateRoot, `launchers-${createHash("sha256").update(nodeId).digest("hex")}`);
+    this.capacity = capacity;
+  }
+
+  private open(): DatabaseSync {
+    if (this.closed) throw new Error("Managed start store is closed");
+    if (this.database !== undefined) return this.database;
+    const sqlite = process.getBuiltinModule("node:sqlite");
+    if (sqlite === undefined) throw new Error("SQLite is unavailable");
+    mkdirSync(dirname(this.path), { recursive: true });
+    const database = new sqlite.DatabaseSync(this.path);
+    try {
+      configureDurability(database, process.platform);
+      // The sidecar reads lane tickets from another process; in WAL, its reads never block these commits.
+      database.exec("PRAGMA busy_timeout = 1000");
+      const journal = database.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
+      if (journal !== "wal") throw new Error(`SQLite journal mode did not take: WAL is required, got ${String(journal)}`);
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS start_attempts (
+          id TEXT PRIMARY KEY NOT NULL,
+          generation TEXT,
+          workspace TEXT,
+          pane TEXT,
+          terminal TEXT,
+          revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+          started INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0, 1)),
+          CHECK ((workspace IS NULL AND pane IS NULL AND terminal IS NULL)
+            OR (workspace IS NOT NULL AND pane IS NOT NULL AND terminal IS NOT NULL AND generation IS NOT NULL)),
+          CHECK (generation IS NOT NULL OR revoked = 1),
+          CHECK (started = 0 OR pane IS NOT NULL)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS bulk_move_hold (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), operation_id TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS unresolved_launches (
+          id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, pane TEXT NOT NULL,
+          name TEXT NOT NULL, terminal TEXT
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS unresolved_launch_pane ON unresolved_launches(generation, pane);
+        CREATE INDEX IF NOT EXISTS started_launch_target ON start_attempts(workspace, pane, terminal, generation, id)
+          WHERE started = 1;
+        CREATE INDEX IF NOT EXISTS started_launch_pane ON start_attempts(pane, workspace, terminal) WHERE started = 1;
+        CREATE TABLE IF NOT EXISTS start_receipts (
+          id TEXT PRIMARY KEY REFERENCES start_attempts(id), result TEXT, refusal TEXT, sample TEXT
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS launch_settlements (
+          attempt TEXT PRIMARY KEY REFERENCES start_attempts(id), request TEXT NOT NULL UNIQUE,
+          acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0, 1)),
+          outcome TEXT CHECK (outcome IN ('ready', 'fenced', 'no-write'))
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS profile_bindings (
+          pane TEXT PRIMARY KEY, receipt TEXT NOT NULL UNIQUE, workspace TEXT NOT NULL, terminal TEXT NOT NULL,
+          marker TEXT NOT NULL, cwd TEXT NOT NULL, source TEXT NOT NULL, expires INTEGER NOT NULL,
+          claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1))
+        ) STRICT;
+      `);
+      const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
+      if (!columns.some(column => column.name === "proof")) database.exec("ALTER TABLE launch_settlements ADD COLUMN proof TEXT");
+      syncDirectory(dirname(this.path), process.platform);
+      const instancePrefix = `${this.instance}:`;
+      database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
+        .run(instancePrefix, instancePrefix);
+    } catch (error: unknown) {
+      database.close();
+      throw error;
+    }
+    this.database = database;
+    return database;
+  }
+
+  private existingDatabase(): DatabaseSync | undefined {
+    if (this.database !== undefined) return this.database;
+    try { statSync(this.path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+    return this.open();
+  }
+
+  private get(id: string): AttemptRow | undefined {
+    return this.open().prepare("SELECT * FROM start_attempts WHERE id = ?").get(id) as AttemptRow | undefined;
+  }
+
+  public sourceHold(): string | null {
+    const row = this.open().prepare("SELECT operation_id FROM bulk_move_hold WHERE singleton = 1").get();
+    return row === undefined ? null : String(row.operation_id);
+  }
+
+  public holdSource(operationId: string): boolean {
+    this.open().prepare("INSERT OR IGNORE INTO bulk_move_hold VALUES (1, ?)").run(operationId);
+    return this.sourceHold() === operationId;
+  }
+
+  public journalLaunch(id: string, generation: number, pane: string, name: string, consume?: () => boolean, attempt?: string): string {
+    const database = this.open();
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.sourceHold() !== null) return "source-held";
+      if (consume?.() === false) return "not-authorized";
+      const inserted = database.prepare(`
+        INSERT INTO unresolved_launches (id, generation, pane, name)
+        SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM unresolved_launches) < ?
+      `).run(id, this.generation(generation), pane, name, this.capacity);
+      if (inserted.changes !== 1) throw new Error("Launch evidence store is full");
+      if (attempt !== undefined) database.prepare("INSERT INTO launch_settlements (attempt, request) VALUES (?, ?)").run(attempt, id);
+      database.exec("COMMIT");
+    } finally {
+      if (database.isTransaction) database.exec("ROLLBACK");
+    }
+    this.liveWrites.add(id);
+    return "ok";
+  }
+
+  public endLaunchWrite(id: string, sent: boolean, acknowledgedTerminal?: string): void {
+    this.liveWrites.delete(id);
+    if (!sent) this.settleLaunch(id, "no-write");
+    else if (acknowledgedTerminal !== undefined) {
+      this.open().prepare("UPDATE unresolved_launches SET terminal = ? WHERE id = ?").run(acknowledgedTerminal, id);
+    }
+  }
+
+  private matchesFallbackWrite(database: DatabaseSync, write: FallbackStartWrite): boolean {
+    const result = database.prepare(`
+      SELECT 1 FROM start_attempts AS attempt
+      JOIN start_receipts AS receipt ON receipt.id = attempt.id
+      JOIN launch_settlements AS settlement ON settlement.attempt = attempt.id
+      JOIN unresolved_launches AS journal ON journal.id = settlement.request
+      WHERE attempt.id = ? AND attempt.generation = ? AND attempt.pane = ? AND attempt.terminal = ?
+        AND attempt.started = 1 AND attempt.revoked = 0 AND receipt.result = ? AND receipt.refusal IS NULL
+        AND settlement.request = ? AND settlement.acknowledged = 0 AND settlement.outcome IS NULL AND settlement.proof IS NULL
+        AND journal.generation = attempt.generation AND journal.pane = attempt.pane AND journal.name = ?
+        AND journal.terminal IS NULL
+    `).get(write.attemptId, this.generation(write.generation), write.paneId, write.terminalId,
+      JSON.stringify(write.receipt), write.requestId, write.name);
+    return result !== undefined && !this.liveWrites.has(write.requestId);
+  }
+
+  public rearmFallbackWrite(write: FallbackStartWrite, expired: () => boolean): string {
+    let refusal = "not-authorized";
+    try {
+      const committed = this.writeReceipt(database => {
+        if (this.sourceHold() !== null) { refusal = "source-held"; return false; }
+        if (!this.matchesFallbackWrite(database, write)) return false;
+        database.prepare("UPDATE start_receipts SET sample = NULL WHERE id = ?").run(write.attemptId);
+        if (expired()) throw new FallbackCutoffError();
+        return true;
+      });
+      if (!committed) return refusal;
+    } catch (error) {
+      if (error instanceof FallbackCutoffError) return "budget-expired";
+      throw error;
+    }
+    this.liveWrites.add(write.requestId);
+    return "ok";
+  }
+
+  public releaseFallbackWrite(requestId: string): void {
+    this.liveWrites.delete(requestId);
+  }
+
+  public sealFallbackWrite(write: FallbackStartWrite, code: UplinkRefusalCode): boolean {
+    return this.writeReceipt(database => {
+      if (!this.matchesFallbackWrite(database, write)) {
+        return database.prepare(`
+          SELECT 1 FROM launch_settlements JOIN start_receipts ON start_receipts.id = launch_settlements.attempt
+          WHERE attempt = ? AND request = ? AND outcome = 'no-write' AND refusal = ? AND result IS NULL
+        `).get(write.attemptId, write.requestId, code) !== undefined;
+      }
+      database.prepare("UPDATE start_attempts SET revoked = 1 WHERE id = ?").run(write.attemptId);
+      database.prepare("UPDATE start_receipts SET result = NULL, sample = NULL, refusal = ? WHERE id = ?").run(code, write.attemptId);
+      database.prepare("UPDATE launch_settlements SET outcome = 'no-write' WHERE request = ?").run(write.requestId);
+      database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(write.requestId);
+      return true;
+    });
+  }
+
+  public acknowledgeLaunch(requestId: string): void {
+    this.open().prepare("UPDATE launch_settlements SET acknowledged = 1 WHERE request = ?").run(requestId);
+  }
+
+  public settleLaunch(id: string, outcome: "ready" | "fenced" | "no-write"): boolean {
+    return this.writeReceipt(database => {
+      const deleted = database.prepare(`
+        DELETE FROM unresolved_launches WHERE id = ?
+          AND NOT EXISTS (SELECT 1 FROM launch_settlements WHERE request = ? AND outcome IS NOT NULL)
+      `).run(id, id);
+      if (deleted.changes !== 1) return false;
+      database.prepare("UPDATE launch_settlements SET outcome = ? WHERE request = ?").run(outcome, id);
+      return true;
+    });
+  }
+
+  public launchSettlement(id: string): ManagedStartSettlement | undefined {
+    const { outcome } = this.open().prepare("SELECT outcome FROM launch_settlements WHERE attempt = ?").get(id) ?? {};
+    if (outcome === "fenced" || outcome === "no-write") return { kind: outcome, attemptId: id };
+    return undefined;
+  }
+
+  public settleUnmarkedStart(requestId: string, attemptId: string): void {
+    // Inventory stays unresolved until the daemon lists the agent as interactive.
+    this.open().prepare(`
+      UPDATE launch_settlements SET outcome = 'ready'
+      WHERE request = ? AND attempt = ? AND acknowledged = 1 AND outcome IS NULL AND proof IS NULL
+        AND EXISTS (SELECT 1 FROM start_receipts WHERE id = ? AND refusal IS NULL
+          AND result IS NOT NULL AND json_type(result, '$.launch') IS NULL)
+    `).run(requestId, attemptId, attemptId);
+  }
+
+  public settleFencedLaunch(requestId: string, attemptId: string, marker: LaunchMarker): boolean {
+    const matching = this.open().prepare(`
+      SELECT 1 FROM launch_settlements JOIN start_receipts ON attempt = id
+      WHERE request = ? AND attempt = ?
+        AND json_extract(result, '$.launch.link') = ?
+        AND json_extract(result, '$.launch.script') = ?
+        AND json_extract(result, '$.launch.argvDigest') = ?
+    `).get(requestId, attemptId, marker.link, marker.script, marker.argvDigest);
+    return matching !== undefined && this.settleLaunch(requestId, "fenced");
+  }
+
+  public settleTemporaryLaunch(requestId: string): void {
+    if (!this.closed) this.settleLaunch(requestId, "fenced");
+  }
+
+  /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
+  public settleReadyLaunch(attemptId: string, marker: LaunchMarker, proof: ReadyProof): ReadyProof | undefined {
+    const committed = this.writeReceipt(database => {
+      const row = database.prepare(`
+        SELECT request, outcome FROM launch_settlements JOIN start_receipts ON attempt = id
+        WHERE attempt = ? AND json_extract(result, '$.launch.link') = ? AND json_extract(result, '$.launch.script') = ?
+          AND json_extract(result, '$.launch.argvDigest') = ?
+      `).get(attemptId, marker.link, marker.script, marker.argvDigest);
+      if (row === undefined || row.outcome !== null || proof.argvDigest !== marker.argvDigest) return false;
+      if (database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(String(row.request)).changes !== 1) return false;
+      database.prepare("UPDATE launch_settlements SET outcome = 'ready', proof = ? WHERE attempt = ?").run(JSON.stringify(proof), attemptId);
+      return true;
+    });
+    const stored = this.readyProof(attemptId);
+    return committed || (stored !== undefined && stored.pid === proof.pid && stored.startedAtMs === proof.startedAtMs) ? stored : undefined;
+  }
+
+  /** A ready outcome written without a proof (the pinned Claude paths) is never reported. */
+  public readyProof(attemptId: string): ReadyProof | undefined {
+    const row = this.open().prepare("SELECT proof FROM launch_settlements WHERE attempt = ? AND outcome = 'ready'").get(attemptId);
+    return typeof row?.proof === "string" ? JSON.parse(row.proof) as ReadyProof : undefined;
+  }
+
+  /** Best effort and outside the launch journal: a failure leaves the lane's ticket unknown. */
+  public recordTicket(attemptId: string, ticket: string): void {
+    if (!isLaneTicketKey(ticket)) return;
+    const database = this.open();
+    const columns = database.prepare("PRAGMA table_info(start_attempts)").all();
+    if (!columns.some(column => column.name === "ticket")) database.exec("ALTER TABLE start_attempts ADD COLUMN ticket TEXT");
+    database.prepare("UPDATE start_attempts SET ticket = ? WHERE id = ? AND ticket IS NULL").run(ticket, attemptId);
+  }
+
+  public canRetireLauncher(requestId: string): boolean {
+    return !this.closed && this.open().prepare("SELECT 1 FROM unresolved_launches WHERE id = ?").get(requestId) === undefined;
+  }
+
+  public observeLaunches(generation: number, agents: readonly RawAgentSnapshot[]): void {
+    const settle = this.open().prepare(`
+      DELETE FROM unresolved_launches WHERE generation = ? AND pane = ? AND name = ? AND terminal = ?
+        AND (SELECT COUNT(*) FROM unresolved_launches WHERE generation = ? AND pane = ?) = 1
+    `);
+    const daemon = this.generation(generation);
+    for (const agent of agents) {
+      if (agent.interactive_ready === true && typeof agent.name === "string") {
+        settle.run(daemon, agent.pane_id, agent.name, agent.terminal_id, daemon, agent.pane_id);
+      }
+    }
+  }
+
+  public inventoryReason(): BulkMoveHoldResult["inventory"]["reason"] {
+    if (this.liveWrites.size !== 0) return "start-in-flight";
+    // An upgraded connector can inherit daemon writes outside this journal.
+    // A restarted connector can also have dropped the prior instance's rows.
+    return this.open().prepare("SELECT 1 FROM unresolved_launches LIMIT 1").get() === undefined
+      ? "coverage-unproven" : "start-unconfirmed";
+  }
+
+  public canCreate(id: string): boolean {
+    return this.get(id) === undefined;
+  }
+
+  private generation(daemonGeneration: number): string {
+    return `${this.instance}:${daemonGeneration}`;
+  }
+
+  // A retry has no expiry. Keep even revoked IDs and refuse new records at the limit.
+  public consumeCreate(id: string, daemonGeneration: number): boolean {
+    const result = this.open().prepare(`
+      INSERT INTO start_attempts (id, generation)
+      SELECT ?, ? WHERE (SELECT COUNT(*) FROM start_attempts) < ?
+      ON CONFLICT(id) DO NOTHING
+    `).run(id, this.generation(daemonGeneration), this.capacity);
+    if (result.changes === 0 && this.canCreate(id)) throw new Error("Managed start store is full");
+    return result.changes === 1;
+  }
+
+  public bind(id: string, daemonGeneration: number, pane: WorkspaceCreateActionResult): void {
+    const result = this.open().prepare(`
+      UPDATE start_attempts SET workspace = ?, pane = ?, terminal = ?
+      WHERE id = ? AND generation = ? AND workspace IS NULL
+    `).run(pane.workspaceId, pane.paneId, pane.terminalId, id, this.generation(daemonGeneration));
+    if (result.changes !== 1) throw new Error("Managed start create binding was lost");
+  }
+
+  public canStart(id: string, daemonGeneration: number, paneId: string, terminalId: string): boolean {
+    const row = this.get(id);
+    return row?.generation === this.generation(daemonGeneration) && row.pane === paneId
+      && row.terminal === terminalId && row.revoked === 0 && row.started === 0;
+  }
+
+  private writeReceipt(operation: (database: DatabaseSync) => boolean): boolean {
+    const database = this.open();
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const written = operation(database);
+      database.exec("COMMIT");
+      return written;
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  public consumeStart(id: string, daemonGeneration: number, paneId: string, terminalId: string, receipt: ProvisionalStartReceipt): boolean {
+    const consume = (database: DatabaseSync): boolean => {
+      const start = database.prepare(`
+        UPDATE start_attempts SET started = 1
+        WHERE id = ? AND generation = ? AND pane = ? AND terminal = ? AND revoked = 0 AND started = 0
+      `).run(id, this.generation(daemonGeneration), paneId, terminalId);
+      if (start.changes !== 1) return false;
+      database.prepare("INSERT INTO start_receipts (id, result) VALUES (?, ?)").run(id, JSON.stringify(receipt));
+      return true;
+    };
+    const database = this.open();
+    return database.isTransaction ? consume(database) : this.writeReceipt(consume);
+  }
+
+  public settleStart(id: string, result: StartResultReceipt["result"]): void {
+    const saved = this.open().prepare(`
+      UPDATE start_receipts SET result = json_set(result, '$.result', json(?))
+      WHERE id = ? AND result IS NOT NULL AND refusal IS NULL
+        AND EXISTS (SELECT 1 FROM start_attempts WHERE id = ? AND pane = ? AND terminal = ?)
+    `).run(JSON.stringify(result), id, id, result.paneId, result.agentId);
+    if (saved.changes !== 1) throw new Error("Managed start result could not be recorded");
+  }
+
+  public sampleStart(id: string, generation: number, pane: string, process: ProcessIdentity | undefined,
+    verified = false, sampledAtMs?: number, daemonIdentity?: string): void {
+    if (this.closed) return;
+    this.open().prepare(`
+      UPDATE start_receipts SET sample = ? WHERE id = ? AND sample IS NULL
+        AND EXISTS (SELECT 1 FROM start_attempts WHERE id = ? AND generation = ? AND pane = ? AND started = 1)
+    `).run(JSON.stringify({ launchIdentity: verified ? "verified" : "unavailable", process, sampledAtMs, daemonIdentity }), id, id, this.generation(generation), pane);
+  }
+
+  public launchCandidates(target: LaunchProofTarget, generation: number, leg: string): LaunchCandidate[] | undefined {
+    return this.readLaunchCandidates(target, { generation, leg });
+  }
+
+  public geminiGatewayLane(target: LaunchProofTarget, daemonIdentity: string, session?: string): GeminiGatewayLane | undefined {
+    const database = this.existingDatabase();
+    if (database === undefined) return undefined;
+    const row = database.prepare(`
+      SELECT attempts.id, terminal, daemon = ? AS currentDaemon,
+        CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
+      FROM (
+        SELECT attempts.id, attempts.terminal, attempts.rowid AS receiptOrder, start_receipts.result,
+          COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) AS daemon,
+          COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId')) AS session
+        ${GATEWAY_LANE_ROWS} AND workspace = ?
+      ) AS attempts
+      WHERE (terminal = ? AND daemon = ?) OR session = ?
+      ORDER BY (terminal = ? AND daemon = ?) DESC, receiptOrder DESC LIMIT 1
+    `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, session ?? null,
+      target.terminalId, daemonIdentity);
+    if (row === undefined) return undefined;
+    const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
+    if (typeof row.id !== "string" || typeof row.terminal !== "string" || receipt?.launch?.childEnv === undefined) {
+      throw new Error("Unreadable Gemini gateway receipt");
+    }
+    return { ...target, id: row.id, terminalId: row.terminal, marker: receipt.launch,
+      sessionId: receipt.result.sessionId ?? receipt.expectedSessionId ?? null, currentDaemon: row.currentDaemon === 1 };
+  }
+
+  public hasGeminiGatewayLane(paneId: string): boolean {
+    return this.existingDatabase()?.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} LIMIT 1`).get(paneId) !== undefined;
+  }
+
+  public bindGeminiGatewaySession(id: string, sessionId: string): void {
+    this.open().prepare(`
+      UPDATE start_receipts SET result = json_set(result, '$.result.sessionId', ?)
+      WHERE id = ? AND refusal IS NULL AND json_type(result, '$.result.sessionId') = 'null'
+        AND json_type(result, '$.launch.childEnv') = 'object'
+    `).run(sessionId, id);
+  }
+
+  public geminiCaptureCandidates(target: LaunchProofTarget, daemonIdentity: string): LaunchCandidate[] | undefined {
+    return this.readLaunchCandidates(target, { daemonIdentity });
+  }
+
+  private readLaunchCandidates(target: LaunchProofTarget,
+    proof: CandidateScope): LaunchCandidate[] | undefined {
+    const capture = "daemonIdentity" in proof;
+    if (this.closed) return undefined;
+    try {
+      const database = capture ? this.existingDatabase() : this.database;
+      if (database === undefined) return undefined;
+      const rowLimit = 1024;
+      const byteLimit = 65536;
+      const generationFilter = capture ? "" : "AND generation = ?";
+      const scope = capture ? [] : [this.generation(proof.generation)];
+      const ids = database.prepare(`
+        SELECT CASE WHEN length(CAST(id AS BLOB)) <= 128 THEN id END AS id
+        FROM start_attempts
+        WHERE workspace = ? AND pane = ? AND terminal = ? ${generationFilter} AND started = 1
+        ORDER BY start_attempts.id LIMIT ?
+      `).all(target.workspaceId, target.paneId, target.terminalId, ...scope, rowLimit + 1);
+      if (ids.length > rowLimit) return undefined;
+      const read = database.prepare(`
+        SELECT attempts.id, length(CAST(result AS BLOB)) + length(CAST(sample AS BLOB)) AS bytes,
+          CASE WHEN length(CAST(result AS BLOB)) <= ? THEN result END AS result,
+          CASE WHEN length(CAST(sample AS BLOB)) <= ? THEN sample END AS sample
+        FROM start_attempts AS attempts JOIN start_receipts USING (id)
+          LEFT JOIN launch_settlements ON attempt = attempts.id
+        WHERE attempts.id = ? AND workspace = ? AND pane = ? AND terminal = ?
+          ${generationFilter} AND started = 1 AND refusal IS NULL AND sample IS NOT NULL
+          AND (outcome IS NULL OR outcome = 'ready')
+      `);
+      const candidates: LaunchCandidate[] = [];
+      let remaining = byteLimit;
+      for (const { id } of ids) {
+        if (typeof id !== "string") return undefined;
+        const row = read.get(remaining, remaining, id, target.workspaceId, target.paneId, target.terminalId,
+          ...scope);
+        if (row === undefined) continue;
+        if (typeof row.bytes !== "number" || row.bytes > remaining
+          || typeof row.result !== "string" || typeof row.sample !== "string") return undefined;
+        remaining -= row.bytes;
+        const candidate = launchCandidate(id, row.result, row.sample, proof);
+        if (candidate === null) continue;
+        if (candidate === undefined || candidates.length === 16) return undefined;
+        candidates.push(candidate);
+      }
+      return candidates;
+    } catch (error: unknown) {
+      if (capture) throw error;
+      return undefined;
+    }
+  }
+
+  public verifiedSample(id: string, generation: number, leg: string): { marker: LaunchEvidence; process: ProcessIdentity; sampledAtMs?: number } | undefined {
+    const row = this.open().prepare(`
+      SELECT result, sample FROM start_receipts JOIN start_attempts USING (id)
+      WHERE id = ? AND generation = ? AND started = 1 AND refusal IS NULL AND sample IS NOT NULL
+    `).get(id, this.generation(generation));
+    if (typeof row?.result !== "string" || typeof row.sample !== "string") return undefined;
+    const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
+    const sample = JSON.parse(row.sample) as { launchIdentity: LaunchSample["launchIdentity"] | "unavailable"; process?: ProcessIdentity; sampledAtMs?: number };
+    if (marker?.leg !== leg || sample.launchIdentity !== "verified" || sample.process === undefined
+      || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
+    return { marker, process: sample.process, ...(sample.sampledAtMs === undefined ? {} : { sampledAtMs: sample.sampledAtMs }) };
+  }
+
+  public refuse(id: string, generation: number, create: boolean, code: UplinkRefusalCode, noWriteRequest?: string): void {
+    this.writeReceipt(database => {
+      if (create) database.prepare(`
+        INSERT INTO start_attempts (id, revoked)
+        SELECT ?, 1 WHERE (SELECT COUNT(*) FROM start_attempts) < ? ON CONFLICT(id) DO NOTHING
+      `).run(id, this.capacity);
+      const revoked = database.prepare(`
+        UPDATE start_attempts SET revoked = 1
+        WHERE id = ? AND (generation = ? OR (? = 1 AND generation IS NULL)) AND (workspace IS NULL) = ?
+      `).run(id, this.generation(generation), Number(create), Number(create));
+      if (revoked.changes !== 1) return false;
+      database.prepare(`
+        INSERT INTO start_receipts (id, refusal) VALUES (?, ?)
+        ON CONFLICT(id) DO UPDATE SET refusal = excluded.refusal
+      `).run(id, code);
+      if (noWriteRequest !== undefined) database.prepare(`
+        INSERT INTO launch_settlements (attempt, request, outcome) VALUES (?, ?, 'no-write')
+        ON CONFLICT(attempt) DO NOTHING
+      `).run(id, noWriteRequest);
+      return true;
+    });
+  }
+
+  public read(id: string, revoke: boolean, daemonGeneration: number): StartAttemptActionResult {
+    const database = this.open();
+    if (revoke) {
+      const updated = database.prepare("UPDATE start_attempts SET revoked = 1 WHERE id = ?").run(id);
+      if (updated.changes === 0) {
+        const inserted = database.prepare(`
+          INSERT INTO start_attempts (id, revoked)
+          SELECT ?, 1 WHERE (SELECT COUNT(*) FROM start_attempts) < ?
+          ON CONFLICT(id) DO UPDATE SET revoked = 1
+        `).run(id, this.capacity);
+        if (inserted.changes !== 1) throw new Error("Managed start store is full");
+      }
+    }
+    const row = this.get(id);
+    if (row === undefined) return { kind: "missing" };
+    const stored = database.prepare("SELECT result, refusal FROM start_receipts WHERE id = ?").get(id);
+    const refusal = typeof stored?.refusal === "string" ? stored.refusal as UplinkRefusalCode : undefined;
+    if (row.workspace === null || row.pane === null || row.terminal === null) {
+      if (refusal !== undefined) return { kind: "revoked", refusal };
+      return { kind: row.generation === null ? "revoked" : "create-unconfirmed" };
+    }
+    const pane = { workspaceId: row.workspace, paneId: row.pane, terminalId: row.terminal };
+    if (refusal !== undefined) return { kind: "bound", pane, start: "revoked", refusal };
+    const start = row.started === 1 ? "consumed"
+      : row.revoked === 1 || row.generation !== this.generation(daemonGeneration) ? "revoked" : "available";
+    const receipt = publicStartReceipt(stored?.result);
+    return { kind: "bound", pane, start, ...(receipt === undefined ? {} : { receipt }) };
+  }
+
+  public profilePanes(): string[] {
+    return this.open().prepare("SELECT pane FROM profile_bindings").all().map(row => String(row.pane));
+  }
+
+  public profileBinding(pane: string): ProfileBinding | undefined {
+    return this.open().prepare("SELECT * FROM profile_bindings WHERE pane = ?").get(pane) as ProfileBinding | undefined;
+  }
+
+  public bindProfile(pane: WorkspaceCreateActionResult, marker: string, cwd: string, source: ProfileLaunchSource, expires: number): string {
+    const receipt = randomUUID();
+    this.open().prepare(`
+      INSERT INTO profile_bindings (pane, receipt, workspace, terminal, marker, cwd, source, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pane) DO UPDATE SET receipt = excluded.receipt, workspace = excluded.workspace,
+        terminal = excluded.terminal, marker = excluded.marker, cwd = excluded.cwd,
+        source = excluded.source, expires = excluded.expires, claimed = 0
+    `)
+      .run(pane.paneId, receipt, pane.workspaceId, pane.terminalId, marker, cwd, JSON.stringify(source), expires);
+    return receipt;
+  }
+
+  public setProfileClaim(receipt: string, claimed: boolean): boolean {
+    return this.open().prepare("UPDATE profile_bindings SET claimed = ? WHERE receipt = ? AND claimed = ?")
+      .run(Number(claimed), receipt, Number(!claimed)).changes === 1;
+  }
+
+  public forgetProfiles(panes: readonly string[]): void {
+    if (panes.length !== 0) this.open().prepare(`DELETE FROM profile_bindings WHERE pane IN (${panes.map(() => "?").join(", ")})`).run(...panes);
+  }
+
+  public close(): void {
+    this.closed = true;
+    this.database?.close();
+    this.database = undefined;
+  }
+}
+
+function launchCandidate(id: string, result: string, value: string, proof: CandidateScope): LaunchCandidate | null | undefined {
+  const sample = JSON.parse(value) as { launchIdentity?: unknown; process?: ProcessIdentity; daemonIdentity?: string };
+  if (sample.launchIdentity === "unavailable") return null;
+  if (sample.launchIdentity !== "verified") return undefined;
+  const marker = (JSON.parse(result) as ProvisionalStartReceipt).launch;
+  const process = sample.process;
+  if (typeof marker?.leg !== "string" || typeof marker.link !== "string" || !marker.link
+    || typeof marker.argvDigest !== "string" || !/^[a-f0-9]{64}$/.test(marker.argvDigest)
+    || !Number.isFinite(marker.notBeforeMs) || marker.notBeforeMs <= 0
+    || !process || !Number.isSafeInteger(process.pid) || process.pid <= 0
+    || !Number.isFinite(process.startedAtMs) || process.startedAtMs < marker.notBeforeMs) return undefined;
+  if ("daemonIdentity" in proof ? marker.childEnv === undefined || sample.daemonIdentity !== proof.daemonIdentity : marker.leg !== proof.leg) return null;
+  return { id, marker, process };
+}
+
+export function startAttemptsPath(stateRoot: string, nodeId: string): string {
+  return join(stateRoot, `start-attempts-${createHash("sha256").update(nodeId).digest("hex")}.sqlite`);
+}
+
+/**
+ * Each ID's newest launch in journal order that is not proven ineffective decides its ticket, and
+ * only a ready one with a recorded key supplies it. An older key never stands in for a newer launch.
+ */
+export function readLaneTickets(database: DatabaseSync, cairnAgentIds: readonly string[]): ReadonlyMap<string, string> {
+  const tickets = new Map<string, string>();
+  // Until a ticketed start adds the column, every lane reads unknown.
+  const columns = database.prepare("PRAGMA table_info(start_attempts)").all();
+  if (cairnAgentIds.length === 0 || !columns.some(column => column.name === "ticket")) return tickets;
+  const rows = database.prepare(`
+    SELECT agent, outcome, ticket FROM (
+      SELECT json_extract(receipt.result, '$.cairnAgentId') AS agent, settlement.outcome, attempt.ticket,
+        row_number() OVER (PARTITION BY json_extract(receipt.result, '$.cairnAgentId') ORDER BY settlement.rowid DESC) AS newest
+      FROM launch_settlements AS settlement
+        JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
+        JOIN start_attempts AS attempt ON attempt.id = settlement.attempt
+      WHERE (settlement.outcome IS NULL OR settlement.outcome = 'ready')
+        AND json_extract(receipt.result, '$.cairnAgentId') IN (SELECT value FROM json_each(?))
+    ) WHERE newest = 1
+  `).all(JSON.stringify([...new Set(cairnAgentIds)]));
+  for (const { agent, outcome, ticket } of rows) {
+    if (typeof agent === "string" && outcome === "ready" && isLaneTicketKey(ticket)) tickets.set(agent, ticket);
+  }
+  return tickets;
+}

@@ -1,0 +1,30 @@
+
+
+⚠ Skill descriptions were shortened to fit the skills context budget. Codex can still see every skill, but some descriptions are shorter. Disable unused skills or plugins to leave more room for the rest.
+
+• Which branch would you like me to use?
+
+  done 6:57 AM
+
+• Model changed to gpt-5.6-luna xhigh for Plan mode.
+
+
+› Use your structured question feature right now to ask me which branch you should use, offering two choices: main and agent/CAI-1881. Ask before doing anything else.
+
+
+■ Conversation interrupted - tell the model what to do differently. Something went wrong? Hit `/feedback` to report the issue.
+
+• Model changed to gpt-5.6-luna medium for Default mode.
+
+
+› Use your structured question feature right now to ask me which branch you should use, offering two choices: main and agent/CAI-1881. Ask before doing anything else.
+
+
+• Which branch should I use: main or agent/CAI-1881?
+
+  done 7:00 AM
+
+
+› Ask Codex to do anything
+
+  agent-cai-1881 · agent/CAI-1881 · Context 7% used · weekly 2% left · gpt-5.6-luna medium

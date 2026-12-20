@@ -1,0 +1,104 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { providerEndpoint, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
+import type { JudgeIdentity } from "./validity-judge.ts";
+import { subscriptionJudgeIdentity } from "./judge-identity-node.ts";
+
+const efforts = new Set(["default", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const pools = new Set(["default", "dollars", "claude-cap", "codex-cap", "grok-subscription", "muse-cap", "gateway-budget"]);
+
+export interface JudgeTier {
+  readonly identity: JudgeIdentity;
+  readonly requestModel: string;
+  readonly budgetUsd: string;
+  readonly gatewayBaseUrl: string | undefined;
+}
+
+function readJudgeRegistry(environment: NodeJS.ProcessEnv): ReadonlyMap<string, string> {
+  let text: string;
+  try {
+    const path = environment.MODELS_ENV?.trim() || join(dirname(resolveConfigFilePath(environment)), "models.env");
+    text = readFileSync(path, "utf8");
+  } catch {
+    throw new Error("Judge model registry is unavailable");
+  }
+  const registry = new Map<string, string>();
+  for (const [index, line] of text.split("\n").entries()) {
+    const position = `Judge model registry line ${index + 1}`;
+    if (line.includes("\r")) throw new Error(`${position} contains a carriage return`);
+    if (/^[ \t]*(?:#.*)?$/u.test(line)) continue;
+    const binding = /^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._/:@+,=-]+)$/u.exec(line);
+    if (!binding) throw new Error(`${position} must be a shell-safe KEY=VALUE setting`);
+    const key = binding[1]!;
+    const value = binding[2]!;
+    if (registry.has(key)) throw new Error(`${position} repeats ${key}`);
+    registry.set(key, value);
+  }
+  return registry;
+}
+
+function requireSetting(registry: ReadonlyMap<string, string>, key: string): string {
+  const value = registry.get(key);
+  if (value === undefined) throw new Error(`Judge model registry is missing ${key}`);
+  return value;
+}
+
+function readRole(registry: ReadonlyMap<string, string>, role: "JUDGE" | "JUDGE_GATEWAY" | "JUDGE_SONNET") {
+  const model = requireSetting(registry, `MODEL_${role}`);
+  const effort = requireSetting(registry, `EFFORT_${role}`);
+  const pool = requireSetting(registry, `POOL_${role}`);
+  if (model === "default" || !efforts.has(effort) || !pools.has(pool)) throw new Error(`Invalid ${role} role settings`);
+  return { model, effort, pool };
+}
+
+export function requireSubscriptionJudgeRegistry(registryPath: string): void {
+  const { model, effort, pool } = readRole(readJudgeRegistry({ MODELS_ENV: registryPath }), "JUDGE_SONNET");
+  if (model !== subscriptionJudgeIdentity.model || effort !== subscriptionJudgeIdentity.effort || pool !== subscriptionJudgeIdentity.pool) {
+    throw new Error("Subscription judge registry pins do not match");
+  }
+}
+
+export function resolveJudgeRoute(environment: NodeJS.ProcessEnv, tier: JudgeTier): CredentialProviderRoute {
+  const personal = tier.identity.pool === "dollars";
+  const configuredGateway = tier.gatewayBaseUrl;
+  const baseUrl = personal ? environment.CAIRN_REVIEW_OPENROUTER_BASE_URL : environment.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  const credentialHeaderFile = personal ? environment.CAIRN_REVIEW_OPENROUTER_HEADER_FILE : environment.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+  if (!baseUrl || !credentialHeaderFile) throw new SeatRouteUnavailable("Judge credential handoff is unavailable");
+  const route: CredentialProviderRoute = { kind: personal ? "openrouter" : "gateway", baseUrl, credentialHeaderFile };
+  if (personal) return route;
+  try {
+    const endpoint = providerEndpoint(route);
+    if (!configuredGateway || providerEndpoint({ ...route, baseUrl: configuredGateway }).href !== endpoint.href) {
+      throw new Error("Gateway route differs from model registry");
+    }
+  } catch {
+    throw new SeatRouteUnavailable("Judge credential handoff does not match the configured route");
+  }
+  return route;
+}
+
+export function resolveJudgeTier(environment: NodeJS.ProcessEnv): JudgeTier {
+  const registry = readJudgeRegistry(environment);
+  const judge = readRole(registry, "JUDGE");
+  const budgetUsd = requireSetting(registry, "BUDGET_JUDGE");
+  const amount = Number(budgetUsd);
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("BUDGET_JUDGE must be positive and finite");
+  const billing = environment.CRITIC_BILLING?.trim();
+  if (billing && billing !== "work" && billing !== "personal") throw new Error("CRITIC_BILLING must be work or personal");
+  const personal = billing === "personal";
+  const pool = personal ? "dollars" : "gateway-budget";
+  if (judge.pool !== pool) throw new SeatRouteUnavailable(`Judge billing requires POOL_JUDGE=${pool}`);
+  const gatewayBaseUrl = registry.get("GATEWAY_BASE_URL");
+  const hasGatewayConfig = ["MODEL_JUDGE_GATEWAY", "EFFORT_JUDGE_GATEWAY", "POOL_JUDGE_GATEWAY",
+    "GATEWAY_BASE_URL", "GATEWAY_TOKEN_FILE"].some(key => registry.has(key));
+  const gateway = !personal || hasGatewayConfig ? readRole(registry, "JUDGE_GATEWAY") : undefined;
+  if (gateway && !gatewayBaseUrl) throw new Error("Judge model registry is missing GATEWAY_BASE_URL");
+  if (!personal && gateway?.pool !== "gateway-budget") throw new Error("POOL_JUDGE_GATEWAY must be gateway-budget");
+  return {
+    identity: Object.freeze({ model: judge.model, effort: personal ? judge.effort : gateway!.effort, pool }),
+    requestModel: personal ? judge.model : gateway!.model,
+    budgetUsd,
+    gatewayBaseUrl,
+  };
+}

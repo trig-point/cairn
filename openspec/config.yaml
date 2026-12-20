@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  Cairn: the official product repo (trig-point/cairn). pnpm/TypeScript monorepo being
+  bootstrapped for the V1 web move: apps/web (Vite + TanStack Router SPA), a sidecar
+  server package, and @cairn/contract. Conventional commits. Tickets live in Linear
+  team CAI.
+
+rules:
+  tasks:
+    - >-
+      Every task must be completable in ONE pull request. Where the built-in guidance says a
+      task should be small enough to complete in one session, THIS RULE SUPERSEDES IT, because
+      a session can produce several PRs and session-sizing is too coarse. If one PR cannot take
+      a task from Todo to Done, split it into separate tasks.
+    - >-
+      Number tasks so each maps to exactly one Linear ticket. Authority is the AGENTS.md rule
+      titled One ticket = one PR.
+    - >-
+      A task whose title contains a RANGE of task numbers is a sizing failure; split it.

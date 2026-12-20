@@ -1,0 +1,30 @@
+{
+	"adapter": "qwen3-embedding-0.6b",
+	"adapterDigest": "sha256:1686459f97e5c3f3d6e802a21027db96d55eeb35d5c40a509ac322ac5fff00f3",
+	"request": {
+		"path": "/info",
+		"body": null
+	},
+	"status": 200,
+	"body": {
+		"model_id": "Qwen/Qwen3-Embedding-0.6B",
+		"model_sha": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+		"model_dtype": "float16",
+		"served_model_name": "Qwen/Qwen3-Embedding-0.6B",
+		"model_type": {
+			"embedding": {
+				"pooling": "last_token"
+			}
+		},
+		"max_concurrent_requests": 16,
+		"max_input_length": 32768,
+		"max_batch_tokens": 32768,
+		"max_batch_requests": null,
+		"max_client_batch_size": 8,
+		"auto_truncate": true,
+		"tokenization_workers": 31,
+		"version": "1.9.4",
+		"sha": "e80ef225ed0e6cb1717ce632a6a84b6cf211bb67",
+		"docker_label": "sha-e80ef22"
+	}
+}

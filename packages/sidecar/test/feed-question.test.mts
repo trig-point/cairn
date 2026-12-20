@@ -1,0 +1,599 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  QUESTION_DISCOVERY_SCHEDULE_MS,
+  QUESTION_TRACKING_INTERVAL_MS,
+} from "../src/feed/index.ts";
+import {
+  agentList,
+  CLAUDE_APPROVAL_SCREEN,
+  CLAUDE_EMPTY_PROMPT_SCREEN,
+  CLAUDE_QUESTION_SCREEN,
+  CODEX_APPROVAL_SCREEN,
+  CODEX_EMPTY_PROMPT_SCREEN,
+  CODEX_PROSE_QUESTION_SCREEN,
+  createQuestionHarness,
+  lastAgentState,
+  PLAIN_SHELL_SCREEN,
+  rawAgent,
+  readPromptFixture,
+  RecordingQuestionObserver,
+  ScriptedFeedSource,
+  ScriptedPaneReader,
+  withFakeClock,
+} from "./feed-question-harness.mts";
+import type { DaemonAgentStatus } from "../src/feed/index.ts";
+
+const AGENT_ID = "terminal-a";
+const PANE_ID = "pane-a";
+
+void test("a sessionless Codex needs its empty prompt before input is ready", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    const hooksScreen = "  Hooks need review\n  1 hook is new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip";
+    const promptScreen = readPromptFixture("codex-mac-idle-ansi.txt");
+    try {
+      harness.source.open(1);
+      const screens = [hooksScreen, promptScreen, undefined, promptScreen, "", promptScreen, hooksScreen];
+      for (const [sequence, screen] of screens.entries()) {
+        harness.reader.unreadablePanes.clear();
+        if (screen === undefined) harness.reader.unreadablePanes.add(PANE_ID);
+        else harness.reader.screens.set(PANE_ID, screen);
+        harness.source.emit(agentList([waitingAgent("working", {
+          agent: "codex", agent_session: null, interactive_ready: true, state_change_seq: sequence,
+        })]));
+        const pending = harness.messages.at(-1)?.message;
+        assert.ok(pending?.type === "agent.state");
+        if (sequence > 0) assert.equal(pending.inputReady, false, `read ${sequence} has no current prompt evidence`);
+        await clock.flush();
+        const observed = harness.messages.at(-1)?.message;
+        assert.ok(observed?.type === "agent.state");
+        assert.equal(observed.state, "starting");
+        assert.equal(observed.sessionId, null);
+        assert.equal(observed.inputReady, screen === promptScreen, `screen ${sequence}`);
+      }
+      const readsBeforeDiscovery = harness.reader.requests.length;
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      assert.equal(harness.reader.requests.length - readsBeforeDiscovery, QUESTION_DISCOVERY_SCHEDULE_MS.length - 1, "discovery completes before tracking");
+      harness.reader.screens.set(PANE_ID, promptScreen);
+      harness.source.emit(agentList([waitingAgent("working",
+        { agent: "codex", agent_session: null, interactive_ready: true, state_change_seq: screens.length - 1 })]));
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+      const recovered = harness.messages.at(-1)?.message;
+      assert.ok(recovered?.type === "agent.state" && recovered.inputReady === true, "a dismissed dialog is noticed after discovery expires without a status or sequence change");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a captured footer publishes questionNeedsOpen and the opened read clears it with a new id", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("codex-0.162.1-windows-queued-question-footer-only-ansi.txt"));
+      harness.source.emit(agentList([waitingAgent("blocked", { agent: "codex" })]));
+      await clock.flush();
+      const collapsed = harness.messages.filter((entry) => entry.message.type === "agent.state").at(-1)?.message;
+      assert.equal(collapsed?.type, "agent.state");
+      assert.ok(collapsed?.type === "agent.state" && collapsed.questionNeedsOpen === true);
+      assert.equal(collapsed.state, "question");
+      assert.equal(harness.consumer.questionNeedsOpen("machine-a", "session-a"), true);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("codex-0.162.1-windows-queued-question-open-ansi.txt"));
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+      const opened = harness.messages.filter((entry) => entry.message.type === "agent.state").at(-1)?.message;
+      assert.ok(opened?.type === "agent.state");
+      assert.equal(opened.state, "question");
+      assert.equal(opened.questionNeedsOpen, undefined);
+      assert.notEqual(opened.questionId, collapsed.questionId);
+      assert.equal(harness.consumer.questionNeedsOpen("machine-a", "session-a"), false);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+function waitingAgent(status: DaemonAgentStatus, overrides = {}) {
+  return rawAgent("a", { agent_status: status, ...overrides });
+}
+
+function latestAgentStateFrame(harness: ReturnType<typeof createQuestionHarness>, agentId = AGENT_ID) {
+  return harness.messages.map(({ message }) => message)
+    .findLast((message) => message.type === "agent.state" && message.agentId === agentId);
+}
+
+const UNREADABLE_PANE = Symbol("unreadable pane");
+
+// Claude's final prose ends in a question above an empty box: a done read must not parse it.
+const CLAUDE_DONE_QUESTION_PROSE_SCREEN = CLAUDE_EMPTY_PROMPT_SCREEN.replace(
+  /\n(─{10,})\n❯\n/u,
+  "\n⏺ Should I also update the README before you merge?\n\n$1\n❯\n",
+);
+// Live idle screens from CAI-2642; the codex-cli 0.162.1 ones read as unknown before its fix.
+const CODEX_0162_RESUMED_IDLE_SCREEN = readPromptFixture("codex-0.162.1-resumed-idle-ansi.txt");
+const CODEX_0162_BRANCH_IDLE_SCREEN = readPromptFixture("codex-0.162.1-branch-status-idle-ansi.txt");
+// A long turn leaves only the footer once the question's own rows have scrolled away.
+const CODEX_QUEUED_QUESTION_SCROLLED_OFF_SCREEN = readPromptFixture("codex-0.162.1-queued-question-collapsed-plain.txt")
+  .split("\n")
+  .filter((row) => !/^(?:\u2022 Which | {2}\u2022 (?:Start at|Keep mode))/u.test(row))
+  .join("\n");
+const CLAUDE_TYPED_INPUT_SCREEN = CLAUDE_EMPTY_PROMPT_SCREEN.replace("\n❯\n", "\n❯ half a sentence\n");
+
+// Test contract corrected because: ruling D (decision-937) and the remote-agent-control requirement
+// "Blocked and question as a screen inference" make waiting need a recognized empty prompt and turn
+// every completed unusable read into unknown with its reason; the old rows mapped them to waiting
+// and blocked.
+const MAPPING_CASES: readonly Readonly<{
+  status: DaemonAgentStatus;
+  agent?: "claude" | "codex" | "muse" | "agy";
+  screenName: string;
+  screen: string | typeof UNREADABLE_PANE;
+  expectedState: string;
+  expectedReason?: string;
+  expectsQuestionId: boolean;
+}>[] = [
+  { status: "idle", agent: "agy", screenName: "an empty prompt", screen: readPromptFixture("agy-1.5.27-empty-plain.txt"), expectedState: "waiting", expectsQuestionId: false },
+  { status: "idle", agent: "agy", screenName: "an empty prompt above a background timer", screen: readPromptFixture("agy-task-strip-plain.txt"), expectedState: "waiting", expectsQuestionId: false },
+  { status: "done", agent: "agy", screenName: "an empty prompt", screen: readPromptFixture("agy-1.5.27-done-plain.txt"), expectedState: "waiting", expectsQuestionId: false },
+  { status: "idle", agent: "agy", screenName: "typed input", screen: readPromptFixture("agy-1.5.27-typed-plain.txt"), expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  // Test contract corrected because: Herdr reports agy idle or done mid-turn, and the working footer proves the turn runs (CAI-6091).
+  { status: "idle", agent: "agy", screenName: "an active turn", screen: readPromptFixture("agy-1.5.27-working-plain.txt"), expectedState: "running", expectsQuestionId: false },
+  { status: "done", agent: "agy", screenName: "queued messages under a running turn", screen: readPromptFixture("agy-queued-turn-plain.txt"), expectedState: "running", expectsQuestionId: false },
+  { status: "done", agent: "agy", screenName: "a footer between turns", screen: readPromptFixture("agy-turn-ending-plain.txt"), expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "done", agent: "agy", screenName: "a screen mid-redraw", screen: readPromptFixture("agy-mid-redraw-plain.txt"), expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "blocked", agent: "agy", screenName: "an approval menu", screen: readPromptFixture("agy-1.5.27-approval-plain.txt"), expectedState: "blocked", expectsQuestionId: false },
+  { status: "idle", agent: "muse", screenName: "an empty prompt", screen: readPromptFixture("muse-1.4.25-empty-plain.txt"), expectedState: "waiting", expectsQuestionId: false },
+  { status: "done", agent: "muse", screenName: "an empty prompt", screen: readPromptFixture("muse-1.4.25-done-plain.txt"), expectedState: "waiting", expectsQuestionId: false },
+  { status: "idle", agent: "muse", screenName: "typed input", screen: readPromptFixture("muse-1.4.25-typed-plain.txt"), expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "idle", agent: "muse", screenName: "an active turn", screen: readPromptFixture("muse-1.4.25-working-plain.txt"), expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "blocked", agent: "muse", screenName: "an approval menu", screen: readPromptFixture("muse-1.4.25-approval-plain.txt"), expectedState: "unknown", expectedReason: "screen-unparsed", expectsQuestionId: false },
+  { status: "blocked", screenName: "a parsed interaction", screen: CLAUDE_APPROVAL_SCREEN, expectedState: "question", expectsQuestionId: true },
+  { status: "blocked", screenName: "no interaction", screen: PLAIN_SHELL_SCREEN, expectedState: "unknown", expectedReason: "screen-unparsed", expectsQuestionId: false },
+  { status: "blocked", screenName: "an empty prompt", screen: CLAUDE_EMPTY_PROMPT_SCREEN, expectedState: "unknown", expectedReason: "screen-unparsed", expectsQuestionId: false },
+  { status: "blocked", agent: "codex", screenName: "a real unparsed approval", screen: CODEX_APPROVAL_SCREEN, expectedState: "unknown", expectedReason: "screen-unparsed", expectsQuestionId: false },
+  { status: "blocked", agent: "codex", screenName: "the captured Windows command approval", screen: readPromptFixture("codex-windows-approval-visible.txt"), expectedState: "question", expectsQuestionId: true },
+  { status: "blocked", agent: "codex", screenName: "the captured collapsed queued question", screen: readPromptFixture("codex-0.162.1-queued-question-collapsed-ansi.txt"), expectedState: "question", expectsQuestionId: true },
+  { status: "blocked", agent: "codex", screenName: "the captured Windows queue footer with its question scrolled off", screen: readPromptFixture("codex-windows-queued-question-footer-plain.txt"), expectedState: "question", expectsQuestionId: true },
+  { status: "blocked", agent: "codex", screenName: "a queued question whose text scrolled off", screen: CODEX_QUEUED_QUESTION_SCROLLED_OFF_SCREEN, expectedState: "question", expectsQuestionId: true },
+  { status: "blocked", screenName: "an unreadable pane", screen: UNREADABLE_PANE, expectedState: "unknown", expectedReason: "screen-unreadable", expectsQuestionId: false },
+  { status: "idle", screenName: "a parsed interaction", screen: CLAUDE_QUESTION_SCREEN, expectedState: "question", expectsQuestionId: true },
+  { status: "idle", screenName: "an empty prompt", screen: CLAUDE_EMPTY_PROMPT_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+  { status: "idle", screenName: "typed input", screen: CLAUDE_TYPED_INPUT_SCREEN, expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "idle", screenName: "no interaction", screen: PLAIN_SHELL_SCREEN, expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "idle", screenName: "an unreadable pane", screen: UNREADABLE_PANE, expectedState: "unknown", expectedReason: "screen-unreadable", expectsQuestionId: false },
+  { status: "idle", agent: "codex", screenName: "another kind's empty prompt", screen: CLAUDE_EMPTY_PROMPT_SCREEN, expectedState: "unknown", expectedReason: "prompt-unrecognized", expectsQuestionId: false },
+  { status: "done", agent: "codex", screenName: "an empty prompt", screen: CODEX_EMPTY_PROMPT_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+  { status: "done", agent: "claude", screenName: "an empty prompt", screen: CLAUDE_EMPTY_PROMPT_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+  { status: "done", agent: "claude", screenName: "question-shaped prose above an empty box", screen: CLAUDE_DONE_QUESTION_PROSE_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+  { status: "done", agent: "codex", screenName: "a codex-cli 0.162.1 resumed idle prompt", screen: CODEX_0162_RESUMED_IDLE_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+  { status: "idle", agent: "codex", screenName: "a codex-cli 0.162.1 idle prompt", screen: CODEX_0162_BRANCH_IDLE_SCREEN, expectedState: "waiting", expectsQuestionId: false },
+];
+
+void test("an agy turn read as running settles to waiting once its prompt returns under the same done status", async () => {
+  await withFakeClock(async (clock) => {
+    let now = "2026-12-17T09:00:00.000Z";
+    const harness = createQuestionHarness({ now: () => now });
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-queued-turn-plain.txt"));
+      harness.source.emit(agentList([waitingAgent("done", { agent: "agy" })]));
+      now = "2026-12-17T09:00:01.000Z";
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      // Past discovery, only a feed refresh re-reads a pane whose status never changed.
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)! + QUESTION_TRACKING_INTERVAL_MS);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      const running = latestAgentStateFrame(harness);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-1.5.27-done-plain.txt"));
+      now = "2026-12-17T09:01:05.000Z";
+      harness.source.emit(agentList([waitingAgent("done", { agent: "agy" })]));
+      await clock.flush();
+      const waiting = latestAgentStateFrame(harness);
+      assert.equal(waiting?.type, "agent.state");
+      assert.equal(waiting.state, "waiting");
+      assert.equal(waiting.changedAt, now);
+      assert.equal(running?.type, "agent.state");
+      assert.equal(running.changedAt, "2026-12-17T09:00:01.000Z");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("agy waiting after an unknown redraw is dated at the empty prompt read", async () => {
+  await withFakeClock(async (clock) => {
+    let now = "2026-12-17T09:00:00.000Z";
+    const harness = createQuestionHarness({ now: () => now });
+    const roster = agentList([waitingAgent("done", { agent: "agy" })]);
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-queued-turn-plain.txt"));
+      harness.source.emit(roster);
+      await clock.flush();
+      assert.equal(latestAgentStateFrame(harness)?.state, "running");
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+
+      now = "2026-12-17T09:01:05.000Z";
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-mid-redraw-plain.txt"));
+      harness.source.emit(roster);
+      await clock.flush();
+      const unknown = latestAgentStateFrame(harness);
+      assert.equal(unknown?.state, "unknown");
+      assert.equal(unknown.unknownReason, "prompt-unrecognized");
+      assert.equal(unknown.changedAt, now);
+
+      now = "2026-12-17T09:01:25.000Z";
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-1.5.27-done-plain.txt"));
+      harness.source.emit(roster);
+      await clock.flush();
+      const waiting = latestAgentStateFrame(harness);
+      assert.equal(waiting?.state, "waiting");
+      assert.equal(waiting.changedAt, now);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("an identical agy waiting read keeps its timestamp and publishes no frame", async () => {
+  await withFakeClock(async (clock) => {
+    const waitingAt = "2026-12-17T09:00:00.000Z";
+    let now = waitingAt;
+    const harness = createQuestionHarness({ now: () => now });
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-1.5.27-done-plain.txt"));
+      harness.source.emit(agentList([waitingAgent("done", { agent: "agy" })]));
+      await clock.flush();
+      assert.equal(latestAgentStateFrame(harness)?.state, "waiting");
+      assert.equal(latestAgentStateFrame(harness)?.changedAt, waitingAt);
+      const deliveries = harness.messages.length;
+      const reads = harness.reader.requestCountFor(PANE_ID);
+
+      now = "2026-12-17T09:00:01.000Z";
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 1);
+      assert.equal(harness.messages.length, deliveries);
+      assert.equal(harness.consumer.getRoster()[0]?.message.changedAt, waitingAt);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a fleet update for another row keeps the waiting row timestamp", async () => {
+  await withFakeClock(async (clock) => {
+    const waitingAt = "2026-12-17T09:00:00.000Z";
+    let now = waitingAt;
+    const harness = createQuestionHarness({ now: () => now });
+    const agy = waitingAgent("done", { agent: "agy" });
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("agy-1.5.27-done-plain.txt"));
+      harness.source.emit(agentList([agy]));
+      await clock.flush();
+      const waiting = latestAgentStateFrame(harness);
+      assert.equal(waiting?.state, "waiting");
+      assert.equal(waiting.changedAt, waitingAt);
+
+      now = "2026-12-17T09:00:10.000Z";
+      harness.source.emit(agentList([agy, rawAgent("b")]));
+      await clock.flush();
+      assert.equal(latestAgentStateFrame(harness, "terminal-b")?.changedAt, now);
+      assert.equal(latestAgentStateFrame(harness), waiting);
+      const retained = harness.consumer.getRoster().find(({ message }) => message.agentId === AGENT_ID);
+      assert.equal(retained?.message.changedAt, waitingAt);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+for (const [agent, screen] of [
+  ["claude", CLAUDE_EMPTY_PROMPT_SCREEN],
+  ["codex", CODEX_EMPTY_PROMPT_SCREEN],
+  ["muse", readPromptFixture("muse-1.4.25-done-plain.txt")],
+] as const) {
+  void test(`${agent} waiting after an unreadable pane is dated at the empty prompt read`, async () => {
+    await withFakeClock(async (clock) => {
+      let now = "2026-12-17T09:00:00.000Z";
+      const harness = createQuestionHarness({ now: () => now });
+      try {
+        harness.source.open(1);
+        harness.reader.unreadablePanes.add(PANE_ID);
+        harness.source.emit(agentList([waitingAgent("done", { agent })]));
+        await clock.flush();
+        const unknown = latestAgentStateFrame(harness);
+        assert.equal(unknown?.state, "unknown");
+        assert.equal(unknown.unknownReason, "screen-unreadable");
+        assert.equal(unknown.changedAt, now);
+
+        now = "2026-12-17T09:00:01.000Z";
+        harness.reader.unreadablePanes.delete(PANE_ID);
+        harness.reader.screens.set(PANE_ID, screen);
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+        const waiting = latestAgentStateFrame(harness);
+        assert.equal(waiting?.state, "waiting");
+        assert.equal(waiting.changedAt, now);
+      } finally {
+        harness.close();
+      }
+    });
+  });
+}
+
+for (const mappingCase of MAPPING_CASES) {
+  void test(
+    `${mappingCase.agent ?? "claude"} ${mappingCase.status} with ${mappingCase.screenName} maps to ${mappingCase.expectedState}${mappingCase.expectedReason === undefined ? "" : ` ${mappingCase.expectedReason}`}`,
+    async () => {
+      await withFakeClock(async (clock) => {
+        const harness = createQuestionHarness();
+        try {
+          harness.source.open(1);
+          if (mappingCase.screen === UNREADABLE_PANE) {
+            harness.reader.unreadablePanes.add(PANE_ID);
+          } else {
+            harness.reader.screens.set(PANE_ID, mappingCase.screen);
+          }
+          harness.source.emit(agentList([waitingAgent(mappingCase.status, { agent: mappingCase.agent ?? "claude" })]));
+          await clock.flush();
+
+          const observed = lastAgentState(harness.messages, AGENT_ID);
+          assert.equal(observed?.state, mappingCase.expectedState);
+          assert.equal(observed?.unknownReason, mappingCase.expectedReason);
+          assert.equal(
+            observed?.questionId !== null,
+            mappingCase.expectsQuestionId,
+            "a question state carries an id and every other state carries none",
+          );
+        } finally {
+          harness.close();
+        }
+      });
+    },
+  );
+}
+
+void test("a Codex pane at done is read and its prose question becomes a question state", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, CODEX_PROSE_QUESTION_SCREEN);
+      harness.source.emit(agentList([waitingAgent("done", { agent: "codex" })]));
+      await clock.advance(2_000);
+
+      const observed = lastAgentState(harness.messages, AGENT_ID);
+      assert.equal(observed?.state, "question");
+      assert.notEqual(observed?.questionId, null);
+      assert.notEqual(harness.reader.requests.length, 0);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a question that renders after the transition publishes within the discovery schedule", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      // Test contract corrected because: a completed unparsed read of a blocked agent is unknown
+      // under ruling D, not blocked.
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "screen-unparsed");
+
+      harness.reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      await clock.advance(2_000);
+
+      const observed = lastAgentState(harness.messages, AGENT_ID);
+      assert.equal(observed?.state, "question");
+      assert.notEqual(observed?.questionId, null);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a read that lands after the agent resumed work publishes nothing and mutates nothing", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.manual = true;
+      harness.reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+
+      harness.source.emit(agentList([waitingAgent("working")]));
+      await clock.flush();
+      const mutationsBeforeLateRead = harness.observer.mutationCount;
+      const framesBeforeLateRead = harness.stateFrames().length;
+
+      harness.reader.settleOldest();
+      await clock.flush();
+
+      assert.equal(harness.observer.mutationCount, mutationsBeforeLateRead);
+      assert.equal(harness.stateFrames().length, framesBeforeLateRead);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a reconnect drops this machine's ids, restarts discovery and leaves other machines alone", async () => {
+  await withFakeClock(async (clock) => {
+    const otherSource = new ScriptedFeedSource("machine-b");
+    const reader = new ScriptedPaneReader();
+    const observer = new RecordingQuestionObserver();
+    const harness = createQuestionHarness({ reader, observer, extraSources: [otherSource] });
+    try {
+      harness.source.open(1);
+      otherSource.open(1);
+      reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      reader.screens.set("pane-b", CLAUDE_QUESTION_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      otherSource.emit(agentList([rawAgent("b", { agent_status: "blocked" })]));
+      await clock.flush();
+      const otherMachineId = lastAgentState(harness.messages, "terminal-b")?.questionId;
+      assert.notEqual(otherMachineId, null);
+      const readsBeforeReconnect = reader.requestCountFor(PANE_ID);
+
+      // The socket source always closes before it reopens, so this is the only path a live cycle
+      // change can take.
+      harness.source.close("connection dropped");
+      assert.equal(
+        observer.calls.some((call) => call.kind === "lose-continuity" && call.paneId === PANE_ID),
+        true,
+        "this machine's waiting identity is dropped",
+      );
+      assert.equal(reader.requestCountFor(PANE_ID), readsBeforeReconnect);
+      assert.equal(lastAgentState(harness.messages, "terminal-b")?.questionId, otherMachineId);
+
+      harness.source.open(2);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      assert.equal(
+        lastAgentState(harness.messages, AGENT_ID)?.questionId,
+        null,
+        "the fail-closed frame precedes the discovery read",
+      );
+      assert.equal(reader.requestCountFor(PANE_ID), readsBeforeReconnect + 1);
+
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "question");
+      assert.equal(lastAgentState(harness.messages, "terminal-b")?.questionId, otherMachineId);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+// Test contract corrected because: the newer requirement shows unknown whenever the screen cannot be
+// read, so the first failed tracking read must change the display (approach Fork 6 A); only the
+// tracker's identity survives the scheduled retry, and the wire never keeps the question.
+void test("a failed tracking read publishes unreadable at once, and the scheduled retry restores the same id", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      const liveQuestionId = lastAgentState(harness.messages, AGENT_ID)?.questionId;
+      assert.notEqual(liveQuestionId, null);
+
+      harness.reader.unreadablePanes.add(PANE_ID);
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+
+      assert.deepEqual(lastAgentState(harness.messages, AGENT_ID), {
+        state: "unknown",
+        questionId: null,
+        unknownReason: "screen-unreadable",
+      });
+      assert.equal(
+        harness.observer.calls.some((call) => call.kind === "lose-continuity"),
+        false,
+        "tracking always has a next read, so continuity survives the failure",
+      );
+
+      harness.reader.unreadablePanes.delete(PANE_ID);
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+      assert.deepEqual(lastAgentState(harness.messages, AGENT_ID), {
+        state: "question",
+        questionId: liveQuestionId,
+      });
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+for (const discoveryCase of [
+  { name: "a screen still painting", reason: "prompt-unrecognized", screen: PLAIN_SHELL_SCREEN },
+  { name: "an unreadable pane", reason: "screen-unreadable", screen: UNREADABLE_PANE },
+] as const) {
+  void test(`an idle Claude with ${discoveryCase.name} through discovery is read again on each feed refresh`, async () => {
+    await withFakeClock(async (clock) => {
+      const harness = createQuestionHarness();
+      try {
+        harness.source.open(1);
+        if (discoveryCase.screen === UNREADABLE_PANE) harness.reader.unreadablePanes.add(PANE_ID);
+        else harness.reader.screens.set(PANE_ID, discoveryCase.screen);
+        harness.source.emit(agentList([waitingAgent("idle")]));
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, discoveryCase.reason);
+
+        const readsAfterDiscovery = harness.reader.requestCountFor(PANE_ID);
+        harness.source.emit(agentList([waitingAgent("idle")]));
+        await clock.flush();
+        assert.equal(harness.reader.requestCountFor(PANE_ID), readsAfterDiscovery + 1, "one read per refresh");
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, discoveryCase.reason, "a screen still unknown keeps its reason");
+
+        harness.reader.unreadablePanes.delete(PANE_ID);
+        harness.reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+        harness.source.emit(agentList([waitingAgent("idle")]));
+        await clock.flush();
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "waiting");
+
+        harness.source.emit(agentList([waitingAgent("idle")]));
+        await clock.flush();
+        assert.equal(harness.reader.requestCountFor(PANE_ID), readsAfterDiscovery + 2, "a known reading is not read again");
+      } finally {
+        harness.close();
+      }
+    });
+  });
+}
+
+void test("a question with a free-text row says so on the wire, and one without omits it", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness({ observer: new RecordingQuestionObserver() });
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, readPromptFixture("claude-free-text-menu-cursor-first-ansi.txt"));
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      const freeTextState = lastAgentState(harness.messages, AGENT_ID);
+      assert.equal(freeTextState?.state, "question");
+      assert.equal(freeTextState?.questionAcceptsText, true);
+
+      harness.reader.screens.set(PANE_ID, CLAUDE_QUESTION_SCREEN);
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+      await clock.flush();
+      const optionOnlyState = lastAgentState(harness.messages, AGENT_ID);
+      assert.equal(optionOnlyState?.state, "question");
+      assert.notEqual(optionOnlyState?.questionId, freeTextState?.questionId);
+      assert.equal(optionOnlyState !== undefined && "questionAcceptsText" in optionOnlyState, false);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a question is re-asked with a new id after the agent worked in between", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      const firstQuestionId = lastAgentState(harness.messages, AGENT_ID)?.questionId;
+
+      harness.source.emit(agentList([waitingAgent("working")]));
+      await clock.flush();
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+
+      const secondQuestionId = lastAgentState(harness.messages, AGENT_ID)?.questionId;
+      assert.notEqual(secondQuestionId, null);
+      assert.notEqual(secondQuestionId, firstQuestionId);
+    } finally {
+      harness.close();
+    }
+  });
+});

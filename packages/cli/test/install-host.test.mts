@@ -1,0 +1,879 @@
+import { ABSENT_DOCKER } from "./support/fake-docker.mts";
+import { assertPrivateFixture, privateTempDirectory } from "../../../test-support/private-directory.mts";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { cp, mkdir, readFile, realpath, rename, rm, writeFile, chmod, stat, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveTaskLedgerPath } from "@cairn/contract/config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { parseInstallArguments } from "../src/cli-main.ts";
+import type { ReadinessInputs } from "../src/host-install-readiness.ts";
+import { runInstall, type InstallContext } from "./support/isolated-install-commands.mts";
+import { printHostChecklist, type HostInstallRequest } from "../src/install-host.ts";
+import { tryTakeRunLock } from "../src/backup/run-lock.ts";
+import { renderJob } from "../src/backup/job-file.ts";
+import { prepareHostFixture, fixtureCliResolver, fixtureInstallPlatform, fixtureLaunchctl, treeBytes, filesNamingOldRelease, deadSocket, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
+import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
+import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
+import { SetupStepFailed } from "../src/setup-types.ts";
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
+import { readTaskJobProcesses, serviceName, withSharedPowerShell, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
+import { hostServiceTarget } from "../src/host-install-services.ts";
+import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
+import { plutilStyle } from "./support/plutil-layout.mts";
+
+const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
+const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
+
+const DOMAIN = ["example", "test"].join(".");
+const request: HostInstallRequest = { role: "host", nodeId: "host-node", browserOrigin: `https://browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`, corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, reviewResearchHost: "research-node", overwrite: false };
+const rerun: HostInstallRequest = { role: "host", nodeId: request.nodeId, overwrite: false };
+type Fixture = Awaited<ReturnType<typeof prepareHostFixture>> & { root: string; paths: ReturnType<typeof resolveHostInstallPaths>; service: (name: string) => string };
+
+const sandbox = (body: (fixture: Fixture) => Promise<void>, parent?: string): Promise<void> => withSharedPowerShell(() => sandboxOnce(body, parent));
+async function sandboxOnce(body: (fixture: Fixture) => Promise<void>, parent = tmpdir()): Promise<void> {
+  const directory = await privateTempDirectory(join(parent, "cairn-host-test-"));
+  const root = process.platform === "win32" ? directory : await realpath(directory);
+  try {
+    const repositoryRoot = join(root, "repository");
+    await mkdir(repositoryRoot);
+    if (fixtureInstallPlatform === "win32") await mkdir(join(root, "home"));
+    await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
+    const environment = { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), LOCALAPPDATA: join(root, "local-app-data") };
+    // Task Scheduler's root folder and Global\ job objects are machine-wide, so a sandbox never takes a live host's names.
+    const servicePrefix = `cairn-sandbox-${randomUUID().slice(0, 8)}.`;
+    const context: InstallContext = { docker: ABSENT_DOCKER, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", environment, host: { servicePrefix } };
+    const fixture = await prepareHostFixture(context);
+    await body({ ...fixture, root, paths: resolveHostInstallPaths(context.environment, request.nodeId), service: (name) => `${servicePrefix}${name}` });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+async function rawConfig(fixture: Fixture) {
+  return JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as import("@cairn/contract/config").CairnConfigInput;
+}
+async function installed(fixture: Fixture, input = request) {
+  const outcome = await runInstall(input, fixture.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  return outcome;
+}
+
+for (const label of ["cairn.corpus-sync.host-node", "net.example.cairn-corpus-sync.host-node"]) void test(`host upgrade retires the owned launchd job ${label}`, launchdOnly, () => sandbox(async (fixture) => {
+  await installed(fixture);
+  const agents = join(fixture.paths.home, "Library", "LaunchAgents");
+  const legacy = fixtureLaunchctl(agents);
+  const target = { kind: "launchd" as const, label };
+  const spec = { target, program: process.execPath, arguments: ["old-cli.js", "corpus", "sync", "run"], workingDirectory: fixture.paths.home,
+    environment: {}, agentCommands: [], run: { kind: "always" as const } };
+  const rendered = await legacy.manager.render(spec);
+  assert.equal(rendered.status, "rendered");
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.corpusSyncService = { target, recorded: rendered.definitions, pending: null, adopted: false, appliedDigest: null };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const manager = fixture.launchctl.manager;
+  const host = { ...fixture.context.host, manager: { ...manager,
+    inspect: (service: ServiceTarget) => service.kind === "launchd" && service.label === label ? legacy.manager.inspect(service) : manager.inspect(service),
+    remove: (service: ServiceTarget, expected: Parameters<ServiceManager["remove"]>[1]) => service.kind === "launchd" && service.label === label ? legacy.manager.remove(service, expected) : manager.remove(service, expected),
+    start: (service: ServiceTarget, expected: Parameters<ServiceManager["start"]>[1]) => service.kind === "launchd" && service.label === label ? legacy.manager.start(service, expected) : manager.start(service, expected),
+  } };
+  const upgradable = { ...fixture, context: { ...fixture.context, host } };
+  assert.equal((await legacy.manager.register({ ...spec, arguments: ["foreign.js"] })).outcome, "registered");
+  const plist = rendered.definitions[0]!.path;
+  const foreign = await readFile(plist, "utf8");
+  await installed(upgradable, rerun);
+  assert.equal(await readFile(plist, "utf8"), foreign);
+  assert.equal(legacy.loaded.has(label), true);
+  assert.equal(fixture.output.some(line => line.includes(label)), false);
+  assert.equal((await legacy.manager.remove(target)).outcome, "removed");
+  assert.equal((await legacy.manager.register(spec)).outcome, "registered");
+  await installed(upgradable, rerun);
+  assert.equal(legacy.loaded.has(label), false, "owned launchd job remains loaded");
+  await assert.rejects(stat(plist), { code: "ENOENT" });
+  assert.ok(fixture.output.includes(`Removed retired corpus sync job ${label}.`));
+  fixture.output.length = 0;
+  const before = await treeBytes(fixture.root);
+  await installed(upgradable, rerun);
+  assert.deepEqual(await treeBytes(fixture.root), before);
+  assert.equal(fixture.output.some(line => line.includes(label)), false);
+}));
+
+void test("host upgrade prints why retired corpus sync removal was refused", launchdOnly, () => sandbox(async (fixture) => {
+  await installed(fixture);
+  const target = { kind: "launchd" as const, label: "cairn.corpus-sync.host-node" };
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const definition = { path: join(fixture.paths.home, "Library", "LaunchAgents", target.label + ".plist"), text: "saved definition" };
+  record.corpusSyncService = { target, recorded: [definition], pending: null, adopted: false, appliedDigest: null };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const manager = fixture.launchctl.manager;
+  for (const refused of [
+    { status: "unreadable" as const, name: target.label, message: "launchctl print refused access" },
+    { status: "present" as const, name: target.label, definitions: [{ ...definition, text: "different definition" }], loaded: false, running: false },
+  ]) {
+    const host = { ...fixture.context.host, manager: { ...manager,
+      inspect: (service: ServiceTarget) => service.kind === "launchd" && service.label === target.label ? Promise.resolve(refused) : manager.inspect(service),
+    } };
+    await installed({ ...fixture, context: { ...fixture.context, host } }, rerun);
+  }
+  assert.deepEqual(fixture.output.filter(line => line.startsWith("Retired corpus sync removal refused")), [
+    "Retired corpus sync removal refused: unreadable status.",
+    "Retired corpus sync removal refused: ownership mismatch.",
+  ]);
+}));
+
+void test("host refusal names every unsafe secret directory and mode without changing materials or services", posixModes, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const directories = [fixture.paths.cairnState, dirname(fixture.paths.credentialPath), dirname(fixture.paths.keyPath)];
+    await mkdir(dirname(fixture.paths.keyPath), { recursive: true, mode: 0o700 });
+    for (const [index, path] of directories.entries()) await chmod(path, index === 1 ? 0o750 : 0o755);
+    const before = await treeBytes(fixture.root);
+    const serviceCalls = fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!));
+    const result = await runInstall(rerun, fixture.context);
+    assert.equal(result.status, "refused");
+    if (result.status !== "refused") assert.fail("unsafe host directories were accepted");
+    for (const [index, path] of directories.entries()) {
+      const mode = index === 1 ? "0750" : "0755";
+      assert.ok(result.reason.includes(`${path}: mode ${mode}, run chmod 700 '${path}'`), result.reason);
+      assert.equal((await stat(path)).mode & 0o777, index === 1 ? 0o750 : 0o755);
+    }
+    assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.deepEqual(fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!)), serviceCalls);
+  });
+});
+
+for (const overwrite of [false, true]) void test(`a loaded label collision refuses both paths without touching the foreign job (overwrite=${String(overwrite)})`, launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const foreignPath = join(fixture.root, "foreign", "other-app.plist");
+    const capture = readFileSync(new URL("fixtures/launchd/host-install-running.txt", import.meta.url), "utf8");
+    // Source: retained-HOME launchctl capture, with only the service-level path changed.
+    fixture.launchctl.control.printOverride = (name) => name === fixture.service("sidecar")
+      ? { exitCode: 0, stdout: capture.replace("<SCRATCH>/agents/cairn-smoke-2055.sidecar.plist", foreignPath), stderr: "" }
+      : undefined;
+    const before = await treeBytes(fixture.root);
+    const callCount = fixture.launchctl.calls.length;
+    const outcome = await runInstall({ ...rerun, overwrite, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "a".repeat(64) }, fixture.context);
+    assert.equal(outcome.status, "refused");
+    if (outcome.status === "refused") {
+      assert.ok(outcome.reason.includes(foreignPath), outcome.reason);
+      assert.ok(outcome.reason.includes(fixture.sidecarDefinitionPath), outcome.reason);
+      assert.match(outcome.reason, /other job must be removed by hand/u);
+    }
+    assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.deepEqual(fixture.launchctl.calls.slice(callCount).filter((call) => call[1] === "bootout" || call[1] === "bootstrap"), []);
+  });
+});
+
+void test("host passphrase is printed once, meets the byte minimum, and resides in only the owner-only config", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const config = configSchema.parse(await rawConfig(fixture));
+    const token = config.sidecar.authToken.reveal();
+    assert.ok(Buffer.byteLength(token) >= 16);
+    assert.equal(fixture.output.filter((line) => line.includes(token)).length, 1);
+    assert.equal(Object.values(await treeBytes(fixture.root)).filter((text) => Buffer.from(text, "base64").includes(token)).length, 1);
+    await assertPrivateFixture(fixture.paths.configPath, "file");
+    assert.match(fixture.warnings.join("\n"), /stdout is not a terminal/u);
+    fixture.output.length = 0;
+    await installed(fixture, rerun);
+    assert.ok(!fixture.output.join("\n").includes(token));
+  });
+});
+
+void test("host checklist names local corpus setup, both hostnames, the Access restriction and chosen MCP host", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const output = fixture.output.join("\n");
+    for (const text of ["cloudflared tunnel login", "cloudflared tunnel create cairn", request.uplinkHostname!, "Access application", "only your own email address", "Create no Access application", "/connector", "research-node", "8b. Rerun cairn install --role host after corpus init."]) assert.ok(output.includes(text), text);
+    assert.equal(output.includes("Screen Recording"), false);
+    assert.equal((await rawConfig(fixture)).fleet?.reviewResearchHostNodeId, "research-node");
+    const publisher = JSON.parse(await readFile(fixture.paths.publisherConfigPath, "utf8")) as { remoteUrl: string; canonical: { authoringRoot: string } };
+    assert.equal(publisher.remoteUrl, undefined);
+    for (const path of [fixture.paths.keyPath, `${fixture.paths.keyPath}.pub`, fixture.paths.corpusKnownHostsPath]) await assert.rejects(readFile(path), { code: "ENOENT" });
+    assert.doesNotMatch(output, /deploy key|corpus sync|GitHub/u);
+    assert.equal(publisher.canonical.authoringRoot, fixture.paths.authoringRoot);
+    assert.deepEqual([...fixture.launchctl.loaded].sort(), ["connector", "herdr", "sidecar"].map(fixture.service));
+  });
+});
+
+void test("guided host installs omit the manual checklist while raw installs retain it", async () => {
+  for (const guidedSetup of [true, false, undefined]) await sandbox(async (fixture) => {
+    const outcome = await runInstall(request, { ...fixture.context, host: { ...fixture.context.host,
+      ...(guidedSetup === undefined ? {} : { guidedSetup }),
+    } });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const output = fixture.output.join("\n");
+    assert.equal(output.includes("Run cloudflared tunnel login"), guidedSetup !== true);
+    assert.equal(output.includes("10. Review and research MCP host:"), guidedSetup !== true);
+    assert.equal(output.includes("Recovery: config"), guidedSetup !== true);
+    const windowsOutput: string[] = [];
+    printHostChecklist(await rawConfig(fixture), fixture.paths, (line) => windowsOutput.push(line), "win32", guidedSetup);
+    assert.equal(windowsOutput.includes("Stay signed in to Windows."), guidedSetup === true);
+    assert.equal(windowsOutput.some((line) => line.includes("Run cloudflared tunnel login")), guidedSetup !== true);
+    assert.equal(windowsOutput.some((line) => line.includes("Keep the installing Windows user logged on")), guidedSetup !== true);
+  });
+});
+
+void test("host pure refusals leave every sandbox byte unchanged and create no install lock", async () => {
+  await sandbox(async (fixture) => {
+    const before = await treeBytes(fixture.root);
+    const contexts = [
+      { ...fixture.context, platform: "win32" as const, environment: { ...fixture.context.environment, HOME: "/posix/home" } }, { ...fixture.context, platform: "linux" as const },
+      { ...fixture.context, runningNodeVersion: "v26.0.0" },
+      { ...fixture.context, environment: { ...fixture.context.environment, AIDB_ROOT: fixture.root } },
+      { ...fixture.context, host: { ...fixture.context.host, resolveCli: (command: string) => Promise.resolve({ found: false as const, command, detail: "not present" }) } },
+    ];
+    for (const context of contexts) {
+      const result = await runInstall(request, context);
+      assert.equal(result.status, "refused");
+      assert.deepEqual(await treeBytes(fixture.root), before);
+    }
+    for (const invalid of [{ ...request, browserOrigin: `${request.browserOrigin}/path` }, { ...request, tunnelId: randomUUID() }, { ...request, nodeId: "../escape" }, { ...request, accessTeamDomain: `team.${DOMAIN}` }]) {
+      await assert.rejects(runInstall(invalid, fixture.context));
+      assert.deepEqual(await treeBytes(fixture.root), before);
+    }
+    await rm(join(fixture.context.repositoryRoot, "apps/web/dist/index.html"));
+    const missingBefore = await treeBytes(fixture.root);
+    assert.equal((await runInstall(request, fixture.context)).status, "refused");
+    assert.deepEqual(await treeBytes(fixture.root), missingBefore);
+  });
+});
+
+for (const present of ["claude", "codex"]) void test(`macOS host installs with only ${present}`, launchdOnly, async () => sandbox(async (fixture) => {
+  fixture.launchctl.control.resolveCli = (command) => command === "agy" ? fixtureCliResolver(command) : Promise.resolve(["claude", "codex"].includes(command) && command !== present
+    ? { found: false, command, detail: "not installed" }
+    : { found: true, command, directory: dirname(process.execPath) });
+  const progress: string[] = [];
+  const result = await runInstall(request, { ...fixture.context, progress: { isTerminal: false, write: text => { progress.push(text); } }, host: { ...fixture.context.host,
+    resolveCli: fixture.launchctl.control.resolveCli,
+  } });
+  assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+  assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
+  assert.equal(progress.some(line => /checking (?:windows services|sidecar process)/u.test(line)), false, progress.join(""));
+  fixture.launchctl.control.resolveCli = fixtureCliResolver;
+  // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
+  assert.equal((await runInstall({ ...rerun, restartHerdr: true }, { ...fixture.context, host: { ...fixture.context.host, resolveCli: fixture.launchctl.control.resolveCli } })).status, "written");
+  assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
+}));
+
+void test("missing first-run choices and mutable conflicts leave only the install lock beyond prior files", async () => {
+  await sandbox(async (fixture) => {
+    const before = await treeBytes(fixture.root);
+    const outcome = await runInstall(rerun, fixture.context);
+    assert.equal(outcome.status, "refused");
+    if (outcome.status === "refused") assert.match(outcome.reason, /missing reviewResearchHost/u);
+    const added = Object.keys(await treeBytes(fixture.root)).filter((path) => !(path in before));
+    assert.deepEqual(added, process.platform === "win32" ? [] : ["/state/cairn/install-lock.db"]);
+    assert.equal(fixture.output.length, 0);
+  });
+});
+
+for (const kind of ["dangling", "outside"] as const) void test(`a ${kind} built entry symlink is refused before any write, naming the entry`, { skip: fileSymlinkSkip }, async () => {
+  await sandbox(async (fixture) => {
+    const entry = join(fixture.context.repositoryRoot, "packages/mcp/dist/server.mjs");
+    await rm(entry);
+    const target = join(fixture.root, "outside.mjs");
+    if (kind === "outside") await writeFile(target, "");
+    await symlink(target, entry);
+    const before = await treeBytes(fixture.root);
+    const result = await runInstall(request, fixture.context);
+    assert.equal(result.status, "refused");
+    if (result.status === "refused") assert.ok(result.reason.includes(entry));
+    assert.deepEqual(await treeBytes(fixture.root), before);
+  });
+});
+
+for (const kind of ["dangling", "non-executable"] as const) void test(`a ${kind} external executable is refused before any write, naming its path`, { skip: kind === "non-executable" && process.platform === "win32" ? "Windows has no POSIX executable permission bit" : fileSymlinkSkip }, async () => {
+  await sandbox(async (fixture) => {
+    const executable = join(fixture.root, "external-herdr");
+    const target = join(fixture.root, "external-target");
+    if (kind === "non-executable") await writeFile(target, "", { mode: 0o600 });
+    await symlink(target, executable);
+    const before = await treeBytes(fixture.root);
+    const result = await runInstall({ ...request, herdr: executable }, fixture.context);
+    assert.equal(result.status, "refused");
+    if (result.status === "refused") assert.ok(result.reason.includes(executable));
+    assert.deepEqual(await treeBytes(fixture.root), before);
+  });
+});
+
+void test("host corpus ignores retired repository flags; a foreign or invalid publisher refuses", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const original = await readFile(fixture.paths.publisherConfigPath, "utf8");
+    for (const overwrite of [false, true]) {
+      const result = await runInstall({ ...rerun, corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/other.git`, overwrite }, fixture.context);
+      assert.equal(result.status, "written");
+      assert.equal(await readFile(fixture.paths.publisherConfigPath, "utf8"), original);
+    }
+    await writeFile(fixture.paths.publisherConfigPath, "{}");
+    assert.equal((await runInstall(rerun, fixture.context)).status, "refused");
+    assert.equal(await readFile(fixture.paths.publisherConfigPath, "utf8"), "{}");
+    const saved = JSON.parse(original) as { corpusHome: string; canonical: { host: string; authoringRoot: string } };
+    saved.canonical = { host: "another-host", authoringRoot: join(fixture.root, "saved-authoring") };
+    await writeFile(fixture.paths.publisherConfigPath, JSON.stringify(saved));
+    const config = await rawConfig(fixture);
+    config.paths.corpusRoot = saved.corpusHome;
+    config.corpus = {...config.corpus, authoringRoot: saved.canonical.authoringRoot};
+    await writeFile(fixture.paths.configPath, JSON.stringify(config));
+    for (const overwrite of [false, true]) {
+      await installed(fixture, { ...rerun, overwrite });
+      const reread = JSON.parse(await readFile(fixture.paths.publisherConfigPath, "utf8")) as typeof saved;
+      assert.deepEqual(reread.canonical, saved.canonical);
+      assert.equal((await rawConfig(fixture)).paths.corpusRoot, saved.corpusHome);
+    }
+  });
+});
+
+void test("reruns preserve later corpus, member, Access, routes, passphrase and credential setup with or without overwrite", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const config = await rawConfig(fixture);
+    const credential = await readFile(fixture.paths.credentialPath, "utf8");
+    const token = config.sidecar.authToken;
+    config.corpus = { ...config.corpus, canonicalNodeId: "canonical-node" };
+    config.connector!.corpusPublisher = { nodePath: process.execPath, serverPath: "/custom/server.mjs" };
+    config.connector!.agentRoutes = { codex: { label: "custom", modelProvider: "chosen" } };
+    config.sidecar.fleet!.machines.push({ nodeId: "member-node", credentialPath: join(fixture.root, "member.json") });
+    config.sidecar.access = { operatorEmail: `operator@${DOMAIN}`, teamDomain: `team.${DOMAIN}`, audienceTag: "a".repeat(64) };
+    await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+    for (const overwrite of [false, true]) {
+      await installed(fixture, { ...rerun, overwrite, accessTeamDomain: config.sidecar.access.teamDomain, accessAudienceTag: config.sidecar.access.audienceTag });
+      const next = await rawConfig(fixture);
+      assert.deepEqual(next.corpus, config.corpus);
+      assert.deepEqual(next.connector?.corpusPublisher, config.connector?.corpusPublisher);
+      assert.deepEqual(next.connector?.agentRoutes, config.connector?.agentRoutes);
+      assert.deepEqual(next.sidecar.access, config.sidecar.access);
+      assert.deepEqual(next.sidecar.fleet?.machines, config.sidecar.fleet?.machines);
+      assert.equal(next.sidecar.authToken, token);
+      assert.equal(await readFile(fixture.paths.credentialPath, "utf8"), credential);
+    }
+  });
+});
+
+/** A copy of the installed release at a new folder, as a deploy unpacks the next release beside the old one. */
+async function nextRelease(fixture: Fixture): Promise<InstallContext> {
+  const repositoryRoot = join(fixture.root, "next-release");
+  await cp(fixture.context.repositoryRoot, repositoryRoot, { recursive: true });
+  return { ...fixture.context, repositoryRoot };
+}
+
+/** The publisher as corpus init records it: a copy of the MCP host command. */
+async function recordPublisher(fixture: Fixture): Promise<void> {
+  const config = await rawConfig(fixture);
+  config.connector!.corpusPublisher = { ...config.connector!.corpusMcpHost! };
+  await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+}
+
+const RELEASE_FIELDS = ["sidecar.webBuildDirectory", "connector.corpusMcpHost.serverPath", "connector.corpusPublisher.serverPath"] as const;
+function releaseFields(config: import("@cairn/contract/config").CairnConfigInput): Record<(typeof RELEASE_FIELDS)[number], string | undefined> {
+  return {
+    "sidecar.webBuildDirectory": config.sidecar.webBuildDirectory,
+    "connector.corpusMcpHost.serverPath": config.connector?.corpusMcpHost?.serverPath,
+    "connector.corpusPublisher.serverPath": config.connector?.corpusPublisher?.serverPath,
+  };
+}
+function expectedReleaseFields(repositoryRoot: string): Record<(typeof RELEASE_FIELDS)[number], string> {
+  const server = join(repositoryRoot, "packages", "mcp", "dist", "server.mjs");
+  return { "sidecar.webBuildDirectory": join(repositoryRoot, "apps", "web", "dist"), "connector.corpusMcpHost.serverPath": server, "connector.corpusPublisher.serverPath": server };
+}
+
+for (const overwrite of [false]) void test(`a rerun from a new release folder moves every saved release path to it (overwrite=${String(overwrite)})`, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    await recordPublisher(fixture);
+    const next = await nextRelease(fixture);
+    fixture.output.length = 0;
+    await installed({ ...fixture, context: next }, { ...rerun, overwrite });
+    const moved = expectedReleaseFields(next.repositoryRoot);
+    assert.deepEqual(releaseFields(await rawConfig(fixture)), moved);
+    for (const field of RELEASE_FIELDS) {
+      assert.ok(fixture.output.some((line) => line.includes(field) && line.includes(moved[field])), `no moved line for ${field}: ${fixture.output.join("\n")}`);
+    }
+    assert.deepEqual(await filesNamingOldRelease(fixture.root, fixture.context.repositoryRoot, next.repositoryRoot), []);
+  });
+});
+
+void test("a host refuses to move a running Herdr session before stopping it", launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const before = await treeBytes(fixture.root);
+    const stopCount = herdrStopCount(fixture);
+    // Test contract corrected because: the session change needs --restart-herdr first; the flag path keeps the session guard (CAI-5864).
+    const result = await runInstall({ ...rerun, session: "next-session", overwrite: true, restartHerdr: true }, fixture.context);
+    assert.deepEqual(result, { status: "refused", reason: "Herdr session or config home would change. Stop Herdr and retry." });
+    assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.equal(herdrStopCount(fixture), stopCount);
+  });
+});
+
+void test("the Herdr session guard accepts a legacy start-guard to direct replace only with the same session and config home", async () => {
+  const definitions = (kind: "launchd" | "systemd-user", session: string, configHome: string, legacy = false) => {
+    const words = legacy ? ["/opt/node", "/opt/cairn/headless-herdr-start.js", "--repository-root", "/opt/cairn", "--herdr", "/opt/herdr", "--session", session]
+      : ["/opt/herdr", "--session", session, "server"];
+    return kind === "launchd"
+      ? [{ path: "/agents/cairn.herdr.plist", text: `<plist version="1.0"><dict><key>ProgramArguments</key><array>${words.map((word) => `<string>${word}</string>`).join("")}</array><key>EnvironmentVariables</key><dict><key>XDG_CONFIG_HOME</key><string>${configHome}</string></dict></dict></plist>` }]
+      : [{ path: "/units/cairn.herdr.service", text: `[Service]\nExecStart=${words.map((word) => `"${word}"`).join(" ")}\nEnvironment="XDG_CONFIG_HOME=${configHome}"\n` }];
+  };
+  for (const kind of ["launchd", "systemd-user"] as const) {
+    const running = definitions(kind, "running", "/config", true);
+    const manager = { inspect: () => Promise.resolve({ status: "present", name: "cairn.herdr", definitions: running, loaded: true, running: true }) } as unknown as ServiceManager;
+    const target = kind === "launchd" ? { kind, label: "cairn.herdr" } : { kind, unitName: "cairn.herdr" };
+    const check = herdrRestartCheck(manager, true);
+    assert.equal(await check([{ operation: "replace", spec: { target }, definitions: definitions(kind, "running", "/config") } as unknown as ServicePlan]), undefined);
+    if (kind === "launchd") {
+      const reformatted = running.map((definition) => ({ ...definition, text: plutilStyle(definition.text) }));
+      const relaid = { inspect: () => Promise.resolve({ status: "present", name: "cairn.herdr", definitions: reformatted, loaded: true, running: true }) } as unknown as ServiceManager;
+      assert.equal(await herdrRestartCheck(relaid, true)([{ operation: "replace", spec: { target }, definitions: definitions(kind, "running", "/config") } as unknown as ServicePlan]), undefined,
+        "a running plist plutil relaid out keeps its session and config home");
+    }
+    for (const [session, configHome] of [["other", "/config"], ["running", "/other"]] as const) {
+      const refusal = await check([{ operation: "replace", spec: { target }, definitions: definitions(kind, session, configHome) } as unknown as ServicePlan]);
+      assert.match(refusal ?? "", /^Herdr session or config home would change\. Stop Herdr and retry\./u, `${kind} ${session} ${configHome}`);
+    }
+  }
+});
+
+void test("the Herdr session guard refuses a config-home change for a running Windows task", async () => {
+  const target = { kind: "windows-task", taskName: "cairn.herdr" } as const;
+  const definitions = (configHome: string) => [{
+    path: "cairn.herdr.ps1",
+    text: [
+      `$env:XDG_CONFIG_HOME = '${configHome}'`,
+      "$env:HOME = 'C:/home'",
+      "$programArguments = @('headless-herdr-start.js', '--session', 'running')",
+      "",
+    ].join("\r\n"),
+  }];
+  const manager = { inspect: () => Promise.resolve({
+    status: "present", name: "cairn.herdr", definitions: definitions("C:/config"), loaded: true, running: true,
+  }) } as unknown as ServiceManager;
+  const check = herdrRestartCheck(manager, true);
+  const plan = { operation: "replace", spec: { target } } as const;
+  assert.equal(await check([{ ...plan, definitions: definitions("C:/config") } as unknown as ServicePlan]), undefined);
+  assert.equal(await check([{ ...plan, definitions: definitions("C:/other") } as unknown as ServicePlan]),
+    "Herdr session or config home would change. Stop Herdr and retry.");
+});
+
+function herdrStopCount(fixture: Fixture): number {
+  return fixture.scheduler?.operations.filter((operation) => operation === `replace ${fixture.service("herdr")}`).length
+    ?? fixture.launchctl.calls.filter((call) => call[1] === "bootout" && call[2]?.endsWith(`/${fixture.service("herdr")}`)).length;
+}
+
+/** A saved Claude registration launching the given corpus server, plus a recorder for `cairn mcp` runs triggered by install. */
+function claudeCorpus(serverPath: string, exitCode = 0) {
+  const runs: (readonly string[])[] = [];
+  const owned = { registration: { command: "/usr/bin/env", args: ["-i", "--isolated", "/node", serverPath], env: {} } };
+  const read = () => Promise.resolve({ version: 1, owned } as unknown as RegistrationRecord);
+  return { runs, read, run: (argumentList: readonly string[]) => { runs.push(argumentList); return Promise.resolve(exitCode); } };
+}
+
+void test("a rerun from a new release folder re-registers a Claude corpus registration that names the old bundle", async () => {
+  for (const [exitCode, repointFails] of [[0, false], [1, false], [0, true]] as const) await sandbox(async (fixture) => {
+    await installed(fixture);
+    const old = expectedReleaseFields(fixture.context.repositoryRoot)["connector.corpusMcpHost.serverPath"];
+    const registration = claudeCorpus(old, exitCode);
+    const repointAgentCorpus = () => repointFails ? Promise.reject(new SetupStepFailed("codex MCP cairn-corpus was removed and not added back.")) : Promise.resolve(["codex"]);
+    const outcome = await runInstall(rerun, { ...await nextRelease(fixture), claudeCorpus: registration, repointAgentCorpus });
+    assert.deepEqual(registration.runs, [["install"]]);
+    assert.ok(fixture.output.includes(`Claude corpus registration names ${old}; registering this release`), fixture.output.join("\n"));
+    assert.equal(repointFails ? fixture.warnings.includes("codex MCP cairn-corpus was removed and not added back.") : fixture.output.includes("codex corpus registration named an earlier release; registered this release"), true);
+    assert.equal(outcome.status === "written" && outcome.claudeRegistrationFailed, exitCode === 0 && !repointFails ? undefined : true);
+  });
+});
+
+
+void test("release-shaped paths under some other folder are kept or refused by name, never moved", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const elsewhere = join(fixture.root, "elsewhere");
+    const config = await rawConfig(fixture);
+    config.connector!.corpusPublisher = { nodePath: process.execPath, serverPath: join(elsewhere, "packages", "mcp", "dist", "server.mjs") };
+    await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+    const next = await nextRelease(fixture);
+    for (const overwrite of [false, true]) {
+      await installed({ ...fixture, context: next }, { ...rerun, overwrite });
+      assert.equal((await rawConfig(fixture)).connector?.corpusPublisher?.serverPath, join(elsewhere, "packages", "mcp", "dist", "server.mjs"));
+    }
+    const web = join(elsewhere, "apps", "web", "dist");
+    const changed = await rawConfig(fixture);
+    changed.sidecar.webBuildDirectory = web;
+    await writeFile(fixture.paths.configPath, JSON.stringify(changed, null, 2) + "\n");
+    const outcome = await runInstall(rerun, fixture.context);
+    assert.equal(outcome.status, "refused");
+    if (outcome.status === "refused") assert.ok(outcome.reason.includes(`sidecar.webBuildDirectory requires --overwrite (sidecar.webBuildDirectory is ${web})`), outcome.reason);
+  });
+});
+
+async function tunnel(fixture: Fixture): Promise<HostInstallRequest> {
+  const credentials = join(fixture.root, "empty-tunnel.json");
+  await writeFile(credentials, "");
+  return { ...rerun, tunnelId: randomUUID(), tunnelCredentialsFile: credentials };
+}
+
+void test("tunnel routing is persisted, identical reruns change no byte or job, and hostname changes require overwrite", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    await installed(fixture, await tunnel(fixture));
+    const before = await treeBytes(fixture.root);
+    fixture.launchctl.calls.length = 0;
+    const taskCount = fixture.scheduler?.operations.length;
+    await installed(fixture, rerun);
+    assert.deepEqual(await treeBytes(fixture.root), before);
+    assert.equal(fixture.launchctl.calls.filter((call) => ["bootstrap", "bootout"].includes(call[1]!)).length, 0);
+    if (fixture.scheduler !== undefined) assert.equal(fixture.scheduler.operations.length, taskCount);
+    const changed = { ...rerun, uplinkHostname: `changed.${DOMAIN}` };
+    assert.equal((await runInstall(changed, fixture.context)).status, "refused");
+    assert.deepEqual(await treeBytes(fixture.root), before);
+    await installed(fixture, { ...changed, overwrite: true });
+    assert.ok((await readFile(fixture.paths.tunnelConfigPath, "utf8")).includes(changed.uplinkHostname));
+    if (fixture.scheduler === undefined) assert.ok(fixture.launchctl.calls.some((call) => call[1] === "bootout" && call[2]?.endsWith(`/${fixture.service("tunnel")}`)));
+    else assert.ok(fixture.scheduler.operations.slice(taskCount).includes(`replace ${fixture.service("tunnel")}`));
+  });
+});
+
+/** The job name a task name opens, read from the script the real job reader would hand PowerShell. */
+async function jobOpenedFor(taskName: string): Promise<string> {
+  const opened: string[] = [];
+  const reading = await readTaskJobProcesses(taskName, (_executable, argumentList) => {
+    const script = readFileSync(argumentList.at(-1) ?? "", "utf8");
+    opened.push(...[...script.matchAll(/\$jobName = '([^']+)'/gu)].map((match) => match[1]!));
+    return Promise.resolve({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify({ status: "read", job: "absent" })}\n`, stderr: "" });
+  });
+  assert.deepEqual(reading, { job: "absent" });
+  assert.equal(opened.length, 1, `job reads for ${taskName}: ${opened.join(", ")}`);
+  return opened[0]!;
+}
+
+void test("a sandboxed host install resolves no production task or Global job name", async () => {
+  const productionTunnel = `${HOST_INSTALL_SERVICE_PREFIX}tunnel`;
+  assert.deepEqual(hostServiceTarget({ platform: "win32", servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, "tunnel"), { kind: "windows-task", taskName: productionTunnel });
+  assert.equal(await jobOpenedFor(productionTunnel), "Global\\cairn-task-cairn.tunnel");
+  await sandbox(async (fixture) => {
+    const taskNames = new Set<string>();
+    const seen = (target: ServiceTarget) => { taskNames.add(serviceName(target).toLowerCase()); };
+    const base = fixture.context.host!.manager!;
+    const manager: ServiceManager = { ...base,
+      render: (spec) => { seen(spec.target); return base.render(spec); },
+      inspect: (target) => { seen(target); return base.inspect(target); },
+      register: (spec, apply) => { seen(spec.target); return base.register(spec, apply); },
+      replace: (spec, ...rest) => { seen(spec.target); return base.replace(spec, ...rest); },
+      remove: (target, expected) => { seen(target); return base.remove(target, expected); },
+      start: (target, expected) => { seen(target); return base.start(target, expected); },
+    };
+    const tunnelStrays = (input: TunnelStrayInput) => { input.taskNames.forEach((name) => taskNames.add(name)); return Promise.resolve({ outcomes: [], reported: [] }); };
+    const recorded = { ...fixture, context: { ...fixture.context, host: { ...fixture.context.host, manager, tunnelStrays } } };
+    await installed(recorded);
+    await installed(recorded, await tunnel(fixture));
+    const scope = fixture.service("");
+    const names = [...taskNames, ...await Promise.all([...taskNames].map(jobOpenedFor))];
+    assert.ok(names.includes(`Global\\cairn-task-${fixture.service("tunnel")}`), names.join(", "));
+    const production = (name: string) => name.startsWith(HOST_INSTALL_SERVICE_PREFIX) || name.startsWith(`Global\\cairn-task-${HOST_INSTALL_SERVICE_PREFIX}`);
+    assert.deepEqual(names.filter((name) => production(name) || (name.startsWith("Global\\") && !name.includes(scope))), []);
+  });
+});
+
+void test("named sessions retain both matching sockets and the herdr session argument", launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture, { ...request, session: "test-session" });
+    await installed(fixture, rerun);
+    const config = configSchema.parse(await rawConfig(fixture));
+    assert.ok(config.daemon.stateFeedUrl.includes("/sessions/test-session/"));
+    assert.ok(config.connector!.daemon.clientSocketUrl.includes("/sessions/test-session/"));
+    const definition = await readFile(join(fixture.agents, `${fixture.service("herdr")}.plist`), "utf8");
+    assert.ok(definition.includes("<string>--session</string><string>test-session</string>"));
+  });
+});
+
+void test("whole-definition ownership refuses a changed tunnel config or herdr session and ignores backup jobs", launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture, { ...request, session: "owned-session" });
+    await installed(fixture, await tunnel(fixture));
+    const backupDirectory = join(fixture.paths.cairnState, "backup", "canonical");
+    await mkdir(backupDirectory, { recursive: true });
+    await writeFile(join(backupDirectory, "job.json"), renderJob({ role: "canonical", nodeId: "host-node", repository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/backup.git`, configPath: fixture.paths.configPath, inboxPath: join(fixture.root, "inbox"), stores: [{ name: "store", path: resolveTaskLedgerPath(fixture.context.environment) }], sshKeyPath: fixture.paths.keyPath, knownHostsPath: join(backupDirectory, "known_hosts"), intervalSeconds: 300, localRemote: null }));
+    await installed(fixture, rerun); assert.deepEqual(Object.keys((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord).services).sort(), ["connector", "herdr", "sidecar", "tunnel"].map(fixture.service));
+    for (const [service, from, to] of [["tunnel", fixture.paths.tunnelConfigPath, "/other/cloudflared.yml"], ["herdr", "owned-session", "foreign-session"]]) {
+      const path = join(fixture.agents, `${fixture.service(service!)}.plist`);
+      const original = await readFile(path, "utf8");
+      const edited = original.replace(from!, to!);
+      assert.notEqual(edited, original);
+      await writeFile(path, edited);
+      const refusal = await runInstall(rerun, fixture.context);
+      assert.equal(refusal.status, "refused");
+      if (refusal.status === "refused") assert.match(refusal.reason, /service-modified/u);
+      assert.equal(await readFile(path, "utf8"), edited);
+      if (service === "herdr") fixture.launchctl.loaded.delete(fixture.service("herdr"));
+      // Test contract corrected because: adopting a modified Herdr replaces it, which now needs --restart-herdr; --overwrite alone refuses (CAI-5864).
+      if (service === "herdr") {
+        const unflagged = await runInstall({ ...rerun, overwrite: true }, fixture.context);
+        assert.equal(unflagged.status === "refused" ? unflagged.reasonCode?.cause : undefined, "not-owned");
+      }
+      await installed(fixture, { ...rerun, overwrite: true, restartHerdr: service === "herdr" });
+      const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as { services: Record<string, { adopted: boolean }> };
+      assert.equal(record.services[fixture.service(service!)]?.adopted, true);
+    }
+  });
+});
+
+void test("a foreign service refuses, an unreadable service refuses, and a stale herdr socket cannot be overwritten", launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    await mkdir(fixture.agents, { recursive: true });
+    await writeFile(fixture.sidecarDefinitionPath, "foreign definition");
+    const refusal = await runInstall(request, fixture.context);
+    assert.equal(refusal.status, "refused");
+    if (refusal.status === "refused") assert.match(refusal.reason, /service-not-owned/u);
+    await writeFile(fixture.sidecarDefinitionPath, "");
+    assert.equal((await runInstall({ ...request, overwrite: true }, fixture.context)).status, "refused");
+    await rm(fixture.sidecarDefinitionPath);
+    const socket = join(fixture.paths.herdr, "herdr.sock");
+    await mkdir(dirname(socket), { recursive: true });
+    await writeFile(socket, "stale socket");
+    assert.equal((await runInstall({ ...request, overwrite: true }, fixture.context)).status, "refused");
+  });
+});
+
+void test("CAI-6033: a dead herdr socket left by a stopped Herdr does not block install, and a live listener still refuses", launchdOnly, async () => {
+  await sandbox(async (fixture) => {
+    const socket = join(fixture.paths.herdr, "herdr.sock");
+    await deadSocket(socket);
+    await installed(fixture);
+    assert.equal(decodeURIComponent(new URL(configSchema.parse(await rawConfig(fixture)).daemon.stateFeedUrl).pathname), socket);
+  }, SOCKET_FIXTURE_PARENT);
+  await sandbox(async (fixture) => {
+    const socket = join(fixture.paths.herdr, "herdr.sock");
+    const server = await liveSocket(socket);
+    try {
+      const refusal = await runInstall(request, fixture.context);
+      assert.match(refusal.status === "refused" ? refusal.reason : "", /herdr socket already exists/u);
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+  }, SOCKET_FIXTURE_PARENT);
+});
+
+void test("a supervisor registration failure on the second service names its cause and retains unfinished application", async () => {
+  await sandbox(async (fixture) => {
+    fixture.launchctl.bootstrapFailureLabels.add(fixture.service("herdr"));
+    const result = await runInstall(request, fixture.context);
+    assert.equal(result.status, "refused");
+    if (result.status === "refused") assert.ok(result.reason.includes(`service ${fixture.service("herdr")}: register failed; inspection absent; supervisor outcome failed${fixture.scheduler === undefined ? " at bootstrap" : ";"}`), result.reason);
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/host-install-record.ts").InstallRecord;
+    assert.deepEqual(record.pendingRestarts, ["herdr", "connector"].map(fixture.service));
+    assert.equal(record.services[fixture.service("sidecar")]!.pending, null);
+    assert.ok(record.services[fixture.service("sidecar")]!.appliedDigest !== null);
+    assert.ok(record.services[fixture.service("herdr")]!.pending !== null);
+    assert.equal(record.services[fixture.service("herdr")]!.recorded, null);
+    assert.equal(record.services[fixture.service("connector")]!.pending, null);
+    assert.equal(record.services[fixture.service("connector")]!.recorded, null);
+    fixture.launchctl.bootstrapFailureLabels.clear();
+    await installed(fixture, rerun);
+    const recovered = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/host-install-record.ts").InstallRecord;
+    assert.deepEqual(recovered.pendingRestarts, []);
+  });
+});
+
+void test("configuration changes restart kept definitions, and interruption after config commit is recovered on rerun", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const definition = () => fixture.scheduler === undefined ? readFile(fixture.sidecarDefinitionPath, "utf8")
+      : Promise.resolve(fixture.scheduler.tasks.get(fixture.service("sidecar"))![1]!.text);
+    const oldDefinition = await definition();
+    let committed = false;
+    const failing = {
+      ...fixture.context,
+      writeOperations: {
+        ...nodeConfigWriteOperations,
+        async commitReplacing(temporary: string, target: string) {
+          if (target === fixture.paths.recordPath && committed) throw new Error("simulated config/restart interruption");
+          await nodeConfigWriteOperations.commitReplacing(temporary, target);
+          if (target === fixture.paths.configPath) committed = true;
+        },
+      },
+    };
+    const access = { ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) };
+    assert.equal((await runInstall(access, failing)).status, "refused");
+    assert.ok((await rawConfig(fixture)).sidecar.access !== undefined);
+    fixture.launchctl.calls.length = 0;
+    const taskCount = fixture.scheduler?.operations.length;
+    await installed(fixture, rerun);
+    assert.equal(await definition(), oldDefinition);
+    if (fixture.scheduler === undefined) assert.ok(fixture.launchctl.calls.some((call) => call[1] === "bootout" && call[2]?.endsWith(`/${fixture.service("sidecar")}`)));
+    else assert.ok(fixture.scheduler.operations.slice(taskCount).includes(`replace ${fixture.service("sidecar")}`));
+  });
+});
+
+void test("empty and truncated host credentials refuse before any secret output", async () => {
+  await sandbox(async (fixture) => {
+    await mkdir(dirname(fixture.paths.credentialPath), { recursive: true, mode: 0o700 });
+    for (const text of ["", "{", JSON.stringify({ nodeId: "other-node", secret: "x".repeat(32) })]) {
+      await writeFile(fixture.paths.credentialPath, text);
+      assert.equal((await runInstall(request, fixture.context)).status, "refused");
+      assert.equal(fixture.output.length, 0);
+    }
+    await rm(fixture.paths.credentialPath);
+    await installed(fixture);
+  });
+});
+
+void test("empty, malformed and invalid install records refuse by path without changing prior bytes", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    for (const text of ["", "{", JSON.stringify({ version: 1, services: {}, pendingRestarts: ["unknown"], tunnelDigest: null })]) {
+      await writeFile(fixture.paths.recordPath, text);
+      const before = await treeBytes(fixture.root);
+      const result = await runInstall(rerun, fixture.context);
+      assert.equal(result.status, "refused");
+      if (result.status === "refused") assert.ok(result.reason.includes(fixture.paths.recordPath));
+      assert.deepEqual(await treeBytes(fixture.root), before);
+    }
+  });
+});
+
+void test("the install lock refuses concurrent writers and the temp sweep leaves unrelated names", async () => {
+  await sandbox(async (fixture) => {
+    const lock = await tryTakeRunLock(fixture.paths.lockPath);
+    assert.equal(lock.kind, "held");
+    if (lock.kind !== "held") return;
+    try {
+      const result = await runInstall(request, fixture.context);
+      assert.deepEqual(result, { status: "refused", reason: "install-running" });
+    } finally { lock.lock.release(); }
+    await mkdir(dirname(fixture.paths.configPath), { recursive: true });
+    const unrelated = `${fixture.paths.configPath}.keep.tmp`;
+    const priorWriterTemp = `${fixture.paths.configPath}.123.${randomUUID()}.tmp`;
+    await writeFile(unrelated, "keep");
+    await writeFile(priorWriterTemp, "prior writer");
+    await installed(fixture);
+    assert.equal(await readFile(unrelated, "utf8"), "keep");
+    if (process.platform === "win32") assert.equal(await readFile(priorWriterTemp, "utf8"), "prior writer");
+    else await assert.rejects(readFile(priorWriterTemp));
+  });
+});
+
+void test("readiness checks every kept service and refuses a connector miss without claiming success", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    let count = 0;
+    let agentKinds: ReadinessInputs["agentKinds"] | undefined;
+    const context = { ...fixture.context, host: { ...fixture.context.host, readiness: (inputs: ReadinessInputs) => {
+      agentKinds = inputs.agentKinds;
+      count = inputs.services.length;
+      return Promise.resolve({ ready: false as const, reason: "connector not ready; missing spawn capabilities" });
+    } } };
+    const result = await runInstall(rerun, context);
+    assert.deepEqual(agentKinds, ["claude", "codex"]);
+    assert.equal(count, 3);
+    assert.equal(result.status, "refused");
+    assert.ok(!fixture.output.some((line) => line.includes("public hostnames work")));
+  });
+});
+
+for (const failure of ["config-commit", "registration", "readiness"] as const) void test(`post-mint ${failure} failure refuses without leaking a secret`, async () => {
+  await sandbox(async (fixture) => {
+    let token = "";
+    const sentinel = randomUUID();
+    const fail = () => { throw new Error(token || sentinel); };
+    const context: InstallContext = {
+      ...fixture.context,
+      host: {
+        ...fixture.context.host,
+        readiness: () => {
+          if (failure === "readiness") fail();
+          return Promise.resolve({ ready: true });
+        },
+      },
+      writeOperations: {
+        ...nodeConfigWriteOperations,
+        async writeNewFile(path: string, text: string) {
+          if (path.startsWith(`${fixture.paths.configPath}.`)) token = (JSON.parse(text) as { sidecar: { authToken: string } }).sidecar.authToken;
+          await nodeConfigWriteOperations.writeNewFile(path, text);
+        },
+        async commitWithoutReplacing(temporary: string, target: string) {
+          if (failure === "config-commit" && target === fixture.paths.configPath) fail();
+          await nodeConfigWriteOperations.commitWithoutReplacing(temporary, target);
+        },
+      },
+    };
+    if (failure === "registration") fixture.launchctl.control.afterBootstrap = () => Promise.reject(new Error(token));
+    const result = await runInstall(request, context);
+    assert.equal(result.status, "refused");
+    assert.ok(!JSON.stringify(result).includes(sentinel));
+    if (token !== "") {
+      assert.ok(!JSON.stringify(result).includes(token));
+      assert.ok(!JSON.stringify(fixture.launchctl.calls).includes(token));
+      if (fixture.scheduler !== undefined) assert.ok(!JSON.stringify([...fixture.scheduler.tasks.values()]).includes(token));
+      assert.equal(fixture.output.filter((line) => line.includes(token)).length, failure === "config-commit" ? 0 : 1);
+      const files = await treeBytes(fixture.root);
+      for (const [path, bytes] of Object.entries(files)) if (path !== fixture.paths.configPath.slice(fixture.root.length)) assert.ok(!Buffer.from(bytes, "base64").includes(token), path);
+    } else assert.equal(fixture.output.length, 0);
+  });
+});
+
+void test("host argument parsing carries every explicit option and leaves stored choices unset on reruns", () => {
+  const id = randomUUID();
+  const flags = ["install", "--role", "host", "--browser-origin", request.browserOrigin!, "--uplink-hostname", request.uplinkHostname!, "--corpus-repository", request.corpusRepository!, "--review-research-host", "research-node", "--tunnel-id", id, "--tunnel-credentials-file", "/tmp/credentials.json", "--access-team-domain", `team.${DOMAIN}`, "--access-audience-tag", "d".repeat(64), "--session", "named", "--herdr", "/tmp/herdr", "--cloudflared", "/tmp/cloudflared"];
+  const parsed = parseInstallArguments(flags, "host-node");
+  assert.equal(parsed.role, "host");
+  if (parsed.role === "host") assert.deepEqual(parsed, { ...request, nodeIdDefaulted: true, tunnelId: id, tunnelCredentialsFile: "/tmp/credentials.json", accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "d".repeat(64), session: "named", herdr: "/tmp/herdr", cloudflared: "/tmp/cloudflared" });
+  assert.deepEqual(parseInstallArguments(["install", "--role", "host"], "host-node"), { ...rerun, nodeIdDefaulted: true });
+});
+
+void test("CAI-3088: an install registers and replaces services only while it holds the shared install lock", async () => {
+  await sandbox(async (fixture) => {
+    const host = fixture.context.host;
+    assert.ok(host?.manager !== undefined);
+    const base = host.manager;
+    const states: string[] = [];
+    const probe = async (): Promise<void> => {
+      const attempt = await tryTakeRunLock(fixture.paths.lockPath);
+      states.push(attempt.kind);
+      if (attempt.kind === "held") attempt.lock.release();
+    };
+    const manager: typeof base = {
+      ...base,
+      register: async (spec) => { await probe(); return base.register(spec); },
+      replace: async (spec, beforeStop) => { await probe(); return base.replace(spec, beforeStop); },
+      remove: async (target) => { await probe(); return base.remove(target); },
+    };
+    const outcome = await runInstall(request, { ...fixture.context, host: { ...host, manager } });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.ok(states.length > 0, "the install changed no service");
+    assert.deepEqual([...new Set(states)], ["busy"]);
+  });
+});
+
+void test("macOS host setup registers one Antigravity pair and refuses a changed approved executable", launchdOnly, async () => sandbox(async fixture => {
+  const tools = join(fixture.root, "agy tools");
+  await mkdir(tools, { mode: 0o700 });
+  const paths = { binary: join(tools, "agy"), launcher: join(tools, "agy-launcher") };
+  const executable = "#!/bin/sh\nexit 0\n";
+  for (const path of Object.values(paths)) await writeFile(path, executable, { mode: 0o700 });
+  const discoveries: string[] = [];
+  fixture.launchctl.control.proveAntigravity = true;
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli(command: string) {
+    if (command !== "agy" && command !== "agy-launcher") return fixtureCliResolver(command);
+    discoveries.push(command);
+    return Promise.resolve({ found: true as const, command, directory: tools, executable: join(tools, command) });
+  } } };
+  const outcome = await runInstall(request, context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.deepEqual(discoveries, ["agy", "agy-launcher"]);
+  const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(saved.antigravityPaths, paths);
+  for (const name of ["connector", "herdr"].map(fixture.service)) {
+    const definition = saved.services[name]?.recorded?.[0]?.text;
+    assert.ok(definition?.includes(`<key>CAIRN_AGY_PATH</key><string>${paths.binary}</string>`));
+    assert.ok(definition?.includes(`<key>CAIRN_AGY_LAUNCHER_PATH</key><string>${paths.launcher}</string>`));
+  }
+  await writeFile(`${paths.binary}.next`, executable, { mode: 0o700 });
+  const manager = fixture.launchctl.manager;
+  await manager.remove({ kind: "launchd", label: fixture.service("herdr") });
+  const changed = await runInstall(rerun, { ...context, host: { ...context.host, manager: { ...manager, async register(spec, apply) {
+    if (spec.target.kind === "launchd" && spec.target.label === fixture.service("herdr")) await rename(`${paths.binary}.next`, paths.binary);
+    return manager.register(spec, apply);
+  } } } });
+  assert.equal(changed.status, "refused");
+  assert.match(changed.reason, /Antigravity paths changed/u);
+}));

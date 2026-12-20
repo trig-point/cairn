@@ -1,0 +1,35 @@
+
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;153;153;153mv2.1.291[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;153;153;153mSonnet 5.5 with high effort · Claude Max[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;153;153;153m/…/project[0m
+
+[0m[38;2;255;193;7m⚠ Your login expires in 1 day[0m[38;2;153;153;153m · run /login to renew[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mI am testing how a long question menu renders. Read ask-width.json in this directory and ask me that question [0m[48;2;55;55;55m       [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55myourself with the AskUserQuestion tool, passing the file contents as the input unchanged. I will pick an option.[0m[48;2;55;55;55m     [0m
+
+  [0m[38;2;153;153;153mRead [0m[1m[38;2;153;153;153m1[0m[38;2;153;153;153m file [0m
+[0m[38;2;153;153;153m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;0;0;0m[48;2;177;185;249m ☐ Width probe [0m
+
+[0m[2m│ [0m[1m[38;2;255;255;255mThe M1 tester runs proved key creation import and the narrow keychain update but never proved that codesign can use a[0m
+[0m[2m│ [0m[1m[38;2;255;255;255mso this blocks beta 0.1. What should beta 0.1 do?[0m
+
+[0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mMove it to 0.2[0m
+     [0m[38;2;153;153;153mTesters grant Screen Recording by hand.[0m
+  [0m[38;2;153;153;153m2. [0mAllow a dialog
+     [0m[38;2;153;153;153mThe runbook warns about one keychain dialog.[0m
+  [0m[38;2;153;153;153m3. Type something.[0m
+[0m[38;2;153;153;153m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  4. Chat about this
+
+[0m[38;2;153;153;153mEnter to select · ↑/↓ to navigate · Esc to cancel[0m
+
+
+
+
+
+
+
+
+                                                                    

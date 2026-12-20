@@ -1,0 +1,15 @@
+{
+  "capturedFrom": "the Windows host's WSL Ubuntu, systemd 259, 2026-09-28, smoke-3-full call 39",
+  "call": [
+    "systemctl",
+    "--user",
+    "disable",
+    "--now",
+    "--",
+    "cairn-lane-smoke-cai-2058.timer",
+    "cairn-lane-smoke-cai-2058.service"
+  ],
+  "exitCode": 0,
+  "stdout": "",
+  "stderr": "Removed '/home/cairn-agent/.config/systemd/user/timers.target.wants/cairn-lane-smoke-cai-2058.timer'.\nDisabling 'cairn-lane-smoke-cai-2058.service', but its triggering units are still active:\ncairn-lane-smoke-cai-2058.timer\n"
+}

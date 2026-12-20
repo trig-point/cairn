@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ClientMessage, TranscriptPageMessage } from "@cairn/contract";
+import { isValidAgentName } from "@cairn/contract";
+import { checkPlaneAgent, planeAgentCheckName } from "../src/setup-plane-agent.ts";
+import { openPlaneConnection, type OpenPlaneConnection } from "../src/setup-plane-client.ts";
+import { REMOTE_NODE, startFakePlane, type FakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
+import { SteppedClock } from "./support/setup-clock.mts";
+import { parseSetupPlaneReport } from "../src/setup-final-types.ts";
+
+const INPUT = { machine: REMOTE_NODE, kind: "codex", workingDirectory: "C:/cairn" } as const;
+const NONCE = "test-unique";
+const MARKER = `CAIRN_CHECK_${NONCE}`;
+const SOCKET_TEST = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+const GONE = { type: "agent.gone", nodeId: INPUT.machine, agentId: "agent-lane", occurrenceId: "occurrence-lane",
+  sessionId: "session-lane", paneId: "w9:p1", reason: "pane-closed" } as const;
+type Item = TranscriptPageMessage["items"][number];
+function reply(overrides: Partial<Extract<Item, { kind: "agent" | "you" }>> = {}): Item {
+  return { itemId: "answer", revision: 0, recordedAt: null, kind: "agent", text: MARKER,
+    clip: { clipped: false }, abandoned: false, ...overrides };
+}
+type World = Readonly<{ plane: FakePlane; runtime: Parameters<typeof checkPlaneAgent>[2] }>;
+async function withPlane(options: Partial<FakePlaneOptions>, body: (world: World) => Promise<void>): Promise<void> {
+  const plane = await startFakePlane({ statuses: [{ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available" }],
+    transcript: { items: [reply()] }, ...options });
+  try { await body({ plane, runtime: { nonce: () => NONCE, signal: AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS),
+      loadEndpoint: () => Promise.resolve(plane.endpoint), pause: () => Promise.reject(new Error("No exact assistant reply")) } });
+  } finally { await plane.close(); }
+}
+function failure(result: Awaited<ReturnType<typeof checkPlaneAgent>>, stage: string, reason: string): void {
+  assert.equal(result.ok, false, JSON.stringify(result)); assert.equal(result.stage, stage, result.reason);
+  assert.ok(result.reason?.startsWith(`${INPUT.machine} ${INPUT.kind} ${stage}:`), result.reason); assert.ok(result.reason?.includes(reason), result.reason);
+}
+function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>[] { return plane.received.filter(message => message.type === "agent.kill"); }
+function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
+
+
+void test("Codex waits for its exact brief reply and a fresh waiting reading before one marker", SOCKET_TEST, async () => {
+  const items = [reply({ kind: "you", text: "READY" }), reply({ text: "READY extra" }),
+    reply({ text: "READY", abandoned: true }), reply({ text: "READY", clip: { clipped: true, shownBytes: 5, totalBytes: 10 } })];
+  await withPlane({ readingAfterBrief: "running", briefTranscript: { items } }, async ({ plane, runtime }) => {
+    const { promise: paused, resolve: observedPause } = Promise.withResolvers<void>();
+    const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
+    const { promise: waiting, resolve: observedWait } = Promise.withResolvers<void>();
+    const open: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => {
+        const pending = connection.waitFor(match, waitSignal, fromIndex);
+        if (items.some(item => item.kind === "agent" && item.text === "READY" && !item.abandoned && !item.clip.clipped) && fromIndex !== undefined) observedWait();
+        return pending;
+      } };
+    };
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane: open, pause: () => { observedPause(); return resumed; } });
+    await Promise.race([paused, pending.then(result => assert.fail(`Check finished before READY: ${JSON.stringify(result)}`))]);
+    assert.equal(markers(plane).length, 0);
+    items.push(reply({ text: "READY", itemId: "brief-answer" }));
+    resume();
+    await Promise.race([waiting, pending.then(result => assert.fail(`Check finished while running: ${JSON.stringify(result)}`))]);
+    assert.equal(markers(plane).length, 0);
+    plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "waiting" });
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason); assert.equal(markers(plane).length, 1);
+    assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(result.evidence.filter(frame => frame.type === "transcript.page").length, 2);
+  });
+});
+
+void test("Claude's immediate brief reply still completes with one marker", SOCKET_TEST, async () => withPlane({}, async ({ plane, runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, runtime);
+  assert.equal(result.ok, true, result.reason); assert.equal(markers(plane).length, 1);
+  assert.equal(plane.received.filter(message => message.type === "transcript.read").length, 2);
+}));
+
+for (const [name, briefTranscript, reason] of [
+  ["unanswered", { items: [] }, "No exact assistant reply"],
+  ["unreadable", "error", "Cannot read this agent's reply"],
+  ["wrong session", { items: [reply({ text: "READY" })], sessionId: "other-session" }, "Cannot read this agent's reply"],
+  ["departed", "gone", "Agent exited before replying"],
+  ["cancelled", { items: [] }, "Brief cancelled"],
+  ["changed session", { items: [reply({ text: "READY" })] }, "Initial brief session changed"],
+  ["blocked", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (blocked)"],
+  ["question", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (question)"],
+] as const) void test(`${name} brief fails before any marker`, SOCKET_TEST, async () => withPlane({ briefTranscript,
+  ...(name === "blocked" || name === "question" ? { readingAfterBrief: name } : {}),
+  ...(name === "changed session" ? { readingAfterBrief: "waiting", sessionAfterBrief: "other-session", kill: "refused" } : {}) }, async ({ plane, runtime }) => {
+  const controller = new AbortController();
+  const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: AbortSignal.any([runtime.signal!, controller.signal]),
+    ...(name === "cancelled" ? { pause: () => { controller.abort(new Error("Brief cancelled")); return Promise.resolve(); } } : {}) });
+  failure(result, "brief", reason);
+  assert.equal(parseSetupPlaneReport({ version: 1, ok: false, machines: [], results: [result],
+    failure: { machine: INPUT.machine, kind: INPUT.kind, stage: result.stage, reason: result.reason } }, []).failure?.stage, "brief");
+  assert.equal(markers(plane).length, 0); assert.equal(result.reason?.includes("do not resend"), false);
+  assert.equal(result.cleanup, name === "changed session" ? "unconfirmed" : "gone", result.cleanupReason);
+}));
+
+void test("generated run names satisfy Herdr's constraint and differ across full UUID nonces", SOCKET_TEST, async () => {
+  const names = new Set<string>();
+  for (const nonce of [undefined, "46dfabb2-7e20-4c60-a1a2-adaa44d8b8d4", "46dfabb2-7e20-4c60-a1a2-adaa44d8b8d5"]) {
+    const items: Item[] = [];
+    await withPlane({ transcript: { items }, onRequest: message => {
+      if (message.type === "session.prompt" && message.prompt.startsWith("Reply with exactly ")) {
+        items.push(reply({ text: message.prompt.slice("Reply with exactly ".length, -". Do not use tools.".length) }));
+      }
+    } }, async ({ plane, runtime }) => {
+      const ports = { ...runtime };
+      delete ports.nonce;
+      const result = await checkPlaneAgent(INPUT, {}, { ...ports, ...(nonce === undefined ? {} : { nonce: () => nonce }) });
+      assert.equal(result.ok, true, result.reason); assert.equal(result.cleanup, "gone");
+      assert.equal(isValidAgentName(result.name), true, result.name); assert.equal(names.has(result.name), false, result.name);
+      names.add(result.name);
+      const spawn = plane.received.find(frame => frame.type === "agent.spawn");
+      assert.equal(spawn?.name, result.name); assert.equal(result.name.length, 32);
+      if (nonce !== undefined) assert.equal(result.name, planeAgentCheckName(nonce));
+    });
+  }
+  assert.equal(names.size, 3);
+});
+
+void test("same-machine check stays on the plane and requires one exact assistant reply plus matching gone", SOCKET_TEST, async () => withPlane({ leaseEpoch: 17 }, async ({ plane, runtime }) => {
+  const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+    const connection = await openPlaneConnection(endpoint, signal);
+    return { ...connection, send(message) {
+      if (message.type === "lease.claim" && message.requestId.startsWith("setup-check-prompt-claim")) {
+        plane.broadcast({ type: "lease.granted", requestId: message.requestId, ownerId: "another-owner", nodeId: INPUT.machine,
+          sessionId: GONE.sessionId, epoch: 5, expiresAt: "2026-10-19T18:00:00.000Z" });
+      }
+      connection.send(message);
+    } };
+  };
+  const result = await checkPlaneAgent(INPUT, {}, { ...runtime, openPlane });
+  assert.equal(result.ok, true, result.reason); assert.equal(result.cleanup, "gone");
+  assert.deepEqual(result.evidence.map(frame => frame.type), ["agent.spawned", "agent.state", "transcript.page", "transcript.page", "agent.kill.ack", "agent.gone"]);
+  assert.equal(plane.received.filter(frame => frame.type === "agent.spawn").length, 1);
+  assert.equal(plane.received.filter(frame => frame.type === "session.prompt").length, 2); assert.equal(kills(plane).length, 1);
+  const marker = markers(plane)[0];
+  assert.partialDeepStrictEqual(marker, { type: "session.prompt", epoch: 17 });
+  assert.ok(marker !== undefined && !("takeover" in marker));
+  const promptIndex = plane.received.indexOf(marker);
+  const claim = plane.received[promptIndex - 1];
+  assert.partialDeepStrictEqual(claim, { type: "lease.claim", sessionId: GONE.sessionId });
+  assert.match(claim!.requestId, /^setup-check-prompt-claim-[0-9a-f-]+$/u);
+}));
+
+for (const [stage, options, reason] of [
+  ["start", { spawn: "failed" }, "spawn not started"],
+  ["prompt", { checkPromptError: true }, "not-found: Prompt refused (error); do not resend."],
+  ["prompt", { checkPromptError: "pending" }, "prompt delivery unconfirmed after 15000 ms: Enter sent; activity not observed. (prompt.pending); do not resend."],
+  ["reply", { transcript: "error" }, "reply read answered error not-found: Reader unavailable"],
+  ["kill", { kill: "refused" }, "Kill was refused"],
+  ["gone", { kill: "stalled" }, "Agent departure was not confirmed"],
+] as const) {
+  void test(`${stage} failure names machine, kind and stage`, SOCKET_TEST, async () => withPlane(options, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    failure(result, stage, reason);
+    if (stage === "reply" || stage === "kill") assert.ok(result.evidence.some(frame => frame.type === "error" && frame.code === "not-found"));
+    if (stage === "prompt") {
+      assert.equal(result.reason, `${INPUT.machine} ${INPUT.kind} prompt: ${reason}`);
+      const promptReply = result.evidence.findLast(frame => "requestId" in frame && frame.requestId === "setup-check-prompt");
+      assert.equal(promptReply?.type, options.checkPromptError === "pending" ? "prompt.pending" : "error");
+      const screen = result.evidence.find(frame => frame.type === "pane.recent");
+      assert.equal(screen?.text, "hello from remote\n");
+      assert.ok(result.evidence.indexOf(screen) < result.evidence.findIndex(frame => frame.type === "agent.kill.ack"));
+      assert.equal(plane.received.filter(frame => frame.type === "session.prompt" && frame.requestId === "setup-check-prompt").length, 1);
+      assert.equal(result.cleanup, "gone", result.cleanupReason);
+    }
+  }));
+}
+
+void test("failed initial brief reports start and cleans up using the latest state session", SOCKET_TEST, async () => withPlane({ initialBriefError: true }, async ({ plane, runtime }) => {
+  const result = await checkPlaneAgent(INPUT, {}, runtime);
+  failure(result, "start", "Initial brief refused");
+  assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
+  assert.equal(kills(plane)[0]?.sessionId, GONE.sessionId);
+}));
+
+void test("cancellation while waiting for a reply still kills the created occurrence", SOCKET_TEST, async () => withPlane({ transcript: { items: [reply({ kind: "you" })] } }, async ({ runtime }) => {
+  const controller = new AbortController();
+  const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: controller.signal,
+    pause: () => { const reason = new Error("Reply cancelled"); controller.abort(reason); return Promise.reject(reason); } });
+  failure(result, "reply", "Reply cancelled");
+  assert.equal(result.cleanup, "gone", result.cleanupReason);
+}));
+
+void test("a probe still starting at 45 seconds reaches waiting within the 60 second prompt-stall budget", SOCKET_TEST, async () => withPlane({ spawn: "at-prompt-starting" }, async ({ plane, runtime }) => {
+  const clock = new SteppedClock();
+  let observed!: () => void;
+  const armed = new Promise<void>(resolve => { observed = resolve; });
+  const open: OpenPlaneConnection = async (endpoint, signal) => {
+    const connection = await openPlaneConnection(endpoint, signal);
+    return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+      const result = match(message);
+      if (message.type === "agent.state" && message.state === "starting" && message.inputReady === true && clock.callbacks.size === 1) observed();
+      return result;
+    }, waitSignal, fromIndex) };
+  };
+  const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane: open, promptStallClock: clock });
+  await Promise.race([armed, pending.then(result => assert.fail(`Probe finished before its stall timer armed: ${JSON.stringify(result)}`))]);
+  clock.advance(45_000);
+  plane.broadcast({ type: "agent.state", nodeId: INPUT.machine, agentId: GONE.agentId, occurrenceId: GONE.occurrenceId,
+    sessionId: GONE.sessionId, paneId: GONE.paneId, name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "waiting" });
+  const result = await pending;
+  assert.equal(result.ok, true, result.reason); assert.equal(result.cleanup, "gone", result.cleanupReason);
+  assert.equal(kills(plane).length, 1); assert.equal(clock.callbacks.size, 0);
+}));

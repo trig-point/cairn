@@ -1,0 +1,1532 @@
+import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Dispatch,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import { createPortal } from "react-dom";
+
+import type { AnswerRecord } from "../../answer/index.ts";
+import { NOT_SENT_NOTICE } from "../../keyboard/index.ts";
+import {
+  createUnclaimedLeaseState,
+  type LeaseState,
+} from "../../lease/index.ts";
+import { encodedBatch } from "../../send/index.ts";
+import {
+  AttachImageButton,
+  AttachmentStrip,
+  imageSubmitRefusal,
+  useComposerImages,
+} from "./PromptAttachments.tsx";
+import { formatAsOf, machineUnavailablePredicate } from "../../../shared/chromeFormat.js";
+import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
+import { useLayoutRange } from "../../../shared/layoutRange.ts";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
+import type {
+  AgentRow,
+  FeedState,
+  MachineFeed,
+} from "../../../shared/fleet/model.js";
+import {
+  killControlState,
+  ownershipControlsAvailable,
+  heldLeaseReconnecting,
+  formatTerminalAge,
+  keyboardDisabledHint,
+  promptComposerState,
+  shouldRenderDidNotTake,
+  type AgentQuestion,
+  type KillEvidence,
+  type KillState,
+  type RecentSend,
+  sendSubmissionSucceeded,
+  ANSWER_PLACEHOLDER,
+  ANSWER_SUBMIT_LABEL,
+  QUESTION_CHANGED_NOTICE,
+  type PromptSubmit,
+  composerRouteFor,
+  composerSubmitFor,
+  draftRouteChanged,
+  terminalStateLine,
+  latestSendOutcomeLine,
+  type TerminalConnectionState,
+  type SendOutcomeLine,
+} from "../surfaceState.js";
+import { lineageLabel } from "../identityText.js";
+import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
+import { statusWord } from "../../../shared/fleet/statusWord.ts";
+import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
+import { stopsWithInterrupt } from "../../../shared/fleet/inputReading.ts";
+import {
+  INPUT_UNKNOWN_COMPOSER_NOTICE,
+  inputUnknownDetail,
+  inputUnknownShortReason,
+} from "../../../shared/fleet/inputUnknownCopy.ts";
+import { isQuietInputUnknown } from "../../../shared/fleet/model.ts";
+import { QuestionBox, useAnswerForm, type AnswerFormInput } from "./QuestionBox.tsx";
+import { SlashCommandPicker, filterSlashCommands, slashCommandOptionId } from "./SlashCommandPicker.tsx";
+import { mergeSlashCommands, slashTokenFromPrompt } from "../slashCommands.ts";
+import { claimComposerDraft, composerPaneKey, useComposerDraft, type ComposerDraft } from "../composerDrafts.ts";
+import { useComposerHeightControls } from "../state/useComposerHeightStore.ts";
+import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
+import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
+import { AgentTopBar } from "./AgentTopBar.tsx";
+import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
+import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
+import { usePaneHeightHold } from "./usePaneHeightHold.ts";
+import "./AgentSurface.css";
+import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
+import type { KeyboardStateStore } from "../../keyboard/index.ts";
+import {
+  composerRequestsSubmit,
+  composerRequestsStop,
+  keyboardOutcomeNotice,
+  KEYBOARD_OUTCOME_VISIBLE_MS,
+  visibleKeyboardOutcome,
+} from "../stopControl.ts";
+
+type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
+export type { KillEvidence } from "../surfaceState.js";
+
+export interface TerminalFrameProps {
+  frameState: TerminalConnectionState;
+  droppedOutput: boolean;
+  paneContent: ReactNode;
+  protocolError: string | null;
+  /** The stream has failed long enough for the page to show the failure; `onRetry` reopens it. */
+  notConnected?: boolean;
+  onRetry?: () => void;
+  resetReason?: string | undefined;
+  scrollbackLabel?: string | undefined;
+  keyboardDisabledReason?: string | null;
+  keyboardRefusalReason?: string | null;
+  /** The Chat side of the Terminal and Chat switcher; if absent, the frame shows the terminal alone. */
+  chat?: TerminalChat | null | undefined;
+}
+
+/** The terminal as the surface takes it: the frame's props, plus what the surface places itself. */
+interface SurfaceTerminal extends TerminalFrameProps {
+  /** The phone's touch key row, drawn under the composer in Terminal view. */
+  keyRow?: ReactNode;
+}
+
+interface TerminalChatControls {
+  /** True while the Chat side is shown. */
+  readonly active: boolean;
+  readonly showTerminal: () => void;
+  /** The switcher's Tool calls toggle: true shows each tool call, false leaves a marker per run. */
+  readonly toolCalls: boolean;
+  readonly showToolCalls: () => void;
+}
+
+export interface TerminalChat {
+  /** The Chat tab's text, which names a chat that cannot be read. */
+  readonly tabLabel: string;
+  readonly render: (controls: TerminalChatControls) => ReactNode;
+  /** Overrides the device preference for a story or test. */
+  readonly initialView?: "terminal" | "chat" | undefined;
+  /** Overrides the device preference for a story or test. */
+  readonly initialToolCalls?: boolean | undefined;
+  /** False when the chat cannot be read; omitted means true. */
+  readonly available?: boolean | undefined;
+}
+
+/** Which side of the agent page shows, and whether the chat lists each tool call. */
+interface AgentViewState {
+  readonly switcherId: string;
+  readonly view: AgentView;
+  readonly setView: (view: AgentView) => void;
+  readonly toolCalls: boolean;
+  readonly setToolCalls: (checked: boolean) => void;
+}
+
+function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewState {
+  const [preferredView, updatePreferredView] = useState<AgentView>(() => chat?.initialView ?? readAgentView());
+  const [toolCalls, updateToolCalls] = useState(() => chat?.initialToolCalls ?? readToolCalls());
+  const [unavailableChatSelected, setUnavailableChatSelected] = useState(false);
+  const switcherId = useId().replaceAll(":", "");
+  const hasChat = chat !== null && chat !== undefined;
+  const readable = hasChat && chat.available !== false;
+  // An explicit visit can show why Chat is unavailable; recovery clears that temporary visit.
+  if ((readable || !hasChat) && unavailableChatSelected) {
+    setUnavailableChatSelected(false);
+  }
+  const view = hasChat && (readable || unavailableChatSelected) ? preferredView : "terminal";
+  const setView = (nextView: AgentView): void => {
+    saveAgentView(nextView);
+    updatePreferredView(nextView);
+    setUnavailableChatSelected(!readable && nextView === "chat");
+  };
+  const setToolCalls = (checked: boolean): void => {
+    saveToolCalls(checked);
+    updateToolCalls(checked);
+  };
+  return { switcherId, view, setView, toolCalls, setToolCalls };
+}
+
+interface SurfaceTopBarProps {
+  agent: AgentRow;
+  hasEffortControls?: boolean;
+  nameHeading?: React.ReactNode;
+  currentUser: string;
+  leaseOwner: string | null;
+  leaseState?: LeaseState | undefined;
+  killState: KillState;
+  onKillRequest?: (() => void) | undefined;
+  killAvailable?: boolean | undefined;
+  killBusy?: boolean | undefined;
+  takeoverAvailable?: boolean | undefined;
+}
+
+const NO_SENDS: readonly RecentSend[] = [];
+
+interface PromptInputProps {
+  /** This agent's unsent text and images, kept while another agent is open. */
+  draft: ComposerDraft;
+  /** Runs on every edit, so the agent shown becomes the draft's owner. */
+  onDraftEdit: () => void;
+  agentKind?: AgentRow["agentKind"];
+  customCommands?: AgentRow["slashCommands"];
+  feedState: FeedState;
+  leaseOwner: string | null;
+  leaseState?: LeaseState | undefined;
+  currentUser: string;
+  takeoverAvailable?: boolean | undefined;
+  onSubmit?: PromptSubmit | undefined;
+  /** Where a send goes now; a draft last edited for another route is held back. */
+  sendRoute: string;
+  /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
+  attachmentsAvailable?: boolean | undefined;
+  /** Tracks this agent's sends to check whether an image send was refused before anything was typed. */
+  sends?: readonly RecentSend[] | undefined;
+  placeholder?: string | undefined;
+  /** Replaces the send button's label while the lease is yours. */
+  submitLabel?: string | undefined;
+  successNotice?: string | undefined;
+  sentToPane: boolean;
+  noticeTarget: HTMLElement | null;
+  unavailableReason?: string | undefined;
+  keyboardOutcome: KeyboardOutcome | null;
+  stopIsPending: boolean;
+  stopIsVisible: boolean;
+  onStop?: (() => boolean) | undefined;
+  /** The phone sizes the text box to its text; wider screens give it the drag handle's height. */
+  phone: boolean;
+}
+
+function handleSlashPickerKeyDown(
+  keyboardEvent: KeyboardEvent<HTMLTextAreaElement>,
+  filteredSlashCommands: readonly string[],
+  activeSlashCommandIndex: number,
+  updateActiveSlashCommandIndex: (updater: (currentIndex: number) => number) => void,
+  closeSlashPicker: () => void,
+  selectSlashCommand: (command: string) => void,
+): boolean {
+  if (keyboardEvent.key === "ArrowDown") {
+    keyboardEvent.preventDefault();
+    updateActiveSlashCommandIndex((currentIndex) => (
+      filteredSlashCommands.length === 0
+        ? 0
+        : (currentIndex + 1) % filteredSlashCommands.length
+    ));
+    return true;
+  }
+  if (keyboardEvent.key === "ArrowUp") {
+    keyboardEvent.preventDefault();
+    updateActiveSlashCommandIndex((currentIndex) => (
+      filteredSlashCommands.length === 0
+        ? 0
+        : (currentIndex - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+    ));
+    return true;
+  }
+  if (keyboardEvent.key === "Escape") {
+    keyboardEvent.preventDefault();
+    closeSlashPicker();
+    return true;
+  }
+  if (keyboardEvent.key === "Enter" && !keyboardEvent.shiftKey) {
+    const activeCommand = filteredSlashCommands[activeSlashCommandIndex];
+    if (activeCommand !== undefined) {
+      keyboardEvent.preventDefault();
+      selectSlashCommand(activeCommand);
+      return true;
+    }
+  }
+  return false;
+}
+
+interface PromptKeyDownOptions {
+  keyboardEvent: KeyboardEvent<HTMLTextAreaElement>;
+  prompt: string;
+  stopIsVisible: boolean;
+  stopIsPending: boolean;
+  onStop?: (() => boolean) | undefined;
+  showSlashPicker: boolean;
+  filteredSlashCommands: readonly string[];
+  activeSlashCommandIndex: number;
+  updateActiveSlashCommandIndex: (updater: (currentIndex: number) => number) => void;
+  closeSlashPicker: () => void;
+  selectSlashCommand: (command: string) => void;
+  submitPrompt: () => void;
+}
+
+function handlePromptKeyDown(options: PromptKeyDownOptions): void {
+  const {
+    keyboardEvent,
+    prompt,
+    stopIsVisible,
+    stopIsPending,
+    onStop,
+    showSlashPicker,
+    filteredSlashCommands,
+    activeSlashCommandIndex,
+    updateActiveSlashCommandIndex,
+    closeSlashPicker,
+    selectSlashCommand,
+    submitPrompt,
+  } = options;
+  if (stopIsVisible && !stopIsPending && composerRequestsStop(prompt, keyboardEvent)) {
+    keyboardEvent.preventDefault();
+    onStop?.();
+    return;
+  }
+
+  if (showSlashPicker && handleSlashPickerKeyDown(
+    keyboardEvent,
+    filteredSlashCommands,
+    activeSlashCommandIndex,
+    updateActiveSlashCommandIndex,
+    closeSlashPicker,
+    selectSlashCommand,
+  )) {
+    return;
+  }
+
+  if (!composerRequestsSubmit({
+    altKey: keyboardEvent.altKey,
+    ctrlKey: keyboardEvent.ctrlKey,
+    isComposing: keyboardEvent.nativeEvent.isComposing,
+    key: keyboardEvent.key,
+    metaKey: keyboardEvent.metaKey,
+    shiftKey: keyboardEvent.shiftKey,
+  })) {
+    return;
+  }
+  keyboardEvent.preventDefault();
+  submitPrompt();
+}
+
+interface SlashCommandPickerState {
+  slashDescriptions: ReadonlyMap<string, string>;
+  activeSlashCommandIndex: number;
+  closeSlashPicker: () => void;
+  filteredSlashCommands: readonly string[];
+  handlePromptChange: (nextPrompt: string) => void;
+  replacePrompt: (nextPrompt: string) => void;
+  selectSlashCommand: (command: string) => void;
+  showSlashPicker: boolean;
+  updateActiveSlashCommandIndex: Dispatch<SetStateAction<number>>;
+}
+
+function slashQueryFromPrompt(prompt: string): string | null {
+  const slashToken = slashTokenFromPrompt(prompt);
+  return slashToken === null ? null : slashToken.slice(1);
+}
+
+function promptKeepsDismissedSlashToken(prompt: string, dismissedSlashToken: string | null): boolean {
+  return dismissedSlashToken !== null && prompt.startsWith(dismissedSlashToken);
+}
+
+function shouldOpenSlashPicker(
+  agentKind: AgentRow["agentKind"],
+  prompt: string,
+  dismissedSlashToken: string | null,
+): boolean {
+  const slashToken = slashTokenFromPrompt(prompt);
+  return agentKind !== undefined
+    && slashToken !== null
+    && !promptKeepsDismissedSlashToken(prompt, dismissedSlashToken);
+}
+
+function activeSlashCommandOptionId(
+  showSlashPicker: boolean,
+  filteredSlashCommands: readonly string[],
+  activeSlashCommandIndex: number,
+): string | undefined {
+  if (!showSlashPicker) {
+    return undefined;
+  }
+  const activeSlashCommand = filteredSlashCommands[activeSlashCommandIndex];
+  return activeSlashCommand === undefined
+    ? undefined
+    : slashCommandOptionId(activeSlashCommand);
+}
+
+function useSlashCommandPicker(
+  agentKind: AgentRow["agentKind"],
+  prompt: string,
+  setPrompt: Dispatch<SetStateAction<string>>,
+  customCommands: AgentRow["slashCommands"],
+): SlashCommandPickerState {
+  const [slashPickerOpen, setSlashPickerOpen] = useState(false);
+  const [activeSlashCommandIndex, setActiveSlashCommandIndex] = useState(0);
+  const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
+  const entries = mergeSlashCommands(agentKind, customCommands);
+  const slashCommands = entries.map((entry) => entry.name);
+  const slashDescriptions = new Map(entries.map((entry) => [entry.name, entry.description]));
+  const slashQuery = slashQueryFromPrompt(prompt);
+  const filteredSlashCommands = slashQuery === null
+    ? []
+    : filterSlashCommands(slashCommands, slashQuery);
+  const slashCatalogKey = slashCommands.join("\0");
+  const showSlashPicker = slashPickerOpen && agentKind !== undefined && slashQuery !== null;
+
+  useEffect(() => {
+    setActiveSlashCommandIndex(0);
+  }, [agentKind, slashQuery, slashCatalogKey]);
+
+  const replacePrompt = (nextPrompt: string): void => {
+    setPrompt(nextPrompt);
+    setDismissedSlashToken(null);
+  };
+
+  const selectSlashCommand = (command: string): void => {
+    replacePrompt(`${command} `);
+    setSlashPickerOpen(false);
+    setActiveSlashCommandIndex(0);
+  };
+
+  return {
+    slashDescriptions,
+    activeSlashCommandIndex,
+    closeSlashPicker: () => {
+      setSlashPickerOpen(false);
+      setDismissedSlashToken(slashTokenFromPrompt(prompt));
+    },
+    filteredSlashCommands,
+    handlePromptChange: (nextPrompt: string): void => {
+      const keepsDismissedToken = promptKeepsDismissedSlashToken(nextPrompt, dismissedSlashToken);
+      setPrompt(nextPrompt);
+      if (dismissedSlashToken !== null && !keepsDismissedToken) {
+        setDismissedSlashToken(null);
+      }
+      setSlashPickerOpen(shouldOpenSlashPicker(agentKind, nextPrompt, dismissedSlashToken));
+    },
+    replacePrompt,
+    selectSlashCommand,
+    showSlashPicker,
+    updateActiveSlashCommandIndex: setActiveSlashCommandIndex,
+  };
+}
+
+interface KillConfirmProps {
+  agent: AgentRow;
+  feedState: FeedState;
+  killState: KillState;
+  evidence: KillEvidence;
+  onCancel?: (() => void) | undefined;
+  onConfirm?: (() => void) | undefined;
+}
+
+interface AgentSurfaceBaseProps {
+  agent: AgentRow;
+  /** Stands in for the plain heading, so the page can offer Rename beside the name. */
+  nameHeading?: React.ReactNode;
+  machineFeed: MachineFeed;
+  currentUser: string;
+  leaseOwner: string | null;
+  leaseState?: LeaseState | undefined;
+  terminal: SurfaceTerminal;
+  question?: AgentQuestion | null;
+  sends?: readonly RecentSend[];
+  answerRecord?: AnswerRecord | undefined;
+  /** freeText types the answer into the question's own text field instead of matching an option. */
+  onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
+  onSendPrompt?: PromptSubmit;
+  onSendEffortKey?: SendEffortKey | undefined;
+  /** Whether the prompt composer offers images; the answer route never does. */
+  attachmentsAvailable?: boolean;
+  /** False below protocol 31, where input cannot take control. Omitted means true. */
+  takeoverAvailable?: boolean;
+  onKillCancel?: () => void;
+  onKillConfirm?: () => void;
+  onKillRequest?: () => void;
+  controlsUnavailableReason?: string | undefined;
+  killAvailable?: boolean | undefined;
+  /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
+  killStatus?: { readonly notice: string; readonly busy: boolean } | null | undefined;
+  showPrompt?: boolean | undefined;
+  promptSlot?: ReactNode;
+  promptSuccessNotice?: string | undefined;
+  promptUnavailableReason?: string | undefined;
+  keyboardOutcome?: KeyboardOutcome | null | undefined;
+  keyboardPendingCount?: number | undefined;
+  onStop?: (() => boolean) | undefined;
+  /** The phone's back control; wider screens leave the agent through the rail instead. */
+  onBack?: (() => void) | undefined;
+  /** How many other agents need the operator, shown on the back control. */
+  backCount?: number | undefined;
+}
+
+export type AgentSurfaceKillProps =
+  | {
+      killState?: "idle";
+      killEvidence?: never;
+    }
+  | {
+      killState: "confirming";
+      killEvidence: KillEvidence;
+    }
+  | {
+      killState: "ending";
+      killEvidence?: KillEvidence;
+    }
+  | {
+      killState: "did-not-take";
+      killEvidence: KillEvidence;
+    };
+
+export type AgentSurfaceProps = AgentSurfaceBaseProps & AgentSurfaceKillProps;
+
+function legacyLeaseState(leaseOwner: string | null, currentUser: string): LeaseState {
+  if (leaseOwner === null) {
+    return createUnclaimedLeaseState();
+  }
+
+  if (leaseOwner === currentUser) {
+    return {
+      ...createUnclaimedLeaseState(),
+      kind: "yours",
+      ownerId: leaseOwner,
+    };
+  }
+
+  return {
+    ...createUnclaimedLeaseState(),
+    kind: "held-by-someone-else",
+    ownerId: leaseOwner,
+  };
+}
+
+function InputReadingNotice({ agent }: { agent: AgentRow }): React.JSX.Element | null {
+  if (agent.assignment !== "unknown" || agent.feed !== "live") {
+    return null;
+  }
+  const reason = agent.inputUnknownReason;
+  const quiet = isQuietInputUnknown(reason);
+  const detail = inputUnknownDetail(reason, agent.agentKind);
+  return (
+    <p
+      className={`pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center ${quiet ? "text-ink-3" : "text-caution"}`}
+      data-input-unknown={reason}
+      role="status"
+      tabIndex={0}
+      title={quiet ? detail : `${detail} ${INPUT_UNKNOWN_COMPOSER_NOTICE}`}
+    >
+      {quiet ? inputUnknownShortReason(reason) : "Sending may answer a hidden prompt"}
+    </p>
+  );
+}
+
+function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.Element | null {
+  if (machineFeed.feed === "live") {
+    return null;
+  }
+  const state = machineFeed.unavailable === undefined
+    ? `feed ${machineFeed.feed}`
+    : machineUnavailablePredicate(machineFeed, machineFeed.unavailable);
+  return (
+    <p className="text-caution" role="status" title={`${machineFeed.machine} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
+      Machine feed {machineFeed.feed}
+    </p>
+  );
+}
+
+function renderQuietLabel(label: string, feed: FeedState): React.JSX.Element | null {
+  if (label.length === 0) {
+    return <span data-agent-feed={feed} />;
+  }
+  return (
+    <span className={`min-w-0 truncate ${feed === "live" ? "text-ink-2" : "text-caution"}`} data-agent-feed={feed}>
+      {label}
+    </span>
+  );
+}
+
+// One line that truncates, so a status change never moves the terminal; a tap or Enter shows the full reading.
+function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: string }): React.JSX.Element {
+  const status = statusWord(agent);
+  return (
+    <Popover>
+      <PopoverTrigger className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left" data-ui-button="">
+        <StatusWordBadge row={agent} className="min-w-0 truncate font-mono" />
+        {renderQuietLabel(quietLabel, agent.feed)}
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label="Agent status" className="whitespace-normal wrap-break-word p-2 text-step--1">
+        <p className="m-0 font-mono">{[status.word, quietLabel].filter((part) => part.length > 0).join(", ")}</p>
+        {status.title === status.word ? null : <p className="m-0 text-ink-2">{status.title}</p>}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The top bar in every range: who the agent is, what it is doing, and Kill. */
+function SurfaceTopBar({
+  agent,
+  hasEffortControls,
+  nameHeading,
+  currentUser,
+  leaseOwner,
+  leaseState,
+  killState,
+  onKillRequest,
+  killAvailable = true,
+  killBusy = false,
+  takeoverAvailable = true,
+  onBack,
+  backCount,
+  wide,
+  commands,
+}: SurfaceTopBarProps & {
+  onBack?: (() => void) | undefined;
+  backCount?: number | undefined;
+  wide: boolean;
+  commands: ReactNode;
+}): React.JSX.Element {
+  const quietLabel = isReadyWithoutSession(agent) && agent.feed === "live"
+    ? "no session yet"
+    : formatTerminalAge(agent.quietSeconds, agent.feed, agent.asOf, agent.quietSecondsUnavailableReason);
+  const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
+  const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
+  return (
+    <AgentTopBar
+      onBack={onBack}
+      backCount={backCount}
+      wide={wide}
+      name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
+      nameTitle={agent.name}
+      status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
+      launch={`${agent.machine} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launchTitle={launchTitleForRow(agent)}
+      lineage={lineageLabel(agent)}
+      leaseState={displayedLeaseState.kind}
+      commands={commands}
+      kill={
+        <div className="contents" inert={!controlsActive}>
+          <OwnershipControls
+            visible={controlsActive}
+            leaseState={displayedLeaseState}
+            killState={killState}
+            killNotice={killControlState(agent.occurrenceId).notice}
+            killAvailable={killAvailable}
+            killBusy={killBusy}
+            takeoverAvailable={takeoverAvailable}
+            onKillRequest={onKillRequest}
+          />
+        </div>
+      }
+    />
+  );
+}
+
+// Keep the control slot while a held lease reconnects so the pane does not refit.
+function ownershipControlsShown(leaseState: LeaseState, takeoverAvailable: boolean): boolean {
+  return leaseState.kind === "yours" || takeoverAvailable || heldLeaseReconnecting(leaseState);
+}
+
+/** Whether OwnershipControls draws the Kill button, so a notice about Kill shows only beside it. */
+function killButtonDrawn({ leaseState, takeoverAvailable, killAvailable, killState }: {
+  leaseState: LeaseState;
+  takeoverAvailable: boolean;
+  killAvailable: boolean;
+  killState: KillState;
+}): boolean {
+  return killAvailable && killState !== "ending" && ownershipControlsShown(leaseState, takeoverAvailable);
+}
+
+interface OwnershipControlsProps {
+  readonly visible: boolean;
+  readonly leaseState: LeaseState;
+  readonly killState: KillState;
+  readonly killNotice: string | null;
+  readonly killAvailable: boolean;
+  readonly killBusy: boolean;
+  readonly takeoverAvailable: boolean;
+  readonly onKillRequest: (() => void) | undefined;
+}
+
+function OwnershipControls({
+  visible,
+  leaseState,
+  killState,
+  killNotice,
+  killAvailable,
+  killBusy,
+  takeoverAvailable,
+  onKillRequest,
+}: OwnershipControlsProps): React.JSX.Element | null {
+  return killButtonDrawn({ leaseState, takeoverAvailable, killAvailable, killState }) ? (
+    <KillButton visible={visible} disabled={killNotice !== null || killBusy} onClick={killNotice === null ? onKillRequest : undefined} />
+  ) : null;
+}
+
+function KillButton({ disabled, onClick, visible }: { disabled: boolean; onClick?: (() => void) | undefined; visible: boolean }): React.JSX.Element {
+  return (
+    <Button className={`min-h-11 min-w-11 border-border-strong bg-bg capitalize text-ink disabled:pointer-events-auto disabled:cursor-not-allowed ${visible ? "" : "invisible transition-none"}`} data-walk="agent-kill" data-touch-exempt="agent-header" disabled={disabled} onClick={onClick} type="button" variant="outline">
+      kill
+    </Button>
+  );
+}
+
+function TerminalFrame({
+  paneContent,
+  chat = null,
+  notices,
+  viewState,
+  phone,
+}: Pick<TerminalFrameProps, "paneContent" | "chat"> & {
+  notices: ReactNode;
+  viewState: AgentViewState;
+  phone: boolean;
+}): React.JSX.Element {
+  const { switcherId, view, setView, toolCalls, setToolCalls } = viewState;
+  return (
+    <section className="relative grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]" aria-label="Terminal">
+      {notices}
+      <PaneWithChat
+        chat={chat}
+        chatShown={chat !== null && view === "chat"}
+        phone={phone}
+        paneContent={paneContent}
+        showTerminal={() => setView("terminal")}
+        showToolCalls={() => setToolCalls(true)}
+        switcherId={switcherId}
+        toolCalls={toolCalls}
+      />
+    </section>
+  );
+}
+
+/** The chat covers the pane rather than replacing it, so the terminal keeps its size and attach. */
+function PaneWithChat({
+  chat,
+  chatShown,
+  phone,
+  paneContent,
+  showTerminal,
+  showToolCalls,
+  switcherId,
+  toolCalls,
+}: {
+  chat: TerminalChat | null;
+  chatShown: boolean;
+  /** The phone keeps the terminal's size while a soft keyboard is open, scrolling it within the region. */
+  phone: boolean;
+  paneContent: ReactNode;
+  showTerminal: () => void;
+  showToolCalls: () => void;
+  switcherId: string;
+  toolCalls: boolean;
+}): React.JSX.Element {
+  const regionRef = useRef<HTMLDivElement>(null);
+  const paneBoxRef = useRef<HTMLDivElement>(null);
+  usePaneHeightHold(regionRef, paneBoxRef, phone, chatShown);
+  const terminalViewClass = phone
+    ? "h-full min-h-0 overflow-y-auto overscroll-contain"
+    : "h-full min-h-0 overflow-hidden border border-border-strong";
+  return (
+    <>
+      <div className="relative row-start-2 min-h-0" data-terminal-region="" ref={regionRef}>
+        <div
+          aria-hidden={chatShown ? true : undefined}
+          aria-labelledby={chat === null ? undefined : `${switcherId}-terminal-tab`}
+          className={chatShown ? `invisible ${terminalViewClass}` : terminalViewClass}
+          data-terminal-view
+          id={chat === null ? undefined : `${switcherId}-terminal-view`}
+          inert={chatShown}
+          role={chat === null ? undefined : "tabpanel"}
+        >
+          {/* One wrapper in every range, so crossing 640 px keeps the terminal mounted. */}
+          <div className={phone ? "h-full" : "contents"} data-terminal-pane-box={phone ? "" : undefined} ref={paneBoxRef}>
+            {paneContent}
+          </div>
+        </div>
+      </div>
+      {chat === null ? null : (
+        <div
+          aria-labelledby={`${switcherId}-chat-tab`}
+          className={chatShown ? "absolute inset-0 z-20 font-sans" : "hidden"}
+          data-chat-view
+          hidden={!chatShown}
+          id={`${switcherId}-chat-view`}
+          role="tabpanel"
+        >
+          {chat.render({ active: chatShown, showTerminal, showToolCalls, toolCalls })}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Answer mode has its own wording and no slash picker, since a slash answer is plain text. */
+function composerModeProps(
+  question: AgentQuestion | null,
+  agentKind: AgentRow["agentKind"],
+  promptSuccessNotice: string | undefined,
+  attachmentsAvailable: boolean,
+): Pick<PromptInputProps, "agentKind" | "placeholder" | "submitLabel" | "successNotice" | "attachmentsAvailable"> {
+  if (question?.acceptsText !== true) {
+    return { agentKind, successNotice: promptSuccessNotice, attachmentsAvailable };
+  }
+  return {
+    agentKind: undefined,
+    placeholder: ANSWER_PLACEHOLDER,
+    submitLabel: ANSWER_SUBMIT_LABEL,
+    successNotice: undefined,
+    attachmentsAvailable: false,
+  };
+}
+
+/** A pending read would leave its image behind, so the draft cannot be sent yet. */
+function composerCanSend(images: Readonly<{ reading: boolean; hasImages: boolean }>, prompt: string): boolean {
+  return !images.reading && (images.hasImages || prompt.trim().length > 0);
+}
+
+/**
+ * One row in every range: the image button, the text box and Send, aligned to the text box's bottom
+ * edge at any height. The phone sizes the box to its text; wider screens give it the handle's height.
+ */
+const COMPOSER_CLASSES = {
+  phone: {
+    form: "relative flex flex-wrap items-end gap-2 border-t border-border bg-bg px-3 py-2",
+    column: "relative min-w-0 flex-1",
+    textBox: "block max-h-40 w-full resize-none border border-border-strong bg-bg px-3 py-2 text-ink outline-accent",
+    button: "min-h-11 min-w-11",
+  },
+  wide: {
+    form: "relative flex flex-wrap items-end gap-2 bg-bg",
+    // Drops the thumbnails' remove buttons below the drag handle's strip on the composer's top edge.
+    column: "relative min-w-0 flex-1 [&>[data-prompt-attachments]]:pt-3",
+    textBox: "block h-(--composer-text-height) min-h-10 w-full resize-none border border-border-strong bg-bg px-3 py-2 text-ink outline-accent pointer-coarse:max-h-[40dvh] pointer-coarse:min-h-[44px] pointer-coarse:supports-[field-sizing:content]:h-auto pointer-coarse:supports-[field-sizing:content]:[field-sizing:content]",
+    button: "min-h-10 min-w-10 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]",
+  },
+};
+
+function composerHeightStyle(height: number): CSSProperties {
+  return { "--composer-text-height": `${String(height)}px` } as CSSProperties;
+}
+
+function composerStatusNotice(
+  unavailableReason: string | undefined,
+  submissionNotice: string | null,
+): React.JSX.Element | null {
+  if (unavailableReason !== undefined) {
+    return <span className="text-step--1 text-caution" data-composer-status="" role="status">{unavailableReason}</span>;
+  }
+  return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" role="status">{submissionNotice}</span>;
+}
+
+function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): ReactNode {
+  const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;
+  return text === null ? null : (
+    <span
+      className={pending ? "text-ink-3" : "text-ok"}
+      data-stop-status=""
+      role="status"
+    >
+      {text}
+    </span>
+  );
+}
+
+function PromptInput({
+  customCommands,
+  draft,
+  onDraftEdit,
+  agentKind,
+  feedState,
+  leaseOwner,
+  leaseState,
+  currentUser,
+  takeoverAvailable,
+  onSubmit,
+  sendRoute,
+  placeholder = "ask the agent to do something",
+  submitLabel,
+  successNotice,
+  sentToPane,
+  noticeTarget,
+  unavailableReason,
+  keyboardOutcome,
+  stopIsPending,
+  stopIsVisible,
+  onStop,
+  attachmentsAvailable = false,
+  sends = NO_SENDS,
+  phone,
+}: PromptInputProps): React.JSX.Element {
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState(draft.text);
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
+  const composerClasses = phone ? COMPOSER_CLASSES.phone : COMPOSER_CLASSES.wide;
+  const {
+    slashDescriptions,
+    activeSlashCommandIndex,
+    closeSlashPicker,
+    filteredSlashCommands,
+    handlePromptChange,
+    replacePrompt,
+    selectSlashCommand,
+    showSlashPicker,
+    updateActiveSlashCommandIndex,
+  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands);
+  useEffect(() => {
+    draft.text = prompt;
+  }, [draft, prompt]);
+  const images = useComposerImages({
+    draft,
+    attachmentsAvailable,
+    onRouteChosen: () => {
+      onDraftEdit();
+      draft.route = sendRoute;
+    },
+    onNotice: setSubmissionNotice,
+    sends,
+    composerEmpty: prompt.length === 0,
+    restoreText: setPrompt,
+  });
+  const composerState = promptComposerState({
+    feed: feedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason,
+    takeoverAvailable,
+  });
+  const promptIsDisabled = composerState.inputDisabled;
+  const activeSlashCommandId = activeSlashCommandOptionId(
+    showSlashPicker,
+    filteredSlashCommands,
+    activeSlashCommandIndex,
+  );
+
+  const { hasImages } = images;
+  const hasContent = composerCanSend(images, prompt);
+  const submitPrompt = (): void => {
+    if (promptIsDisabled || !hasContent) {
+      return;
+    }
+    if (draftRouteChanged(draft.route, sendRoute)) {
+      setSubmissionNotice(QUESTION_CHANGED_NOTICE);
+      return;
+    }
+    const imageRefusal = imageSubmitRefusal(hasImages, attachmentsAvailable, sendRoute);
+    if (imageRefusal !== null) {
+      setSubmissionNotice(imageRefusal);
+      return;
+    }
+    const submissionResult = onSubmit?.(prompt.trim(), encodedBatch(images.attachments));
+    if (typeof submissionResult === "string") {
+      setSubmissionNotice(submissionResult);
+      return;
+    }
+    if (!sendSubmissionSucceeded(submissionResult)) {
+      setSubmissionNotice(onSubmit === undefined ? null : NOT_SENT_NOTICE);
+      return;
+    }
+    setSubmissionNotice(successNotice ?? null);
+    onDraftEdit();
+    draft.route = null;
+    replacePrompt("");
+    images.holdForSend(prompt.trim(), sends);
+  };
+
+
+  const handleComposerKeyDown = (keyboardEvent: KeyboardEvent<HTMLTextAreaElement>): void => {
+    handlePromptKeyDown({
+      keyboardEvent,
+      prompt,
+      stopIsVisible,
+      stopIsPending,
+      onStop,
+      showSlashPicker,
+      filteredSlashCommands,
+      activeSlashCommandIndex,
+      updateActiveSlashCommandIndex,
+      closeSlashPicker,
+      selectSlashCommand,
+      submitPrompt,
+    });
+  };
+
+  const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
+    submitEvent.preventDefault();
+    submitPrompt();
+  };
+
+  const sentLocally = phone && unavailableReason === undefined && submissionNotice === "Sent";
+  const showSent = sentToPane || sentLocally;
+  const statusNotice = composerStatusNotice(unavailableReason, sentLocally ? null : submissionNotice);
+  const slashPicker = showSlashPicker && agentKind !== undefined ? (
+    <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
+      <SlashCommandPicker
+        agentKind={agentKind}
+        commands={filteredSlashCommands}
+        descriptions={slashDescriptions}
+        activeIndex={activeSlashCommandIndex}
+        onSelect={selectSlashCommand}
+      />
+    </div>
+  ) : null;
+  const textareaProps = {
+    "aria-controls": showSlashPicker ? "agent-slash-picker" : undefined,
+    "aria-activedescendant": activeSlashCommandId,
+    "aria-expanded": showSlashPicker,
+    "aria-multiline": true,
+    "aria-label": "Message to the agent",
+    "data-walk": "agent-composer",
+    id: "agent-send-prompt",
+    value: prompt,
+    onChange: (changeEvent: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const nextPrompt = changeEvent.currentTarget.value;
+      // Editing the draft is the operator choosing where it goes now.
+      onDraftEdit();
+      draft.route = nextPrompt.length === 0 ? null : sendRoute;
+      handlePromptChange(nextPrompt);
+    },
+    onKeyDown: handleComposerKeyDown,
+    onPaste: images.onPaste,
+    placeholder,
+    role: "combobox",
+    disabled: promptIsDisabled,
+  } as const;
+  const actionButton = (
+    <Button
+      className={`${composerClasses.button} shrink-0 px-5 text-step-0 disabled:pointer-events-auto disabled:cursor-not-allowed`}
+      data-walk="agent-send"
+      disabled={promptIsDisabled || !hasContent}
+      type="submit"
+    >
+      {submitLabel ?? "Send"}
+    </Button>
+  );
+
+  // One tree in every range, so crossing a range boundary keeps the text box and its draft.
+  return (
+    <form
+      className={composerClasses.form}
+      ref={composerFormRef}
+      aria-label="Message to the agent"
+      data-composer-layout="row"
+      style={phone ? undefined : composerHeightStyle(composerHeight.height)}
+      onSubmit={handleSubmit}
+      onDragOver={images.onDragOver}
+      onDrop={images.onDrop}
+    >
+      {phone ? null : <ComposerResizeHandle {...composerHeight} />}
+      <AttachImageButton
+        visible={attachmentsAvailable}
+        disabled={promptIsDisabled}
+        sizeClass={composerClasses.button}
+        onFiles={images.addImages}
+      />
+      <div className={composerClasses.column}>
+        <AttachmentStrip attachments={images.attachments} disabled={promptIsDisabled} onRemove={(id) => {
+          onDraftEdit();
+          images.remove(id);
+        }} />
+        {slashPicker}
+        <textarea
+          {...textareaProps}
+          className={composerClasses.textBox}
+          rows={1}
+        />
+      </div>
+      {stopIsVisible ? (
+        <button aria-label="stop agent" data-walk="agent-stop" type="button" disabled={stopIsPending} onClick={onStop}>
+          stop
+        </button>
+      ) : null}
+      {phone ? (
+        <span
+          className={`shrink-0 self-center text-step--1 text-ink-3 ${showSent ? "" : "invisible"}`}
+          data-prompt-sent={showSent ? "" : undefined}
+          role={showSent ? "status" : undefined}
+        >
+          Sent
+        </span>
+      ) : null}
+      {actionButton}
+      {noticeTarget === null ? null : createPortal(
+        <>{statusNotice}{stopIsVisible ? stopNotice(keyboardOutcome, stopIsPending) : null}</>,
+        noticeTarget,
+      )}
+    </form>
+  );
+}
+
+function KillConfirm({
+  agent,
+  feedState,
+  killState,
+  evidence,
+  onCancel,
+  onConfirm,
+}: KillConfirmProps): React.JSX.Element | null {
+  if (feedState !== "live" || killState !== "confirming") {
+    return null;
+  }
+
+  const folder = agent.cwd === undefined || agent.cwd === "" ? null : agent.cwd;
+  return (
+    <AgentActionConfirmation
+      title={`Kill ${agent.name}?`}
+      label="Kill confirmation"
+      confirmText="Confirm"
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    >
+      {folder === null ? null : (
+        <dl className="m-0 flex flex-wrap gap-x-3 text-step--1" data-kill-folder="">
+          <dt className="text-ink-3">folder</dt>
+          <dd className="m-0 font-mono text-ink wrap-anywhere">{folder}</dd>
+        </dl>
+      )}
+      {evidence.previousAttempt === undefined ? null : (
+        <p className="m-0 text-step--1 text-caution" data-kill-last-attempt="">{evidence.previousAttempt}</p>
+      )}
+    </AgentActionConfirmation>
+  );
+}
+
+function KillDidNotTakeReport({
+  agent,
+  killState,
+  feedState,
+  evidence,
+}: {
+  agent: AgentRow;
+  killState: KillState;
+  feedState: FeedState;
+  evidence: KillEvidence | undefined;
+}): React.JSX.Element | null {
+  if (evidence === undefined || !shouldRenderDidNotTake(killState, feedState, evidence)) {
+    return null;
+  }
+
+  return (
+    <p className="text-caution" role="alert" title={`${agent.name} is still running after ${evidence.boundedWaitSeconds}s`}>
+      Kill did not take
+    </p>
+  );
+}
+
+function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
+  const disabledReason = terminal.keyboardDisabledReason ?? null;
+  const refusal = terminal.keyboardRefusalReason ?? null;
+  const text = disabledReason ?? refusal;
+  const hasRefusalDetails = disabledReason === null && refusal !== null && refusal !== NOT_SENT_NOTICE;
+  return (
+    <p className="text-caution pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center" data-keyboard-hint="" role="status"
+      tabIndex={text === null || hasRefusalDetails ? undefined : 0} title={hasRefusalDetails ? undefined : text ?? undefined}>
+      {hasRefusalDetails ? (
+        <Popover>
+          <PopoverTrigger className="cursor-pointer underline underline-offset-2 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]">
+            Keystroke refused
+          </PopoverTrigger>
+          <PopoverContent align="start" aria-label="Keystroke refusal" className="whitespace-normal wrap-break-word text-step--1">
+            {refusal}
+          </PopoverContent>
+        </Popover>
+      ) : text}
+    </p>
+  );
+}
+
+const NOT_CONNECTED_REASON = "The stream from this machine is not open.";
+
+function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
+  // Before the early return: a pane that flips to not connected and back must call the same hooks.
+  const compact = useLayoutRange() !== "desktop";
+  if (terminal.notConnected === true && terminal.onRetry !== undefined) {
+    return (
+      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
+        Terminal not connected{" "}
+        <Button className="ms-1" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
+      </span>
+    );
+  }
+  const reconnectDot = compact && (terminal.frameState === "resyncing" || terminal.frameState === "backing-off");
+  const terminalState = terminalStateLine(reconnectDot ? "attached" : terminal.frameState, terminal.droppedOutput);
+  return (
+    <span data-terminal-state-line="" role="status" className="text-caution" title={reconnectDot ? "Reconnecting" : undefined}>
+      {reconnectDot ? (
+        <>
+          <span aria-hidden className={`inline-block size-2 rounded-full bg-caution ${terminalState === null ? "" : "me-1.5"}`} />
+          <span className="sr-only">Reconnecting{terminalState === null ? null : " · "}</span>
+        </>
+      ) : null}
+      {terminalState}
+    </span>
+  );
+}
+
+function sendNoticeSlots(sends: readonly RecentSend[], { phone, showPrompt }: { phone: boolean; showPrompt: boolean }): {
+  rowNotice: SendOutcomeLine | null;
+  sentInComposer: boolean;
+} {
+  const sendOutcome = latestSendOutcomeLine(sends);
+  const sentInComposer = phone && showPrompt && sendOutcome?.text === "Sent";
+  return { rowNotice: sentInComposer ? null : sendOutcome, sentInComposer };
+}
+
+function SurfaceNotices(props: AgentSurfaceProps & { sendOutcome: SendOutcomeLine | null }): React.JSX.Element {
+  const {
+    agent, currentUser, leaseOwner, leaseState, takeoverAvailable = true, killAvailable = true,
+    killState = "idle", killStatus = null, sendOutcome, terminal,
+  } = props;
+  const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
+  const canUseKill = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
+  const killNotice = canUseKill && killButtonDrawn({ leaseState: displayedLeaseState, takeoverAvailable, killAvailable, killState })
+    ? killControlState(agent.occurrenceId).notice
+    : null;
+  return (
+    <>
+      <InputReadingNotice agent={agent} />
+      <span data-send-outcome-line="" role="status" className="text-caution" title={sendOutcome?.detail ?? sendOutcome?.text}>
+        {sendOutcome?.text}
+      </span>
+      <TerminalConnectionNotice terminal={terminal} />
+      <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
+        {terminal.resetReason === undefined ? null : "Screen reset"}
+      </span>
+      <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3">
+        {terminal.scrollbackLabel}
+      </span>
+      <FeedNotice machineFeed={props.machineFeed} />
+      {agent.feed === "live" ? null : <span role="status" className="text-caution">Controls unavailable</span>}
+      {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
+        <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
+      ) : null}
+      <KeyboardNotice terminal={terminal} />
+      {killNotice === null ? null : <span className="text-caution" role="status" title={killNotice}>Kill unavailable</span>}
+      {killStatus === null ? null : (
+        <span className="text-caution" data-kill-status="" role="status" title={killStatus.notice}>
+          {killStatus.busy ? "Taking over to kill" : "Kill failed"}
+        </span>
+      )}
+      {killAvailable && killState === "ending" && canUseKill && ownershipControlsShown(displayedLeaseState, takeoverAvailable) ? <span className="text-caution" role="status">Ending</span> : null}
+      <KillDidNotTakeReport
+        agent={agent}
+        killState={props.killState ?? "idle"}
+        feedState={agent.feed}
+        evidence={props.killState === "did-not-take" ? props.killEvidence : undefined}
+      />
+    </>
+  );
+}
+
+function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["machineFeed"]): AgentRow["slashCommands"] {
+  const machineCommands = agent.agentKind === undefined ? undefined : machineFeed.slashCommands?.[agent.agentKind];
+  return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
+}
+
+export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
+  const {
+    agent,
+    currentUser,
+    leaseOwner,
+    leaseState,
+    terminal,
+    question = null,
+    sends = [],
+    answerRecord,
+    onAnswer,
+    takeoverAvailable,
+    onKillRequest,
+    onSendPrompt,
+    attachmentsAvailable = false,
+    controlsUnavailableReason,
+    killAvailable = true,
+    killStatus = null,
+    showPrompt = true,
+    promptSlot,
+    promptSuccessNotice,
+    promptUnavailableReason,
+    keyboardOutcome = null,
+    keyboardPendingCount = 0,
+    onStop,
+    onSendEffortKey,
+    onBack,
+    backCount,
+  } = props;
+  const range = useLayoutRange();
+  const phone = range === "phone";
+  const viewState = useAgentViewState(terminal.chat);
+  const composerDraft = useComposerDraft(agent);
+  const killState: KillState = props.killState ?? "idle";
+  const effectiveFeedState = agent.feed;
+  const keyboardDisabledReason = keyboardDisabledHint({
+    feed: effectiveFeedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason: controlsUnavailableReason,
+    takeoverAvailable,
+  });
+  const [outcomeClockMs, setOutcomeClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (keyboardOutcome === null) {
+      return;
+    }
+    setOutcomeClockMs(Date.now());
+    const remainingMs = Date.parse(keyboardOutcome.at) + KEYBOARD_OUTCOME_VISIBLE_MS - Date.now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      return;
+    }
+    const timeout = setTimeout(() => setOutcomeClockMs(Date.now()), remainingMs);
+    return () => clearTimeout(timeout);
+  }, [keyboardOutcome]);
+  const activeKeyboardOutcome = visibleKeyboardOutcome(keyboardOutcome, outcomeClockMs);
+  const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
+  const stopIsVisible = stopsWithInterrupt(agent)
+    && effectiveFeedState === "live"
+    && leaseState?.kind === "yours"
+    && keyboardDisabledReason === null
+    && onStop !== undefined;
+  const effectiveTerminal = {
+    ...terminal,
+    keyboardDisabledReason,
+    keyboardRefusalReason: activeKeyboardOutcome?.kind === "refused"
+      ? activeKeyboardNotice?.replace(/^keystroke refused:\s*/u, "") ?? null
+      : keyboardOutcome === null
+        ? terminal.keyboardRefusalReason ?? null
+        : null,
+  };
+
+  const { rowNotice, sentInComposer } = sendNoticeSlots(sends, { phone, showPrompt });
+
+  // Keep space for alerts so a reconnect notice cannot trigger another refit.
+  const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
+  const terminalFrame = (
+    <TerminalFrame
+      {...effectiveTerminal}
+      notices={(
+        <div className={`${phone ? "px-3 pointer-coarse:h-[44px] " : "pointer-coarse:h-[52px] "}invisible flex h-7 min-w-0 items-center gap-x-3 overflow-x-auto overscroll-x-contain whitespace-nowrap text-step--1 [scrollbar-width:thin] has-[>:not(:empty)]:visible [&>*]:m-0 [&>*]:shrink-0 [&>:empty]:hidden`}
+          aria-label="Agent notices" role="region" data-agent-notices="" ref={setNoticeTarget} tabIndex={0}>
+          <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} />
+        </div>
+      )}
+      phone={phone}
+      viewState={viewState}
+    />
+  );
+  const promptInput = showPrompt ? (
+    <PromptInput
+      draft={composerDraft}
+      noticeTarget={noticeTarget}
+      sentToPane={sentInComposer}
+      onDraftEdit={() => claimComposerDraft(agent)}
+      key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
+      {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
+      customCommands={agentSlashCommands(agent, props.machineFeed)}
+      feedState={effectiveFeedState}
+      leaseOwner={leaseOwner}
+      leaseState={leaseState}
+      currentUser={currentUser}
+      takeoverAvailable={takeoverAvailable}
+      onSubmit={composerSubmitFor(question, onAnswer, onSendPrompt)}
+      sendRoute={composerRouteFor(question)}
+      unavailableReason={question?.needsOpen === true ? "Open the queued question first" : promptUnavailableReason}
+      keyboardOutcome={activeKeyboardOutcome}
+      stopIsPending={keyboardPendingCount > 0}
+      stopIsVisible={stopIsVisible}
+      onStop={onStop}
+      sends={sends}
+      phone={phone}
+    />
+  ) : promptSlot ?? null;
+  const hasEffortControls = onSendEffortKey !== undefined && effortControlsSupported(agent);
+  const canChangeEffort = keyboardDisabledReason === null
+    && leaseState?.kind === "yours"
+    && leaseState.resumePending !== true
+    && question === null
+    && effortInputIsSafe(agent);
+
+  const identity: SurfaceTopBarProps = {
+    agent,
+    hasEffortControls,
+    nameHeading: props.nameHeading,
+    currentUser,
+    leaseOwner,
+    leaseState,
+    killState,
+    onKillRequest,
+    killAvailable,
+    killBusy: killStatus?.busy === true,
+    takeoverAvailable,
+  };
+  const answer: AnswerFormInput | null = question === null ? null : {
+    question,
+    feedState: effectiveFeedState,
+    leaseOwner,
+    leaseState,
+    currentUser,
+    takeoverAvailable,
+    answerRecord,
+    onSubmit: onAnswer,
+  };
+  const classes = phone ? PHONE_SURFACE_CLASSES : WIDE_SURFACE_CLASSES;
+  // Every range draws one tree with the same parts, so crossing a range boundary remounts neither
+  // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
+  // takes its own grid row.
+  return (
+    <div className={classes.outer} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"}>
+      <div className={classes.grid}>
+        <div className={classes.head}>
+          <SurfaceHeadSlots
+            backCount={backCount}
+            chat={terminal.chat ?? null}
+            classes={classes}
+            effortControls={hasEffortControls ? (
+              <AgentEffortControls
+                key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+                disabled={!canChangeEffort}
+                send={onSendEffortKey}
+                noticeTarget={noticeTarget}
+              />
+            ) : null}
+            identity={identity}
+            onBack={phone ? onBack : undefined}
+            phone={phone}
+            viewState={viewState}
+          />
+          {props.killState === "confirming" ? (
+            <div className={classes.killConfirm}>
+              <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
+                onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+            </div>
+          ) : null}
+          {answer === null ? null : (
+            <div className={classes.question}>
+              <SurfaceQuestion answer={answer} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
+            </div>
+          )}
+        </div>
+        <div className={classes.columns} data-agent-surface-columns>
+          <div className={classes.mainColumn} data-agent-main-column>
+            <div className={classes.frameSlot} data-agent-frame-slot="">{terminalFrame}</div>
+            <div className={classes.composerSlot}>{promptInput}</div>
+          </div>
+        </div>
+        {phone ? <div className="row-start-7">{viewState.view === "terminal" ? terminal.keyRow : null}</div> : null}
+      </div>
+    </div>
+  );
+}
+
+interface SurfaceClasses {
+  readonly outer: string;
+  readonly grid: string;
+  readonly head: string;
+  readonly topBar: string;
+  readonly killConfirm: string;
+  readonly question: string;
+  readonly columns: string;
+  readonly mainColumn: string;
+  readonly frameSlot: string;
+  readonly composerSlot: string;
+}
+
+const WIDE_SURFACE_CLASSES: SurfaceClasses = {
+  outer: "h-full min-h-0 overflow-hidden bg-bg px-6 pt-4 pb-6 text-ink",
+  grid: "grid h-full min-h-0 w-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-4 in-data-[agent-surface-compact=true]:gap-1",
+  head: "grid grid-cols-[minmax(0,1fr)] gap-4",
+  topBar: "",
+  // Placed by order, not row, so an absent question box leaves no empty row and no extra gap.
+  question: "order-1",
+  killConfirm: "order-2 empty:hidden",
+  columns: "relative grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)]",
+  mainColumn: "grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-2",
+  frameSlot: "contents",
+  composerSlot: "contents",
+};
+
+const PHONE_SURFACE_CLASSES: SurfaceClasses = {
+  outer: "h-full min-h-0 overflow-y-auto bg-bg text-ink [&_.rename-field__input]:min-h-11 pointer-coarse:[&_.rename-field__input]:min-h-[44px]",
+  grid: "grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_minmax(6rem,1fr)_auto_auto_auto]",
+  head: "contents",
+  topBar: "row-start-1",
+  killConfirm: "row-start-3 px-3",
+  question: "row-start-5 pt-3 pb-2",
+  columns: "contents",
+  mainColumn: "contents",
+  frameSlot: "row-start-4 grid min-h-0 pt-2",
+  composerSlot: "row-start-6",
+};
+
+function SurfaceHeadSlots({
+  backCount,
+  chat,
+  classes,
+  effortControls,
+  identity,
+  onBack,
+  phone,
+  viewState,
+}: {
+  backCount: number | undefined;
+  chat: TerminalChat | null;
+  classes: SurfaceClasses;
+  effortControls: ReactNode;
+  identity: SurfaceTopBarProps;
+  onBack: (() => void) | undefined;
+  phone: boolean;
+  viewState: AgentViewState;
+}): React.JSX.Element {
+  return (
+    <div className={classes.topBar}>
+      <SurfaceTopBar
+        {...identity}
+        onBack={onBack}
+        backCount={backCount}
+        wide={!phone}
+        commands={
+          <>
+            {chat === null ? null : (
+              <AgentViewRow
+                chatTabLabel={chat.tabLabel}
+                onSelect={viewState.setView}
+                onToolCallsChange={viewState.setToolCalls}
+                switcherId={viewState.switcherId}
+                toolCalls={viewState.toolCalls}
+                view={viewState.view}
+              />
+            )}
+            {effortControls}
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+/** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
+function SurfaceQuestion({ answer, wide, noticeTarget }: { answer: AnswerFormInput; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  const form = useAnswerForm(answer);
+  // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
+  // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.
+  useLayoutEffect(() => beginLayoutMove("question"), []);
+  return <QuestionBox form={form} question={answer.question} wide={wide} noticeTarget={noticeTarget} />;
+}

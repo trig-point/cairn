@@ -1,0 +1,11 @@
+{
+  "capturedFrom": "the Windows host (Windows, PowerShell 5.1, Node v22.22.2), CAI-2142 capture-answers.mts: a protected empty DACL",
+  "capturedAt": "2026-09-29T09:02:22.987Z",
+  "operation": "key-acl",
+  "keyPath": "C:\\scratch\\acl-capture\\keys\\empty-dacl",
+  "refusal": "ssh-key-acl-no-user-read no entry lets this user read \"C:\\scratch\\acl-capture\\keys\\empty-dacl\"; repair: icacls \"C:\\scratch\\acl-capture\\keys\\empty-dacl\" /inheritance:r /grant:r \"*S-1-5-21-1111111111-2222222222-3333333333-1001:F\"",
+  "load": null,
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"entries\":[],\"daclNull\":false,\"daclPresent\":true,\"groups\":[\"S-1-5-21-1111111111-2222222222-3333333333-513\",\"S-1-1-0\",\"S-1-5-114\",\"S-1-5-32-544\",\"S-1-5-32-545\",\"S-1-5-2\",\"S-1-5-11\",\"S-1-5-15\",\"S-1-5-113\",\"S-1-11-96-1111111111-22222-33333-1111111111-2222222222-3333333333-4444444444-5555555555-6666666666-7777777777\",\"S-1-5-64-10\"],\"directory\":false,\"openFailure\":\"Exception calling \\\"Open\\\" with \\\"4\\\" argument(s): \\\"Access to the path \\u0027C:\\\\scratch\\\\acl-capture\\\\keys\\\\empty-dacl\\u0027 is denied.\\\"\",\"label\":\"none\",\"owner\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\",\"reparse\":false,\"status\":\"read\",\"readable\":false,\"user\":\"S-1-5-21-1111111111-2222222222-3333333333-1001\"}\r\n",
+  "stderr": ""
+}

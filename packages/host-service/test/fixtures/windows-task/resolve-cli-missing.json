@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host (Windows 11, PowerShell 5.1) over ssh, smoke/windows-task.mts run 4, call 03-resolve-cli",
+  "capturedAt": "2026-09-28T10:50:19.301Z",
+  "operation": "resolve-cli",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"resolved\",\"source\":null}\r\n",
+  "stderr": ""
+}

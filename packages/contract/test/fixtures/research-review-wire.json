@@ -1,0 +1,189 @@
+{
+  "shapes": {
+    "ResearchEvidenceBundle": {
+      "documentId": "research-document",
+      "attachment": {
+        "documentId": "research-document",
+        "fanoutSessionId": "fanout-session",
+        "fanoutRunId": "fanout-run",
+        "verificationSessionId": "verify-session",
+        "verificationRunId": "verify-run",
+        "ledgerSessionId": null,
+        "ledgerRunId": null,
+        "contentSha256": null
+      },
+      "fanoutRun": {
+        "sessionId": "fanout-session",
+        "runId": "fanout-run",
+        "kind": "fanout",
+        "status": "completed",
+        "fanoutSessionId": null,
+        "fanoutRunId": null
+      },
+      "fanoutClaims": [
+        {
+          "ordinal": 0,
+          "identityKey": "claim-key",
+          "provider": "provider"
+        }
+      ],
+      "ledgerRun": null,
+      "ledgerResultPresent": false,
+      "clusters": [
+        {
+          "clusterId": "cluster",
+          "claimIds": [
+            "claim-key"
+          ],
+          "origins": [
+            "provider"
+          ],
+          "importance": null
+        }
+      ],
+      "untupled": [
+        {
+          "claimId": "claim-key",
+          "reason": "Unmatched"
+        }
+      ],
+      "verificationRun": {
+        "sessionId": "verify-session",
+        "runId": "verify-run",
+        "kind": "verify",
+        "status": "completed",
+        "fanoutSessionId": "fanout-session",
+        "fanoutRunId": "fanout-run"
+      },
+      "verificationOutcomes": [
+        {
+          "ordinal": 0,
+          "identityKey": "claim-key",
+          "provider": "provider",
+          "outcome": "NEEDS_HUMAN",
+          "judgeVerdict": {
+            "kind": "ruled",
+            "verdict": "ambiguous",
+            "rationale": "Review"
+          },
+          "fanoutSessionId": "fanout-session",
+          "fanoutRunId": "fanout-run",
+          "resolution": null
+        }
+      ]
+    }
+  },
+  "actions": [
+    {
+      "action": "research.evidence",
+      "payload": {
+        "documentId": "research-document"
+      },
+      "replies": [
+        {
+          "kind": "evidence",
+          "bundle": {
+            "documentId": "research-document",
+            "attachment": {
+              "documentId": "research-document",
+              "fanoutSessionId": "fanout-session",
+              "fanoutRunId": "fanout-run",
+              "verificationSessionId": "verify-session",
+              "verificationRunId": "verify-run",
+              "ledgerSessionId": null,
+              "ledgerRunId": null,
+              "contentSha256": null
+            },
+            "fanoutRun": {
+              "sessionId": "fanout-session",
+              "runId": "fanout-run",
+              "kind": "fanout",
+              "status": "completed",
+              "fanoutSessionId": null,
+              "fanoutRunId": null
+            },
+            "fanoutClaims": [
+              {
+                "ordinal": 0,
+                "identityKey": "claim-key",
+                "provider": "provider"
+              }
+            ],
+            "ledgerRun": null,
+            "ledgerResultPresent": false,
+            "clusters": [
+              {
+                "clusterId": "cluster",
+                "claimIds": [
+                  "claim-key"
+                ],
+                "origins": [
+                  "provider"
+                ],
+                "importance": null
+              }
+            ],
+            "untupled": [
+              {
+                "claimId": "claim-key",
+                "reason": "Unmatched"
+              }
+            ],
+            "verificationRun": {
+              "sessionId": "verify-session",
+              "runId": "verify-run",
+              "kind": "verify",
+              "status": "completed",
+              "fanoutSessionId": "fanout-session",
+              "fanoutRunId": "fanout-run"
+            },
+            "verificationOutcomes": [
+              {
+                "ordinal": 0,
+                "identityKey": "claim-key",
+                "provider": "provider",
+                "outcome": "NEEDS_HUMAN",
+                "judgeVerdict": {
+                  "kind": "ruled",
+                  "verdict": "ambiguous",
+                  "rationale": "Review"
+                },
+                "fanoutSessionId": "fanout-session",
+                "fanoutRunId": "fanout-run",
+                "resolution": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "action": "corpus.inbox.identity",
+      "payload": {
+        "stagedRelativePath": "_inbox/document.md"
+      },
+      "replies": [
+        {
+          "kind": "identity",
+          "documentId": "research-document"
+        },
+        {
+          "kind": "entry-not-found"
+        }
+      ]
+    }
+  ],
+  "storeFailures": [
+    {
+      "kind": "store-missing"
+    },
+    {
+      "kind": "store-unreadable",
+      "detail": "Unreadable"
+    },
+    {
+      "kind": "unknown-revision",
+      "found": "no store_meta table"
+    }
+  ]
+}

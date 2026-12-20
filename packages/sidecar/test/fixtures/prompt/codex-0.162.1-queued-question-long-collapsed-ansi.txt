@@ -1,0 +1,40 @@
+[0m[2m│ [0m[1m[38;2;99;168;248m✨ Update available![0m [0m[1m0.162.1 -> 0.163.0[0m[2m         │[0m
+[0m[2m│ [0mRun [0m[38;2;99;168;248mbun install -g @openai/codex[0m to update.[0m[2m     │[0m
+[0m[2m│                                                 │[0m
+[0m[2m│ [0mSee full release notes:[0m[2m                         │[0m
+[0m[2m│ [0m[4m[38;2;99;168;248mhttps://github.com/openai/codex/releases/latest[0m[2m │[0m
+[0m[2m╰─────────────────────────────────────────────────╯[0m
+ 
+
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.162.1)[0m
+     [0m[2m/private/tmp/claude-501/cai2689-codex-scratch.RarD[0m
+
+
+[0m[1m[2m› [0mRun `sleep 100` in the shell (a normal blocking call) so the turn stays busy. Before it, call your
+  request_user_input_async tool once to ask me: "Which rollout order should the migration lane use, given that the
+  staging database is shared with two other lanes and the production window opens on Friday?" with exactly three
+  options, each with a one-sentence description: "Staging first" (Run it on staging, verify, then production),
+  "Production first" (Skip staging and go straight to production), "Split by table" (Move the small tables first and
+  the large ones after the window opens). Do not write the question in prose, and do not stop the turn.
+
+
+[0m[2m• [0mI’ll submit the rollout choices, then run the shell wait.
+ 
+[0m[2m• [0mWhich rollout order should the migration lane use, given that the staging database is shared with two other lanes and
+  the production window opens on Friday?
+
+  • Staging first: Run it on staging, verify, then production.
+  • Production first: Skip staging and go straight to production.
+  • Split by table: Move the small tables first and the large ones after the window opens.
+
+[0m[1m[38;2;231;231;231m• [0m[2mWorking (22s • [0m[1mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view · /stop to close[0m
+
+[0m[2m• [0mQueued follow-up inputs
+[0m[2m  ? [0m[1m[38;2;99;168;248m1 question[0m[2m · 19s[0m
+    [0m[1m⇧←[0m[2m to answer[0m
+
+
+[0m[1m› [0m[2mAsk Codex to do anything[0m
+
+  [0m[38;2;171;223;167mcai2689-codex-scratch.RarD [0m· [0m[38;2;143;179;239mmaster[0m · [0m[38;2;242;181;144mContext 6% used[0m · [0m[38;2;233;144;169mweekly 83% left[0m · [0m[38;2;246;226;183mGPT-6.1-Sol medium fast[0m
+  [0m[1m← [0mfor agents · [0m[1m? [0mfor shortcuts                                                              ⚠ [0m[38;2;196;167;103m5 warnings [0m· [0m[1mf2 [0mto view

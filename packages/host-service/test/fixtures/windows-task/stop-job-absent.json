@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "local Windows host (Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts CAI-5869 run, call 18-stop-job, removing a task whose launcher never joined its job",
+  "capturedAt": "2026-12-12T00:20:17.713Z",
+  "operation": "stop-job",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"stopped\",\"graceful\":{\"outcome\":\"no-listener\"},\"job\":\"absent\"}\r\n",
+  "stderr": ""
+}

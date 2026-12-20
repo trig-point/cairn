@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { claimsFromRoster, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
+import type { ItemEvidence } from "../src/tracked-work-state.ts";
+import { agent } from "./tracked-work-fleet-fixture.mts";
+
+const m5: ReadonlySet<string> = new Set(["m5"]);
+const issue = (identifier: string, connectionId = "linear") => ({ issueRef: { connectionId, externalId: `${connectionId}-${identifier}` }, presence: "present", identifier });
+const project = (...members: ReturnType<typeof issue>[]) => ({
+  evidence: { project: [], membership: [{ confirmed: { sequence: 1, outcome: "read", snapshot: { members } } }], links: [], merges: [] } as unknown as ItemEvidence,
+});
+
+void test("CAI-5641: a claim needs the lane's ticket stamp and one matching issue, so a name or a key on two issues names no owner", () => {
+  const roster = [agent({ id: "stamped", ticket: "CAI-5" }), agent({ id: "CAI-5" }), agent({ id: "twice", ticket: "CAI-9" }), agent({ id: "nowhere", ticket: "CAI-77" })];
+  const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-5"), issue("CAI-9")), project(issue("CAI-5"), issue("CAI-9", "other"))]));
+  assert.deepEqual(claims.map(({ lane, connectionId }) => [lane.agentId, connectionId]), [["stamped", "linear"]]);
+});
+
+void test("CAI-5641: the orchestrator is the group leader above the parent, null when any link does not resolve, and the lane still claims", () => {
+  const roster = [
+    agent({ id: "boss", role: "orchestrator" }), agent({ id: "mid", parent: "boss" }),
+    agent({ id: "direct", ticket: "CAI-1", parent: "boss" }), agent({ id: "nested", ticket: "CAI-2", parent: "mid" }),
+    agent({ id: "orphan", ticket: "CAI-3", parent: "gone" }), agent({ id: "free", ticket: "CAI-4" }),
+  ];
+  const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-1"), issue("CAI-2"), issue("CAI-3"), issue("CAI-4"))]));
+  assert.deepEqual(claims.map(({ lane, orchestrator }) => [lane.agentId, orchestrator?.agentId ?? null]), [["direct", "boss"], ["nested", "boss"], ["orphan", null], ["free", null]]);
+  assert.ok(claims.every(({ startedAt, live }) => startedAt === null && live), "no start time is invented");
+});
+
+void test("CAI-5714: a running, waiting or question lane proves a row state; blocked, starting and unknown stay unknown", () => {
+  const states = (["running", "waiting", "blocked", "question", "starting", "unknown"] as const).map((state, index) => agent({ id: state, ticket: `CAI-${index}`, state }));
+  const claims = claimsFromRoster(states, m5, ticketIndex([project(...states.map((_, index) => issue(`CAI-${index}`)))]));
+  assert.deepEqual(claims.map(({ rowState }) => rowState), ["working", "idle", "unknown", "needs-you", "unknown", "unknown"]);
+});
+
+void test("CAI-5714: the ticket index asks share names one issue per key across projects, in any case, and nothing for an unknown or ambiguous key", () => {
+  const issueOf = ticketIndex([project(issue("CAI-5"), issue("CAI-9")), project(issue("CAI-5"), issue("CAI-9", "other"))]);
+  assert.deepEqual(["CAI-5", "cai-5", "CAI-9", "CAI-77"].map((key) => issueOf(key)?.externalId ?? null), ["linear-CAI-5", "linear-CAI-5", null, null]);
+});
+
+type Unavailable = "never-connected" | "offline" | "revoked" | "version-mismatch";
+type Standing = Readonly<{ unavailable?: Unavailable; inventory?: "stale" | object }>;
+const fleetFeed = (machines: Record<string, Standing>, roster: ReturnType<typeof agent>[] = []) => ({
+  availability: () => new Map(Object.entries(machines).map(([node, { unavailable }]) => [node, unavailable === undefined])),
+  unavailableValue: (node: string) => machines[node]?.unavailable,
+  liveFleetInventory: (node: string) => machines[node]?.inventory,
+  getRoster: () => roster,
+}) as unknown as Parameters<typeof readFleet>[0];
+const stampsAll = () => undefined;
+
+void test("CAI-5641: claims come from each machine with a fresh inventory that stamps tickets, and a machine that cannot stamp still gives rows", () => {
+  const roster = [agent({ id: "on-m5", ticket: "CAI-1", node: "m5" }), agent({ id: "on-host", ticket: "CAI-2", node: "host" }), agent({ id: "on-old", ticket: "CAI-3", node: "old" })];
+  const nodesOf = (reading: ReturnType<typeof readFleet>) => reading.roster.map(({ nodeId }) => nodeId);
+  const everyone = readFleet(fleetFeed({ m5: { inventory: {} }, host: { inventory: {} }, old: { inventory: {} } }, roster), stampsAll);
+  assert.deepEqual([nodesOf(everyone), [...everyone.stamping], everyone.notReporting.size], [["m5", "host", "old"], ["m5", "host", "old"], 0]);
+  const down = readFleet(fleetFeed({ m5: { inventory: {} }, host: {}, old: { inventory: "stale" } }, roster), stampsAll);
+  assert.deepEqual([nodesOf(down), [...down.stamping]], [["m5"], ["m5"]], "a machine that is down or stale gives no rows and the others still do");
+  const cannotStamp = readFleet(fleetFeed({ m5: { inventory: {} }, host: { inventory: {} }, old: { inventory: {} } }, roster), (node) => (node === "old" ? "connector-too-old" : undefined));
+  assert.deepEqual([nodesOf(cannotStamp), [...cannotStamp.stamping]], [["m5", "host", "old"], ["m5", "host"]], "a machine that cannot stamp still gives rows, but no claims");
+  const none = readFleet(fleetFeed({}), stampsAll);
+  assert.deepEqual([none.roster, [...none.stamping], none.notReporting.size], [[], [], 0], "no machine gives nothing and names nobody");
+});
+
+void test("CAI-5693: readFleet gives each silent machine its own reason: offline, never-connected, an old connector, no roster yet, a stale roster", () => {
+  const reading = readFleet(fleetFeed({
+    down: { unavailable: "offline" }, fresh: { unavailable: "never-connected" }, old: { unavailable: "version-mismatch" },
+    quiet: { inventory: undefined }, lagging: { inventory: "stale" }, ok: { inventory: {} },
+  }), stampsAll);
+  assert.deepEqual([...reading.notReporting].map(([node, { reason }]) => [node, reason]), [
+    ["down", "offline"], ["fresh", "never-connected"], ["old", "connector-too-old"], ["quiet", "roster-not-sent"], ["lagging", "roster-stale"],
+  ]);
+  assert.deepEqual([...reading.stamping], ["ok"]);
+});
+
+void test("CAI-5693: readFleet takes the reason of a fresh machine that cannot stamp from the stamp check, and leaves a revoked machine out", () => {
+  const blocked = (reason: "connector-too-old" | "host-not-set-up") => readFleet(fleetFeed({ box: { inventory: {} } }), () => reason);
+  assert.deepEqual([...blocked("connector-too-old").notReporting], [["box", { machine: "box", reason: "connector-too-old" }]]);
+  assert.deepEqual([...blocked("host-not-set-up").notReporting], [["box", { machine: "box", reason: "host-not-set-up" }]]);
+  const revoked = readFleet(fleetFeed({ gone: { unavailable: "revoked" }, ok: { inventory: {} } }), stampsAll);
+  assert.deepEqual([[...revoked.notReporting], [...revoked.stamping]], [[], ["ok"]], "a revoked machine has left the registry");
+});
+
+void test("CAI-5693: a machine with a fresh roster of zero agents reports, with no reason and no warning", () => {
+  const reading = readFleet(fleetFeed({ empty: { inventory: { agents: [], panes: new Set() } }, down: { unavailable: "offline" } }), stampsAll);
+  assert.deepEqual([[...reading.stamping], [...reading.notReporting.keys()]], [["empty"], ["down"]]);
+});
+
+void test("CAI-5693: a silent machine is named by its machine name, and by its node id when it has none", () => {
+  const reading = readFleet(fleetFeed({ a1: { unavailable: "offline" }, b2: { unavailable: "offline" } }), stampsAll, (node) => (node === "a1" ? "linux-host" : undefined));
+  assert.deepEqual([...reading.notReporting.values()].map(({ machine }) => machine), ["linux-host", "b2"]);
+});
+
+void test("CAI-5641: a fresh machine that cannot stamp still provides the orchestrator for a ticketed lane on a stamping machine, and its own lanes claim nothing", () => {
+  const roster = [
+    agent({ id: "boss", role: "orchestrator", node: "old" }), agent({ id: "old-lane", ticket: "CAI-2", parent: "boss", node: "old" }),
+    agent({ id: "new-lane", ticket: "CAI-1", parent: "boss", parentNode: "old", node: "m5" }),
+  ];
+  const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-1"), issue("CAI-2"))]));
+  assert.deepEqual(claims.map(({ lane, orchestrator }) => [lane.agentId, orchestrator?.agentId, orchestrator?.node]), [["new-lane", "boss", "old"]]);
+});
+
+void test("CAI-5693: the stamp check names why a machine cannot stamp: no uplink or connector on the host, or no protocol known", () => {
+  const blocker = (options: { hostHasUplink?: boolean; hostHasConnector?: boolean; protocols?: Record<string, number> }) =>
+    stampCheck({ hostNodeId: "host", hostHasUplink: true, hostHasConnector: true, protocolOf: (node) => options.protocols?.[node], ...options });
+  assert.equal(blocker({})("host"), undefined);
+  assert.equal(blocker({ hostHasUplink: false })("host"), "host-not-set-up", "no uplink");
+  assert.equal(blocker({ hostHasConnector: false })("host"), "host-not-set-up", "no connector state root");
+  const remote = blocker({ protocols: { admitted: 58 } });
+  assert.deepEqual([remote("admitted"), remote("no-leg")], [undefined, "connector-too-old"]);
+});
+
+void test("CAI-6085: a member on protocol 58 still stamps CAI tickets, since only a ticket from another team needs 59 and is refused before dispatch", () => {
+  const blocker = stampCheck({ hostNodeId: "host", hostHasUplink: true, hostHasConnector: true, protocolOf: (node) => ({ m58: 58, m59: 59 } as Record<string, number>)[node] });
+  assert.deepEqual([blocker("m58"), blocker("m59")], [undefined, undefined]);
+});
+
+void test("CAI-6085: a lane stamped with a key from another Linear team binds its issue and its orchestrator", () => {
+  const roster = [agent({ id: "war-orch", role: "orchestrator" }), agent({ id: "war-lane", ticket: "WAR-205", parent: "war-orch" }),
+    agent({ id: "short-lane", ticket: "W-1", parent: "war-orch" })];
+  const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("WAR-205"), issue("W-1"))]));
+  assert.deepEqual(claims.map(({ lane, orchestrator, ticketKey }) => [lane.agentId, orchestrator?.agentId ?? null, ticketKey]),
+    [["war-lane", "war-orch", "WAR-205"], ["short-lane", "war-orch", "W-1"]]);
+});
+
+void test("CAI-5641: an orchestrator whose display name differs from its Herdr name still resolves as the parent, and the page shows the display name", () => {
+  const roster = [agent({ id: "boss", label: "Release lead", role: "orchestrator" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })];
+  const [claim] = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-1"))]));
+  assert.deepEqual([claim?.orchestrator?.agentId, claim?.orchestrator?.name], ["boss", "Release lead"]);
+});
+
+void test("CAI-5641: a broken link above the orchestrator gives no orchestrator, and the lane still claims", () => {
+  const roster = [agent({ id: "boss", role: "orchestrator", parent: "gone" }), agent({ id: "builder", ticket: "CAI-1", parent: "boss" })];
+  const claims = claimsFromRoster(roster, m5, ticketIndex([project(issue("CAI-1"))]));
+  assert.deepEqual(claims.map(({ lane, orchestrator }) => [lane.agentId, orchestrator]), [["builder", null]]);
+});

@@ -1,0 +1,652 @@
+{
+  "source": "aidb-standalone b86e568e32b09d814bced5e26683ff984d39d2cd packages/mcp-review review_scorecard_verify",
+  "fixtures": [
+    {
+      "name": "exact readback passes",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": true,\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing, unexpected and changed rows",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 31 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Greptile (bot) | 3 | 1 | 0 | 0 | 0 | 0 | | | |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"BELOW_FLOOR\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"2 row(s) written, below the independent floor of 3\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"Codex (GPT-6.2 Astra)\",\n      \"message\": \"'Codex (GPT-6.2 Astra)' was expected in the written table and is absent\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"cubic (bot)\",\n      \"message\": \"'cubic (bot)' was expected in the written table and is absent\"\n    },\n    {\n      \"code\": \"ROW_UNEXPECTED\",\n      \"severity\": \"blocking\",\n      \"row\": \"Greptile (bot)\",\n      \"message\": \"'Greptile (bot)' was written but was not in the expected set\"\n    },\n    {\n      \"code\": \"TOTAL_CHANGED\",\n      \"severity\": \"blocking\",\n      \"row\": \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"message\": \"Hits was written as 31, not the planned 30\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Greptile (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicated, unparseable and below floor",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| Kimi K3 | n/a | 2 | 0 | 0 | 0 | 0 | | | |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"UNPARSEABLE_ROW\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"a written row could not be read back: | Kimi K3 | n/a | 2 | 0 | 0 | 0 | 0 | | | |\"\n    },\n    {\n      \"code\": \"ROW_DUPLICATED\",\n      \"severity\": \"blocking\",\n      \"row\": \"Codex (GPT-6.2 Astra)\",\n      \"message\": \"'Codex (GPT-6.2 Astra)' was written more than once\"\n    },\n    {\n      \"code\": \"BELOW_FLOOR\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"2 row(s) written, below the independent floor of 3\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"message\": \"'Sonnet 5 (medium thinking, only seat with a PINNED effort)' was expected in the written table and is absent\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"cubic (bot)\",\n      \"message\": \"'cubic (bot)' was expected in the written table and is absent\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Codex (GPT-6.2 Astra)\",\n      \"Codex (GPT-6.2 Astra)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "markers missing",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"REGION_MARKERS_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"the generated region's markers are absent or out of order\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [],\n    \"blockquoteCount\": 0\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicated markers outside the section",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n## Method\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n<!-- cairn:running-totals:begin v1 -->\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"REGION_MARKERS_DUPLICATED\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"found 2 begin and 1 end markers; the region must be unique\"\n    },\n    {\n      \"code\": \"REGION_OUTSIDE_SECTION\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"the region is not inside the 'Running totals' section\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty region and lost blockquotes",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"EMPTY_REGION\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"the written region contains no seat rows\"\n    },\n    {\n      \"code\": \"BLOCKQUOTES_CHANGED\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"0 blockquote(s) stand above the region, expected 2\"\n    },\n    {\n      \"code\": \"BELOW_FLOOR\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"0 row(s) written, below the independent floor of 3\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"message\": \"'Sonnet 5 (medium thinking, only seat with a PINNED effort)' was expected in the written table and is absent\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"Codex (GPT-6.2 Astra)\",\n      \"message\": \"'Codex (GPT-6.2 Astra)' was expected in the written table and is absent\"\n    },\n    {\n      \"code\": \"ROW_MISSING\",\n      \"severity\": \"blocking\",\n      \"row\": \"cubic (bot)\",\n      \"message\": \"'cubic (bot)' was expected in the written table and is absent\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [],\n    \"blockquoteCount\": 0\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "redacted readback",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\ntoken SECRET_PLACEHOLDER\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 1,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"REDACTED_READBACK\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"1 secret redaction(s) were applied to the readback, so it is not the written bytes\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a total erased to a dash",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | — | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"TOTAL_CHANGED\",\n      \"severity\": \"blocking\",\n      \"row\": \"Codex (GPT-6.2 Astra)\",\n      \"message\": \"Misses was written as —, not the planned 51\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CRLF document with a hand-maintained 8-column table",
+      "document": "# PR review model scorecard v7\r\n\r\n## Running totals\r\n\r\n> Round 1: cubic dropped.\r\n> carried on.\r\n\r\n> Round 2: blockquotes kept.\r\n\r\n<!-- cairn:running-totals:begin v1 -->\r\n| Source | Reviews | Hits | Misses | FP | Halluc | Unreachable | Notes |\r\n|---|---|---|---|---|---|---|---|\r\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | pinned |\r\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | |\r\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | bot row |\r\n<!-- cairn:running-totals:end -->\r\n\r\n## Method\r\n\r\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": true,\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a blockquote inside the region is not counted",
+      "document": "# PR review model scorecard v7\n\n## Running totals\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n> generated note\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n\n## Method\n\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": true,\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 2\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "markers present without the section heading",
+      "document": "# PR review model scorecard v7\n\n> Round 1: cubic dropped.\n> carried on.\n\n> Round 2: blockquotes kept.\n\n<!-- cairn:running-totals:begin v1 -->\n| Source | Reviews scored | Hits | Misses | FP | Halluc | Unreachable | Cost | Data | Notes |\n|---|---|---|---|---|---|---|---|---|---|\n| Sonnet 5 (medium thinking, **only seat with a PINNED effort**) | 41 | 30 | 4 | 2 | 0 | 1 | $3.10 | ok | pinned \\| effort |\n| Codex (GPT-6.2 Astra) | 1,204 | 880 | 51 | 17 | 3 | 12 | $40.00 | ok | |\n| cubic (bot) | 77 | 19 | — | 8 | 0 | 0 | unpriced | ok | bot row |\n<!-- cairn:running-totals:end -->\n",
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"ok\": false,\n  \"problems\": [\n    {\n      \"code\": \"REGION_OUTSIDE_SECTION\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"the region is not inside the 'Running totals' section\"\n    },\n    {\n      \"code\": \"BLOCKQUOTES_CHANGED\",\n      \"severity\": \"blocking\",\n      \"row\": null,\n      \"message\": \"0 blockquote(s) stand above the region, expected 2\"\n    }\n  ],\n  \"observed\": {\n    \"rowLabels\": [\n      \"Sonnet 5 (medium thinking, only seat with a PINNED effort)\",\n      \"Codex (GPT-6.2 Astra)\",\n      \"cubic (bot)\"\n    ],\n    \"blockquoteCount\": 0\n  }\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a missing document fails as a store error",
+      "document": null,
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_global/personal/agent-orchestration/absent-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"code\": \"STORE_ERROR\",\n  \"message\": \"no such doc: _global/personal/agent-orchestration/absent-analysis.md\"\n}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "staged target refuses before reading",
+      "document": null,
+      "redactions": 0,
+      "contract": {
+        "targetPath": "_inbox/_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md",
+        "rowLabels": [
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)",
+          "Codex (GPT-6.2 Astra)",
+          "cubic (bot)"
+        ],
+        "blockquoteCount": 2,
+        "totals": {
+          "Sonnet 5 (medium thinking, only seat with a PINNED effort)": {
+            "reviews": 41,
+            "hits": 30,
+            "misses": 4,
+            "falsePositives": 2,
+            "hallucinations": 0,
+            "unreachable": 1
+          },
+          "Codex (GPT-6.2 Astra)": {
+            "reviews": 1204,
+            "hits": 880,
+            "misses": 51,
+            "falsePositives": 17,
+            "hallucinations": 3,
+            "unreachable": 12
+          },
+          "cubic (bot)": {
+            "reviews": 77,
+            "hits": 19,
+            "misses": null,
+            "falsePositives": 8,
+            "hallucinations": 0,
+            "unreachable": 0
+          }
+        },
+        "floor": 3
+      },
+      "expected": {
+        "isError": true,
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"code\": \"BAD_INPUT\",\n  \"message\": \"_inbox/_global/personal/agent-orchestration/pr-review-model-scorecard-v7-analysis.md is a staged copy (STAGED_NOT_LIVE); success is confirmed live placement, not a successful write call\"\n}"
+          }
+        ]
+      }
+    }
+  ]
+}

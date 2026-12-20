@@ -1,0 +1,31 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "tsconfig.json",
+    "tsconfig.strict.json",
+    "test-support/**",
+    "scripts/bootstrap-checkout.mts",
+    "scripts/bootstrap-tools.mts",
+    "scripts/command-launch.mts",
+    "scripts/main-module.mts",
+    "scripts/story-test-selection.mts"
+  ],
+  "cacheDir": ".turbo/cache",
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "cache": true
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["TMPDIR", "HOME", "CAIRN_TEST_SELECTION", "CAIRN_TEST_CONCURRENCY", "CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_GIT_DIRECTORY", "CAIRN_COVERAGE_DIR", "PLAYWRIGHT_BROWSERS_PATH"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "cache": true
+    }
+  }
+}

@@ -1,0 +1,75 @@
+# Install on macOS
+
+[Install overview](../onboarding.md)
+
+The installer supports Apple Silicon and Intel Macs and Windows x64 PCs. The bootstrap does not support Windows ARM64 or Linux.
+
+On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon and Claude Code 2.1.302 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
+
+## Get the bootstrap
+
+Download **Installer bundle** and **Installer SHA-256 checksum** from the [Cairn downloads page][downloads] into the same folder. In Terminal, go to that folder, verify and unpack the bundle with the block below, then run the script in the Host or Member section.
+If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
+
+```bash
+bundle=$(ls -t cairn-bootstrap-*.tar.gz | head -n 1)
+shasum -a 256 -c "$bundle.sha256" &&
+  tar -xzf "$bundle" &&
+  cd "${bundle%.tar.gz}"
+```
+
+[downloads]: https://cairn-downloads.pages.dev
+
+## Host
+
+```bash
+sh install.sh
+```
+
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
+
+It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. Setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
+
+1. Docker, only if this Mac runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. Keep the Mac awake.
+2. The host install. If this Mac runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a TextEdit file the same way.
+3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
+
+Setup doesn't sign herdr or ask for Screen Recording. If an agent you run takes screenshots, see [Screen Recording for herdr](sign-herdr.md).
+
+At the end, setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member.
+
+## After `Setup complete.`
+
+Open the HTTPS address you chose at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
+
+Once the installer finishes successfully, open a new Terminal window to use `cairn`. If you need terminal approval while the host is still running setup, use the staged command the host prints.
+
+## Member
+
+On the member Mac, from the unpacked bundle folder:
+
+```bash
+sh install.sh --join <uplink>
+```
+
+The member fetches the host's join details from that address over HTTPS. They hold no secret and grant no access; the browser approval below handles that. The long join line from `cairn setup --print-join` on the host still works in place of the address.
+
+The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and agents, saves those choices privately, then checks prerequisites. Install anything it lists and rerun; it asks `Use these answers? [Y/n]` to reuse the saved choices. Setup shows the host it is joining and asks you to confirm, then stops for these:
+
+1. Docker, if this Mac runs the gateway, the same as on the host.
+2. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the code on this Mac's screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
+3. [Gateway sign-in](reference.md#gateway-sign-in), if this Mac runs the gateway.
+
+Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
+
+If the approval wait expires, rerun the installer with the same options, then match the code and approve the new request. Setup keeps the existing machine credential.
+
+For a host without browser access, press Ctrl+C on the member if setup is already waiting. Rerun `sh install.sh` with the same options and add `--print-admit-line`. Run the printed `cairn admit` command in a private terminal on the host. If the host is still in setup, replace `cairn admit` with the staged command printed on the host and keep the arguments from the member. The member continues after the host prints `admitted: <node ID>`. The command contains a reusable machine credential. Keep it out of messages and shared files.
+
+`cairn install --role member` uses the same approval lines and wait. Supply `--browser-origin <origin>` for the host's HTTPS web address, or omit it for the generic host-page instruction. Add `--print-admit-line` only for the terminal fallback.
+
+## What the bootstrap does
+
+`install.sh` is the bootstrap. It puts Node in Cairn's folder, downloads the built Cairn runtime archive, checks its SHA-256 checksum before unpacking it, and starts `cairn setup`. You don't need a GitHub account or GitHub CLI, and you don't download the runtime archive yourself. Keep the other bundle files next to `install.sh` and run it from the unpacked folder.

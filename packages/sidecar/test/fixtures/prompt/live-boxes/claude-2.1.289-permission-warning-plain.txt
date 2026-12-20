@@ -1,0 +1,36 @@
+
+───────────────────────────────────────────────────────────────────────────
+ Bash command
+ Rerun all gates on the final head
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ cd /fixture/operator/.herdr/worktrees/cairn/agent-cai-2416; export
+ │ PATH=/fixture/operator/.nvm/versions/node/v22.22.2/bin:$PATH; export
+ │ NODE_OPTIONS=--max-old-space-size=8192; R=/fixture/operator/Developer/c
+ │ airn-orchestration/.orchestration/reports/2026-10-05-cai-2416/gates; rm
+ │ -f $R/*; echo "head $(git rev-parse HEAD)" > $R/summary.txt; for step
+ │ in "contract-test:pnpm --filter @cairn/contract test"
+ │ "contract-typecheck:pnpm --filter @cairn/contract typecheck"
+ │ "contract-drift:pnpm contract:drift" "sidecar-typecheck:pnpm --filter
+ │ @cairn/sidecar typecheck" "sidecar-test:pnpm --filter @cairn/sidecar
+ │ test" "web-typecheck:pnpm --filter @cairn/web typecheck" "web-test:pnpm
+ │ --filter @cairn/web test" "lint:pnpm lint" "lint-baseline:pnpm
+ │ lint:baseline" "depcruise-baseline:pnpm depcruise:baseline"
+ │ "typecheck-strict:pnpm typecheck:strict" "knip-baseline:pnpm
+ │ knip:baseline" "config-guard:pnpm config:guard" "web-static-build:node
+ │ scripts/assert-web-static-build.mts" "web-boundary-fixtures:node
+ │ scripts/check-web-boundary-fixtures.mts"; do name=${step%%:*};
+ │ cmd=${step#*:}; start=$(date +%s); zsh -c "$cmd" > $R/$name.log 2>&1;
+ │ code=$?; echo "$name exit=$code $(( $(date +%s) - start ))s" >>
+ │ $R/summary.txt; done; cat $R/summary.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Dangerous rm operation on possibly-empty variable path: $R/* in `rm -f
+ │ $R/*` (rewrite it as "${R:?}"/* or use a literal path)
+ ⚠ Claude Code will automatically deny this request in 0:21, to avoid
+ blocking progress on an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend

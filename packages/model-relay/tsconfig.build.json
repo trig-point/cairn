@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true, "declarationMap": true, "noEmit": false, "noEmitOnError": true,
+    "outDir": "dist", "rootDir": "src", "sourceMap": true,
+    "paths": {
+      "@cairn/contract/config": ["../contract/dist/config.d.ts"],
+      "@cairn/contract/fleet": ["../contract/dist/fleet.d.ts"],
+      "@cairn/contract/fleet-revocation": ["../contract/dist/fleet-revocation.d.ts"],
+      "@cairn/contract/protocol": ["../contract/dist/protocol.d.ts"],
+      "@cairn/host-service": ["../host-service/dist/index.d.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["dist"]
+}

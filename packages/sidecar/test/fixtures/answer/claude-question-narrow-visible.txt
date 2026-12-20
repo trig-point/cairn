@@ -1,0 +1,26 @@
+⚠ 5 MCP servers need authentication · run /mcp
+⚠ Your login expires in 2 days · run /login to renew
+
+❯ Use AskUserQuestion now. Ask exactly: Which environment should the probe target? Offer
+  these options: Staging with description Run the probe against staging. No production data
+  touched.; Production with description Run the probe directly against production, no
+  extra safeguards.; Production with backup + rollback plan with description Target
+  production, but only after a full backup is taken and a rollback plan is documented in
+  the runbook before anything is touched.
+────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Environment
+
+Which environment should the probe target?
+
+❯ 1. Staging
+     Run the probe against staging. No production data touched.
+  2. Production
+     Run the probe directly against production, no extra safeguards.
+  3. Production with backup + rollback plan
+     Target production, but only after a full backup is taken and a rollback plan is
+     documented in the runbook before anything is touched.
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

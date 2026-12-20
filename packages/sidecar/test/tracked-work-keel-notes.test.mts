@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import type { KeelNote, Observation, ScopeFor, StoredSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
+import { checkKeel, KEEL_BEHIND_MEMBERSHIP_MS, type KeelCheckInput } from "../src/tracked-work-keel-notes.ts";
+import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
+
+const T0 = Date.parse("2026-12-11T10:00:00.000Z");
+const STALE_AFTER_MS = 75 * 60_000;
+const at = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
+
+type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
+type Task = StoredSnapshot<"keel">["tasks"][number];
+
+function observed<Role extends "keel" | "membership">(scope: ScopeFor<Role>, snapshot: StoredSnapshot<Role>, readAt = at(0)): Observation<Role> {
+  const times = { sequence: 1, startedAt: readAt, readAt, sourceChangedAt: null };
+  return { scope, latest: { ...times, outcome: "read", failure: null }, confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot } };
+}
+
+function member(identifier: string, category: WorkflowCategory, blockers: readonly string[] = []): Present {
+  const completedAt = category === "completed" ? at(-60_000) : null;
+  return {
+    issueRef: { connectionId: "linear", externalId: `id-${identifier}` }, presence: "present", identifier, title: identifier, url: `${new URL(LINEAR_GRAPHQL_ENDPOINT).origin}/issue/${identifier}`,
+    teamId: "team", workflowStateId: category, workflowStateName: category, category, priorityRank: null, transitions: [],
+    blockedBy: blockers.map((blocker) => ({ issueRef: { connectionId: "linear", externalId: `id-${blocker}` }, identifier: blocker, category: "started", stateName: "Doing" })),
+    sourceChangedAt: at(-60_000), completedAt, completion: completedAt === null ? null : { sourceChangedAt: completedAt, sequence: 1, startedAt: completedAt },
+  };
+}
+
+function task(number: string, ticket: string | null, options: Partial<Pick<Task, "checked" | "dependsOn" | "noPr">> = {}): Task {
+  return { task: number, section: 1, title: `Task ${number}`, text: `Task ${number}`, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard", ...options };
+}
+
+const keelRead = (tasks: readonly Task[], readAt?: string) => observed({ role: "keel", ...KEEL_SOURCE }, { sections: [{ section: 1, title: "Build" }], tasks: [...tasks] }, readAt);
+const membershipRead = (members: readonly Present[], readAt?: string) => observed({ role: "membership" }, { members: [...members] }, readAt);
+const check = (tasks: readonly Task[], members: readonly Present[], overrides: Partial<KeelCheckInput> = {}) =>
+  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, ...overrides });
+const ref = (identifier: string) => ({ connectionId: "linear", externalId: `id-${identifier}` });
+
+/** A keel and project that agree on tickets, states and edges; each test breaks one thing. */
+const AGREED_TASKS = [task("1.1", "CAI-1", { checked: true }), task("1.2", "CAI-2", { dependsOn: ["1.1"] })];
+const AGREED_MEMBERS = [member("CAI-1", "completed"), member("CAI-2", "started", ["CAI-1"])];
+
+void test("CAI-5430: a keel and project that agree give no notes", () => {
+  assert.deepEqual(check(AGREED_TASKS, AGREED_MEMBERS), []);
+});
+
+void test("CAI-5430: an open task with no ticket gives task-without-ticket, and a ticked, OPS or SPIKE task without one does not", () => {
+  const tasks = [...AGREED_TASKS, task("1.3", null), task("1.4", null, { checked: true }), task("1.5", null, { noPr: "OPS" }), task("1.6", null, { noPr: "SPIKE" })];
+  assert.deepEqual(check(tasks, AGREED_MEMBERS), [{ code: "task-without-ticket", task: "1.3" }]);
+});
+
+void test("CAI-5430: a keel ticket that is not a project member gives keel-ticket-not-member naming the task and ticket", () => {
+  assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-77")], AGREED_MEMBERS), [{ code: "keel-ticket-not-member", task: "1.3", ticket: "CAI-77" }]);
+});
+
+void test("CAI-6187: a resolved ticket skips membership, state and dependency notes while unavailable reads still warn", () => {
+  const tasks = [task("1.1", "CAI-77", { checked: true }), task("1.2", "CAI-2", { dependsOn: ["1.1"] })];
+  const resolved = new Set(["CAI-77"]);
+  assert.deepEqual(check(tasks, [member("CAI-2", "started")], { resolved }), []);
+  assert.deepEqual(check(tasks, [], { resolved, membership: { outcome: "unread" } }),
+    [{ code: "keel-check-unavailable", read: "membership", reason: "unread", failure: null }]);
+});
+
+void test("CAI-5430: an open member the keel never names gives ticket-not-in-keel by name, and a triage, Done or canceled one does not", () => {
+  const members = [...AGREED_MEMBERS, member("CAI-8", "backlog"), member("CAI-9", "started"), member("CAI-10", "triage"), member("CAI-11", "completed"), member("CAI-12", "canceled")];
+  assert.deepEqual(check(AGREED_TASKS, members), [{ code: "ticket-not-in-keel", issueRef: ref("CAI-8") }, { code: "ticket-not-in-keel", issueRef: ref("CAI-9") }]);
+});
+
+void test("CAI-5430: task-state-disagrees for a ticked task whose ticket is canceled or open, and for an unticked task whose ticket is Done or canceled", () => {
+  const cases: readonly (readonly [boolean, WorkflowCategory, boolean])[] = [
+    [true, "completed", false], [true, "canceled", true], [true, "started", true], [false, "completed", true], [false, "canceled", true], [false, "unstarted", false],
+  ];
+  for (const [checked, category, disagrees] of cases) {
+    const expected: KeelNote[] = disagrees ? [{ code: "task-state-disagrees", task: "1.3", issueRef: ref("CAI-3"), checked }] : [];
+    assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3", { checked })], [...AGREED_MEMBERS, member("CAI-3", category)]), expected, `${checked ? "ticked" : "unticked"} and ${category}`);
+  }
+});
+
+void test("CAI-5430: dependency-disagrees names the edge each side lacks, and a blocker outside the project is not a disagreement", () => {
+  const tasks = [...AGREED_TASKS, task("1.3", "CAI-3", { dependsOn: ["1.2"] }), task("1.4", "CAI-4")];
+  const members = [...AGREED_MEMBERS, member("CAI-3", "unstarted", ["CAI-1", "OPS-40"]), member("CAI-4", "unstarted")];
+  assert.deepEqual(check(tasks, members), [
+    { code: "dependency-disagrees", task: "1.3", issueRef: ref("CAI-3"), blocker: "CAI-2", edgeIn: "keel" },
+    { code: "dependency-disagrees", task: "1.3", issueRef: ref("CAI-3"), blocker: "CAI-1", edgeIn: "linear" },
+  ]);
+  assert.equal(members[2]!.blockedBy.some(({ identifier }) => identifier === "OPS-40"), true, "the outside blocker stays on the member");
+});
+
+const failedAfter = <Role extends "keel" | "membership">(observation: Observation<Role>, failure: string): Observation<Role> =>
+  "latest" in observation ? { ...observation, latest: { ...observation.latest, sequence: 2, outcome: "failed", failure } } : observation;
+const unavailable = (read: "keel" | "membership", reason: string, failure: string | null = null) => [{ code: "keel-check-unavailable", read, reason, failure }];
+
+void test("CAI-5430: a keel read that is unread, failed, rejected or stale gives keel-check-unavailable naming it, never zero notes", () => {
+  const drifted = [...AGREED_TASKS, task("1.3", null)];
+  const cases: readonly (readonly [string, Observation<"keel">, ReturnType<typeof unavailable>])[] = [
+    ["unread", { outcome: "unread" }, unavailable("keel", "unread")],
+    ["failed after an accepted read", failedAfter(keelRead(drifted), "keel-truncated"), unavailable("keel", "failed", "keel-truncated")],
+    ["rejected for one ticket in two tasks", failedAfter(keelRead(drifted), "keel-rejected:duplicate-ticket"), unavailable("keel", "failed", "keel-rejected:duplicate-ticket")],
+    ["older than the stale limit", keelRead(drifted, at(-STALE_AFTER_MS - 1)), unavailable("keel", "stale")],
+  ];
+  for (const [name, keel, expected] of cases) assert.deepEqual(check([], AGREED_MEMBERS, { keel }), expected, name);
+  const atLimit = { keel: keelRead(drifted, at(-STALE_AFTER_MS)), membership: membershipRead(AGREED_MEMBERS, at(-STALE_AFTER_MS)) };
+  assert.deepEqual(check([], AGREED_MEMBERS, atLimit), [{ code: "task-without-ticket", task: "1.3" }], "at the limit it is current");
+});
+
+void test("CAI-5430: a keel whose first read failed names that failure, never a bare unread", () => {
+  const firstFailed = (failure: string): Observation<"keel"> => ({
+    scope: { role: "keel", ...KEEL_SOURCE }, latest: { sequence: 1, startedAt: at(0), readAt: at(0), sourceChangedAt: null, outcome: "failed", failure }, confirmed: null, lastGood: null,
+  });
+  for (const failure of ["keel-not-found", "keel-truncated", "keel-rejected:duplicate-ticket", "unauthorized"]) {
+    assert.deepEqual(check([], AGREED_MEMBERS, { keel: firstFailed(failure) }), unavailable("keel", "failed", failure), failure);
+  }
+});
+
+void test("CAI-5430: a keel read trailing the membership read by more than the allowed gap gives keel-check-unavailable", () => {
+  const membership = membershipRead(AGREED_MEMBERS, at(0));
+  const trailing = (gapMs: number) => check([], AGREED_MEMBERS, { keel: keelRead(AGREED_TASKS, at(-gapMs)), membership });
+  assert.deepEqual(trailing(KEEL_BEHIND_MEMBERSHIP_MS), []);
+  assert.deepEqual(trailing(KEEL_BEHIND_MEMBERSHIP_MS + 1), unavailable("keel", "behind-membership"));
+  // Pinned to the chosen 15 minutes, so changing the constant either way turns one of these red.
+  const chosenGapMs = 15 * 60_000;
+  assert.deepEqual([trailing(chosenGapMs), trailing(chosenGapMs + 1)], [[], unavailable("keel", "behind-membership")]);
+});
+
+void test("CAI-5430: a membership read that is unread, absent, failed or stale gives keel-check-unavailable naming it", () => {
+  const absent: Observation<"membership"> = { scope: { role: "membership" }, latest: { sequence: 1, startedAt: at(0), readAt: at(0), sourceChangedAt: null, outcome: "absent", failure: null }, confirmed: { sequence: 1, startedAt: at(0), readAt: at(0), sourceChangedAt: null, outcome: "absent", snapshot: null }, lastGood: null };
+  const cases: readonly (readonly [string, Observation<"membership">, ReturnType<typeof unavailable>])[] = [
+    ["unread", { outcome: "unread" }, unavailable("membership", "unread")],
+    ["absent", absent, unavailable("membership", "absent")],
+    ["failed", failedAfter(membershipRead(AGREED_MEMBERS), "rate-limited"), unavailable("membership", "failed", "rate-limited")],
+    ["stale", membershipRead(AGREED_MEMBERS, at(-STALE_AFTER_MS - 1)), unavailable("membership", "stale")],
+  ];
+  for (const [name, membership, expected] of cases) assert.deepEqual(check(AGREED_TASKS, AGREED_MEMBERS, { membership }), expected, name);
+  assert.deepEqual(check([], [], { keel: { outcome: "unread" }, membership: { outcome: "unread" } }), [...unavailable("keel", "unread"), ...unavailable("membership", "unread")], "both reads named");
+  const old = { keel: keelRead(AGREED_TASKS, at(-1e9)), membership: membershipRead(AGREED_MEMBERS, at(-1e9)) };
+  assert.deepEqual(check(AGREED_TASKS, AGREED_MEMBERS, { ...old, staleAfterMs: null }), [], "a null limit never makes a read stale");
+});

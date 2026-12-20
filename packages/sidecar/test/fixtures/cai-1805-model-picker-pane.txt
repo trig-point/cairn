@@ -1,0 +1,29 @@
+
+╭─────────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.155.1)                      │
+│                                                 │
+│ model:     gpt-6-astra high   /model to change  │
+│ directory: /private/tmp/cairn-read-330-10bc807f │
+╰─────────────────────────────────────────────────╯
+
+  Tip: Try the Desktop app. Run 'codex app' or visit https://chatgpt.com/codex?app-landing-page=true
+
+⚠ 3 MCP startup issues (2 need sign-in) · ctrl + t for details
+
+• You have 1 usage limit reset available. Run /usage to use one.
+
+⚠ loading hooks from both /fixture/operator/.codex/hooks.json and /fixture/operator/.codex/config.toml; prefer a single representation for this layer
+
+⚠ clamping SessionEnd hook timeout to 3s in /fixture/operator/.codex/plugins/cache/openai-codex/codex/1.0.6/hooks/hooks.json
+
+
+  Select Model and Effort
+  Access legacy models by running codex -m <model_name> or in your config.toml
+
+  1. gpt-5.6-sol (default)  Reliable agentic workhorse for everyday tasks.
+  2. gpt-5.6-terra          Balanced agentic coding model for everyday work.
+  3. gpt-5.6-luna           Fast and affordable agentic coding model.
+› 4. gpt-6-astra (current)  Our most capable model for complex, demanding work.
+  5. gpt-5.5                Proven previous-generation model for coding and general work.
+
+  Press enter to confirm or esc to go back

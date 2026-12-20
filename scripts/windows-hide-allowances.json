@@ -1,0 +1,190 @@
+{
+  "packages/cli/smoke/corpus-init-native-probe.mts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "the exclusive-move race runs only inside the process.platform === \"darwin\" block"
+  },
+  "packages/cli/smoke/corpus-init-windows-ssh.mts": {
+    "count": 2,
+    "category": "posix-only",
+    "reason": "runs on the Mac and drives the Windows host over /usr/bin/scp and /usr/bin/ssh; no console opens on the Mac"
+  },
+  "packages/cli/smoke/install-host-helpers.mts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "runSmokeTool defaults to execFile; every caller runs a macOS tool from a macOS smoke script"
+  },
+  "packages/cli/smoke/member-admit.mts": {
+    "count": 2,
+    "category": "posix-only",
+    "reason": "runs /bin/zsh and /bin/sh to replay the install line; macOS smoke script"
+  },
+  "packages/cli/smoke/setup-cloudflare-tunnel.mts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "exits unless process.platform === \"darwin\"; macOS smoke script"
+  },
+  "packages/cli/smoke/setup-host-state.mts": {
+    "count": 3,
+    "category": "darwin-only",
+    "reason": "launchctl, lsof and /bin/zsh; macOS smoke script, run by hand on the Mac"
+  },
+  "packages/cli/src/corpus-files.ts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "the default mover is used only by the darwin branch of exclusiveCorpusMove; win32 uses the Windows mover"
+  },
+  "packages/cli/src/herdr-signing/mac-tools.ts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "the macOS tool runner starts osascript and Security tools, which exist only on macOS"
+  },
+  "packages/cli/src/setup-handoffs.ts": {
+    "count": 2,
+    "category": "visible-interactive",
+    "reason": "runTerminalProgram runs the user's own terminal step with stdio inherited from the console that started setup, and openDesktopEditor starts Notepad for the person to paste into; hiding either would hide what the person must use"
+  },
+  "packages/cli/src/setup-tool-windows-process.ts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "taskkill defaults to spawnSync so tests can inject it; its only call, in setup-tool-cooperative-process.ts, passes windowsHide: true"
+  },
+  "packages/cli/test/backup-deadline.test.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "the controller spawn is reached only by tests that use posixOptions"
+  },
+  "packages/cli/test/backup-supervision.test.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "startRun: execFileSync has no provable final `windowsHide: true` (no windowsHide option); on Windows it opens a visible console window."
+  },
+  "packages/cli/test/command-telemetry.test.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "test \"Node transport debug settings disable telemetry without printing credentials\": child_process has no provable final `windowsHide: true` (child_process is reached other than by a named import of its launchers, so its launches cannot be followed); on Windows it opens a visible console window."
+  },
+  "packages/cli/test/corpus-init.test.mts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "T12 starts its independent SQLite child only on Darwin."
+  },
+  "packages/cli/test/corpus-launch-mux.test.mts": {
+    "count": 6,
+    "category": "darwin-only",
+    "reason": "mcp-mux runs on darwin/arm64 only"
+  },
+  "packages/cli/test/fixtures/backup-cli.mts": {
+    "count": 4,
+    "category": "posix-only",
+    "reason": "the sleep and witness spawns, and the wrapper that records controller children, run only off win32 or when a test sets CAIRN_TEST_BLOCK_AT or CAIRN_TEST_LINGER_AT, and only the posixOptions tests do"
+  },
+  "packages/cli/test/fixtures/backup-windows-cli.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "the generated orphaner program reaches spawn with require; its launch sets windowsHide: true"
+  },
+  "packages/cli/test/fixtures/stepped-controller.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "launched only by backup-deadline tests that use posixOptions"
+  },
+  "packages/cli/test/fixtures/witness-worker.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "launched only by backup-deadline tests that use posixOptions"
+  },
+  "packages/cli/test/lane-brief.test.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "mkfifo, in a test skipped on win32"
+  },
+  "packages/cli/test/model-gateway-docker.test.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "the default import patches the child_process module for the test and starts no process of its own"
+  },
+  "packages/cli/test/setup-handoffs.test.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "the test skips win32"
+  },
+  "packages/cli/test/setup-questions.test.mts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "the test skips win32"
+  },
+  "packages/cli/test/setup-tool-cooperative-process.test.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "the mock passes the production caller's arguments, which set windowsHide, to the real spawn"
+  },
+  "packages/cli/test/setup-tool-process-group.test.mts": {
+    "count": 2,
+    "category": "forwards-options",
+    "reason": "the spawn and spawnSync wrappers forward the production caller's options. The stdin close case also runs on Windows."
+  },
+  "packages/cli/test/setup-tool-windows-runner-native.test.mts": {
+    "count": 2,
+    "category": "forwards-options",
+    "reason": "the default import patches spawn and spawnSync and forwards the production caller's arguments; the generated helper interpolates its paths, and its descendant spawn sets windowsHide: true"
+  },
+  "packages/cli/test/support/corpus-restart-capture.mts": {
+    "count": 3,
+    "category": "darwin-only",
+    "reason": "used only by the darwin mcp-mux restart tests"
+  },
+  "packages/cli/test/support/processes.mts": {
+    "count": 3,
+    "category": "posix-only",
+    "reason": "ps, used by tests that use posixOptions"
+  },
+  "packages/cli/test/support/setup-process-tree.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "the generated program starts with an interpolated prefix the rule cannot see; its descendant spawn sets windowsHide: true"
+  },
+  "packages/cli/test/support/telemetry-git-fixture.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "forwards the options production code passes, which set windowsHide"
+  },
+  "packages/cli/test/uninstall-after-exit-start.test.mts": {
+    "count": 8,
+    "category": "forwards-options",
+    "reason": "mock.module replaces spawn and passes through seven original child_process exports; no launch is added"
+  },
+  "packages/connector/src/restart.ts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "systemctl --user, reached only on Linux"
+  },
+  "packages/corpus-core/src/corpus-write-guard.ts": {
+    "count": 2,
+    "category": "posix-only",
+    "reason": "hostname -s, inside a platform !== \"win32\" branch"
+  },
+  "packages/host-service/src/native-file.ts": {
+    "count": 1,
+    "category": "darwin-only",
+    "reason": "/usr/bin/getconf DARWIN_USER_TEMP_DIR"
+  },
+  "packages/host-service/src/systemd-user.ts": {
+    "count": 1,
+    "category": "posix-only",
+    "reason": "systemctl --user, reached only on Linux"
+  },
+  "scripts/bootstrap-tools.mts": {
+    "count": 4,
+    "category": [
+      "posix-only",
+      "visible-interactive"
+    ],
+    "reason": "stty and /bin/ps run only off win32; the run child sets windowsHide: !interactive, because an interactive setup must keep its console"
+  },
+  "scripts/pre-push-affected-base.mts": {
+    "count": 1,
+    "category": "forwards-options",
+    "reason": "the launcher is injectable for tests (runtime.spawnSync ?? spawnSync); the options literal sets windowsHide: true"
+  }
+}

@@ -1,0 +1,1075 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import fc from "fast-check";
+import { PROTOCOL_VERSION_MAX, type AgentSpawnedMessage, type AgentSpawnReleaseMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { type ManagedStartSettlement } from "@cairn/contract/fleet";
+import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEventListener, type FeedSourceLifecycle } from "../src/feed/index.ts";
+import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
+import { decideStartReplay, LaneReservations, ReservationRefused, type LaneReservation, type LiveFleetInventory } from "../src/spawn/reservations.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+
+const nodeId = "node-reservations";
+const caller = { ownerId: "connection", admissionOwner: "browser:operator" };
+const request = { requestId: "logical", nodeId, name: "lane", kind: "codex" };
+const policy = { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true };
+const binding = { paneId: "pane", terminalId: "terminal", workspaceId: "workspace" };
+const agent = { paneId: "pane", agentId: "terminal", agentName: "lane", agentKind: "codex",
+  occurrenceId: "occurrence", cairnAgentId: "identity", cairnAgentIdStatus: "bound", sessionId: "session" } as const;
+const anonymous = { ...agent, cairnAgentId: null, cairnAgentIdStatus: "unproven", sessionId: null } as AgentStateMessage;
+const receipt = { result: { paneId: binding.paneId, agentId: binding.terminalId, sessionId: null } };
+const start = { name: "lane", kind: "codex", args: [], deadlineMs: 0, cairnAgentId: "identity" };
+
+function reading(pool: LaneReservations | undefined, otherSlots: number, online = true) {
+  const launchCredits = [...pool?.credits(nodeId) ?? []].map(([requestId, occurrenceId]) => ({ requestId, occurrenceId }));
+  return { nodes: { [nodeId]: {
+    slotOccupancy: online ? otherSlots : null, launchCredits,
+  } } } as unknown as ReturnType<typeof readFleetOccupancy>;
+}
+
+function observe(pool: LaneReservations, sequence: number, visible: boolean, panePresent = visible) {
+  pool.observe(nodeId, { position: { sessionId: "feed", sequence },
+    agents: visible ? [agent as AgentStateMessage] : [], panes: new Set(panePresent ? [binding.paneId] : []), deferred: undefined });
+}
+
+function claim(pool: LaneReservations, requestId = request.requestId) {
+  const claimed = pool.claim({ ...request, requestId }, caller);
+  assert.ok(claimed && "reserve" in claimed);
+  return claimed;
+}
+
+function beginStart(pool: LaneReservations, requestId?: string, identity: Parameters<LaneReservation["beforeStart"]>[0] = {}) {
+  const hold = claim(pool, requestId).reserve();
+  hold.beforeCreate();
+  hold.bind(binding);
+  hold.beforeStart(identity);
+  return hold;
+}
+
+void test("operator release requires a fresh preview and allows disconnected nodes", async (context) => {
+  let occupiedSlots = 0;
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, occupiedSlots));
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  let pane: "unknown" | "live" | "missing" = "unknown";
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+    assert.ifError, { startRelease: pool,
+      listStuckStarts: node => pool.listStuckStarts(node), checkStartPane: () => Promise.resolve(pane) });
+  context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const pending = beginStart(pool);
+  const other = beginStart(pool, "other");
+  pending.finish();
+  other.finish();
+  const disposition = controller.createDispositionTable()["agent.spawn.release"];
+  assert.equal(disposition.kind, "handler");
+  const replies: ServerMessage[] = [];
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+  const anotherOperator = { ...operator, ownerId: "another-operator" };
+  for (const sender of [operator, anotherOperator]) controller.openConnection(sender);
+  const send = async (fields: Partial<AgentSpawnReleaseMessage>, sender = operator) => {
+    await disposition.handle({ type: "agent.spawn.release", requestId: "release", nodeId,
+      startAttemptId: pending.id, confirmed: false, ...fields }, sender);
+    return replies.pop()!;
+  };
+  assert.equal((await send({ nodeId: "different-node" })).type, "error");
+  const preview = await send({});
+  assert.equal(preview.type, "agent.spawn.release.result");
+  assert.partialDeepStrictEqual(preview, { outcome: "confirm", nodeId, startAttemptId: pending.id,
+    reservation: { name: request.name, kind: request.kind, phase: "start", paneId: binding.paneId } });
+  assert.partialDeepStrictEqual(await send({ confirmed: true }), { type: "error", code: "unauthorized" });
+  const confirmation = { confirmed: true, confirmationToken: preview.confirmationToken! };
+  assert.equal((await send({ ...confirmation, startAttemptId: other.id })).type, "error");
+  assert.equal((await send(confirmation, anotherOperator)).type, "error");
+  context.mock.timers.enable({ apis: ["Date"], now: Number(confirmation.confirmationToken.split(".")[0]) });
+  assert.equal((await send(confirmation)).type, "error");
+  const fresh = await send({});
+  assert.equal(fresh.type, "agent.spawn.release.result");
+  assert.partialDeepStrictEqual(await send({ ...confirmation, confirmationToken: fresh.confirmationToken! }),
+    { type: "agent.spawn.release.result", outcome: "operator-release" });
+  assert.equal(pool.charge(nodeId), 1);
+  const listing = controller.createDispositionTable()["agent.spawn.stuck.list"];
+  assert.equal(listing.kind, "handler");
+  const list = async (node: string, sender = operator) => {
+    await listing.handle({ type: "agent.spawn.stuck.list", requestId: "list", nodeId: node }, sender);
+    return replies.pop();
+  };
+  const automation: RouterHandlerContext = { ...operator, ownerId: "automation", inputOrigin: "automation" };
+  controller.openConnection(automation);
+  assert.partialDeepStrictEqual(await list(nodeId, automation),
+    { type: "error", code: "unauthorized" });
+  assert.deepEqual(await list("different-node"),
+    { type: "agent.spawn.stuck.listed", requestId: "list", nodeId: "different-node", starts: [] });
+  const listed = await list(nodeId);
+  assert.ok(listed?.type === "agent.spawn.stuck.listed");
+  assert.deepEqual({ ...listed, starts: listed.starts.map(({ startAttemptId, name, paneId }) => ({ startAttemptId, name, paneId })) },
+    { type: "agent.spawn.stuck.listed", requestId: "list", nodeId, starts: [
+      { startAttemptId: other.id, name: request.name, paneId: binding.paneId },
+    ] });
+  const web = { checkPane: true, startAttemptId: other.id };
+  const webPreview = await send(web);
+  assert.equal(webPreview.type, "agent.spawn.release.result");
+  assert.equal(webPreview.message, "Could not verify the pane");
+  const webConfirmation = { ...web, confirmed: true, confirmationToken: webPreview.confirmationToken! };
+  pane = "live";
+  assert.partialDeepStrictEqual(await send(web), { type: "error", message: "Pane is still live" });
+  assert.partialDeepStrictEqual(await send(webConfirmation), { type: "error", message: "Pane is still live" });
+  assert.equal(pool.charge(nodeId), 1);
+  occupiedSlots = 1;
+  const blocked = claim(pool, "blocked");
+  assert.throws(() => blocked.reserve(), /Machine at lane capacity/u);
+  blocked.finish();
+  pane = "unknown";
+  assert.partialDeepStrictEqual(await send(webConfirmation), { outcome: "operator-release" });
+  assert.deepEqual(await list(nodeId), { type: "agent.spawn.stuck.listed", requestId: "list", nodeId, starts: [] });
+  assert.ok(claim(pool, "next").reserve());
+
+  await context.test("a lane credential must verify the pane again before clearing a start", async () => {
+    occupiedSlots = 0;
+    const stale = beginStart(pool, "stale");
+    stale.finish();
+    const lane = { ...automation, ownerId: "lane", laneNodeId: nodeId, laneCredentialCurrent: () => true };
+    controller.openConnection(lane);
+    assert.partialDeepStrictEqual(await list(nodeId, lane), {
+      type: "agent.spawn.stuck.listed", starts: [{ startAttemptId: stale.id, name: request.name }],
+    });
+    const target = { startAttemptId: stale.id, checkPane: true };
+    pane = "missing";
+    const verified = await send(target, lane);
+    assert.equal(verified.type, "agent.spawn.release.result");
+    assert.equal(verified.paneVerified, true);
+    const confirm = { ...target, confirmed: true, confirmationToken: verified.confirmationToken! };
+    pane = "unknown";
+    assert.partialDeepStrictEqual(await send(confirm, lane), { type: "error", message: "Could not verify the pane" });
+    assert.partialDeepStrictEqual(await send({ ...target, checkPane: false }, lane),
+      { type: "error", message: "Could not verify the pane" });
+    pane = "live";
+    assert.partialDeepStrictEqual(await send(confirm, lane), { type: "error", message: "Pane is still live" });
+    assert.equal(pool.charge(nodeId), 2);
+    pane = "missing";
+    assert.partialDeepStrictEqual(await send(confirm, lane), { type: "agent.spawn.release.result", outcome: "operator-release" });
+    assert.equal(pool.charge(nodeId), 1);
+  });
+});
+
+void test("legacy settled starts release only after the live Fleet shows absence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legacy-start-"));
+  const path = join(root, "attempts.sqlite");
+  const logical = { ...request, requestId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" };
+  const occupancy = () => reading(undefined, 0);
+  let pool = LaneReservations.open(path, undefined, occupancy);
+  try {
+    const claim = pool.claim(logical, caller, true);
+    assert.ok("reserve" in claim);
+    const start = claim.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+    start.beforeCreate();
+    start.bind(binding);
+    start.finish();
+    pool.close();
+    const database = new DatabaseSync(path);
+    try { database.prepare("UPDATE lane_attempts SET state = json_set(state, '$.phase', 'done')").run(); }
+    finally { database.close(); }
+    pool = LaneReservations.open(path, undefined, occupancy);
+    let fleet: LiveFleetInventory;
+    pool.useLiveFleet(() => fleet);
+    const replay = pool.readManaged(logical, caller)!;
+    const browser = { owner: caller.admissionOwner };
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, refusal: "Start no longer pending" });
+    fleet = { agents: [agent as AgentStateMessage], panes: new Set([binding.paneId]) };
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, refusal: "Start no longer pending" });
+    fleet = { agents: [], panes: new Set([binding.paneId]) };
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, refusal: "Start no longer pending" });
+    fleet = { agents: [], panes: new Set() };
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, released: true });
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, released: true });
+    assert.deepEqual(await replay.replay(), { nodeId, refusal: "Reservation released by operator" });
+  } finally { pool.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("legacy cleanup holds the original ID while a live start finishes", async () => {
+  const pool = LaneReservations.open(":memory:", undefined, () => reading(undefined, 0));
+  const logical = { ...request, requestId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" };
+  try {
+    const claimed = pool.claim(logical, caller, true);
+    assert.ok("reserve" in claimed);
+    const start = claimed.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+    start.beforeCreate();
+    start.bind(binding);
+    start.beforeStart({ cairnAgentId: agent.cairnAgentId });
+    observe(pool, 1, true);
+    assert.equal(pool.credits(nodeId).get(start.id), agent.occurrenceId);
+    observe(pool, 2, false);
+    pool.useLiveFleet(() => ({ agents: [], panes: new Set() }));
+    const browser = { owner: caller.admissionOwner };
+    const replay = pool.readManaged(logical, caller)!;
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, refusal: "Start no longer pending" });
+    start.finish();
+    assert.deepEqual(await replay.replay(undefined, browser), { nodeId, released: true });
+  } finally { pool.close(); }
+});
+
+void test("abort before dispatch releases the hold and permits another admission", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = claim(pool).reserve();
+    assert.equal(pool.charge(nodeId), 1);
+    hold.finish();
+    assert.equal(pool.charge(nodeId), 0);
+    assert.notEqual(claim(pool).reserve().id, hold.id);
+  } finally { pool.close(); }
+});
+
+void test("sessionless credit requires current foreground proof and leaves replay pending", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 1));
+  try {
+    const selected = pool.claim(request, caller, true);
+    assert.ok("reserve" in selected);
+    const hold = selected.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const foreground = { kind: "codex", name: null, sequence: 1 } as const;
+    const observation = (sequence: number) => ({
+      position: { sessionId: "feed", sequence }, agents: [anonymous], panes: new Set([binding.paneId]),
+      deferred: undefined, foregrounds: new Map([[binding.paneId, { ...binding, ...foreground }]]),
+    });
+    let current = true;
+    const outcome = { kind: "bound", pane: binding, start: "consumed", foreground, receipt } as const;
+    pool.observe(nodeId, observation(1));
+    const replay = pool.claim(request, caller, true);
+    assert.ok("replay" in replay);
+    const recover = async () => await replay.replay(() => Promise.resolve({ outcome, isCurrent: () => current }));
+    assert.deepEqual(await recover(), { nodeId });
+    assert.equal(pool.credits(nodeId).get(hold.id), agent.occurrenceId);
+    assert.equal(pool.charge(nodeId), 1);
+    current = false;
+    assert.equal(pool.credits(nodeId).size, 0);
+    current = true;
+    pool.observe(nodeId, observation(2));
+    assert.equal(pool.charge(nodeId), 2);
+    await pool.recover(() => Promise.resolve({ outcome: { ...outcome, foreground: { ...foreground, sequence: 2 } }, isCurrent: () => true }));
+    assert.equal(pool.credits(nodeId).size, 0);
+  } finally { pool.close(); }
+});
+
+void test("only the current matching fence releases an unobserved consumed slot", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    observe(pool, 1, false);
+    const hold = beginStart(pool);
+    hold.delivered(receipt.result);
+    hold.closed();
+    hold.finish();
+    observe(pool, 2, true);
+    assert.equal(pool.charge(nodeId), 1);
+    observe(pool, 3, false);
+    const recover = async (settlement?: ManagedStartSettlement, current = true) => {
+      await pool.recover(() => Promise.resolve({ outcome: { kind: "bound", pane: binding, start: "consumed", receipt,
+        ...(settlement === undefined ? {} : { settlement }) }, isCurrent: () => current }));
+    };
+    await recover();
+    await recover({ kind: "fenced", attemptId: "different" });
+    await recover({ kind: "fenced", attemptId: hold.id }, false);
+    assert.equal(pool.charge(nodeId), 1);
+    await recover({ kind: "fenced", attemptId: hold.id });
+    assert.equal(pool.charge(nodeId), 0);
+    const closing = beginStart(pool, "next-attempt");
+    closing.closed({ outcome: { kind: "bound", pane: binding, start: "revoked",
+      settlement: { kind: "no-write", attemptId: closing.id } }, isCurrent: () => true });
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("a ready start becomes live only on its exact row and releases only on proven exit before conversion", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    const started = (requestId: string, resumeSessionId?: string) => {
+      const hold = beginStart(pool, requestId, resumeSessionId === undefined ? {} : { resumeSessionId });
+      hold.delivered(receipt.result); hold.closed(); hold.finish();
+      return hold;
+    };
+    const row = { ...binding, kind: "codex", name: "lane", sequence: 9, sessionId: null } as const;
+    const observation = { position: { sessionId: "feed", sequence: 1 }, agents: [anonymous], panes: new Set([binding.paneId]),
+      deferred: undefined, readyRows: new Map([[binding.paneId, row]]) };
+    const recover = async (id: string, settlement: ManagedStartSettlement) => await pool.recover(() => Promise.resolve({
+      outcome: { kind: "bound", pane: binding, start: "consumed", receipt, settlement: { ...settlement, attemptId: id } }, isCurrent: () => true }));
+    const resumed = started("resumed-start", "original-session");
+    const successor = { ...observation, agents: [{ ...anonymous, sessionId: "successor-session" }],
+      readyRows: new Map([[binding.paneId, { ...row, sessionId: "successor-session" }]]) };
+    pool.observe(nodeId, successor);
+    await recover(resumed.id, { kind: "ready", attemptId: resumed.id, process: "running", sequence: 9, name: "lane" });
+    assert.equal(pool.credits(nodeId).has(resumed.id), false);
+    await recover(resumed.id, { kind: "ready", attemptId: resumed.id, process: "exited" });
+    pool.observe(nodeId, { ...observation, agents: [], readyRows: new Map() });
+    const hold = started("ready-start");
+    pool.observe(nodeId, observation);
+    for (const mismatch of [{ sequence: 8, name: "lane" }, { sequence: 9, name: null }]) {
+      await recover(hold.id, { kind: "ready", attemptId: hold.id, process: "running", ...mismatch });
+      assert.equal(pool.credits(nodeId).size, 0);
+    }
+    assert.equal(pool.charge(nodeId), 1);
+    await recover(hold.id, { kind: "ready", attemptId: hold.id, process: "running", sequence: 9, name: "lane" });
+    assert.equal(pool.credits(nodeId).get(hold.id), agent.occurrenceId);
+    await recover(hold.id, { kind: "ready", attemptId: hold.id, process: "exited" });
+    assert.equal(pool.credits(nodeId).get(hold.id), agent.occurrenceId);
+    const unconverted = started("exited-start");
+    assert.equal(pool.charge(nodeId), 1);
+    await recover(unconverted.id, { kind: "ready", attemptId: unconverted.id, process: "running", sequence: 9, name: "lane" });
+    assert.equal(pool.credits(nodeId).has(unconverted.id), false);
+    await recover(unconverted.id, { kind: "ready", attemptId: unconverted.id, process: "exited" });
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("managed start replay chooses a single outcome from stored and current evidence", () => {
+  const reply: AgentSpawnedMessage = { type: "agent.spawned", requestId: request.requestId, nodeId, name: request.name,
+    agentId: binding.terminalId, paneId: binding.paneId, sessionId: "session", occurrenceId: agent.occurrenceId, parentAgentId: null };
+  const starting = { phase: "start" } as const;
+  const settled = { phase: "done" } as const;
+  const observed = { phase: "live", live: { occurrenceId: agent.occurrenceId, sessionId: null } } as const;
+  const departed = { ...observed, phase: "done" } as const;
+  const withReceipt = { start: { receipt: { result: { ...receipt.result, sessionId: "session" } } } };
+  const present = { kind: "present", occurrence: agent as AgentStateMessage } as const;
+  const sessionless = { kind: "present", occurrence: anonymous } as const;
+  const successor = { kind: "present", occurrence: { ...present.occurrence, occurrenceId: "successor" } } as const;
+  const wrongSession = { kind: "present", occurrence: { ...present.occurrence, sessionId: "other-session" } } as const;
+  const absent = { kind: "absent" } as const;
+  const gone = { kind: "departed" } as const;
+  const unavailable = { kind: "unavailable" } as const;
+  const ready = { kind: "ready" } as const;
+  const matchedReceipt = { kind: "receipt" } as const;
+  const noWrite = { kind: "terminal", failure: { kind: "no-write", reason: "Start refused" } } as const;
+  const exit = { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" } } as const;
+  const active = { active: true } as const;
+  const release = { allowRelease: true } as const;
+  const released = { by: "operator", at: "2026-11-28T00:00:00Z" };
+  const cases = [
+    ["saved result wins over contradictory proof", { ...departed, reply }, gone, exit, release, "replay"],
+    ["saved result survives missing Fleet and connector", { ...settled, reply }, unavailable, undefined, undefined, "replay"],
+    ["held duplicate keeps its ID", { phase: "held" }, unavailable, undefined, active, "unknown"],
+    ["active dispatch ignores a recovery candidate", { ...starting, ...withReceipt }, present, ready, active, "unknown"],
+    ["legacy cleanup waits for the active claim", departed, gone, undefined, { ...active, ...release }, "unknown"],
+    ["legacy cleanup releases after observed departure", departed, gone, undefined, release, "released"],
+    ["legacy cleanup also handles older rows without an occurrence", settled, absent, undefined, release, "released"],
+    ["legacy cleanup keeps a visible agent", settled, present, undefined, release, "unknown"],
+    ["legacy cleanup waits for a current Fleet", settled, unavailable, undefined, release, "unknown"],
+    ["fresh unclassified pane blocks legacy release", settled, { kind: "pane-present" }, undefined, release, "unknown"],
+    ["expired empty inventory cannot authorize legacy release", settled, { kind: "stale" }, undefined, release, "unknown"],
+    ["stale inventory cannot prove a recovered occurrence", { ...starting, ...withReceipt }, { kind: "stale" }, ready, undefined, "unknown"],
+    ["stale inventory cannot resolve a connector exit", starting, { kind: "stale" }, exit, undefined, "unknown"],
+    ["owned consumed fence settles the reservation", { ...starting, ...withReceipt }, absent, { kind: "fence" }, undefined, "released"],
+    ["a weaker receipt after a stored fence cannot recover a successor", { ...settled, ...withReceipt, fenced: true },
+      successor, matchedReceipt, release, "unknown"],
+    ["an acknowledged receipt can recover directly from Fleet after the request finishes", { ...starting, start: {
+      ...withReceipt.start, acknowledged: true } }, present, { kind: "observation" }, undefined, "recover"],
+    ["active acknowledgement cannot save the first same-session occupant", { ...starting, start: {
+      ...withReceipt.start, acknowledged: true } }, successor, { kind: "observation" }, active, "unknown"],
+    ["provisional occupancy cannot become launch provenance after the request finishes", { ...observed, launchOccurrence: null,
+      start: { ...withReceipt.start, acknowledged: true } }, successor, { kind: "observation" }, undefined, "unknown"],
+    ["a provisional receipt cannot recover from Fleet without a current proof", { ...starting, ...withReceipt },
+      present, { kind: "observation" }, undefined, "unknown"],
+    ["legacy diagnostic cannot release", { ...settled, refusal: "Old diagnostic" }, absent, undefined, release, "unknown"],
+    ["legacy release is replayable", { ...settled, operatorRelease: { ...released, legacyCleanup: true } }, unavailable, undefined, release, "released"],
+    ["manual release does not masquerade as launch failure", { ...settled, operatorRelease: released }, absent, noWrite, release, "unknown"],
+    ["owned no-write is a named failure", starting, unavailable, noWrite, undefined, "replay"],
+    ["saved failure keeps its disposition", { ...settled, failure: noWrite.failure }, absent, undefined, release, "replay"],
+    ["stale or unsupported proof cannot settle", starting, present, undefined, undefined, "unknown"],
+    ["current acknowledged receipt recovers a session", { ...starting, start: { ...withReceipt.start, acknowledged: true } },
+      present, matchedReceipt, undefined, "recover"],
+    ["exact ready proof cannot replace receipt session", { ...starting, ...withReceipt }, wrongSession, ready, undefined, "unknown"],
+    ["receipt fallback cannot replace receipt session", { ...starting, ...withReceipt }, wrongSession, matchedReceipt, undefined, "unknown"],
+    ["provisional ready proof can credit the sessionless occurrence", starting, sessionless, ready, undefined, "recover"],
+    ["later ready proof recovers the same enriched live occurrence", observed, present, ready, undefined, "recover"],
+    ["live successor cannot inherit the result", { ...observed, ...withReceipt }, successor, ready, undefined, "unknown"],
+    ["departed successor cannot inherit the result via ready proof", { ...departed, ...withReceipt }, successor, ready, release, "unknown"],
+    ["departed successor cannot inherit the result via receipt", { ...departed, ...withReceipt }, successor, matchedReceipt, release, "unknown"],
+    ["predecessor cannot be recovered", { ...starting, start: { predecessor: agent.occurrenceId } }, present, ready, undefined, "unknown"],
+    ["exit cannot settle a still-live reservation", observed, sessionless, exit, undefined, "unknown"],
+    ["exit cannot settle a starting reservation with its sessionless occurrence visible", starting, sessionless,
+      { ...exit, receipt: withReceipt.start.receipt }, undefined, "unknown"],
+    ["exit with an enriched occurrence and a matching receipt remains unknown", { ...observed, ...withReceipt }, present,
+      { ...exit, receipt: withReceipt.start.receipt }, undefined, "unknown"],
+    ["exact exit for an unconverted start reports what happened", starting, absent, exit, undefined, "replay"],
+    ["disagreeing resume and acknowledged session stay unresolved", { ...starting, start: {
+      ...withReceipt.start, resumeSessionId: "other-session" } }, present, ready, undefined, "unknown"],
+    ["disagreeing expected and acknowledged session stay unresolved", { ...starting, start: {
+      receipt: { ...withReceipt.start.receipt, expectedSessionId: "other-session" } } }, present, matchedReceipt, undefined, "unknown"],
+    ["disagreeing resume and expected session stay unresolved", { ...starting, start: { resumeSessionId: "other-session",
+      receipt: { result: receipt.result, expectedSessionId: "session" } } }, present, ready, undefined, "unknown"],
+    ["conflicting fresh receipt cannot unlock a legacy row", settled, absent, { kind: "conflict" }, release, "unknown"],
+    ["a saved sessionless reply can earn credit without changing the result", { ...starting,
+      reply: { ...reply, sessionId: null } }, sessionless, ready, undefined, "replay-with-credit"],
+    ["a saved sessionless reply cannot credit a successor", { ...starting, reply: { ...reply, sessionId: null } },
+      successor, ready, undefined, "replay"],
+    ["current ready proof blocks release even if Fleet is empty", settled, absent, ready, release, "unknown"],
+    ["current foreground proof blocks release even if Fleet is empty", settled, absent, { kind: "foreground" }, release, "unknown"],
+    ["owned running proof still vetoes release after the row observes departure", { ...departed,
+      launchOccurrence: agent.occurrenceId }, gone, ready, release, "unknown"],
+    ["remapped occupancy cannot change an immutable launch occurrence", { ...observed, ...withReceipt,
+      launchOccurrence: agent.occurrenceId, live: { ...observed.live, occurrenceId: "successor" } }, successor, ready, undefined, "unknown"],
+    ["accepted exit remains durable after a successor appears", { ...settled, failure: exit.failure }, successor, undefined, undefined, "replay"],
+  ] satisfies readonly (readonly [string, Parameters<typeof decideStartReplay>[0], Parameters<typeof decideStartReplay>[1],
+    Parameters<typeof decideStartReplay>[2], Parameters<typeof decideStartReplay>[3], string])[];
+  for (const [name, row, fleet, proof, options, expected] of cases) {
+    const decision = decideStartReplay(row, fleet, proof, options);
+    const credited = decision.kind === "replay" && "reply" in decision && decision.occurrence !== undefined;
+    assert.equal(credited ? "replay-with-credit" : decision.kind, expected, name);
+    if (decision.kind === "recover" && fleet.kind === "present") {
+      assert.equal(decision.occurrence, fleet.occurrence, name);
+      assert.equal(decision.save, "start" in row && "acknowledged" in row.start && fleet.occurrence?.sessionId != null, name);
+    }
+    if (credited) assert.equal(decision.reply, "reply" in row ? row.reply : undefined, name);
+  }
+});
+
+function readyReplayFixture(acknowledgedSession: string | null, options: { resumeSessionId?: string; saveSessionless?: boolean; path?: string; acknowledge?: boolean; active?: boolean } = {}) {
+  const pool: LaneReservations = LaneReservations.open(options.path ?? ":memory:", undefined, () => reading(pool, 0));
+  const logical = { ...request, requestId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" };
+  const claim = pool.claim(logical, caller, true);
+  assert.ok("reserve" in claim);
+  const start = claim.reserve(nodeId, { label: "Own login", revision: "a".repeat(64) });
+  start.beforeCreate({ name: request.name, parentAgentId: null });
+  start.bind(binding);
+  start.beforeStart(options);
+  if (options.acknowledge === true) start.delivered({ ...receipt.result, sessionId: acknowledgedSession });
+  const saved: AgentSpawnedMessage | undefined = options.saveSessionless === true ? {
+    type: "agent.spawned", requestId: logical.requestId, nodeId, ...receipt.result, name: request.name,
+    parentAgentId: null, occurrenceId: agent.occurrenceId,
+  } : undefined;
+  if (options.active !== true) start.finish(saved);
+  let sequence = 0;
+  const observeReady = (sessionId: string | null, occurrenceId: string | null = agent.occurrenceId) => {
+    const live = { ...anonymous, sessionId, occurrenceId: occurrenceId ?? "" };
+    const agents = occurrenceId === null ? [] : [live];
+    const panes = new Set(occurrenceId === null ? [] : [binding.paneId]);
+    pool.useLiveFleet(() => ({ agents, panes }));
+    pool.observe(nodeId, { position: { sessionId: "feed", sequence: ++sequence }, agents,
+      panes, deferred: undefined,
+      sessionWorkspaces: new Map([[binding.paneId, binding.workspaceId]]),
+      readyRows: new Map([[binding.paneId, { ...binding, kind: "codex", name: request.name, sequence, sessionId }]]) });
+  };
+  const read = (proof: "running" | "exited" | "receipt" | "fenced" = "running", sessionId = acknowledgedSession) => Promise.resolve({
+    isCurrent: () => true, outcome: { kind: "bound", pane: binding, start: "consumed",
+      receipt: { result: { ...receipt.result, sessionId }, ...(options.resumeSessionId === undefined ? {} : { expectedSessionId: options.resumeSessionId }) },
+      ...(proof === "receipt" ? {} : { settlement: proof === "running"
+        ? { kind: "ready", attemptId: start.id, process: "running", sequence, name: request.name }
+        : proof === "fenced" ? { kind: "fenced", attemptId: start.id }
+          : { kind: "ready", attemptId: start.id, process: "exited" } }) },
+  } as const);
+  const replay = (...args: Parameters<typeof read>) => pool.readManaged(logical, caller)!.replay(() => read(...args), { owner: caller.admissionOwner });
+  return { pool, logical, start, observeReady, replay, read, saved };
+}
+
+void test("ready replay rejects a successor session in the acknowledged pane", async () => {
+  const { pool, logical, observeReady, replay } = readyReplayFixture("original-session");
+  try {
+    observeReady("successor-session");
+    assert.deepEqual(await replay(), { nodeId });
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(), { nodeId });
+    observeReady("original-session");
+    assert.equal((await replay()).reply?.sessionId, "original-session");
+  } finally { pool.close(); }
+});
+
+void test("ready replay saves a live occurrence after its session appears", async () => {
+  const { pool, logical, start, observeReady, replay } = readyReplayFixture(null);
+  try {
+    observeReady(null);
+    assert.deepEqual(await replay(), { nodeId });
+    assert.equal(pool.credits(nodeId).get(start.id), agent.occurrenceId);
+    observeReady("original-session");
+    assert.deepEqual(await replay(), { nodeId });
+    const recovered = await replay("running", "original-session");
+    assert.partialDeepStrictEqual(recovered.reply, { sessionId: "original-session", occurrenceId: agent.occurrenceId });
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(), recovered);
+  } finally { pool.close(); }
+});
+
+void test("replay keeps a departed occurrence pinned across ready and receipt proofs", async () => {
+  for (const proof of ["running", "receipt"] as const) {
+    const { pool, observeReady, replay } = readyReplayFixture("original-session");
+    try {
+      observeReady(null);
+      assert.deepEqual(await replay(), { nodeId });
+      observeReady(null, null);
+      observeReady("original-session", "successor");
+      assert.deepEqual(await replay(proof), { nodeId, refusal: "Start no longer pending" });
+    } finally { pool.close(); }
+  }
+});
+
+void test("connector exit cannot unlock a start still live in Fleet", async () => {
+  const { pool, observeReady, replay } = readyReplayFixture(null);
+  try {
+    observeReady(null);
+    assert.deepEqual(await replay(), { nodeId });
+    assert.deepEqual(await replay("exited"), { nodeId });
+  } finally { pool.close(); }
+});
+
+async function verifyExitReplayLeavesReservationUntouched(phase: "start" | "live"): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "exit-replay-"));
+  const path = join(root, "attempts.sqlite");
+  const { pool, observeReady, replay } = readyReplayFixture("original-session", { path });
+  const database = new DatabaseSync(path);
+  const state = () => database.prepare("SELECT state FROM lane_attempts").get()?.state;
+  try {
+    observeReady(null);
+    if (phase === "live") {
+      assert.deepEqual(await replay("running", null), { nodeId });
+      observeReady("original-session");
+    }
+    const before = state();
+    assert.equal(database.prepare("SELECT json_extract(state, '$.phase') AS phase FROM lane_attempts").get()?.phase, phase);
+    const version = database.prepare("PRAGMA data_version");
+    const beforeVersion = version.get();
+    const charge = pool.charge(nodeId);
+    const response = await replay("exited");
+    assert.deepEqual(version.get(), beforeVersion, phase);
+    assert.deepEqual(state(), before, phase);
+    assert.equal(pool.charge(nodeId), charge, phase);
+    assert.deepEqual(response, { nodeId }, phase);
+  } finally {
+    database.close();
+    pool.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+void test("exit replay leaves a starting sessionless reservation and its charge untouched", async () => {
+  await verifyExitReplayLeavesReservationUntouched("start");
+});
+
+void test("exit replay leaves an enriched live reservation and its charge untouched", async () => {
+  await verifyExitReplayLeavesReservationUntouched("live");
+});
+
+void test("ready replay leaves conflicting provider session evidence unresolved", async () => {
+  const { pool, logical, observeReady, replay } = readyReplayFixture("reported-session", { resumeSessionId: "requested-session" });
+  try {
+    observeReady("reported-session");
+    assert.deepEqual(await replay(), { nodeId });
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(), { nodeId });
+  } finally { pool.close(); }
+});
+
+void test("background ready proof credits a saved sessionless success without replacing it", async () => {
+  const { pool, start, saved, observeReady, replay, read } = readyReplayFixture(null, { saveSessionless: true });
+  try {
+    observeReady(null);
+    await pool.recover(() => read());
+    assert.equal(pool.credits(nodeId).get(start.id), agent.occurrenceId);
+    assert.deepEqual((await replay()).reply, saved);
+  } finally { pool.close(); }
+});
+
+void test("a fenced provisional receipt cannot recover a later matching session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "fenced-replay-"));
+  const path = join(root, "attempts.sqlite");
+  const { pool, observeReady, replay } = readyReplayFixture("original-session", { path });
+  const database = new DatabaseSync(path);
+  const state = () => database.prepare("SELECT state FROM lane_attempts").get()?.state;
+  try {
+    await replay("receipt");
+    assert.deepEqual(await replay("fenced"), { nodeId, refusal: "Start no longer pending" });
+    const settled = state();
+    assert.equal(database.prepare("SELECT json_extract(state, '$.fenced') AS fenced FROM lane_attempts").get()?.fenced, 1);
+    observeReady("original-session", "later-occurrence");
+    assert.deepEqual(await replay("receipt"), { nodeId, refusal: "Start no longer pending" });
+    assert.equal(state(), settled);
+    observeReady(null, null);
+    assert.deepEqual(await replay("receipt"), { nodeId, refusal: "Start no longer pending" });
+  } finally {
+    database.close();
+    pool.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test("Fleet saves an acknowledged start before its observed occurrence departs", async () => {
+  const { pool, logical, observeReady } = readyReplayFixture("original-session", { acknowledge: true });
+  try {
+    observeReady("original-session");
+    observeReady(null, null);
+    const replay = await pool.readManaged(logical, caller)!.replay(undefined, { owner: caller.admissionOwner });
+    assert.partialDeepStrictEqual(replay.reply, { sessionId: "original-session", occurrenceId: agent.occurrenceId });
+  } finally { pool.close(); }
+});
+
+void test("an owned running proof blocks legacy release while Fleet is empty", async () => {
+  const { pool, observeReady, replay } = readyReplayFixture(null);
+  try {
+    observeReady(null);
+    await replay();
+    observeReady(null, null);
+    assert.deepEqual(await replay(), { nodeId, refusal: "Start no longer pending" });
+  } finally { pool.close(); }
+});
+
+void test("owned foreground proof blocks legacy release while Fleet is empty", async () => {
+  const { pool, logical, observeReady, replay, read } = readyReplayFixture(null);
+  try {
+    observeReady(null);
+    assert.deepEqual(await replay(), { nodeId });
+    observeReady(null, null);
+    const settled = await pool.readManaged(logical, caller)!.replay(async () => {
+      const proof = await read("receipt");
+      return { ...proof, outcome: { ...proof.outcome,
+        foreground: { kind: "codex", name: request.name, sequence: 1 } } };
+    }, { owner: caller.admissionOwner });
+    assert.deepEqual(settled, { nodeId, refusal: "Start no longer pending" });
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(), settled);
+  } finally { pool.close(); }
+});
+
+void test("occupancy remapping cannot replace the recorded launch occurrence", async () => {
+  const { pool, start, observeReady, replay } = readyReplayFixture("original-session", { resumeSessionId: "original-session" });
+  try {
+    await replay("receipt", null);
+    observeReady("original-session");
+    assert.equal(pool.credits(nodeId).get(start.id), agent.occurrenceId);
+    observeReady("original-session", "successor");
+    assert.equal(pool.credits(nodeId).get(start.id), "successor");
+    assert.deepEqual(await replay(), { nodeId });
+  } finally { pool.close(); }
+});
+
+void test("accepted exit replies and stays durable when another session is in the pane", async () => {
+  const { pool, logical, observeReady, replay } = readyReplayFixture("exited-session");
+  try {
+    observeReady("different-session", "successor");
+    const expected = { nodeId, refusal: "Start no longer pending",
+      failure: { kind: "exited", reason: "Agent exited after starting" } };
+    assert.deepEqual(await replay("exited"), expected);
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(undefined, { owner: caller.admissionOwner }), expected);
+    assert.equal(pool.charge(nodeId), 0);
+  } finally { pool.close(); }
+});
+
+void test("a running proof vetoes release after Fleet empties during the read", async () => {
+  const { pool, logical, start, observeReady, replay, read } = readyReplayFixture(null);
+  try {
+    observeReady(null);
+    await replay();
+    assert.equal(pool.credits(nodeId).get(start.id), agent.occurrenceId);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pending = pool.readManaged(logical, caller)!.replay(async () => {
+      entered.resolve();
+      await resume.promise;
+      return await read();
+    }, { owner: caller.admissionOwner });
+    await entered.promise;
+    observeReady(null, null);
+    resume.resolve();
+    assert.deepEqual(await pending, { nodeId, refusal: "Start no longer pending" });
+  } finally { pool.close(); }
+});
+
+void test("an active start cannot save its first same-session successor", async () => {
+  const { pool, logical, start, observeReady } = readyReplayFixture("original-session", { acknowledge: true, active: true });
+  try {
+    observeReady("original-session", "successor");
+    const facts = () => pool.readManaged(logical, caller)!.replay();
+    assert.deepEqual(await facts(), { nodeId });
+    start.finish();
+    observeReady("original-session", "successor");
+    assert.deepEqual(await facts(), { nodeId });
+  } finally { pool.close(); }
+});
+
+void test("ticket-only holds and unresolved starts allow fresh ordinary starts across reload while still counting toward capacity", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "ticket-only-reservations-"));
+  const path = join(directory, "pool.sqlite");
+  let pool: LaneReservations | undefined;
+  context.after(async () => { pool?.close(); await rm(directory, { recursive: true, force: true }); });
+  const occupancy = () => reading(pool, 0);
+  const ticketed = { ...caller, ticket: "CAI-6024" };
+  const claimTicket = (requestId: string) => {
+    const claimed = pool!.claim({ ...request, requestId }, ticketed);
+    assert.ok(claimed && "reserve" in claimed);
+    return claimed;
+  };
+  const assertFreshStarts = (stage: string) => {
+    assert.equal(pool!.claim({ ...request, requestId: `unticketed-${stage}` }, caller), undefined);
+    const fresh = claimTicket(`ticketed-${stage}`);
+    fresh.reserve();
+    fresh.finish();
+    assert.equal(pool!.charge(nodeId), 1);
+  };
+
+  pool = LaneReservations.open(path, undefined, occupancy);
+  const pending = claimTicket("tracked").reserve();
+  assertFreshStarts("held");
+  pending.beforeCreate();
+  pending.bind(binding);
+  pending.beforeStart(start);
+  assertFreshStarts("dispatched");
+  pending.finish();
+  assertFreshStarts("unresolved");
+
+  pool.close();
+  pool = LaneReservations.open(path, undefined, occupancy);
+  assertFreshStarts("reloaded");
+  assert.throws(() => pool!.claim({ ...request, requestId: "tracked" }, caller), /Start already pending/u);
+  assert.ok(pool.listStuckStarts(nodeId).some(attempt => attempt.startAttemptId === pending.id));
+
+  pool.close();
+  pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 1 } }, occupancy);
+  assert.equal(pool.charge(nodeId), 1);
+  const next = claim(pool, "policy-enabled");
+  assert.throws(() => next.reserve(), /Machine at lane capacity/u);
+  next.finish();
+});
+
+void test("restart and disabled policy retain dispatched holds until ordered reconciliation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lane-reservations-"));
+  const path = join(directory, "pool.sqlite");
+  let pool: LaneReservations | undefined;
+  const occupancy = () => reading(pool, 0);
+  try {
+    pool = LaneReservations.open(path, policy, occupancy);
+    const relay = { ...request, firstPrompt: "private prompt for this attempt" };
+    const claimed = pool.claim(relay, { ...caller, admissionPayload: relay });
+    assert.ok(claimed && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.finish();
+    claim(pool, "unsent").reserve();
+    assert.equal(pool.charge(nodeId), 2);
+    pool.close();
+    assert.equal((await readFile(path)).includes(relay.firstPrompt), false);
+    pool = LaneReservations.open(path, undefined, occupancy);
+    assert.equal(pool.charge(nodeId), 1);
+    assert.throws(() => pool!.claim(relay, { ...caller, admissionPayload: relay }), /Start already pending/u);
+    const other = { ...request, requestId: "other" };
+    assert.throws(() => pool!.claim(other, caller), { message: `Previous starts are unresolved: ${hold.id}` });
+    observe(pool, 1, false);
+    const outcome = { kind: "bound", pane: binding, start: "revoked" } as const;
+    await pool.recover(() => Promise.resolve({ outcome }));
+    observe(pool, 2, false);
+    assert.equal(pool.charge(nodeId), 1);
+    await pool.recover(() => Promise.resolve({ outcome, startRevokedAndPaneEmpty: true }));
+    assert.equal(pool.charge(nodeId), 0);
+    assert.equal(pool.claim(other, caller), undefined);
+  } finally {
+    pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("live charges agree with the admission model after each transition", () => {
+  const limit = fc.option(fc.integer({ min: 0, max: 3 }), { nil: undefined });
+  fc.assert(fc.property(fc.array(fc.integer({ min: 0, max: 11 }), { maxLength: 40 }), limit, limit, (schedule, measured, ceiling) => {
+    let otherSlots = 0;
+    let online = true;
+    let sequence = 0;
+    let allowed: number | undefined = 2;
+    const canAdmit = () => online && allowed !== undefined && otherSlots < allowed;
+    const model: { state: "free" | "held" | "created" | "sent" | "visible" | "gone" } = { state: "free" };
+    const pool: LaneReservations = LaneReservations.open(":memory:", policy, () =>
+      reading(pool, otherSlots + Number(model.state === "visible"), online));
+    let hold: LaneReservation | undefined;
+    const reserve = () => {
+      if (model.state !== "free") return;
+      const attempt = claim(pool);
+      if (canAdmit()) { hold = attempt.reserve(); model.state = "held"; }
+      else { assert.throws(attempt.reserve, ReservationRefused); attempt.finish(); }
+    };
+    const dispatch = () => {
+      if (model.state !== "held" || !online) return;
+      if (!canAdmit()) { assert.throws(hold!.beforeCreate, ReservationRefused); return; }
+      hold!.beforeCreate(); hold!.bind(binding); model.state = "created";
+    };
+    const beginStart = () => {
+      if (model.state !== "created" || !online) return;
+      if (!canAdmit()) { assert.throws(() => hold!.beforeStart(start), ReservationRefused); return; }
+      hold!.beforeStart(start); hold!.finish(); model.state = "sent";
+    };
+    const apply = (event: number): void => {
+      switch (event) {
+        case 0:
+          reserve(); break;
+        case 1:
+          if (model.state === "held") { hold!.finish(); model.state = "free"; }
+          break;
+        case 2:
+          dispatch(); break;
+        case 3:
+          if (online && (model.state === "sent" || model.state === "visible")) { observe(pool, ++sequence, true); model.state = "visible"; }
+          break;
+        case 4:
+          if (!online) break;
+          observe(pool, ++sequence, false);
+          if (model.state === "visible") model.state = "gone";
+          break;
+        case 5:
+          pool.endInventory(nodeId); online = false; break;
+        case 6:
+          online = true; observe(pool, ++sequence, model.state === "visible"); break;
+        case 7:
+          otherSlots = (otherSlots + 1) % 3; break;
+        case 8:
+          if (model.state !== "free") assert.throws(() => pool.claim(request, caller), ReservationRefused);
+          break;
+        case 9:
+          pool.updatePolicy({ ...policy, mode: "measured", ceilings: ceiling === undefined ? {} : { [nodeId]: ceiling }, measuredLimit: () => measured });
+          allowed = ceiling !== undefined && measured !== undefined && ceiling < measured ? ceiling : measured;
+          break;
+        case 10:
+          pool.updatePolicy(policy); allowed = 2; break;
+        case 11:
+          beginStart(); break;
+      }
+    };
+    try {
+      for (const event of schedule) {
+        apply(event);
+        const charge = model.state === "free" || model.state === "gone" ? 0 : 1;
+        assert.equal(pool.charge(nodeId), online ? otherSlots + charge : null);
+      }
+    } finally { pool.close(); }
+  }), { examples: [[[9, 0], 3, 0], [[0, 2, 9, 11, 10, 11, 3, 4], undefined, 2]] });
+});
+
+async function openCloseRig(context: test.TestContext, initialNow: string, seedRows: readonly [string, Record<string, unknown>][] = []) {
+  const dir = await mkdtemp(join(tmpdir(), "cairn-close-"));
+  const path = join(dir, "lane-attempts.sqlite");
+  let now = initialNow;
+  if (seedRows.length > 0) {
+    const seed = new DatabaseSync(path);
+    seed.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+    const insert = seed.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
+    for (const [id, row] of seedRows) insert.run(id, JSON.stringify(row));
+    seed.close();
+  }
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  const diagnostics: FeedDiagnostic[] = [], events: ServerMessage[] = [];
+  let emit: FeedEventListener | undefined, lifecycle: FeedSourceLifecycle | undefined;
+  const source: DaemonFeedSource = { nodeId, subscribe: (listener, next) => { emit = listener; lifecycle = next; return () => undefined; } };
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS, now: () => now, onDiagnostic: (event) => diagnostics.push(event) });
+  consumer.useLaneReservations(pool);
+  consumer.subscribe(({ message }) => { if (message.type === "agent.gone" || message.type === "agent.state") events.push(message); });
+  context.after(async () => { consumer.close(); pool.close(); await rm(dir, { recursive: true, force: true }); });
+  lifecycle?.open(1);
+  lifecycle?.inventorySession("feed-1");
+  const startLane = (requestId: string, folder: string, sessionValue = "session") => {
+    const hold = claim(pool, requestId).reserve();
+    hold.beforeCreate(undefined, folder); hold.bind(binding); hold.beforeStart({ resumeSessionId: sessionValue }); hold.finish();
+    emit?.({ event: "agent.list", agents: [{ terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane", agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionValue } }] });
+  };
+  const readFields = (requestId: string) => {
+    const verify = new DatabaseSync(path, { readOnly: true });
+    try {
+      const parsed = JSON.parse(String((verify.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(requestId) as { state: string }).state)) as { phase?: string; workingDirectory?: string; endedAt?: string };
+      return { phase: parsed.phase, workingDirectory: parsed.workingDirectory, endedAt: parsed.endedAt };
+    } finally { verify.close(); }
+  };
+  return { path, pool, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
+}
+
+void test("launch saves folder, agent.gone stamps endedAt, and pre-existing rows without them stay readable", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-09T13:50:00.000Z", [["legacy-old", {
+    request: { requestId: "legacy-old", nodeId, name: "old-lane", kind: "claude" }, principal: "p", digest: "d", id: "id-old", phase: "done",
+  }]]);
+  rig.startLane("req-close", "/work/project");
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  const closed = rig.readFields("req-close");
+  const legacy = rig.readFields("legacy-old");
+  assert.deepEqual({ workingDirectory: closed.workingDirectory, endedAt: closed.endedAt }, { workingDirectory: "/work/project", endedAt: "2026-12-09T13:50:00.000Z" });
+  assert.deepEqual({ workingDirectory: legacy.workingDirectory, endedAt: legacy.endedAt }, { workingDirectory: undefined, endedAt: undefined });
+});
+
+void test("returning to live clears endedAt so a subsequent close records the new end time", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-09T13:50:00.000Z");
+  rig.startLane("req-resume", "/work/project", "sess-resume");
+  rig.emit({ event: "pane.exited", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  assert.deepEqual(rig.readFields("req-resume"), { phase: "live", workingDirectory: "/work/project", endedAt: "2026-12-09T13:50:00.000Z" });
+  rig.setNow("2026-12-09T13:55:00.000Z");
+  rig.emit({ event: "agent.list", agents: [{ terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane", agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "sess-resume" } }] });
+  assert.deepEqual(rig.readFields("req-resume"), { phase: "live", workingDirectory: "/work/project", endedAt: undefined });
+  rig.setNow("2026-12-09T14:00:00.000Z");
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(rig.readFields("req-resume"), { phase: "done", workingDirectory: "/work/project", endedAt: "2026-12-09T14:00:00.000Z" });
+});
+
+void test("resuming in place after settlement clears endedAt, returns the row to live, and records the second close", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-09T13:50:00.000Z");
+  rig.startLane("req-settle-resume", "/work/project", "sess-settled");
+  rig.emit({ event: "pane.exited", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(rig.readFields("req-settle-resume"), { phase: "done", workingDirectory: "/work/project", endedAt: "2026-12-09T13:50:00.000Z" });
+  rig.setNow("2026-12-09T13:55:00.000Z");
+  rig.emit({ event: "agent.list", agents: [{ terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane", agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "sess-settled" } }] });
+  assert.deepEqual(rig.readFields("req-settle-resume"), { phase: "live", workingDirectory: "/work/project", endedAt: undefined });
+  rig.setNow("2026-12-09T14:00:00.000Z");
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(rig.readFields("req-settle-resume"), { phase: "done", workingDirectory: "/work/project", endedAt: "2026-12-09T14:00:00.000Z" });
+});
+
+void test("clear records predecessor close and successor close never matches a different session on pane alone", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-09T13:50:00.000Z", [["req-unstamped", {
+    request: { requestId: "req-unstamped", nodeId, name: "prior-lane", kind: "codex" }, principal: "p", digest: "d", id: "id-prior", phase: "done",
+    binding, live: { occurrenceId: "occ-prior", sessionId: "sess-prior", confirmed: true },
+  }]]);
+  rig.startLane("req-clear", "/work/project", "sess-1");
+  rig.setNow("2026-12-09T13:52:00.000Z");
+  rig.emit({ event: "agent.list", agents: [{ terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane", agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "sess-2" } }] });
+  assert.deepEqual(rig.readFields("req-clear"), { phase: "done", workingDirectory: "/work/project", endedAt: "2026-12-09T13:52:00.000Z" });
+  rig.setNow("2026-12-09T13:59:00.000Z");
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  assert.equal(rig.pool.recordClose(nodeId, { agentId: binding.terminalId, paneId: binding.paneId, occurrenceId: "occ-none" }, "2026-12-09T13:59:30.000Z").ok, true);
+  assert.equal(rig.readFields("req-unstamped").endedAt, undefined);
+  assert.equal(rig.readFields("req-clear").endedAt, "2026-12-09T13:52:00.000Z");
+});
+
+void test("recordClose updates endedAt in place without dropping a replay proof in flight", async () => {
+  const { pool, logical, observeReady, read, replay } = readyReplayFixture("original-session");
+  try {
+    observeReady(null);
+    await replay("running", null);
+    observeReady("original-session");
+    const response = await pool.readManaged(logical, caller)!.replay(async () => {
+      await Promise.resolve();
+      assert.deepEqual(pool.recordClose(nodeId, { agentId: binding.terminalId, paneId: binding.paneId, occurrenceId: agent.occurrenceId, sessionId: "original-session" }, "2026-12-09T14:05:00.000Z"), { ok: true, updated: true });
+      return read("fenced");
+    }, { owner: caller.admissionOwner });
+    assert.deepEqual(response, { nodeId, refusal: "Start no longer pending" });
+  } finally { pool.close(); }
+});
+
+void test("failed close-time write logs a diagnostic without breaking agent.gone, the feed, or reservations", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-09T13:51:00.000Z");
+  rig.startLane("req-fail", "/work/app");
+  const blocker = new DatabaseSync(rig.path);
+  blocker.exec("CREATE TRIGGER fail_close BEFORE UPDATE ON lane_attempts WHEN json_extract(NEW.state, '$.endedAt') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  blocker.close();
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  assert.ok(rig.events.some((message) => message.type === "agent.gone" && message.paneId === binding.paneId));
+  assert.ok(rig.diagnostics.some((event) => event.kind === "lane-close-record-failed" && event.nodeId === nodeId && event.paneId === binding.paneId));
+  rig.emit({ event: "agent.list", agents: [{ terminal_id: "term-2", pane_id: "pane-2", workspace_id: "ws-2", agent: "claude", name: "next", agent_status: "idle" }] });
+  assert.ok(rig.events.some((message) => message.type === "agent.state" && message.paneId === "pane-2"));
+  assert.ok(rig.pool.claim({ ...request, requestId: "req-after" }, caller));
+});
+
+void test("CAI-5779: free lanes sums admission headroom over the policy's connected machines, and any unreadable input makes the count unknown", () => {
+  type Machine = { ceiling?: number; measured?: number; slots?: number | null; load?: false | "stale"; admitted?: false; connected?: false };
+  type Setup = { mode?: "measured"; machines: Record<string, Machine>; roster?: "unreadable"; ledger?: "no policy" | "invalidated" | "closed" };
+  const lanes = (setup: Setup) => {
+    const entries = Object.entries(setup.machines);
+    const ceilings = Object.fromEntries(entries.flatMap(([name, machine]) => (machine.ceiling === undefined ? [] : [[name, machine.ceiling]])));
+    const loadAllowsStart = (name: string) => (setup.machines[name]?.load === "stale" ? undefined : setup.machines[name]?.load ?? true);
+    const shared = { ceilings, loadAllowsStart };
+    let reads = 0;
+    const occupancy = () => {
+      reads += 1;
+      return { nodes: Object.fromEntries(entries.map(([name, machine]) => [name, { slotOccupancy: machine.slots === undefined ? 0 : machine.slots, launchCredits: [] }])) } as unknown as ReturnType<typeof readFleetOccupancy>;
+    };
+    const pool = LaneReservations.open(":memory:", setup.ledger === "no policy" ? undefined
+      : setup.mode === "measured" ? { ...shared, mode: "measured", measuredLimit: (name) => setup.machines[name]?.measured } : shared, occupancy);
+    if (setup.ledger === "invalidated") pool.invalidatePolicy();
+    if (setup.ledger === "closed") pool.close();
+    const fleet = { admitted: entries.flatMap(([name, machine]) => (machine.admitted === false ? [] : [name])), connected: new Set(entries.flatMap(([name, machine]) => (machine.connected === false ? [] : [name]))) };
+    const reading = pool.freeLanes(setup.roster === "unreadable" ? undefined : fleet);
+    if (setup.ledger !== "closed") pool.close();
+    assert.ok(reads <= 1, "one occupancy read per call");
+    return reading.kind === "known" ? reading.count : reading.kind;
+  };
+  const two = { alpha: { ceiling: 3, slots: 1 }, beta: { ceiling: 2 } };
+  for (const [name, setup, expected] of [
+    ["configured: each ceiling minus its charged occupancy", { machines: two }, 4],
+    ["a connected machine without a ceiling entry is not counted in configured mode", { machines: { ...two, gamma: { slots: 0 } } }, 4],
+    ["a disconnected or unadmitted machine adds 0", { machines: { alpha: two.alpha, beta: { ...two.beta, connected: false }, gamma: { ceiling: 9, admitted: false } } }, 2],
+    ["a nonempty roster that is all disconnected is 0", { machines: { alpha: { ...two.alpha, connected: false } } }, 0],
+    ["load too high, a 0 ceiling and over-occupancy each add 0", { machines: { alpha: { ceiling: 3, load: false }, beta: { ceiling: 0 }, gamma: { ceiling: 1, slots: 4 }, delta: { ceiling: 2 } } }, 2],
+    ["measured: the calibration, capped by a ceiling, for every admitted machine", { mode: "measured", machines: { alpha: { measured: 4, slots: 1 }, beta: { measured: 5, ceiling: 2 } } }, 5],
+    ["measured with no current calibration", { mode: "measured", machines: { alpha: { measured: 4 }, beta: {} } }, "unknown"],
+    ["no lane policy", { machines: two, ledger: "no policy" }, "unknown"],
+    ["an invalidated policy", { machines: two, ledger: "invalidated" }, "unknown"],
+    ["failed or closed storage", { machines: two, ledger: "closed" }, "unknown"],
+    ["an unreadable roster", { machines: two, roster: "unreadable" }, "unknown"],
+    ["a policy that names no machine", { machines: { alpha: { slots: 0 } } }, "unknown"],
+    ["a ceiling on a machine no longer admitted, with nobody admitted", { machines: { alpha: { ceiling: 8, admitted: false } } }, "unknown"],
+    ["measured with no admitted machine", { mode: "measured", machines: {} }, "unknown"],
+    ["a connected machine without fresh occupancy", { machines: { ...two, beta: { ceiling: 2, slots: null } } }, "unknown"],
+    ["a connected machine without a fresh load reading", { machines: { ...two, beta: { ceiling: 2, load: "stale" } } }, "unknown"],
+    ["a sum past the safe-integer range", { machines: { alpha: { ceiling: Number.MAX_SAFE_INTEGER }, beta: { ceiling: Number.MAX_SAFE_INTEGER } } }, "unknown"],
+  ] as const satisfies readonly (readonly [string, Setup, number | "unknown"])[]) {
+    assert.equal(lanes(setup), expected, name);
+  }
+});
+
+void test("a live start re-credits on a new terminal in its pane and is stuck only when a current inventory lacks it", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 1));
+  try {
+    const hold = beginStart(pool, undefined, { resumeSessionId: "session", cairnAgentId: "identity" });
+    hold.finish();
+    observe(pool, 1, true);
+    assert.equal(pool.credits(nodeId).has(hold.id), true);
+    const restored = { ...agent, agentId: "new-terminal", occurrenceId: "restored", cairnAgentIdStatus: "unproven" } as AgentStateMessage;
+    const inventory = (sequence: number, agents: AgentStateMessage[], deferred?: Set<string>) => pool.observe(nodeId,
+      { position: { sessionId: "feed-after-restart", sequence }, agents, panes: new Set([binding.paneId]), deferred });
+    inventory(1, [restored]);
+    assert.equal(pool.credits(nodeId).has(hold.id), true);
+    assert.equal(pool.charge(nodeId), 1);
+    assert.deepEqual(pool.listStuckStarts(nodeId), []);
+    pool.endInventory(nodeId);
+    assert.deepEqual(pool.listStuckStarts(nodeId), []);
+    assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), false);
+    inventory(2, [], new Set(["new-terminal"]));
+    assert.deepEqual(pool.listStuckStarts(nodeId), []);
+    assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), false);
+    inventory(3, []);
+    const [stuck, extra] = pool.listStuckStarts(nodeId);
+    assert.equal(extra, undefined);
+    assert.partialDeepStrictEqual(stuck, { startAttemptId: hold.id, name: request.name, paneId: binding.paneId });
+    assert.match(stuck?.createdAt ?? "", /^\d{4}-\d{2}-\d{2}T/u);
+    assert.match(stuck?.liveAt ?? "", /^\d{4}-\d{2}-\d{2}T/u);
+    assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), true);
+    assert.equal(pool.charge(nodeId), 1);
+  } finally { pool.close(); }
+});
+
+void test("the same agent session in another pane does not credit a live start", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 1));
+  try {
+    const hold = beginStart(pool, undefined, { resumeSessionId: "session", cairnAgentId: "identity" });
+    hold.finish();
+    observe(pool, 1, true);
+    const moved = { ...agent, paneId: "other-pane", agentId: "new-terminal", occurrenceId: "moved", cairnAgentIdStatus: "unproven" } as AgentStateMessage;
+    pool.observe(nodeId, { position: { sessionId: "feed", sequence: 2 }, agents: [moved],
+      panes: new Set([binding.paneId, moved.paneId]), deferred: undefined });
+    assert.equal(pool.credits(nodeId).has(hold.id), false);
+  } finally { pool.close(); }
+});
+
+void test("a start's row carries keepOpen only when the start set it", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-keep-open-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  const path = join(folder, "lane-attempts.sqlite");
+  const pool: LaneReservations = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    claim(pool, "keep-open").reserve().beforeCreate(undefined, "/work", true);
+    claim(pool, "closes").reserve().beforeCreate(undefined, "/work");
+  } finally {
+    pool.close();
+  }
+  const database = new DatabaseSync(path, { readOnly: true });
+  try {
+    const states = new Map(database.prepare("SELECT request_id, state FROM lane_attempts").all()
+      .map(row => [String(row.request_id), JSON.parse(String(row.state)) as Record<string, unknown>]));
+    assert.equal(states.get("keep-open")?.keepOpen, true);
+    assert.equal(states.has("closes"), true);
+    assert.equal("keepOpen" in states.get("closes")!, false);
+  } finally {
+    database.close();
+  }
+});

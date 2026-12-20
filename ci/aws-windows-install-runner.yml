@@ -1,0 +1,56 @@
+schemaVersion: '2.2'
+description: Identify a Windows install machine or start its one-job runner.
+parameters:
+  mode:
+    type: String
+    allowedValues: [identity, runner]
+    interpolationType: ENV_VAR
+  runnerParameter:
+    type: String
+    default: ''
+    allowedPattern: '^(|/cairn/windows-install/cairn-windows-install-[0-9]+-[0-9]+-[a-f0-9-]{36})$'
+    interpolationType: ENV_VAR
+mainSteps:
+  - action: aws:runPowerShellScript
+    name: Run
+    inputs:
+      timeoutSeconds: '90'
+      runCommand:
+        - |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SSM_mode -eq 'identity') {
+            $session = Invoke-RestMethod -Method Put -Uri 'http://169.254.169.254/latest/api/token' -Headers @{'X-aws-ec2-metadata-token-ttl-seconds' = '60'}
+            $identity = Invoke-RestMethod -Uri 'http://169.254.169.254/latest/dynamic/instance-identity/document' -Headers @{'X-aws-ec2-metadata-token' = $session}
+            @{instanceId = $identity.instanceId; imageId = $identity.imageId} | ConvertTo-Json -Compress
+            return
+          }
+          $parameter = $env:SSM_runnerParameter
+          if ($env:SSM_mode -ne 'runner' -or $parameter -cnotmatch '^/cairn/windows-install/cairn-windows-install-[0-9]+-[0-9]+-[a-f0-9-]{36}$') { throw 'RUNNER_INPUT_INVALID' }
+          $user = (Get-CimInstance Win32_ComputerSystem).UserName
+          $directory = 'C:\actions-runner'
+          if (-not $user -or -not (Test-Path -LiteralPath "$directory\run.cmd" -PathType Leaf)) { throw 'RUNNER_DESKTOP_UNAVAILABLE' }
+          $receipt = Join-Path $directory ("config-read-" + (Split-Path -Leaf $parameter))
+          $script = @'
+          $ErrorActionPreference = 'Stop'
+          $config = & aws.exe ssm get-parameter --name '__PARAMETER__' --region us-east-1 --with-decryption --query Parameter.Value --output text --no-cli-pager 2>$null
+          if ($LASTEXITCODE -ne 0 -or $config -cnotmatch '^[A-Za-z0-9+/=]+$') { throw 'RUNNER_CONFIG_UNAVAILABLE' }
+          New-Item -ItemType File -Path '__RECEIPT__' | Out-Null
+          $env:ACTIONS_RUNNER_INPUT_JITCONFIG = $config
+          $config = $null
+          $runner = Start-Process -FilePath 'C:\actions-runner\run.cmd' -WorkingDirectory 'C:\actions-runner' -NoNewWindow -PassThru
+          Remove-Item Env:ACTIONS_RUNNER_INPUT_JITCONFIG
+          $runner.WaitForExit()
+          '@
+          $script = $script.Replace('__PARAMETER__', $parameter).Replace('__RECEIPT__', $receipt)
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+          $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded" -WorkingDirectory $directory
+          $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+          Register-ScheduledTask -TaskName 'CairnWindowsInstallRunner' -Action $action -Principal $principal | Out-Null
+          Start-ScheduledTask -TaskName 'CairnWindowsInstallRunner'
+          $elapsed = [Diagnostics.Stopwatch]::StartNew()
+          while (-not (Test-Path -LiteralPath $receipt -PathType Leaf)) {
+            if ($elapsed.Elapsed.TotalSeconds -ge 60) { throw 'RUNNER_CONFIG_UNAVAILABLE' }
+            Start-Sleep -Seconds 1
+          }
+          Remove-Item -LiteralPath $receipt
+          'RUNNER_CONFIG_READ'

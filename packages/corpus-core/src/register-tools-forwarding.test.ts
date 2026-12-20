@@ -1,0 +1,323 @@
+/*
+ * The four write tools consult the host's forwarder before the local publisher, and format a
+ * forwarded reply as the local write would. Every other tool never consults it (CAI-1903).
+ */
+import {mkdtempSync, readdirSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import {afterEach, beforeEach, describe, expect, it} from "vitest";
+
+import {registerCorpusTools} from "./register-tools.ts";
+import type {CorpusWriteToolName, ForwardOutcome, ForwardWrite} from "./write-forwarding.ts";
+
+const WRITTEN_REPLY = {
+	type: "corpus.written",
+	requestId: "mcp-corpus-write-1",
+	kind: "write",
+	stagedRelativePath: "_inbox/_global/personal/cairn/2026-09-23-forwarded-notes.md",
+	promotesTo: "_global/personal/cairn/2026-09-23-forwarded-notes.md",
+	bytesWritten: 42,
+	contentSha256: "c".repeat(64),
+	writeResult: {},
+	updateResult: null,
+	handoffResult: null,
+};
+
+let aidbRoot: string;
+let client: Client | undefined;
+let calls: {tool: CorpusWriteToolName; args: Readonly<Record<string, unknown>>}[];
+let readCalls: string[];
+
+function getResponseText(response: unknown): string {
+	if (typeof response !== "object" || response === null || !("content" in response)) {
+		throw new Error("MCP tool response has no content");
+	}
+	const content = response.content;
+	if (!Array.isArray(content)) throw new Error("MCP tool response content is not an array");
+	const textBlocks: string[] = [];
+	for (const block of content as unknown[]) {
+		if (typeof block === "object" && block !== null && "text" in block && typeof block.text === "string") {
+			textBlocks.push(block.text);
+		}
+	}
+	return textBlocks.join("\n");
+}
+
+beforeEach(() => {
+	aidbRoot = mkdtempSync(join(tmpdir(), "cairn-forwarding-root-"));
+	process.env.AIDB_ROOT = aidbRoot;
+	process.env.CAIRN_DISABLE_DENSE = "1";
+	calls = [];
+	readCalls = [];
+});
+
+afterEach(async () => {
+	await client?.close();
+	client = undefined;
+	delete process.env.AIDB_ROOT;
+	delete process.env.CAIRN_DISABLE_DENSE;
+});
+
+async function connect(outcome: ForwardOutcome | ForwardWrite): Promise<Client> {
+	const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+	registerCorpusTools(server, {
+		buildHash: "test",
+		buildTime: "test",
+		resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+		forwardRead: (tool) => {readCalls.push(tool); return Promise.resolve({outcome: "local"});},
+		forwardWrite: async (tool, args) => {
+			calls.push({tool, args});
+			return typeof outcome === "function" ? outcome(tool, args) : outcome;
+		},
+	});
+	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+	client = new Client({name: "forwarding-test", version: "1"});
+	await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+	return client;
+}
+
+const WRITE_CALLS: readonly {name: CorpusWriteToolName; arguments: Record<string, unknown>; forwarded: Record<string, unknown>}[] = [
+	{
+		name: "aidb_write",
+		arguments: {relative_path: "_global/personal/cairn/2026-09-23-forwarded-notes.md", content: "# Notes\n"},
+		forwarded: {
+			operation_id: undefined,
+			relative_path: "_global/personal/cairn/2026-09-23-forwarded-notes.md",
+			content: "# Notes\n",
+			source: "mcp:unknown",
+			allow_secrets: undefined,
+			topics: undefined,
+			create: undefined,
+			status: undefined,
+		},
+	},
+	{
+		name: "aidb_update",
+		arguments: {relative_path: "_global/personal/cairn/notes.md", mode: "append_section", content: "more", section: "Summary"},
+		forwarded: {
+			operation_id: undefined,
+			relative_path: "_global/personal/cairn/notes.md",
+			mode: "append_section",
+			content: "more",
+			section: "Summary",
+			source: "mcp:unknown",
+			allow_secrets: undefined,
+			topics: undefined,
+			create: undefined,
+			status: undefined,
+			clear_status: undefined,
+		},
+	},
+	{
+		name: "aidb_propose_topic",
+		arguments: {slug: "forwarded-topic", title: "Forwarded topic"},
+		forwarded: {slug: "forwarded-topic", title: "Forwarded topic", description: undefined, seed_docs: undefined, source: "mcp:unknown", operation_id: undefined},
+	},
+	{
+		name: "create_handoff",
+		arguments: {relative_path: "_global/personal/cairn/handoffs/2026-09-23-x-handoff.md", content: "# H\n", scope: "repo", summary: "s"},
+		forwarded: {
+			operation_id: undefined,
+			relative_path: "_global/personal/cairn/handoffs/2026-09-23-x-handoff.md",
+			content: "# H\n",
+			scope: "repo",
+			summary: "s",
+			status: undefined,
+			source: "mcp:unknown",
+			allow_secrets: undefined,
+		},
+	},
+];
+
+describe("write tools and the host's forwarder", () => {
+	it.each(WRITE_CALLS)("errno-shaped operation ID: $name keeps the ID while sanitizing refusal details", async (call) => {
+		const operationId = "EIO:2026-10-01";
+		const message = "EIO: write failed at /private/corpus/document.md";
+		const connected = await connect({outcome: "failed", code: "delivery-unconfirmed", message, reply: {code: "delivery-unconfirmed", message, operationId, nested: {detail: message}}});
+		const response = await connected.callTool({name: call.name, arguments: {...call.arguments, operation_id: operationId}});
+		expect(response.isError).toBe(true);
+		expect(response.structuredContent).toEqual({code: "delivery-unconfirmed", message: "Filesystem operation failed.", operationId, nested: {detail: "Filesystem operation failed."}});
+		expect(getResponseText(response)).not.toContain("/private/corpus");
+	});
+
+	it.each(WRITE_CALLS)("errno-shaped operation ID: $name retains the ID after a thrown forwarder", async (call) => {
+		const operationId = "EIO:2026-10-01";
+		const connected = await connect(() => { throw new Error("EIO: write failed at /private/corpus/document.md"); });
+		const response = await connected.callTool({name: call.name, arguments: {...call.arguments, operation_id: operationId}});
+		expect(response.isError).toBe(true);
+		expect(response.structuredContent).toEqual({code: "IO_ERROR", message: "Filesystem operation failed.", operationId});
+	});
+
+	it.each(WRITE_CALLS)("operation registration: $name forwards its caller ID and retains it in structured content", async (call) => {
+		const operationId = `caller:registration:${call.name}`;
+		const connected = await connect((_tool, args): Promise<ForwardOutcome> => {
+			expect(args.operation_id).toBe(operationId);
+			return Promise.resolve({outcome: "failed", code: "operation-conflict", message: "Different arguments", reply: {code: "operation-conflict", operationId}});
+		});
+		const response = await connected.callTool({name: call.name, arguments: {...call.arguments, operation_id: operationId}});
+		expect(response.isError).toBe(true);
+		expect(response.structuredContent).toEqual({code: "operation-conflict", operationId});
+	});
+
+	it("operation registration: a thrown forwarder preserves the caller ID", async () => {
+		const operationId = "caller:registration:throw";
+		const connected = await connect(() => { throw new Error("Forwarding failed"); });
+		const response = await connected.callTool({name: "aidb_write", arguments: {...WRITE_CALLS[0]?.arguments, operation_id: operationId}});
+		expect(response.structuredContent).toMatchObject({code: "IO_ERROR", operationId});
+	});
+
+	it.each(WRITE_CALLS)("$name hands its parsed arguments to the forwarder", async (call) => {
+		const connected = await connect({outcome: "failed", code: "internal", message: "stop here"});
+		await connected.callTool({name: call.name, arguments: call.arguments});
+		expect(calls).toEqual([{tool: call.name, args: call.forwarded}]);
+		expect(readCalls).toEqual([]);
+	});
+
+	it("a forwarded write returns the local write's text and the wire reply, and stages nothing here", async () => {
+		const connected = await connect({
+			outcome: "written",
+			reply: WRITTEN_REPLY,
+			written: {
+				stagedRelativePath: WRITTEN_REPLY.stagedRelativePath,
+				promotesTo: WRITTEN_REPLY.promotesTo,
+				bytesWritten: 42,
+				contentSha256: WRITTEN_REPLY.contentSha256,
+			},
+		});
+		const result = await connected.callTool({name: "aidb_write", arguments: WRITE_CALLS[0]?.arguments ?? {}});
+		expect(result.isError).toBeUndefined();
+		expect(result.content).toEqual([
+			{
+				type: "text",
+				text:
+					"Staged to _inbox/_global/personal/cairn/2026-09-23-forwarded-notes.md (42 bytes). " +
+					`Promote to _global/personal/cairn/2026-09-23-forwarded-notes.md to make it live. sha256=${"c".repeat(64)}.`,
+			},
+		]);
+		expect(result.structuredContent).toEqual(WRITTEN_REPLY);
+		expect(readdirSync(aidbRoot)).toEqual([]);
+	});
+
+	it("a forwarded live handoff update says the handoff is live, not staged", async () => {
+		const handoffPath = "_global/personal/cairn/handoffs/2026-09-23-x-handoff.md";
+		const reply = {
+			...WRITTEN_REPLY,
+			kind: "update",
+			stagedRelativePath: handoffPath,
+			promotesTo: handoffPath,
+			writeResult: null,
+			updateResult: {baseSha256: "b".repeat(64), inPlace: true},
+		};
+		const connected = await connect({
+			outcome: "written",
+			reply,
+			written: {
+				stagedRelativePath: handoffPath,
+				promotesTo: handoffPath,
+				bytesWritten: 42,
+				contentSha256: "c".repeat(64),
+				baseSha256: "b".repeat(64),
+				inPlace: true,
+			},
+		});
+		const result = await connected.callTool({
+			name: "aidb_update",
+			arguments: {relative_path: handoffPath, mode: "replace", content: "# H\n"},
+		});
+		expect(result.isError).toBeUndefined();
+		expect(result.content).toEqual([
+			{
+				type: "text",
+				text: `Handoff updated live at ${handoffPath} (42 bytes). sha256=${"c".repeat(64)}. base_sha256=${"b".repeat(64)}.`,
+			},
+		]);
+		expect(readdirSync(aidbRoot)).toEqual([]);
+	});
+
+	it("a refusal is an error naming the code and the refusal reason", async () => {
+		const reply = {type: "error", code: "corpus-write-refused", message: "refused", corpusWriteRefusal: "not-canonical-host"};
+		const connected = await connect({outcome: "failed", code: "corpus-write-refused", refusal: "not-canonical-host", message: "refused", reply});
+		const result = await connected.callTool({name: "create_handoff", arguments: WRITE_CALLS[3]?.arguments ?? {}});
+		expect(result.isError).toBe(true);
+		expect(result.content).toEqual([{type: "text", text: "[corpus-write-refused: not-canonical-host] refused"}]);
+		expect(result.structuredContent).toEqual(reply);
+	});
+
+	it("forwarded config refusals keep their code and reason without paths in text or structured content", async () => {
+		const sentinelPath = join(tmpdir(), "CAI-2073-sentinel", "config.json");
+		const diagnostic = `the Cairn config at ${sentinelPath} does not load, so the write was not sent: SyntaxError: Unexpected token in ${sentinelPath}`;
+		const connected = await connect({
+			outcome: "failed",
+			code: "config-invalid",
+			message: diagnostic,
+			reply: {type: "error", code: "config-invalid", message: diagnostic},
+		});
+		for (const call of WRITE_CALLS) {
+			const result = await connected.callTool({name: call.name, arguments: call.arguments});
+			const resultText = getResponseText(result);
+			const structuredText = JSON.stringify(result.structuredContent);
+			expect(result.isError).toBe(true);
+			expect(resultText).toContain("[config-invalid]");
+			expect(resultText).toContain("does not load");
+			expect(resultText).not.toContain("CAI-2073-sentinel");
+			expect(resultText).not.toContain("SyntaxError:");
+			expect(structuredText).toContain("config-invalid");
+			expect(structuredText).not.toContain("CAI-2073-sentinel");
+			expect(structuredText).not.toContain("SyntaxError:");
+		}
+	});
+
+	it("a thrown forwarding error returns a named refusal without filesystem details", async () => {
+		const sentinelPath = join(tmpdir(), "CAI-2073-sentinel", "config.json");
+		const connected = await connect(() => {
+			throw new Error(`forwarding config lookup failed at ${sentinelPath}: ENOENT: no such file or directory`);
+		});
+		const result = await connected.callTool({name: "aidb_write", arguments: WRITE_CALLS[0]?.arguments ?? {}});
+		const resultText = getResponseText(result);
+		expect(result.isError).toBe(true);
+		expect(resultText).toContain("[IO_ERROR]");
+		expect(resultText).toContain("forwarding config lookup failed");
+		expect(resultText).not.toContain("CAI-2073-sentinel");
+		expect(resultText).not.toContain("ENOENT:");
+	});
+
+	it("a local outcome runs this machine's publisher", async () => {
+		const connected = await connect({outcome: "local"});
+		const result = await connected.callTool({name: "aidb_write", arguments: WRITE_CALLS[0]?.arguments ?? {}});
+		expect(calls).toHaveLength(1);
+		// The test home has no publisher config, so the local guard answers; that answer is the proof it ran.
+		expect(result.isError).toBe(true);
+		expect(result.content).toEqual([
+			{
+				type: "text",
+				text: "[CORPUS_WRITE_REFUSED] no canonical configuration on this host: expected a canonical block in [path redacted]",
+			},
+		]);
+	});
+
+	it("no tool other than the four writes consults the forwarder", async () => {
+		const connected = await connect({outcome: "failed", code: "internal", message: "reads must not forward"});
+		const {tools} = await connected.listTools();
+		const writes = new Set(WRITE_CALLS.map((call) => call.name as string));
+		const reads = tools.filter((tool) => !writes.has(tool.name));
+		expect(reads).toHaveLength(13);
+		const readArguments = new Map<string, Record<string, unknown>>(Object.entries({
+			aidb_search: {query: "anything"},
+			aidb_get: {path: "_global/x.md"},
+			aidb_backlinks: {path: "_global/x.md"},
+			aidb_graph: {path: "_global/x.md"},
+			aidb_recurrence: {symptom: "anything"},
+			aidb_disposition_lookup: {dedupe_key: "anything"},
+			cockpit_handoff: {summary: "s", cwd: aidbRoot},
+		}));
+		for (const tool of reads) {
+			await connected.callTool({name: tool.name, arguments: readArguments.get(tool.name) ?? {}});
+		}
+		expect(calls).toEqual([]);
+		expect(readCalls).not.toContain("cockpit_handoff");
+	});
+});

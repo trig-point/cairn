@@ -1,0 +1,74 @@
+{
+  "workflow": "OpenSpec",
+  "run_id": 36526256131,
+  "run_attempt": 1,
+  "run_number": 124,
+  "jobs": [
+    {
+      "name": "openspec-validate",
+      "conclusion": "success",
+      "runner_name": "grmt81a12h8j5p82g66fhmhjr5",
+      "labels": [
+        "ubicloud-standard-2"
+      ],
+      "created_at": "2026-09-29T05:27:31Z",
+      "started_at": "2026-09-29T05:27:47Z",
+      "completed_at": "2026-09-29T05:29:02Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up runner",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install",
+          "conclusion": "success"
+        },
+        {
+          "name": "Validate OpenSpec changes",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run pnpm/action-setup@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete runner",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 557
+    }
+  ]
+}

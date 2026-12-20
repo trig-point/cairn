@@ -1,0 +1,278 @@
+{
+  "ignoreBinaries": [
+    "codex", // The connector reads the operator's installed Codex CLI model catalog at hello.
+    "dotnet", // The Windows job tests compile generated C# with injected kernel calls when the .NET SDK is installed.
+    "gh", // pnpm ci:timing reads Actions runs through the operator's installed GitHub CLI.
+    "gitleaks", // CI downloads this scanner instead of installing it as a package.
+    "herdr", // Sidecar smoke scripts invoke the operator's installed Herdr CLI.
+    "hostname", // The corpus write guard uses this host's short name for canonical authorization.
+    "icacls", // The Windows backup key tests set and repair a scratch key's access control list.
+    "launchctl", "lsof", // Smoke scripts use the native macOS service and process tools.
+    "mkfifo", // The Claude session file tests make a FIFO to prove the reader never opens one.
+    "notepad.exe", // Guided setup opens the file a person pastes a token or code into in Windows Notepad.
+    "openssl", // The notification fault smoke creates a throwaway TLS certificate.
+    "powershell.exe", // The Windows backup tests read a run's job object and a key's access control list through PowerShell.
+    "ps", // The backup supervision tests read a killed run's process group back through ps.
+    "pwsh", // The standalone router installer's tests run its Cairn host probe through PowerShell 7 when installed.
+    "ssh-keygen", // Backup init refuses a passphrase-protected deploy key by asking ssh-keygen to read it.
+    "tart", // The Mac install rehearsal script drives the operator's installed Tart CLI.
+    "taskkill" // The connector ends a hung codex process tree on Windows, where there are no process groups.
+  ],
+  "ignoreDependencies": [
+    "tailwindcss" // Tailwind's CSS entry is loaded from apps/web/src/styles.css:1, which Knip does not resolve.
+  ],
+  "workspaces": {
+    "packages/journeys": {
+      "entry": ["test/**/*.test.mts", "support/install-windows-member.mts", "support/sidecar.mts", "support/stand-in.mts", "support/tree-fixture.mts",
+        "support/gateway-installed-host.mts", "support/gateway-platform.mts", "support/gateway-installed.mts", "support/install-windows.mts" // Installed journey adapters are entry points for the paired drivers.
+      ],
+      "project": ["support/**/*.mts", "test/**/*.mts"],
+      "ignoreDependencies": [
+        // Turbo builds these runtime packages before the harness launches their binaries or loads their assets.
+        "@cairn/cli", "@cairn/connector", "@cairn/corpus-core", "@cairn/host-service", "@cairn/mcp", "@cairn/sidecar", "@cairn/web"
+      ]
+    },
+    "packages/model-relay": {
+      "entry": ["src/index.ts", "src/bin.ts", "test/**/*.test.mts", "smoke/**/*.mts"],
+      "project": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"]
+    },
+    "packages/notify": {
+      "entry": ["src/index.ts", "src/bin.ts", "test/**/*.test.mts", "smoke/**/*.mts", "deploy/standalone-install.mts"],
+      "project": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts", "deploy/**/*.mts"]
+    },
+    ".": {
+      "entry": [
+        ".githooks/pre-push.mts",
+        "ci/install-compatibility-result.mts",
+        "ci/install-stage-result.mts",
+        "ci/install-watcher.mts",
+        "ci/installed-product.mts",
+        "test-support/fixture-privacy.mts",
+        "test-support/private-directory.mts",
+        "scripts/assert-web-static-build.mts",
+        "scripts/check-config-guard.mts",
+        "scripts/check-depcruise-baseline.mts",
+        "scripts/check-eslint-baseline.mts",
+        "scripts/check-knip-baseline.mts",
+        "scripts/check-setup-prerequisites.mts", // install-bundle.mts builds it as the Windows guest prerequisite check.
+        "scripts/check-eslint-rule-fixtures.mts",
+        "scripts/check-powershell-choke-point.mts",
+        "scripts/check-web-boundary-fixtures.mts",
+        "scripts/configure-git-hooks.mts",
+        "scripts/hide-windows-ci-runner.mts",
+        "scripts/run-script-tests.mts",
+        "scripts/test-process-guard.mts", // Every package's node --test script preloads it with --import; the Vitest suites do not.
+        "scripts/**/*.test.mts",
+        "site/page-deploy/*.test.mts"
+      ],
+      "project": [
+        ".githooks/**/*.mts",
+        "ci/install-stage-artifacts.mts",
+        "ci/install-watch-evidence.mts",
+        "scripts/**/*.mts",
+        "site/page-deploy/*.mts"
+      ],
+      "ignore": [
+        "scripts/__boundary_fixtures__/**", // Illegal dependency fixtures run only in their boundary harness.
+        "scripts/__config_guard_fixtures__/**", // The config guard scans illegal config fixtures.
+        "scripts/__eslint_rule_fixtures__/**" // ESLint rule fixtures run only under the dedicated rule harness.
+      ]
+    },
+    "packages/contract": {
+      "entry": [
+        "src/index.ts",
+        "src/config.ts",
+        "src/config-schema.ts",
+        "src/config-writer.ts",
+        "src/install-config.ts",
+        "src/install-receipt.ts",
+        "src/notification-event.ts",
+        "src/operator-ruling.ts",
+        "src/review-panel.ts",
+        "src/judge-history.ts",
+        "src/review-tool-input.ts",
+        "src/tracked-work.ts",
+        "src/tracked-work-page.ts",
+        "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts"
+      ]
+    },
+    "packages/movement": {
+      "entry": [
+        "src/index.ts",
+        "src/cli.mts",
+        "src/ledger-workload.mts",
+        "src/workload-supervisor.mts",
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**/*.{ts,mts}",
+        "test/**/*.mts"
+      ]
+    },
+    "packages/core": {
+      "entry": [
+        "src/index.ts",
+        "build.mjs",
+        "src/**/*.test.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/corpus-core": {
+      "entry": [
+        "src/index.ts",
+        "build.mjs",
+        "src/aidb-root.ts",
+        "src/corpus.ts",
+        "src/errors.ts",
+        "src/read.ts",
+        "src/read-path.ts",
+        "src/inbox/index.ts",
+        "src/inbox-publisher.ts",
+        "src/backup-inputs.ts",
+        "src/inbox/corpus-replace.testing.ts",
+        "src/corpus-write-lock-child.ts",
+        "src/publication.ts",
+        "src/**/*.test.{ts,mts}"
+      ],
+      "project": [
+        "src/**/*.{ts,mts}"
+      ],
+      "ignoreDependencies": [
+        "tsx", // Tests run TypeScript children through node --import tsx.
+        "@huggingface/tokenizers", "onnxruntime-node" // eval/local-runtime.ts loads both for the local-tier adapters; this workspace's project covers src/ only.
+      ]
+    },
+    "packages/mcp": {
+      "entry": [
+        "src/server.ts",
+        "build.mjs",
+        "src/**/*.test.ts",
+        "build/**/*.test.ts",
+        "test/**/*.test.mts",
+        "scripts/**/*.smoke.mts"
+      ],
+      "project": [
+        "src/**/*.{ts,mts}",
+        "build/**/*.ts",
+        "test/**/*.mts",
+        "scripts/**/*.mts"
+      ],
+      "ignoreDependencies": [
+        "fastembed" // build.mjs keeps it external; the bundle's lazy import resolves it from this package at runtime.
+      ]
+    },
+    "packages/sidecar": {
+      "entry": [
+        "src/index.ts",
+        "src/bin.ts",
+        "test/**/*.test.mts",
+        "smoke/**/*.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts",
+        "smoke/**/*.mts"
+      ]
+    },
+    "packages/herdr-client": {
+      "entry": [
+        "src/index.ts",
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts"
+      ]
+    },
+    "packages/host-service": {
+      "entry": [
+        "src/index.ts",
+        "src/native-file.testing.ts",
+        "scripts/**/*.mts",
+        "test/**/*.test.mts",
+        "smoke/**/*.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts",
+        "smoke/**/*.mts",
+        "scripts/**/*.mts"
+      ]
+    },
+    "packages/connector": {
+      "entry": [
+        "src/index.ts",
+        "src/launch-identity.ts", // agent-config lane tooling reads agent identities from the built module.
+        "src/bin.ts",
+        "src/env-probe.ts",
+        "src/github-lane-entry.ts",
+        "src/lane-benchmark/build.ts",
+        "test/**/*.test.mts", "smoke/*.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts", "smoke/*.mts"
+      ]
+    },
+    "packages/cli": {
+      "entry": [
+        "src/bin.ts",
+        "test/**/*.test.mts", "smoke/*.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts", "smoke/*.mts"
+      ]
+    },
+    "packages/critic-harness": {
+      "entry": ["src/index.ts", "src/credential-owner.mts", "src/decision-benchmark.mts", "src/seat-listener-guard.mts", "src/judge-execution.ts", "src/judge-identity-node.ts", "test/**/*.test.mts"],
+      "project": ["src/**/*.{ts,mts}", "test/**/*.test.mts"],
+      "ignoreBinaries": ["yo"]
+    },
+    "packages/review-store": {
+      "entry": ["src/index.ts", "src/types.ts", "src/round/index.ts", "src/judge-round.ts", "src/validity-judge-fence.ts", "src/parity.mts", "test/**/*.test.mts"],
+      "project": ["src/**/*.{ts,mts}", "test/**/*.mts"]
+    },
+    "packages/agent-environment": {
+      "entry": [
+        "src/index.ts",
+        "test/**/*.test.mts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.mts"
+      ]
+    },
+    "apps/web": {
+      "entry": [
+        "index.html",
+        "vite.config.ts",
+        "vite.shared.ts",
+        "src/app/router.tsx",
+        ".storybook/main.ts",
+        ".storybook/preview.tsx",
+        "src/**/*.stories.tsx",
+        "test/**/*.test.mts",
+        "test/**/*-smoke.mts",
+        // The web test script runs a wrapper instead of node --test, so Knip's Node plugin no longer adds test/** as entries.
+        "test/**/*.mts"
+      ],
+      "project": [
+        "src/**",
+        "test/**"
+      ],
+      "ignore": [
+        "src/__boundary_fixtures__/**", // Boundary fixtures run only under the dedicated web boundary harness.
+        // shadcn components keep the registry's full export surface so `shadcn add --diff` stays a clean comparison.
+        "src/shared/ui/**"
+      ]
+    }
+  }
+}

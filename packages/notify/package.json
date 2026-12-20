@@ -1,0 +1,19 @@
+{
+  "name": "@cairn/notify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "bin": { "cairn-notify": "./dist/bin.js" },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": { "@cairn/contract": "workspace:*" },
+  "devDependencies": {
+    "@cairn/host-service": "workspace:*", "@cairn/sidecar": "workspace:*",
+    "ws": "8.21.3", "@types/ws": "8.18.1"
+  }
+}

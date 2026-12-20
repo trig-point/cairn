@@ -1,0 +1,36 @@
+  I go over to terminal and it is just sitting in the box. Reply with
+  only the word OK. T10-split-3000-idle
+
+  Attached image:
+  /work/operator/prompt-images/2
+  026-10-08-cai-2506/repro/split3000-idle/images/T10-split-3000-idle.png
+
+⏺ OK
+
+✻ Crunched for 7s · done 1:36 AM
+
+❯ [Image #29]All right, new bug that has been happening a little bit, just
+  starting this evening. I send a message in the chat view and it shows
+  there, then I go over to terminal and it is just sitting in the box.
+  Reply with only the word OK. T1-retry-idle
+  Attached image:
+  ⎿  [Image #29]
+
+⏺ OK
+
+✻ Brewed for 9s · done 1:37 AM
+
+❯ [Image #30]All right, new bug that has been happening a little bit, just
+  starting this evening. I send a message in the chat view and it shows
+  there, then I go over to terminal and it is just sitting in the box.
+  Reply with only the word OK. T2-retry-idle
+  Attached image:
+  ⎿  [Image #30]
+
+✶ Boogieing…
+
+───────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────
+  cwd │ Ctx: 18% │ Sonnet 5.5 │ ⚡ high │ 🧠
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent

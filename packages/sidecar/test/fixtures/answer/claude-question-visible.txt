@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Environment
+
+Which environment should the probe target?
+
+❯ 1. Staging
+     Run the probe against staging. No production data touched.
+  2. Production
+     Run the probe directly against production, no extra safeguards.
+↓ 3. Production with backup + rollback plan
+     Target production, but only after a full backup is taken and a rollback plan is documented in the runbook before anything is touched.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

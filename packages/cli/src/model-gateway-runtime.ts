@@ -1,0 +1,46 @@
+import type { DashboardBrowser } from "./dashboard-browser.ts";
+
+export type DashboardSessionTransport = (url: URL, signal: AbortSignal) => Promise<unknown>;
+
+export type DockerCommandResult = Readonly<{ exitCode: number; stdout: string; stderr?: string; spawnErrorCode?: string }>;
+export type DockerOutputMode = "capture" | "discard" | "inherit";
+export type DockerProgramRunner = (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
+
+export type ModelGatewayDockerAdapter = Readonly<{
+  commandPrefix?: string;
+  unavailableReason?: string | undefined;
+  failedServerProbes?: Readonly<{ native: DockerCommandResult; wsl: DockerCommandResult }> | undefined;
+  run: (argumentsList: readonly string[], outputMode?: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
+  /** An output callback replaces terminal output; `input` supplies the one line written to stdin before it closes. */
+  runWithInput?: (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<DockerCommandResult>;
+  /** Stops only an identified login helper, using the caller's independent cleanup signal. */
+  stopLoginHelper?: (containerId: string, signal: AbortSignal) => Promise<DockerCommandResult>;
+  hostPath: (path: string) => Promise<string>;
+  /** Whether a docker client answers on any route `run` uses, even with its daemon stopped. */
+  installed?: () => Promise<boolean>;
+}>;
+
+export type ModelGatewayPlanOverride = Readonly<{
+  teamClaudeName?: string;
+  teamClaudeVolume?: string;
+  teamClaudeHostPort?: number;
+  codexLbName?: string;
+  codexLbVolume?: string;
+  codexDashboardHostPort?: number;
+  codexOAuthHostPort?: number;
+  cliproxyName?: string;
+  cliproxyVolume?: string;
+  cliproxyHostPort?: number;
+  publicCaPath?: string;
+}>;
+
+export type ModelGatewayRuntime = Readonly<{
+  signal?: AbortSignal;
+  loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
+  dashboardSessionTransport?: DashboardSessionTransport;
+  dashboardBrowser?: DashboardBrowser;
+  plan?: ModelGatewayPlanOverride;
+  telemetry?: (started: bigint, exitCode: number) => Promise<void>;
+  /** The Windows CA folder writer for the host install, replaced in a test; a member install uses the writer in its Windows options. */
+  createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;
+}>;

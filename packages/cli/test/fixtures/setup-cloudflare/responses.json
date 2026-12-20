@@ -1,0 +1,35 @@
+{
+  "source": "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.yaml",
+  "provenance": "Published API example fields, reduced to consumed fields. Error bodies are synthetic controls, not captured account responses. Replace or supplement with the real-run receipt.",
+  "account": {
+    "id": "023e105f4ecef8ad9ca31a8372d0c353",
+    "name": "Example Account"
+  },
+  "zone": {
+    "id": "023e105f4ecef8ad9ca31a8372d0c353",
+    "name": "example.test",
+    "status": "active",
+    "type": "full",
+    "account": {
+      "id": "023e105f4ecef8ad9ca31a8372d0c353"
+    }
+  },
+  "organization": {
+    "name": "Widget Corps",
+    "auth_domain": "test.cloudflareaccess.com",
+    "session_duration": "24h",
+    "auto_redirect_to_identity": false
+  },
+  "provider": {
+    "id": "699d98642c564d2e855e9661899b7252",
+    "name": "Google",
+    "type": "google",
+    "config": {
+      "client_secret": "synthetic-provider-secret"
+    }
+  },
+  "token": {
+    "id": "ed17574386854bf78a67040be0a770b0",
+    "status": "active"
+  }
+}

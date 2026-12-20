@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
+import { createCliproxyGeminiPool } from "../src/cliproxy-gemini-pool.ts";
+import { createCliproxyManagement } from "@cairn/host-service/cliproxy-management";
+import type { DockerCommandResult } from "../src/model-gateway-runtime.ts";
+import type { runDockerProgram, runDockerProgramWithInput } from "../src/model-gateway-install.ts";
+import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
+
+import { spawnCairnBin } from "./support/installation-home-guard.mts";
+
+const CONTAINER = "a".repeat(64);
+const IMAGE = `sha256:${"b".repeat(64)}`;
+const ETAG = `"${"c".repeat(64)}"`;
+const NEXT_ETAG = `"${"d".repeat(64)}"`;
+const ROTATED_ETAG = `"${"e".repeat(64)}"`;
+const REMOVED_ETAG = `"${"f".repeat(64)}"`;
+const CLIENT_PATH = "/config/access/api-keys";
+const secret = () => randomBytes(32).toString("base64url");
+const fingerprint = (key: string) => createHash("sha256").update(key).digest("hex");
+const reply = (status: number, body: string, etag?: string) =>
+  `HTTP/1.1 ${status}\r\n${etag === undefined ? "" : `eTAG: ${etag}\r\n`}\r\n${body}`;
+
+function values(input: string, field: string): string[] {
+  const prefix = `${field} = `;
+  return input.split("\n").filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)) as string);
+}
+
+function fakeGateway(platform: "darwin" | "win32") {
+  const requests: Array<{ program: string; args: readonly string[]; input: string }> = [];
+  const inspections: string[][] = [];
+  const log: string[] = [];
+  const inherited: string[] = [];
+  const managementSecret = secret();
+  const engine = {
+    live: `${CONTAINER}|${IMAGE}|true|bridge`,
+    name: "/cliproxyapi",
+    replies: [] as Array<{ stdout: string; stderr?: string; exitCode?: number }>,
+  };
+  const run: typeof runDockerProgram = (program, args, _mode, _signal, record) => {
+    const command = args[0] === "--exec" ? args.slice(2) : args;
+    let result: DockerCommandResult;
+    if (command[0] === "info") {
+      result = platform === "win32" && program === "docker" ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "29.5.2" };
+    } else {
+      inspections.push([...args]);
+      const live = command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}")
+        ? `${engine.live}|${engine.name}` : engine.live;
+      result = { exitCode: 0, stdout: command[0] === "image" ? IMAGE : live };
+    }
+    record?.(result);
+    return Promise.resolve(result);
+  };
+  const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
+    requests.push({ program, args, input: await input(signal ?? AbortSignal.abort()) });
+    const reading = engine.replies.shift();
+    if (reading === undefined) throw new Error("Fake response missing.");
+    if (output === undefined) inherited.push(reading.stdout, reading.stderr ?? "");
+    else {
+      output(reading.stdout.slice(0, 7), "stdout");
+      output(reading.stdout.slice(7), "stdout");
+      output(reading.stderr ?? "", "stderr");
+    }
+    return { exitCode: reading.exitCode ?? 0, stdout: "", ...(reading.stderr === undefined ? {} : { stderr: reading.stderr }) };
+  };
+  const adapter = createLoggedDockerAdapter({
+    platform, architecture: "arm64", environment: { XDG_CONFIG_HOME: join(tmpdir(), "cairn-unit-no-config", randomBytes(16).toString("hex")) },
+    signal: new AbortController().signal, commandLog: line => { log.push(line); },
+  }, { run, withInput });
+  const manage = createCliproxyManagement(adapter, CONTAINER, managementSecret);
+  return { adapter, manage, managementSecret, requests, inspections, log, inherited, engine };
+}
+
+void test("CLIProxyAPI management uses the verified namespace on native Docker and WSL", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const { manage, managementSecret, requests, inspections, engine } = fakeGateway(platform);
+    const clientKey = secret();
+    engine.replies.push({ stdout: reply(200, '{"status":"ok"}', NEXT_ETAG) });
+    assert.deepEqual(await manage({ method: "PUT", path: CLIENT_PATH, ifMatch: ETAG, body: [clientKey] }),
+      { status: 200, etag: NEXT_ETAG, body: '{"status":"ok"}' });
+    const request = requests[0]!;
+    assert.equal(request.program, platform === "win32" ? "wsl.exe" : "docker");
+    if (platform === "win32") assert.deepEqual(request.args.slice(0, 2), ["--exec", "docker"]);
+    const args = request.args.slice(platform === "win32" ? 2 : 0);
+    assert.equal(args.some(value => value.includes(managementSecret) || value.includes(clientKey)), false);
+    assert.deepEqual(args.slice(0, 5), ["run", "--rm", "-i", "--network", `container:${CONTAINER}`]);
+    const logging = args.indexOf("--log-driver");
+    assert.ok(logging > 0);
+    assert.equal(args[logging + 1], "none");
+    assert.ok(args.includes("curlimages/curl@sha256:1501f7cbeae5e1669b57df757eae2ffa1530e143d957c46e2a60e37da93c7bf7"));
+    assert.deepEqual(args.slice(-2), ["--config", "-"]);
+    assert.equal(args.includes("--publish") || args.includes("--env"), false);
+    assert.equal(inspections[0]?.at(-1), "eceasy/cli-proxy-api@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff");
+    assert.equal(inspections[1]?.at(-1), CONTAINER);
+    assert.deepEqual(values(request.input, "url"), ["http://127.0.0.1:8317/v8/management/config/access/api-keys"]);
+    assert.ok(values(request.input, "header").includes(`Authorization: Bearer ${managementSecret}`));
+    assert.ok(values(request.input, "header").includes(`If-Match: ${ETAG}`));
+    assert.equal(values(request.input, "data-binary")[0] === JSON.stringify([clientKey]), true);
+  }
+});
+
+void test("CLIProxyAPI management refuses a replaced container and host networking", async () => {
+  const { adapter, manage, managementSecret, requests, engine } = fakeGateway("darwin");
+  for (const response of [
+    `beef|${IMAGE}|true|bridge`, `${CONTAINER}|sha256:${"e".repeat(64)}|true|bridge`,
+    `${CONTAINER}|${IMAGE}|false|bridge`, `${CONTAINER}|${IMAGE}|true|host`,
+  ]) {
+    engine.live = response;
+    await assert.rejects(manage({ method: "GET", path: CLIENT_PATH }), /container identity could not be verified/u);
+  }
+  await assert.rejects(createCliproxyManagement(adapter, "cliproxyapi", managementSecret)({ method: "GET", path: CLIENT_PATH }),
+    /container identity could not be verified/u);
+  assert.equal(requests.length, 0);
+});
+
+void test("CLIProxyAPI management refuses a renamed gateway container", async () => {
+  const { manage, requests, engine } = fakeGateway("darwin");
+  engine.name = "/renamed-cliproxyapi";
+  engine.replies.push({ stdout: reply(200, "[]", ETAG) });
+  await assert.rejects(manage({ method: "GET", path: CLIENT_PATH }), /container identity could not be verified/u);
+  assert.equal(requests.length, 0);
+});
+
+void test("CLIProxyAPI management preserves denial status and keeps credentials out of diagnostics", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const { manage, managementSecret, log, inherited, requests, engine } = fakeGateway(platform);
+    const clientKey = secret();
+    const echoed = JSON.stringify({ managementSecret, clientKey });
+    engine.replies.push({ stdout: reply(403, echoed), stderr: echoed },
+      { stdout: echoed, stderr: echoed, exitCode: 1 }, { stdout: echoed, stderr: echoed },
+      { stdout: reply(200, "[]", echoed) });
+    const denial = await manage({ method: "PUT", path: CLIENT_PATH, ifMatch: ETAG, body: [clientKey] });
+    assert.equal(denial.status, 403);
+    assert.equal(denial.body.length, 0);
+    for (const reason of [/helper failed/u, /Invalid CLIProxyAPI management response/u, /Invalid CLIProxyAPI management ETag/u]) {
+      await assert.rejects(manage({ method: "GET", path: CLIENT_PATH }), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message.includes(managementSecret) || error.message.includes(clientKey), false);
+        return reason.test(error.message);
+      });
+    }
+    const diagnosticText = [...log, ...inherited, ...requests.flatMap(({ args }) => args)].join("\n");
+    assert.equal(diagnosticText.includes(managementSecret) || diagnosticText.includes(clientKey), false);
+    assert.equal(inherited.length, 0);
+    assert.ok(log.length > 0);
+  }
+});
+
+void test("CLIProxyAPI first-start config contains one unissued client key and the required settings", async () => {
+  const managementSecret = secret();
+  let placeholder: string | undefined;
+  for (const attempt of [1, 2]) {
+    let published = "";
+    const result = await writeInitialCliproxyConfig(managementSecret, contents => {
+      published = contents;
+      return Promise.resolve();
+    });
+    assert.equal(result, undefined);
+    const config = JSON.parse(published) as { access: { "api-keys": string[] }; management: Record<string, unknown> } & Record<string, unknown>;
+    assert.equal(config.access["api-keys"].length, 1);
+    const [key] = config.access["api-keys"];
+    assert.ok(key);
+    assert.ok(key.startsWith("cairn--placeholder-"));
+    assert.equal(Buffer.from(key.slice("cairn--placeholder-".length), "base64url").length >= 32, true);
+    assert.equal(key === placeholder || key === managementSecret, false, String(attempt));
+    placeholder = key;
+    assert.equal(config.management["secret-key"] === managementSecret, true);
+    assert.equal(config.management["allow-remote"], false);
+    assert.equal(config.management["disable-control-panel"], true);
+    assert.deepEqual(config.server, { host: "", port: 8317 });
+    assert.deepEqual(config["api-keys"], { gemini: [] });
+    assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });
+    assert.deepEqual(config.observability, { logs: { "request-log": false }, usage: { "usage-statistics-enabled": true } });
+    assert.deepEqual(config["quota-exceeded"], { "switch-project": false, "switch-preview-model": false });
+  }
+  await assert.rejects(writeInitialCliproxyConfig(managementSecret, contents => Promise.reject(new Error(contents))),
+    (error: unknown) => error instanceof Error && error.message === "CLIProxyAPI initial config could not be written.");
+});
+
+void test("Gemini pool adds, lists, rotates and removes by fingerprint with every wire model", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const { manage, requests, engine } = fakeGateway(platform);
+    const pool = createCliproxyGeminiPool(manage);
+    const first = secret();
+    const replacement = secret();
+    const retained = secret();
+    const saved = (etag: string) => ({ stdout: reply(200, '{"status":"ok"}', etag) });
+    engine.replies.push({ stdout: reply(200, "[]", ETAG) }, saved(NEXT_ETAG));
+    assert.equal(await pool.change({ action: "add", key: first }), fingerprint(first));
+    const content = values(requests.at(-1)!.input, "data-binary")[0]!;
+    const [group] = JSON.parse(content) as Array<{ models: unknown[]; keys: Array<Record<string, string>>; priority: number }>;
+    assert.deepEqual(group?.models, [
+      { name: "gemini-4-neon" }, { name: "gemini-4-neon-low" }, { name: "gemini-4-neon-medium" },
+      { name: "gemini-4-neon-high" }, { name: "gemini-4-neon-xhigh" }, { name: "gemini-3.1-flash-lite-preview" },
+      { name: "gemini-4-hydrogen" }, { name: "gemini-3.8-flash" },
+    ]);
+    assert.ok(group);
+    assert.equal(group.priority, 0);
+    const credential = group.keys[0];
+    assert.ok(credential);
+    assert.equal(credential["api-key"] === first, true);
+    credential.auth_index = "vendor-read-metadata";
+    const existing = { stdout: reply(200, JSON.stringify([group]), NEXT_ETAG) };
+    engine.replies.push({ stdout: reply(200, JSON.stringify([{ ...group, priority: 1 }]), NEXT_ETAG) });
+    await assert.rejects(pool.list(), /entry differs/u);
+    engine.replies.push(existing, saved(ROTATED_ETAG));
+    assert.equal(await pool.change({ action: "add", key: retained }), fingerprint(retained));
+    const withBothKeys = values(requests.at(-1)!.input, "data-binary")[0]!;
+    assert.equal(withBothKeys.includes(first) && withBothKeys.includes(retained), true);
+    const both = { stdout: reply(200, withBothKeys, ROTATED_ETAG) };
+    engine.replies.push(both, both, saved(REMOVED_ETAG));
+    assert.deepEqual(await pool.list(), [fingerprint(first), fingerprint(retained)]);
+    assert.equal(await pool.change({ action: "rotate", fingerprint: fingerprint(first), key: replacement }), fingerprint(replacement));
+    const rotated = values(requests.at(-1)!.input, "data-binary")[0]!;
+    assert.equal(rotated.includes(replacement) && rotated.includes(retained) && !rotated.includes(first), true);
+    assert.ok(values(requests.at(-1)!.input, "header").includes(`If-Match: ${ROTATED_ETAG}`));
+    engine.replies.push({ stdout: reply(200, rotated, REMOVED_ETAG) }, saved(ETAG));
+    assert.equal(await pool.change({ action: "remove", fingerprint: fingerprint(replacement) }), fingerprint(replacement));
+    const remaining = values(requests.at(-1)!.input, "data-binary")[0]!;
+    assert.equal(remaining.includes(retained) && !remaining.includes(replacement), true);
+    engine.replies.push({ stdout: reply(200, remaining, ETAG) }, saved(NEXT_ETAG), { stdout: reply(200, "[]", NEXT_ETAG) });
+    assert.equal(await pool.change({ action: "remove", fingerprint: fingerprint(retained) }), fingerprint(retained));
+    assert.deepEqual(values(requests.at(-1)!.input, "data-binary"), ["[]"]);
+    assert.deepEqual(await pool.list(), []);
+  }
+});
+
+void test("Gemini pool refuses unreadable, malformed and drifted reads before writing", async () => {
+  const { manage, requests, engine } = fakeGateway("win32");
+  const pool = createCliproxyGeminiPool(manage);
+  engine.replies.push(
+    { stdout: reply(404, "") }, { stdout: reply(200, "[]") }, { stdout: reply(200, "null", ETAG) },
+    { stdout: reply(200, "[{}]", ETAG) }, { stdout: reply(200, "not JSON", ETAG) },
+  );
+  for (const reason of [/HTTP 404/u, /no ETag/u, /Invalid Gemini key pool response/u, /entry differs/u, /Invalid Gemini key pool response/u]) {
+    await assert.rejects(pool.change({ action: "add", key: secret() }), reason);
+  }
+  assert.equal(requests.length, 5);
+  assert.equal(requests.every(request => values(request.input, "request")[0] === "GET"), true);
+});
+
+void test("Gemini pool returns a stale If-Match conflict without retrying the write", async () => {
+  const { manage, requests, engine } = fakeGateway("win32");
+  engine.replies.push({ stdout: reply(200, "[]", ETAG) }, { stdout: reply(412, '{"error":"precondition_failed"}', NEXT_ETAG) });
+  await assert.rejects(createCliproxyGeminiPool(manage).change({ action: "add", key: secret() }), /pool changed. Retry/u);
+  assert.deepEqual(requests.map(request => values(request.input, "request")[0]), ["GET", "PUT"]);
+  assert.ok(values(requests[1]!.input, "header").includes(`If-Match: ${ETAG}`));
+});
+
+void test("Gemini pool requires confirmation of a changed configuration after writing", async () => {
+  const { manage, engine } = fakeGateway("darwin");
+  const pool = createCliproxyGeminiPool(manage);
+  for (const unconfirmed of [reply(200, "", NEXT_ETAG), reply(200, '{"status":"ok"}'), reply(200, '{"status":"ok"}', ETAG)]) {
+    engine.replies.push({ stdout: reply(200, "[]", ETAG) }, { stdout: unconfirmed });
+    await assert.rejects(pool.change({ action: "add", key: secret() }), /did not confirm/u);
+  }
+});
+
+void test("CLIProxyAPI refuses credential I/O with Node stream or child process tracing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cliproxy-debug-"));
+  const managementUrl = import.meta.resolve("@cairn/host-service/cliproxy-management");
+  const installUrl = new URL("../src/cliproxy-install.ts", import.meta.url).href;
+  const source = `
+    import { randomBytes } from "node:crypto";
+    import { createCliproxyManagement } from ${JSON.stringify(managementUrl)};
+    import { prepareCliproxyVolume, openInstalledGeminiPool } from ${JSON.stringify(installUrl)};
+    const loadedDebug = process.env.NODE_DEBUG;
+    delete process.env.NODE_DEBUG;
+    let calls = 0;
+    const adapter = {
+      run: async () => { calls++; return { exitCode: 1, stdout: "" }; },
+      runWithInput: async () => { calls++; return { exitCode: 1, stdout: "" }; },
+    };
+    const canary = randomBytes(32).toString("base64url");
+    const refusal = "Disable NODE_DEBUG for CLIProxyAPI management.";
+    const probes = [() => createCliproxyManagement(adapter, "a".repeat(64), canary, undefined,
+      { NODE_DEBUG: process.env.INJECTED_NODE_DEBUG })({ method: "GET", path: "/config/access/api-keys" })];
+    if (loadedDebug) probes.push(
+      () => prepareCliproxyVolume(adapter, { name: "unused", volume: "unused" }, false),
+      () => openInstalledGeminiPool(adapter, undefined),
+    );
+    let refused = 0;
+    for (const probe of probes) {
+      try { await probe(); } catch (error) { if (error?.message === refusal) refused++; }
+    }
+    process.stdout.write(JSON.stringify({ calls, refused, expected: probes.length }));
+  `;
+  try {
+    for (const [debug, injected] of [["stream", ""], ["CHILD_PROCESS", ""], ["http", ""], ["https", ""], ["tls", ""], ["net", ""], ["*", ""], ["", "http"], ["", "Str*"]]) {
+      const result = spawnCairnBin(process.execPath, ["--input-type=module", "--eval", source], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, HOME: directory, XDG_CONFIG_HOME: directory, XDG_STATE_HOME: directory,
+          NODE_DEBUG: debug, INJECTED_NODE_DEBUG: injected },
+      });
+      assert.equal(result.status, 0, "Credential I/O probe did not finish");
+      assert.equal(result.stdout, JSON.stringify({ calls: 0, refused: debug ? 3 : 1, expected: debug ? 3 : 1 }));
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

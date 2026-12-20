@@ -1,0 +1,279 @@
+/**
+ * Thin Antigravity CLI (`agy`) transcript reader for the `gemini` contract kind: reads
+ * `transcript_full.jsonl` (falling back to `transcript.jsonl`) and maps user prompts, assistant
+ * text, and compaction checkpoints to chat items. Every other record kind is skipped with a drop
+ * count rather than throwing or dropping the rest of the conversation.
+ */
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DEFAULT_GEMINI_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
+import type { TranscriptItem } from "@cairn/contract/fleet";
+import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import {
+  changedBetween, clipOf, clipText, countDrop, describeDrops, evictIdleSessions,
+  firstIndexAtOrAfter, isRecord, itemIdFor, itemRoom, kindName, makeCursorCodec, pageAfter,
+  pageBefore, RecordChain, recordedAtOf, SessionLocks, stringField, touchLruSession,
+  type ClippedText, type Position,
+} from "../indexed-paging.ts";
+import {
+  TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptItemReadRequest,
+  type TranscriptReader, type TranscriptReaderPage, type TranscriptReadRequest,
+} from "../registry.ts";
+import {
+  GEMINI_VENDOR_LABEL, GeminiFileReaderError, readGeminiSessionAfter, readGeminiSessionBackwards,
+  type GeminiFileSystem, type GeminiRawRecord, type ReadGeminiSessionAfterResult,
+} from "./file-reader.ts";
+
+const DEFAULT_SESSIONS = 8;
+const DEFAULT_IDLE_MS = 10 * 60_000;
+const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
+const BUILD_ATTEMPTS = 3;
+const CURSOR_CODEC = makeCursorCodec("g1", GEMINI_VENDOR_LABEL);
+
+type ParsedBody = Readonly<{ kind: "you" | "agent"; text: ClippedText }> | Readonly<{ kind: "compaction" }> | Readonly<{ kind: "none" }>;
+type ParsedRecord = Readonly<{
+  startOffset: number; digest: string; stepKey: string;
+  recordedAt: string | null; body: ParsedBody; drops: readonly string[];
+}>;
+type IndexedItem = Readonly<{
+  itemId: string; position: Position; kind: "you" | "agent" | "divider";
+  recordedAt: string | null; text: ClippedText | null; resultCount: 0; changedAt: number;
+}>;
+type FollowCursor = ReadGeminiSessionAfterResult["cursor"];
+type SessionState = { index: GeminiSessionIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number };
+
+class GeminiSessionIndex {
+  public readonly items: IndexedItem[] = [];
+  public readonly drops = new Map<string, number>();
+  private readonly records = new RecordChain();
+  private readonly itemsById = new Map<string, IndexedItem>();
+
+  public get endOffset(): number { return this.records.endOffset; }
+  public get end(): Position { return this.records.end; }
+  public isBoundary(offset: number): boolean { return this.records.isBoundary(offset); }
+  public checkAt(offset: number): string | undefined { return this.records.checkAt(offset); }
+  public itemById(itemId: string): IndexedItem | undefined { return this.itemsById.get(itemId); }
+  public firstIndexAtOrAfter(position: Position): number { return firstIndexAtOrAfter(this.items, position); }
+  public changedBetween(from: Position, before: number, watermark: number): number[] { return changedBetween(this.items, from, before, watermark); }
+
+  public apply(record: ParsedRecord, nextOffset: number): void {
+    this.records.append(record.startOffset, record.digest, nextOffset);
+    for (const kind of record.drops) countDrop(this.drops, kind);
+    const { body } = record;
+    if (body.kind === "none") return;
+    const itemId = itemIdFor(`${body.kind}:${record.stepKey}`);
+    if (this.itemsById.has(itemId)) { countDrop(this.drops, `duplicate-${body.kind}`); return; }
+    const item: IndexedItem = {
+      itemId, position: { offset: record.startOffset, sub: 0 }, kind: body.kind === "compaction" ? "divider" : body.kind,
+      recordedAt: record.recordedAt, text: body.kind === "compaction" ? null : body.text, resultCount: 0, changedAt: record.startOffset,
+    };
+    this.itemsById.set(itemId, item);
+    this.items.push(item);
+  }
+}
+
+type GeminiTranscriptReaderOptions = Readonly<{
+  geminiHome: string; inlineClipBytes: number; onDiagnostic: (message: string) => void;
+  maxSessions?: number; idleMilliseconds?: number; replyFrameBytes?: number; recordPageLimit?: number;
+  now?: () => number; fileSystem?: GeminiFileSystem;
+}>;
+
+export class GeminiTranscriptReader implements TranscriptReader {
+  private readonly options: GeminiTranscriptReaderOptions;
+  private readonly sessions = new Map<string, SessionState>();
+  private readonly locks = new SessionLocks();
+
+  public constructor(options: GeminiTranscriptReaderOptions) { this.options = options; }
+
+  public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
+    const cursor = CURSOR_CODEC.decode(request.cursor);
+    return await this.locks.run(request.sessionId, async () => {
+      evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_IDLE_MS);
+      const state = await this.refresh(request.sessionId);
+      request.signal.throwIfAborted();
+      if (state === undefined) {
+        if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", "the Gemini session file is gone");
+        return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
+      }
+      if (request.direction === "before") return pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+      const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
+      const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
+      if (skipped > 0) this.options.onDiagnostic(`gemini transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
+      return page;
+    });
+  }
+
+  public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
+    return await this.locks.run(request.sessionId, async () => {
+      evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_IDLE_MS);
+      const state = await this.refresh(request.sessionId);
+      request.signal.throwIfAborted();
+      if (state?.index.itemById(request.itemId) === undefined) {
+        throw new TranscriptReadRefusal("not-found", "the Gemini session holds no item with that id");
+      }
+      throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+    });
+  }
+
+  public droppedKinds(sessionId: string): ReadonlyMap<string, number> | undefined {
+    return this.sessions.get(sessionId)?.index.drops;
+  }
+
+  private now(): number { return this.options.now?.() ?? Date.now(); }
+
+  private async refresh(sessionId: string): Promise<SessionState | undefined> {
+    const held = this.sessions.get(sessionId);
+    const state = held === undefined ? await this.build(sessionId) : await this.follow(sessionId, held);
+    touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_SESSIONS);
+    return state;
+  }
+
+  private async build(sessionId: string): Promise<SessionState | undefined> {
+    for (let attempt = 1; ; attempt += 1) {
+      try { return await this.buildOnce(sessionId); } catch (error: unknown) {
+        if (error instanceof GeminiFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) continue;
+        throw refusalFor(error);
+      }
+    }
+  }
+
+  private async buildOnce(sessionId: string): Promise<SessionState | undefined> {
+    const parsed: ParsedRecord[] = [];
+    let followCursor: FollowCursor | undefined;
+    let beforeCursor: Awaited<ReturnType<typeof readGeminiSessionBackwards>>["beforeCursor"] | undefined;
+    for (;;) {
+      let page;
+      try {
+        page = await readGeminiSessionBackwards({
+          geminiHome: this.options.geminiHome, sessionId,
+          ...(beforeCursor === undefined ? {} : { cursor: beforeCursor }),
+          limit: this.options.recordPageLimit ?? DEFAULT_RECORD_PAGE_LIMIT,
+          ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+        });
+      } catch (error: unknown) {
+        if (followCursor === undefined && error instanceof GeminiFileReaderError && error.code === "not-found") return undefined;
+        throw error;
+      }
+      followCursor ??= page.followCursor;
+      parsed.push(...page.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes)));
+      if (page.reachedStart) break;
+      beforeCursor = page.beforeCursor;
+    }
+    const index = new GeminiSessionIndex();
+    applyAll(index, parsed.reverse(), followCursor.offset);
+    this.options.onDiagnostic(`gemini transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
+    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now() };
+  }
+
+  private async follow(sessionId: string, state: SessionState): Promise<SessionState | undefined> {
+    let result: ReadGeminiSessionAfterResult;
+    try {
+      result = await readGeminiSessionAfter({
+        geminiHome: this.options.geminiHome, sessionId, cursor: state.followCursor,
+        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof GeminiFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
+        return await this.build(sessionId);
+      }
+      throw refusalFor(error);
+    }
+    const kindsBefore = new Set(state.index.drops.keys());
+    applyAll(state.index, result.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes)), result.cursor.offset);
+    state.followCursor = result.cursor;
+    const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
+    if (newKinds.size > 0) this.options.onDiagnostic(`gemini transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
+    return state;
+  }
+}
+
+export function geminiTranscriptReaderFromConfig(
+  transcript: Readonly<{ geminiHome?: string | undefined; inlineClipBytes: number; replyFrameBytes?: number }>,
+  homeDirectory: string,
+  onDiagnostic: (message: string) => void,
+): GeminiTranscriptReader {
+  return new GeminiTranscriptReader({
+    geminiHome: transcript.geminiHome ?? join(homeDirectory, DEFAULT_GEMINI_HOME_RELATIVE_PATH),
+    inlineClipBytes: transcript.inlineClipBytes,
+    ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
+    onDiagnostic,
+  });
+}
+
+function applyAll(index: GeminiSessionIndex, records: readonly ParsedRecord[], endOffset: number): void {
+  records.forEach((record, i) => index.apply(record, records[i + 1]?.startOffset ?? endOffset));
+}
+
+function refusalFor(error: unknown): unknown {
+  if (error instanceof GeminiFileReaderError) {
+    return error.code === "cursor-stale" || error.code === "reader-unavailable"
+      ? new TranscriptReadRefusal(error.code, error.message)
+      : new Error(error.message);
+  }
+  return error;
+}
+
+function toTranscriptItem(item: IndexedItem): TranscriptItem {
+  const base = { itemId: item.itemId, recordedAt: item.recordedAt, revision: 0 };
+  if (item.kind === "divider") return { ...base, kind: "divider", reason: "compaction" };
+  return { ...base, kind: item.kind, text: item.text?.text ?? "", clip: clipOf(item.text), abandoned: false };
+}
+
+function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number): ParsedRecord {
+  const digest = createHash("sha256").update(rawRecord.raw).digest("hex");
+  const fallbackKey = `@${String(rawRecord.startOffset)}`;
+  let value: unknown;
+  try { value = JSON.parse(rawRecord.raw); } catch {
+    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, recordedAt: null, body: { kind: "none" }, drops: ["malformed-json"] };
+  }
+  if (!isRecord(value)) {
+    return { startOffset: rawRecord.startOffset, digest, stepKey: fallbackKey, recordedAt: null, body: { kind: "none" }, drops: ["non-object"] };
+  }
+  const stepIndex = typeof value.step_index === "number" && Number.isSafeInteger(value.step_index) && value.step_index >= 0 ? value.step_index : undefined;
+  const drops: string[] = [];
+  const body = bodyOf(value, clipBytes, drops);
+  return { startOffset: rawRecord.startOffset, digest, stepKey: stepIndex === undefined ? fallbackKey : String(stepIndex), recordedAt: recordedAtOf(value.created_at), body, drops };
+}
+
+function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  if (record.type === "USER_INPUT") return userInputBody(record, clipBytes, drops);
+  if (record.type === "PLANNER_RESPONSE") return plannerBody(record, clipBytes, drops);
+  if (record.type === "CHECKPOINT") return { kind: "compaction" };
+  drops.push(kindName("record:", record.type));
+  return { kind: "none" };
+}
+
+function userInputBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const source = stringField(record, "source");
+  if (source !== undefined && source !== "USER_EXPLICIT") { drops.push(kindName("user-source:", source)); return { kind: "none" }; }
+  const text = unwrapUserRequest(typeof record.content === "string" ? record.content : "");
+  if (text.trim().length === 0) { drops.push("empty-prompt"); return { kind: "none" }; }
+  if (text.trim() === CAIRN_CODEX_SESSION_LINE) { drops.push("cairn-session-line"); return { kind: "none" }; }
+  return { kind: "you", text: clipText(text, clipBytes) };
+}
+
+function plannerBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+  const hasTools = Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
+  const content = typeof record.content === "string" && record.content.trim().length > 0 ? clipText(record.content, clipBytes) : undefined;
+  if (content !== undefined) {
+    if (hasTools) drops.push("planner-tool-calls");
+    return { kind: "agent", text: content };
+  }
+  drops.push(hasTools ? "planner-tool-only" : typeof record.thinking === "string" && record.thinking.length > 0 ? "planner-thinking-only" : "planner-empty");
+  return { kind: "none" };
+}
+
+function unwrapUserRequest(content: string): string {
+  const prefix = /^<USER_REQUEST>\r?\n/u.exec(content);
+  if (prefix === null) return content;
+  let end = content.length;
+  for (const tag of ["USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"] as const) {
+    const trimmed = content.slice(0, end).trimEnd();
+    if (trimmed.endsWith(`</${tag}>`)) {
+      const openStart = trimmed.lastIndexOf(`<${tag}>`);
+      if (openStart !== -1) end = openStart;
+    }
+  }
+  const body = content.slice(prefix[0].length, end).trimEnd();
+  return body.endsWith("</USER_REQUEST>") ? body.slice(0, -"</USER_REQUEST>".length).replace(/\r?\n$/u, "") : content;
+}

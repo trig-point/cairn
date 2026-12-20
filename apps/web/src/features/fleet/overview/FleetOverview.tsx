@@ -1,0 +1,264 @@
+import { useEffect, useRef } from "react";
+
+import { launchPartsForRow, launchTitleForRow } from "../../../shared/fleet/launchText.ts";
+import { inputUnknownShortReason } from "../../../shared/fleet/inputUnknownCopy.ts";
+import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
+import { selectionForRow, type AgentSelection } from "../../../shared/fleet/selection.ts";
+import { LastOutputLine } from "../components/LastOutputLine.tsx";
+import { cardStatus } from "../dashboard/dashboardModel.ts";
+import { preSessionTarget } from "../preSessionTarget.ts";
+import { countNoun } from "../rollup.ts";
+import { directoryText, laneStatus, overviewCards, type LaneStatus, type LaneStatusCounts, type OverviewCard } from "./overviewModel.ts";
+// The last line is the rail's own element, and its styles live with the rail.
+import "../components/FleetRail.css";
+import "../../../shared/components/statusDot.css";
+import "./FleetOverview.css";
+
+export interface FleetOverviewProps {
+  /** The fleet rows with machine feeds already applied, as the rail receives them. */
+  readonly rows: readonly AgentRow[];
+  readonly machineFeeds: readonly MachineFeed[];
+  /** The address's fragment as the router reads it; the card whose anchor equals it is scrolled to and highlighted. */
+  readonly fragment: string;
+  readonly onAgentSelect: (selection: AgentSelection) => void;
+  readonly onPreSessionSelect: (row: AgentRow) => void;
+  /** Shown above the cards: notices that outlive a row. */
+  readonly notices?: React.ReactNode;
+  /** A link that spawns a lane under this orchestrator; the page owns the route. */
+  readonly renderNewLane?: (orchestrator: AgentRow) => React.ReactNode;
+  /** Shown when the fleet has no agents. */
+  readonly empty?: React.ReactNode;
+}
+
+const COLUMNS = [
+  ["agent", "Agent"],
+  ["status", "Status"],
+  ["harness", "Harness"],
+  ["model", "Model"],
+  ["effort", "Effort"],
+  ["computer", "Computer"],
+  ["directory", "Directory"],
+] as const;
+
+const ROLLUP_ORDER: readonly LaneStatus[] = ["question", "blocked", "working", "idle", "unknown"];
+
+function waitsOnYou(status: LaneStatus): boolean {
+  return status === "question" || status === "blocked";
+}
+
+interface RowContext {
+  readonly feedFor: (machine: string) => MachineFeed | undefined;
+  readonly open: (row: AgentRow) => void;
+  readonly renderNewLane: ((orchestrator: AgentRow) => React.ReactNode) | undefined;
+}
+
+function opensAgent(row: AgentRow): boolean {
+  return row.isParentStub !== true && (row.sessionId !== null || preSessionTarget(row) !== null);
+}
+
+function Chevron(): React.JSX.Element {
+  return (
+    <svg className="fleet-overview__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+function Rollup({ counts }: { readonly counts: LaneStatusCounts }): React.JSX.Element {
+  return (
+    <span className="fleet-overview__rollup">
+      {ROLLUP_ORDER.filter((status) => counts[status] > 0).map((status) => (
+        <span key={status} className="fleet-overview__rollup-count" title={`${String(counts[status])} ${status}`}>
+          <span aria-hidden="true" className={`overview-dot overview-dot--${status}`} />
+          {counts[status]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function LastLine({ row, status, context }: { readonly row: AgentRow; readonly status: LaneStatus; readonly context: RowContext }): React.JSX.Element {
+  let content: React.ReactNode;
+  if (waitsOnYou(status)) {
+    content = <span className={`fleet-overview__wait fleet-overview__wait--${status}`} data-card-waiting="">Waiting on you</span>;
+  } else if (row.feed !== "live") {
+    content = <span className="fleet-overview__notice">{context.feedFor(row.machine)?.machineName ?? row.machine} not answering</span>;
+  } else if (row.assignment === "unknown") {
+    content = <span className="fleet-overview__notice">{inputUnknownShortReason(row.inputUnknownReason)}</span>;
+  } else {
+    content = <LastOutputLine row={row} machineFeed={context.feedFor(row.machine)} />;
+  }
+  return <span className="fleet-overview__last-line" data-overview-last-line="">{content}</span>;
+}
+
+function AgentRowView({
+  row,
+  head,
+  rollup,
+  context,
+}: {
+  readonly row: AgentRow;
+  readonly head?: { readonly label: string; readonly lanes: readonly AgentRow[] };
+  readonly rollup?: LaneStatusCounts;
+  readonly context: RowContext;
+}): React.JSX.Element {
+  const status = laneStatus(row);
+  const shown = cardStatus({ row, needsYou: null }, head?.lanes);
+  const launch = launchPartsForRow(row);
+  const needsYou = waitsOnYou(status);
+  const cells = (
+    <>
+      <span className="fleet-overview__cell fleet-overview__cell--agent" data-overview-cell="agent">
+        <span aria-hidden="true" className={`overview-dot ${needsYou ? `overview-dot--${status}` : `overview-dot--tone-${shown.tone}`}`} />
+        <span className="fleet-overview__name-stack">
+          <span className="fleet-overview__name" title={head?.label ?? row.name}>{head?.label ?? row.name}</span>
+          {head === undefined ? null : (
+            <span className="fleet-overview__sub">
+              <span>{countNoun(head.lanes.length, "lane")}</span>
+              {rollup === undefined ? null : <Rollup counts={rollup} />}
+            </span>
+          )}
+        </span>
+      </span>
+      <span className="fleet-overview__cell" data-overview-cell="status">
+        {shown.word.length === 0 ? null : (
+          <span className={`fleet-overview__state fleet-overview__state--${shown.tone}`} data-status-word="" title={shown.word}>
+            {shown.word}
+            {shown.time.length === 0 ? null : (
+              <>{" "}<span className={shown.stale ? "fleet-overview__time fleet-overview__time--stale" : "fleet-overview__time"}>{shown.time}</span></>
+            )}
+          </span>
+        )}
+      </span>
+      <span className="fleet-overview__cell fleet-overview__mono" data-overview-cell="harness" title={launchTitleForRow(row)}>{launch.harness}</span>
+      <span className="fleet-overview__cell fleet-overview__mono" data-overview-cell="model" title={row.model}>{launch.model}</span>
+      <span className="fleet-overview__cell fleet-overview__mono" data-overview-cell="effort">{launch.effort}</span>
+      <span className={row.feed === "live" ? "fleet-overview__cell" : "fleet-overview__cell fleet-overview__cell--down"} data-overview-cell="computer" title={row.machine}>
+        {context.feedFor(row.machine)?.machineName ?? row.machine}
+      </span>
+      <span className="fleet-overview__cell fleet-overview__mono fleet-overview__dim" data-overview-cell="directory" title={row.cwd}>
+        {directoryText(row.cwd)}
+      </span>
+      <span className="fleet-overview__end">{needsYou ? <Chevron /> : null}</span>
+      <LastLine row={row} status={status} context={context} />
+    </>
+  );
+  const className = [
+    "fleet-overview__row",
+    head === undefined ? "" : "fleet-overview__row--head",
+    row.feed === "live" ? "" : "fleet-overview__row--down",
+  ].filter((part) => part.length > 0).join(" ");
+  const data = {
+    "data-lane-status": status,
+    ...(head === undefined ? { "data-overview-lane": row.name } : { "data-overview-head": row.name }),
+  };
+  if (!opensAgent(row)) {
+    return <div className={className} {...data}>{cells}</div>;
+  }
+  return (
+    <button className={className} type="button" {...data} onClick={() => context.open(row)}>
+      {cells}
+    </button>
+  );
+}
+
+function LabelRow({ card }: { readonly card: OverviewCard }): React.JSX.Element {
+  return (
+    <div className="fleet-overview__row fleet-overview__row--label">
+      <span className="fleet-overview__label-line">
+        <span className="fleet-overview__label">{card.label}</span>
+        <span className="fleet-overview__sub-count">{countNoun(card.lanes.length, "agent")}</span>
+        <Rollup counts={card.rollup} />
+      </span>
+    </div>
+  );
+}
+
+function CardView({
+  card,
+  highlighted,
+  context,
+}: {
+  readonly card: OverviewCard;
+  readonly highlighted: boolean;
+  readonly context: RowContext;
+}): React.JSX.Element {
+  return (
+    <section
+      aria-label={card.label}
+      className="fleet-overview__card"
+      data-highlighted={highlighted}
+      data-overview-anchor={card.anchor}
+      data-overview-card={card.key}
+    >
+      {card.head === null ? <LabelRow card={card} /> : (
+        <div className="fleet-overview__head-line">
+          <AgentRowView row={card.head} head={{ label: card.label, lanes: card.lanes }} rollup={card.rollup} context={context} />
+          {context.renderNewLane === undefined || !opensAgent(card.head)
+            ? null
+            : <span className="fleet-overview__head-action">{context.renderNewLane(card.head)}</span>}
+        </div>
+      )}
+      {card.lanes.length === 0 ? null : (
+        <div className="fleet-overview__lanes">
+          {card.lanes.map((lane) => <AgentRowView key={`${lane.machine}\u0000${lane.id}`} row={lane} context={context} />)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Scrolls to the named card once, when it first exists, which can be after a late machine feed brings it. */
+function useScrollToCard(fragment: string, targetKey: string | undefined): void {
+  const scrolledFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (targetKey === undefined || scrolledFor.current === fragment) {
+      return;
+    }
+    scrolledFor.current = fragment;
+    document.querySelector(`[data-overview-card="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "start" });
+  }, [fragment, targetKey]);
+}
+
+/** The desktop home: every orchestrator as a card of lanes in aligned columns, across the full width. */
+export function FleetOverview({
+  rows,
+  machineFeeds,
+  fragment,
+  onAgentSelect,
+  onPreSessionSelect,
+  notices,
+  renderNewLane,
+  empty,
+}: FleetOverviewProps): React.JSX.Element {
+  const cards = overviewCards(rows);
+  const target = fragment.length === 0 ? undefined : cards.find((card) => card.anchor === fragment);
+  useScrollToCard(fragment, target?.key);
+  const context: RowContext = {
+    renderNewLane,
+    feedFor: (machine) => machineFeeds.find((machineFeed) => machineFeed.machine === machine),
+    open: (row) => {
+      if (row.sessionId !== null) {
+        onAgentSelect(selectionForRow({ ...row, sessionId: row.sessionId }));
+        return;
+      }
+      onPreSessionSelect(row);
+    },
+  };
+  return (
+    <div className="fleet-overview" data-fleet-overview="">
+      {notices}
+      {rows.length === 0 ? empty : null}
+      <div className="fleet-overview__board">
+        <div aria-hidden="true" className="fleet-overview__columns">
+          {COLUMNS.map(([key, label]) => <span key={key} data-overview-column={key}>{label}</span>)}
+          <span />
+        </div>
+        {cards.map((card) => (
+          <CardView key={card.key} card={card} highlighted={card.key === target?.key} context={context} />
+        ))}
+      </div>
+    </div>
+  );
+}
+

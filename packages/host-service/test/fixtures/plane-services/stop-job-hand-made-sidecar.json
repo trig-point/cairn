@@ -1,0 +1,7 @@
+{
+  "capturedFrom": "CAI-2043 plane-services smoke on JETLINER, 2026-09-29T05:37:53.032Z, call 17 (stop-job)",
+  "operation": "stop-job",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"stopped\",\"job\":\"absent\"}\r\n",
+  "stderr": ""
+}

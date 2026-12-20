@@ -1,0 +1,6 @@
+                 Not loaded: a custom /ship. Rename it, then restart. Claude Code has a built-in command of that name
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "how do I log an error?"
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  cairn-review-2396 │ ⧉ WT review/2396 │ Ctx: 0% │ Opus 5.5 │ ⚡ high │ 🧠
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent

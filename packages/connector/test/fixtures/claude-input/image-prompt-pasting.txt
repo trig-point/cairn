@@ -1,0 +1,36 @@
+  I go over to terminal and it is just sitting in the box. Reply with
+  only the word OK. T10-split-0-idle
+
+  Attached image:
+  /work/operator/prompt-images/2
+  026-10-08-cai-2506/repro/split0-idle/images/T10-split-0-idle.png
+
+⏺ OK
+
+✻ Baked for 9s · done 1:41 AM
+
+❯ Run the shell command "sleep 10" and then reply with only the word BUSY.
+
+  Ran 1 shell command
+
+❯ Reply with only the word QUEUED.
+
+⏺ QUEUED
+
+✻ Churned for 43s · done 1:44 AM
+
+❯ [Image #41]All right, new bug that has been happening a little bit, just
+  starting this evening. I send a message in the chat view and it shows
+  there, then I go over to terminal and it is just sitting in the box.
+  Reply with only the word OK. L1-live
+  Attached image:
+  ⎿  [Image #41]
+
+⏺ OK
+
+✻ Crunched for 15s · done 2:00 AM
+
+───────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────
+  Pasting…

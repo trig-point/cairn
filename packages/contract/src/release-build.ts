@@ -1,0 +1,121 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
+import {
+  RELEASE_BUILD_UNKNOWN,
+  RELEASE_BUILD_UNREADABLE,
+  isReleaseBuild,
+} from "./fleet/uplink-wire.ts";
+
+const WORKSPACE_ROOT_MARKER = "pnpm-workspace.yaml";
+const FULL_COMMIT = /^[a-f0-9]{40}$/u;
+
+export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
+
+export function releaseReadsRegistryV2(root: string, scope: "relay" | "host"): boolean {
+  try {
+    const build = readReleaseBuild(root, () => undefined);
+    const stamp = JSON.parse(readFileSync(join(root, BUILD_CAPABILITIES_FILE), "utf8")) as { build?: unknown; relay?: unknown; sidecar?: unknown } | null;
+    return FULL_COMMIT.test(build) && stamp?.build === build && Array.isArray(stamp.relay) && stamp.relay.includes("registry-v2")
+      && (scope === "relay" || Array.isArray(stamp.sidecar) && stamp.sidecar.includes("registry-v2"));
+  } catch { return false; }
+}
+
+/**
+ * The commit a release was staged from, read from the revision file a deploy or the ZIP bootstrap
+ * writes at the checkout root. The search walks up from the running module and stops at the
+ * workspace root, so a file outside the checkout is never mistaken for this release's. A checkout
+ * with no revision file reports the explicit unknown value; a file that does not hold a build
+ * reports unreadable. In a git checkout the file holds only while HEAD is the commit it names,
+ * because a hand pull or checkout moves HEAD without rewriting it (CAI-3257).
+ */
+export function readReleaseBuild(
+  startDirectory: string,
+  onWarning: (message: string) => void,
+): string {
+  let directory = startDirectory;
+  for (;;) {
+    const revisionPath = join(directory, SOURCE_REVISION_INPUT_FILE_NAME);
+    if (existsSync(revisionPath)) {
+      const build = releaseBuildFrom(revisionPath, onWarning);
+      return build === RELEASE_BUILD_UNREADABLE ? build : checkedAgainstHead(directory, build, onWarning);
+    }
+    const parent = dirname(directory);
+    if (existsSync(join(directory, WORKSPACE_ROOT_MARKER)) || parent === directory) {
+      return RELEASE_BUILD_UNKNOWN;
+    }
+    directory = parent;
+  }
+}
+
+function releaseBuildFrom(revisionPath: string, onWarning: (message: string) => void): string {
+  let text: string;
+  try {
+    text = readFileSync(revisionPath, "utf8");
+  } catch (error: unknown) {
+    onWarning(`${revisionPath} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return RELEASE_BUILD_UNREADABLE;
+  }
+  const build = text.trim();
+  if (!isReleaseBuild(build)) {
+    onWarning(`${revisionPath} does not hold a release build`);
+    return RELEASE_BUILD_UNREADABLE;
+  }
+  return build;
+}
+
+/** A deploy archive has no `.git`, so its revision file is read as it stands. */
+function checkedAgainstHead(root: string, build: string, onWarning: (message: string) => void): string {
+  const dotGit = join(root, ".git");
+  if (!existsSync(dotGit)) return build;
+  let head: string | undefined;
+  let problem = "it does not resolve to a full commit";
+  try {
+    head = readCheckoutHead(dotGit);
+  } catch (error: unknown) {
+    problem = error instanceof Error ? error.message : String(error);
+  }
+  if (head === undefined) {
+    onWarning(`${root} is a git checkout whose HEAD could not be read (${problem}), so ${SOURCE_REVISION_INPUT_FILE_NAME} is not trusted`);
+    return RELEASE_BUILD_UNKNOWN;
+  }
+  if (head !== build) {
+    onWarning(`${SOURCE_REVISION_INPUT_FILE_NAME} names ${build} but ${root} is at ${head}`);
+    return RELEASE_BUILD_UNKNOWN;
+  }
+  return build;
+}
+
+/** Reads HEAD from the git files, since a service's PATH may have no git: a detached commit, a loose ref or packed-refs. */
+function readCheckoutHead(dotGit: string): string | undefined {
+  let gitDirectory = dotGit;
+  if (statSync(dotGit).isFile()) {
+    const pointer = /^gitdir: (.+)$/mu.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+    if (pointer === undefined) return undefined;
+    gitDirectory = resolve(dirname(dotGit), pointer);
+  }
+  const head = readFileSync(join(gitDirectory, "HEAD"), "utf8").trim();
+  const reference = /^ref: (refs\/\S+)$/u.exec(head)?.[1];
+  if (reference === undefined) return FULL_COMMIT.test(head) ? head : undefined;
+  return commitOfReference(gitDirectory, reference);
+}
+
+/** A linked worktree keeps its own refs beside HEAD and shares the branches in its common directory. */
+function commitOfReference(gitDirectory: string, reference: string): string | undefined {
+  const commonPath = join(gitDirectory, "commondir");
+  const commonDirectory = existsSync(commonPath) ? resolve(gitDirectory, readFileSync(commonPath, "utf8").trim()) : gitDirectory;
+  for (const directory of [gitDirectory, commonDirectory]) {
+    const referencePath = join(directory, reference);
+    if (existsSync(referencePath)) {
+      const commit = readFileSync(referencePath, "utf8").trim();
+      return FULL_COMMIT.test(commit) ? commit : undefined;
+    }
+  }
+  const packedPath = join(commonDirectory, "packed-refs");
+  if (!existsSync(packedPath)) return undefined;
+  for (const line of readFileSync(packedPath, "utf8").split(/\r?\n/u)) {
+    const [commit, name] = line.split(" ");
+    if (name === reference) return commit !== undefined && FULL_COMMIT.test(commit) ? commit : undefined;
+  }
+  return undefined;
+}

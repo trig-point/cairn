@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+import { execFile } from "node:child_process";
+import { appendFile, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { debuglog, isDeepStrictEqual, promisify } from "node:util";
+import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN, notificationConfigSchema } from "../packages/contract/src/config.ts";
+import { emitCommandRun } from "../packages/cli/src/command-telemetry.ts";
+import { missingBuildFile, publisherState } from "../packages/journeys/support/install-build.mts";
+import { writeInstallJson, type InstallPlatform, type InstallStage } from "../packages/journeys/support/install-stage-receipts.mts";
+import { publishNtfy } from "../packages/notify/src/delivery.ts";
+import type { NotificationPublish } from "../packages/notify/src/event.ts";
+import { bootstrapKeys, publicKeys } from "../scripts/archive-names.mts";
+import { downloadInstallJson, findInstallRun, findSlotBuild, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, repository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
+
+const platforms: readonly InstallPlatform[] = ["macos", "windows"];
+const eastern = { timeZone: "America/New_York" };
+const easternDate = new Intl.DateTimeFormat("en-CA", eastern);
+const easternHour = new Intl.DateTimeFormat("en-US", { ...eastern, hour: "numeric", hourCycle: "h23" });
+const minute = 60_000;
+const timeouts = { publication: 30, dispatch: 40, run: 45, resultHour: 5 };
+
+const causes = ["BUILD_UNPUBLISHED", "RUN_MISSING", "RESULT_MISSING", "RESULT_INVALID", "EVIDENCE_UNAVAILABLE", "SLOT_PIN_MISSING"] as const;
+const dispatchRefused = "DISPATCH_REFUSED";
+type Cause = typeof causes[number];
+type Outcome = Result | { outcome: "missing"; stage?: InstallStage | "before the first stage"; errorCode?: typeof dispatchRefused };
+type Alert = "queued" | "not sent" | "delivered";
+type Final = Outcome & { alert?: Alert; cause?: Cause };
+type Slot = {
+  date: string; build?: string; published: boolean; run?: Run;
+  dispatchIntent?: true; dispatchRefusal?: number; results: Partial<Record<InstallPlatform, Final>>;
+};
+
+export type Watcher = {
+  head: (start: number) => Promise<string>;
+  published: (build: string, deadline: number) => Promise<boolean>;
+  findRun: (date: string, deadline: number) => Promise<Run | typeof confirmedAbsent>;
+  dispatch: (date: string, build: string, budget: number) => Promise<number | undefined>;
+  readRun: (run: Run) => Promise<(platform: InstallPlatform, build: string, deadline: number, expired: boolean) => Promise<Evidence>>;
+  sendAlert?: (payload: NotificationPublish, signal: AbortSignal) => Promise<boolean>;
+  step?: (name: string) => void;
+};
+const refused = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 400 && Number(value) < 500 && value !== 408;
+const alreadyExists = (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EEXIST") throw error;
+  return false as const;
+};
+const missingFile = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+async function privateMode(path: string, kind: "file" | "directory", mode: number): Promise<boolean> {
+  if (process.platform !== "win32") return !(mode & (kind === "file" ? 0o7177 : 0o7077));
+  if (debuglog("child_process").enabled) return false;
+  const { inspectNativeFile, isPrivateNativeReading } = await import("@cairn/host-service");
+  return isPrivateNativeReading(await inspectNativeFile(path, kind), resolve(path));
+}
+const keysWithin = (value: object, fields: string) => Object.keys(value).every(key => fields.split(" ").includes(key));
+
+function easternInstant(date: string, hour: number): number {
+  for (let utcHour = 4; utcHour <= 10; utcHour++) {
+    const instant = Date.parse(`${date}T${String(utcHour).padStart(2, "0")}:00:00Z`);
+    if (easternDate.format(instant) === date && Number(easternHour.format(instant)) >= hour) return instant;
+  }
+  throw new Error("SLOT_TIME_INVALID");
+}
+
+function validFinal(value: unknown): boolean {
+  if (!record(value)) return false;
+  const { alert, cause, ...outcome } = value;
+  const validAlert = alert === "queued" || alert === "not sent" || alert === "delivered";
+  if (cause === undefined) return isDeepStrictEqual(installResult(outcome), outcome)
+    && (validAlert || (outcome.outcome === "passed" && alert === undefined));
+  if (!causes.some(code => code === cause) || !validAlert || !keysWithin(outcome, "outcome stage errorCode")) return false;
+  if (outcome.errorCode !== undefined && (cause !== "RUN_MISSING" || outcome.errorCode !== dispatchRefused)) return false;
+  if (outcome.outcome === "not tested") return outcome.stage === undefined && ["BUILD_UNPUBLISHED", "SLOT_PIN_MISSING", "EVIDENCE_UNAVAILABLE"].some(code => code === cause);
+  return outcome.outcome === "missing" && cause !== "BUILD_UNPUBLISHED" && cause !== "SLOT_PIN_MISSING"
+    && (outcome.stage === undefined || (cause !== "RUN_MISSING" && (outcome.stage === "before the first stage" || stageName(outcome.stage))));
+}
+
+async function readSlot(path: string, date: string): Promise<Slot | typeof confirmedAbsent> {
+  const metadata = await outside(() => lstat(path), missingFile);
+  if (metadata.kind === "absent") return confirmedAbsent;
+  if (metadata.kind === "unknown") throw new Error("SLOT_STATE_INVALID");
+  const info = metadata.value;
+  if (!info.isFile() || !await privateMode(path, "file", info.mode) || info.size > 4096) throw new Error("SLOT_STATE_INVALID");
+  const slot: unknown = JSON.parse(await readFile(path, "utf8"));
+  if (!record(slot) || !keysWithin(slot, "date build published run dispatchIntent dispatchRefusal results") || slot.date !== date
+    || typeof slot.published !== "boolean" || !record(slot.results) || !keysWithin(slot.results, "macos windows") || !Object.values(slot.results).every(validFinal)
+    || (slot.dispatchIntent !== undefined && slot.dispatchIntent !== true) || (slot.dispatchRefusal !== undefined && !refused(slot.dispatchRefusal)))
+    throw new Error("SLOT_STATE_INVALID");
+  if (slot.run !== undefined && (!record(slot.run) || !keysWithin(slot.run, "id harness") || !sha(slot.run.harness) || !/^[1-9][0-9]*$/u.test(String(slot.run.id)) || typeof slot.run.id !== "string"))
+    throw new Error("SLOT_STATE_INVALID");
+  if (slot.published ? !sha(slot.build) : slot.run !== undefined || slot.dispatchIntent !== undefined || slot.dispatchRefusal !== undefined)
+    throw new Error("SLOT_STATE_INVALID");
+  const results = Object.values(slot.results).filter(record);
+  const allowed = slot.run ? [undefined, "RESULT_MISSING", "RESULT_INVALID", "EVIDENCE_UNAVAILABLE"]
+    : slot.published ? ["RUN_MISSING", "EVIDENCE_UNAVAILABLE"] : slot.build ? ["BUILD_UNPUBLISHED", "EVIDENCE_UNAVAILABLE"] : ["SLOT_PIN_MISSING"];
+  if ((slot.build !== undefined && !sha(slot.build)) || (!slot.run && results.length === 1) || (!slot.build && results.length !== 2)
+    || results.some(value => !allowed.some(cause => cause === value.cause))) throw new Error("SLOT_STATE_INVALID");
+  return slot as Slot;
+}
+
+const final = (result: Outcome, cause?: Cause, recovered = false): Final => ({
+  ...result, ...((result.outcome !== "passed" || recovered) && { alert: "queued" }), ...(cause && { cause }),
+});
+
+export async function watchInstallSlot(directory: string, io: Watcher, clock = Date.now): Promise<Slot | undefined> {
+  const date = easternDate.format(clock());
+  const errors: unknown[] = [];
+  const read = async (night: string) => {
+    const file = `${night}.json`;
+    const reading = await outside(() => readSlot(join(directory, file), night), missingFile);
+    if (reading.kind === "found") return reading.value;
+    if (reading.kind === "absent") return confirmedAbsent;
+    errors.push(new SlotReadError(file));
+    return undefined;
+  };
+  let olderSlots: Promise<Slot[]> | undefined;
+  const history = () => olderSlots ??= readSlotHistory(directory, date, read, errors);
+  let saved: Slot | undefined;
+  // Delivery can use only results that survived the last slot write.
+  const remember = (slot: Slot) => { saved = structuredClone(slot); };
+  const slot = await recordInstallSlot(directory, date, io, clock, { read, remember, history }).catch((error: unknown) => {
+    errors.push(error);
+    return undefined;
+  });
+  const older = await history();
+  if (io.sendAlert) {
+    io.step?.("Send Install alerts");
+    await sendPendingAlerts(directory, saved ? [...older, saved] : older, io.sendAlert).catch((error: unknown) => errors.push(error));
+  }
+  if (errors.length > 1) throw new AggregateError(errors, "Install watcher tick failed");
+  if (errors.length === 1) throw errors[0];
+  return slot && (saved ?? slot);
+}
+
+class SlotReadError extends Error {
+  constructor(file: string) { super(`SLOT_STATE_INVALID ${file}`); }
+}
+
+type SlotReader = (date: string) => Promise<Slot | typeof confirmedAbsent | undefined>;
+type SlotHistory = () => Promise<Slot[]>;
+type TickSlots = { read: SlotReader; remember: (slot: Slot) => void; history: SlotHistory };
+
+async function recordInstallSlot(directory: string, date: string, io: Watcher, clock: () => number,
+  { read, remember, history }: TickSlots): Promise<Slot | undefined> {
+  const start = easternInstant(date, 2);
+  io.step?.("Read slot state");
+  const current = await read(date);
+  if (current && current !== confirmedAbsent) remember(current);
+  if (current === undefined || clock() < start) return undefined;
+  const file = `${date}.json`;
+  const publication = start + timeouts.publication * minute;
+  let slot = current;
+  if (slot === confirmedAbsent) {
+    io.step?.("Pin main");
+    const head = clock() < publication ? await outside(() => io.head(start)) : undefined;
+    const missing = final({ outcome: "not tested" }, "SLOT_PIN_MISSING");
+    const seed: Slot = { date, published: false, results: {} };
+    if (clock() >= publication) seed.results = { macos: missing, windows: missing };
+    else if (head?.kind === "found" && sha(head.value)) seed.build = head.value;
+    else return seed;
+    // Keep a late tick from replacing a pin that another tick already saved.
+    const created = await writeInstallJson(directory, file, seed, { flush: true, createOnly: true }).then(() => true, alreadyExists);
+    const pinned = created ? seed : await read(date);
+    if (pinned === undefined) return undefined;
+    if (pinned === confirmedAbsent) throw new SlotReadError(file);
+    slot = pinned;
+    remember(slot);
+  }
+  if (!slot.build || platforms.every(platform => slot.results[platform])) return slot;
+  const save = async () => {
+    await writeInstallJson(directory, file, slot, { flush: true });
+    remember(slot);
+  };
+  const finish = async (result: Final) => {
+    for (const platform of platforms) slot.results[platform] ??= result;
+    await save();
+    return slot;
+  };
+  const intent = join(directory, `${date}.intent`);
+  return followSlot({ slot, build: slot.build, io, clock, publication, dispatch: start + timeouts.dispatch * minute,
+    run: start + timeouts.run * minute, result: easternInstant(date, timeouts.resultHour), save, finish, intent, history });
+}
+
+type Tick = { slot: Slot; build: string; io: Watcher; clock: () => number; publication: number; dispatch: number; run: number; result: number;
+  save: () => Promise<void>; finish: (outcome: Final) => Promise<Slot>; intent: string; history: SlotHistory };
+
+async function followSlot(tick: Tick): Promise<Slot> {
+  const { slot, build, io, clock, publication, save, finish } = tick;
+  if (!slot.published) {
+    io.step?.("Check build publication");
+    const due = clock() >= publication;
+    const published = await outside(async () => {
+      const value = await io.published(build, publication);
+      return value === false ? confirmedAbsent : value;
+    });
+    if (published.kind !== "found") return due
+      ? finish(final({ outcome: "not tested" }, published.kind === "unknown" ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
+    slot.published = true;
+    await save();
+  }
+  return slot.run ? reconcile(tick, slot.run) : adoptRun(tick);
+}
+
+async function adoptRun(tick: Tick, mayDispatch = true): Promise<Slot> {
+  const { slot, io, clock, run, dispatch, build, save, finish, intent } = tick;
+  io.step?.("Find Install run");
+  const due = clock() >= run, found = await outside(() => io.findRun(slot.date, run));
+  if (found.kind === "found") {
+    slot.run = found.value;
+    await save();
+    return reconcile(tick, found.value);
+  }
+  if (due) {
+    if (found.kind === "unknown") return finish(final({ outcome: "missing" }, "EVIDENCE_UNAVAILABLE"));
+    const reply = await outside(() => readFile(intent, "utf8"), missingFile);
+    if (reply.kind === "unknown") throw new Error(reply.code);
+    const errorCode = (reply.kind === "found" && reply.value === dispatchRefused) || slot.dispatchRefusal ? dispatchRefused : undefined;
+    return finish(final({ outcome: "missing", ...(errorCode && { errorCode }) }, "RUN_MISSING"));
+  }
+  if (!mayDispatch || found.kind !== "absent" || clock() >= dispatch || slot.dispatchIntent || slot.dispatchRefusal) return slot;
+  io.step?.("Dispatch Install run");
+  // With no claim handoff, a stale run list cannot authorize another dispatch.
+  if (!await writeFile(intent, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists))
+    return adoptRun(tick, false);
+  const budget = dispatch - clock();
+  if (budget > 0 && refused(await io.dispatch(slot.date, build, budget))) await appendFile(intent, dispatchRefused, { flush: true });
+  return slot;
+}
+
+async function reconcile({ slot, build, io, clock, result, save, finish, history }: Tick, run: Run): Promise<Slot> {
+  io.step?.("Read platform evidence");
+  const due = clock() >= result, artifacts = await outside(() => io.readRun(run));
+  if (artifacts.kind !== "found") return due ? finish(final({ outcome: "missing" }, "EVIDENCE_UNAVAILABLE")) : slot;
+  for (const platform of platforms) {
+    if (slot.results[platform]) continue;
+    const read = await outside(() => artifacts.value(platform, build, result, due));
+    const evidence: Evidence = read.kind === "found" ? read.value : unknownRead;
+    if (evidence.kind !== "found" && !due) continue;
+    const recovered = evidence.kind === "found" && evidence.value.outcome === "passed"
+      && wasFailing(await history(), platform);
+    slot.results[platform] = evidence.kind === "found" ? final(evidence.value, undefined, recovered) : final({
+      outcome: "missing", stage: evidence.lastStage ?? "before the first stage",
+    }, evidence.kind === "absent" ? "RESULT_MISSING" : "EVIDENCE_UNAVAILABLE");
+    await save();
+  }
+  return slot;
+}
+
+async function readSlotHistory(directory: string, date: string, read: SlotReader, errors: unknown[]): Promise<Slot[]> {
+  const listing = await outside(() => readdir(directory));
+  if (listing.kind !== "found") {
+    errors.push(new Error("SLOT_HISTORY_UNAVAILABLE"));
+    return [];
+  }
+  const history: Slot[] = [];
+  for (const file of listing.value.sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}\.json$/u.test(file)) continue;
+    const night = file.slice(0, -5);
+    if (night >= date) break;
+    const slot = await read(night);
+    if (slot && slot !== confirmedAbsent) history.push(slot);
+  }
+  return history;
+}
+
+function wasFailing(history: Slot[], platform: InstallPlatform): boolean {
+  const outcome = history.findLast(slot => slot.results[platform])?.results[platform]?.outcome;
+  return outcome !== undefined && outcome !== "passed";
+}
+
+const missingProof = {
+  BUILD_UNPUBLISHED: "build unpublished",
+  SLOT_PIN_MISSING: "build not selected",
+  RUN_MISSING: "run missing",
+  RESULT_MISSING: "result missing",
+  RESULT_INVALID: "result invalid",
+  EVIDENCE_UNAVAILABLE: "proof unavailable",
+} satisfies Record<Cause, string>;
+
+const failureReasons = new Map([
+  ["INSTALL_NOT_STARTED", "installer startup failure"],
+  ["ACCESS_INSTALL_FAILED", "installer error"],
+  ["ACCESS_HEALTH_UNAVAILABLE", "health check unavailable"],
+  ["ACCESS_HEALTH_RESPONSE", "health check error"],
+]);
+
+function alertMessage(slot: Slot, result: Final): string {
+  if (result.outcome === "passed") return "Install check recovered";
+  const stage = !result.stage ? (slot.run ? "before the first stage" : "before the run")
+    : result.stage === "before the first stage" ? result.stage : `at ${result.stage}`;
+  const reason = result.errorCode === dispatchRefused ? "dispatch refused"
+    : result.cause ? missingProof[result.cause]
+    : result.outcome === "failed" ? failureReasons.get(result.errorCode ?? "") ?? "see the run"
+    : "check" in result && result.check ? `${result.check} proof missing` : "stage proof missing";
+  const outcome = result.outcome === "failed" ? "Failed" : result.outcome === "missing" ? "Missing" : "Not tested";
+  return `${outcome} ${stage} (${reason})`;
+}
+
+function installAlert(slot: Slot, platform: InstallPlatform, result: Final): NotificationPublish {
+  const name = platform === "macos" ? "macOS" : "Windows";
+  return {
+    title: `${name} Install, ${slot.date}`, message: alertMessage(slot, result),
+    click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/${slot.run ? `runs/${slot.run.id}` : `workflows/${workflow}`}`,
+  };
+}
+
+async function publishAlert(send: NonNullable<Watcher["sendAlert"]>, payload: NotificationPublish, budget: AbortSignal): Promise<"delivered" | "not sent"> {
+  const signal = AbortSignal.any([budget, AbortSignal.timeout(5_000)]);
+  const accepted = !signal.aborted && await Promise.resolve().then(() => send(payload, signal)).catch(() => false);
+  return accepted === true ? "delivered" : "not sent";
+}
+
+function latestFailureDates(slots: Slot[]): Map<InstallPlatform, string | undefined> {
+  return new Map(platforms.map(platform => [platform, slots.findLast(slot => {
+    const outcome = slot.results[platform]?.outcome;
+    return outcome !== undefined && outcome !== "passed";
+  })?.date]));
+}
+
+async function updatePendingAlert(slot: Slot, platform: InstallPlatform, newerFailure: string | undefined,
+  undelivered: Set<InstallPlatform>, publish: (payload: NotificationPublish) => Promise<"delivered" | "not sent">): Promise<boolean> {
+  const result = slot.results[platform];
+  if (!result?.alert || result.alert === "delivered") return false;
+  const updated = { ...result };
+  const superseded = result.outcome === "passed" && newerFailure !== undefined && newerFailure > slot.date;
+  if (superseded) delete updated.alert;
+  else {
+    if (result.outcome === "passed" && undelivered.has(platform)) return false;
+    updated.alert = await publish(installAlert(slot, platform, result));
+    if (updated.alert === "not sent") undelivered.add(platform);
+  }
+  if (updated.alert === result.alert) return false;
+  slot.results[platform] = updated;
+  return true;
+}
+
+async function sendPendingAlerts(directory: string, slots: Slot[], send: NonNullable<Watcher["sendAlert"]>): Promise<void> {
+  const latestFailure = latestFailureDates(slots);
+  const undelivered = new Set<InstallPlatform>();
+  const budget = AbortSignal.timeout(20_000);
+  const publish = (payload: NotificationPublish) => publishAlert(send, payload, budget);
+  for (const slot of slots) {
+    for (const platform of platforms) {
+      if (await updatePendingAlert(slot, platform, latestFailure.get(platform), undelivered, publish)) {
+        await writeInstallJson(directory, `${slot.date}.json`, slot, { flush: true });
+      }
+    }
+  }
+  if (undelivered.size) throw new Error("WATCH_ALERTS_NOT_SENT");
+}
+
+async function sendPhoneAlert(payload: NotificationPublish, signal: AbortSignal): Promise<boolean> {
+  const directory = process.env.CAIRN_INSTALL_WATCH_STATE;
+  if (!directory) return false;
+  const path = join(directory, "ntfy.json");
+  const info = await lstat(path);
+  if (!info.isFile() || info.size > 4096 || !await privateMode(path, "file", info.mode)) return false;
+  const settings = notificationConfigSchema.shape.ntfy.safeParse(JSON.parse(await readFile(path, "utf8")));
+  return settings.success && (await publishNtfy(settings.data, payload, signal)).accepted;
+}
+
+const execute = promisify(execFile);
+export function github(args: string[], timeout = 30_000): Promise<string> {
+  const stderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk, encoding?: unknown, callback?: unknown) => typeof chunk === "string" && /^CHILD_PROCESS \d+:/u.test(chunk)
+    ? true : Reflect.apply(stderr, undefined, [chunk, encoding, callback]) as boolean;
+  try { return execute("gh", args, { encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true }).then(result => result.stdout); }
+  finally { process.stderr.write = stderr; }
+}
+
+const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
+const api: typeof github = (args, budget) => github(args[0] === "api" ? ["api", "--hostname", githubHost, ...args.slice(1)] : args, budget);
+const githubWatcher = (downloads: string, token: string, step: Watcher["step"]): Watcher => ({
+  ...(step && { step }),
+  head: start => findSlotBuild(api, start),
+  published: async (build, deadline) => {
+    const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
+    const keys = [...Object.values(publicKeys(build)), ...Object.values(bootstrapKeys(build))];
+    const missing = await missingBuildFile(downloads, keys, fetch, { signal, nonce: String(Date.now()) });
+    return !missing && await publisherState(build, { repository, apiUrl: GITHUB_API_ORIGIN, token }, signal, fetch,
+      url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)) === "verified";
+  },
+  dispatch: async (date, build, budget) => {
+    try {
+      await api(["api", "--include", "--method", "POST", `repos/${repository}/actions/workflows/${workflow}/dispatches`,
+        "-f", "ref=main", "-f", `inputs[slot]=${date}`, "-f", `inputs[install-build]=${build}`], Math.min(budget, 30_000));
+    } catch (error) {
+      const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
+      const status = Number(!killed && typeof stdout === "string" && /^HTTP\/[^ ]+ (4[0-9]{2})\b/u.exec(stdout)?.[1]);
+      if (refused(status)) return status;
+      throw new Error("DISPATCH_UNCONFIRMED");
+    }
+    return undefined;
+  },
+  findRun: (date, deadline) => findInstallRun(api, date, deadline),
+  readRun: async run => {
+    const artifacts = await listInstallArtifacts(api, run);
+    const download = (name: string, file: string) => downloadInstallJson(github, run, name, file, `${githubHost}/${repository}`);
+    return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
+  },
+  sendAlert: sendPhoneAlert,
+});
+
+function watchErrorCode(error: unknown): string {
+  if (error instanceof SlotReadError) return error.message;
+  return error instanceof Error && /^(?:SLOT_(?:TIME_INVALID|STATE_INVALID|HISTORY_UNAVAILABLE|DIRECTORY_INVALID)|WATCH_CONFIG_MISSING|WATCH_ALERTS_NOT_SENT|DISPATCH_UNCONFIRMED)$/u.test(error.message)
+    ? error.message : "WATCH_TICK_FAILED";
+}
+
+export async function runInstallTick(directory: string, io: Watcher, clock = Date.now,
+  report: (diagnostic: string) => void = console.error): Promise<number> {
+  try {
+    await watchInstallSlot(directory, io, clock);
+    return 0;
+  } catch (error) {
+    const errors: unknown[] = error instanceof AggregateError ? error.errors : [error];
+    for (const failure of errors) report(watchErrorCode(failure));
+    return 1;
+  }
+}
+
+if (import.meta.main) {
+  const started = process.hrtime.bigint();
+  let exitCode = 1;
+  const elapsed = () => Math.floor(Number(process.hrtime.bigint() - started) / 1_000_000_000);
+  let step = "Read configuration";
+  const progress = setInterval(() => console.error(`${step} (${elapsed()}s)`), 2_000).unref();
+  try {
+    const { CAIRN_INSTALL_WATCH_STATE: directory, CAIRN_INSTALL_DOWNLOADS: downloads, GH_TOKEN: token } = process.env;
+    if (!directory || !downloads || !token?.trim()) throw new Error("WATCH_CONFIG_MISSING");
+    const url = new URL(downloads);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("WATCH_CONFIG_MISSING");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const state = await lstat(directory);
+    if (!state.isDirectory() || !await privateMode(directory, "directory", state.mode)) throw new Error("SLOT_DIRECTORY_INVALID");
+    exitCode = await runInstallTick(directory, githubWatcher(downloads, token, name => { step = name; }));
+  } catch (error) {
+    console.error(watchErrorCode(error));
+  } finally {
+    clearInterval(progress);
+    await emitCommandRun("install-watcher.mts", started, exitCode, process.env);
+    process.exitCode = exitCode;
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "bundleRevision": "0.4.0+dc6c774c-dirty; v0.4.0, build dc6c774c-dirty @ 2026-09-23T20:14:55.975Z",
+  "capturedAt": "2026-09-23T23:03:35.820Z",
+  "cases": [
+    {
+      "name": "write",
+      "payload": {
+        "kind": "write",
+        "relativePath": "_global/personal/cairn/2026-09-23-sandbox-notes.md",
+        "content": "# Sandbox\n\n## Summary\n\nA note staged by the sandbox run.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "WARNING: This document was staged with NO topics. Topiclessness is a gap, not a default.\n\nRanked topic suggestions: none met the support and confidence gates.\n\nFull assignable topic roster:\nNo existing topics are available to assign.\n\nMembership is many-to-many. Assign EVERY topic this document belongs to, not only the single best one. If none of the existing topics fit, mint a new one with `create: true` on the write, or call `aidb_propose_topic` with a title and description.\n\nExact follow-up call:\n```\naidb_update({\n  relative_path: \"_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\n  mode: \"replace\",\n  content: \"<the document body to keep>\",\n  topics: [\"<chosen-topic-slug>\", \"<another-topic-slug>\"]\n})\n```\nThe `_inbox/`-prefixed path edits the already-staged document in place, which is the intended follow-up here.\n\nStaged to _inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md (205 bytes). Promote to _global/personal/cairn/2026-09-23-sandbox-notes.md to make it live. sha256=221010d6620a16f79d6dc99ebcc3def197f1479501d99c76b7b1d5d6919a88c5.",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:30.779Z\",\"tool\":\"aidb_write\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-woEAAD/authoring/_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"sha256\":\"221010d6620a16f79d6dc99ebcc3def197f1479501d99c76b7b1d5d6919a88c5\",\"outcome\":\"created\"}"
+      }
+    },
+    {
+      "name": "update-in-place",
+      "payload": {
+        "kind": "update",
+        "relativePath": "_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md",
+        "mode": "replace-section",
+        "section": "Summary",
+        "content": "The staged note, revised in place.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "WARNING: This document was staged with NO topics. Topiclessness is a gap, not a default.\n\nRanked topic suggestions: none met the support and confidence gates.\n\nFull assignable topic roster:\nNo existing topics are available to assign.\n\nMembership is many-to-many. Assign EVERY topic this document belongs to, not only the single best one. If none of the existing topics fit, mint a new one with `create: true` on the write, or call `aidb_propose_topic` with a title and description.\n\nExact follow-up call:\n```\naidb_update({\n  relative_path: \"_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\n  mode: \"replace\",\n  content: \"<the document body to keep>\",\n  topics: [\"<chosen-topic-slug>\", \"<another-topic-slug>\"]\n})\n```\nThe `_inbox/`-prefixed path edits the already-staged document in place, which is the intended follow-up here.\n\nEdited staged doc _inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md in place (205 bytes). It remains in the Inbox quarantine for review; promote to apply it (or discard).",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:31.366Z\",\"tool\":\"aidb_update\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-woEAAD/authoring/_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"sha256\":\"93b82279050c08731327acb300520a7170bf743da0aaa3cf97b747b266ec4a35\",\"outcome\":\"edited-inbox\"}"
+      }
+    },
+    {
+      "name": "update-staged",
+      "payload": {
+        "kind": "update",
+        "relativePath": "_global/personal/cairn/2026-09-23-seed-notes.md",
+        "mode": "append-section",
+        "section": "Summary",
+        "content": "An appended line staged against the live note.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "WARNING: This document was staged with NO topics. Topiclessness is a gap, not a default.\n\nRanked topic suggestions: none met the support and confidence gates.\n\nFull assignable topic roster:\nNo existing topics are available to assign.\n\nMembership is many-to-many. Assign EVERY topic this document belongs to, not only the single best one. If none of the existing topics fit, mint a new one with `create: true` on the write, or call `aidb_propose_topic` with a title and description.\n\nExact follow-up call:\n```\naidb_update({\n  relative_path: \"_inbox/_global/personal/cairn/2026-09-23-seed-notes.md\",\n  mode: \"replace\",\n  content: \"<the document body to keep>\",\n  topics: [\"<chosen-topic-slug>\", \"<another-topic-slug>\"]\n})\n```\nThe `_inbox/`-prefixed path edits the already-staged document in place, which is the intended follow-up here.\n\nStaged update to _inbox/_global/personal/cairn/2026-09-23-seed-notes.md (413 bytes), replacing live _global/personal/cairn/2026-09-23-seed-notes.md. Review the diff in the in-app Inbox and promote to apply it (or discard). base_sha256=d4839f4e07782819ff12dec3c8fd69f8efb32cc249cf32a2f15936739c8e66f1.",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:31.967Z\",\"tool\":\"aidb_update\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/2026-09-23-seed-notes.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-woEAAD/authoring/_inbox/_global/personal/cairn/2026-09-23-seed-notes.md\",\"sha256\":\"fb13458ac69f0c4e5bf738ccd9ea46cc174d3fe5f38424af0714c8588ead924c\",\"outcome\":\"staged-update\"}"
+      }
+    },
+    {
+      "name": "topic-proposal",
+      "payload": {
+        "kind": "topic-proposal",
+        "slug": "sandbox-topic",
+        "title": "Sandbox topic",
+        "description": "A topic proposed by the sandbox run.",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "Staged new-topic proposal to _inbox/_topics/sandbox-topic.md (244 bytes). Promote it in the Inbox to mint _topics/sandbox-topic.md (or discard).",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:32.606Z\",\"tool\":\"aidb_propose_topic\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_topics/sandbox-topic.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-woEAAD/authoring/_inbox/_topics/sandbox-topic.md\",\"sha256\":\"5f9bd1353a08d3f0420922698b9d4c6067a1ba84755566e3e6063fac23ac0510\",\"outcome\":\"created\"}"
+      }
+    },
+    {
+      "name": "handoff-create",
+      "payload": {
+        "kind": "handoff-create",
+        "relativePath": "_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md",
+        "content": "---\nConventionVersion: 1\nAuthor: cairn-publisher-sandbox\nWritten: 2026-09-23\nBranch: none\nPR: none\nVerified: 2026-09-23\nExpires: 2026-10-23\nModality: human-to-human\nSupersedes: none\nAuthoritativeSrc: this-doc\nDataClass: internal\n---\n# Sandbox handoff\n\nA handoff published by the sandbox run.\n",
+        "scope": "subject:cairn-publisher-sandbox",
+        "summary": "Sandbox handoff",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": false,
+        "text": "Published handoff LIVE to _global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md (489 bytes, first in its chain). Repointed _global/personal/cairn/handoffs/INDEX.md head for scope \"subject:cairn-publisher-sandbox\". sha256=5bba698e28cbe8b9bb5bdd26c2ebb0011a6a8c4802f62bc0c69eaffb5be05f2c.",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:33.175Z\",\"tool\":\"create_handoff\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md\",\"resolved\":\"/private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-woEAAD/authoring/_global/personal/cairn/handoffs/2026-09-23-sandbox-handoff.md\",\"sha256\":\"5bba698e28cbe8b9bb5bdd26c2ebb0011a6a8c4802f62bc0c69eaffb5be05f2c\",\"outcome\":\"created-live\"}"
+      }
+    },
+    {
+      "name": "unknown-topic",
+      "payload": {
+        "kind": "write",
+        "relativePath": "_global/personal/cairn/2026-09-23-sandbox-topic-notes.md",
+        "content": "# Sandbox\n",
+        "source": "cairn-plane:owner:sandbox-owner",
+        "topics": [
+          "no-such-topic"
+        ]
+      },
+      "reply": {
+        "isError": true,
+        "text": "[UNKNOWN_TOPIC] unknown topic slug(s): no-such-topic. Valid topics: (none — no topics exist yet). Pass create:true (or call aidb_propose_topic) to mint a new topic, or aidb_topics to list them.",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:33.738Z\",\"tool\":\"aidb_write\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/2026-09-23-sandbox-topic-notes.md\",\"resolved\":null,\"sha256\":null,\"outcome\":\"rejected\",\"code\":\"UNKNOWN_TOPIC\",\"error\":\"unknown topic slug(s): no-such-topic. Valid topics: (none — no topics exist yet). Pass create:true (or call aidb_propose_topic) to mint a new topic, or aidb_topics to list them.\"}"
+      }
+    },
+    {
+      "name": "section-not-found",
+      "payload": {
+        "kind": "update",
+        "relativePath": "_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md",
+        "mode": "replace-section",
+        "section": "Absent heading",
+        "content": "Nothing to replace.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": true,
+        "text": "[SECTION_NOT_FOUND] section not found: \"Absent heading\". Available headings: \"Sandbox\", \"Summary\"",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:34.370Z\",\"tool\":\"aidb_update\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_inbox/_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"resolved\":null,\"sha256\":null,\"outcome\":\"rejected\",\"code\":\"SECTION_NOT_FOUND\",\"error\":\"section not found: \\\"Absent heading\\\". Available headings: \\\"Sandbox\\\", \\\"Summary\\\"\"}"
+      }
+    },
+    {
+      "name": "snapshot-marker-present",
+      "payload": {
+        "kind": "write",
+        "relativePath": "_global/personal/cairn/2026-09-23-sandbox-notes.md",
+        "content": "# Sandbox\n\n## Summary\n\nA note staged by the sandbox run.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": true,
+        "text": "[CORPUS_WRITE_REFUSED] root carries a snapshot marker: /private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-Y35AIN/authoring/.snapshot.json exists; remove it if this tree is really the authoring tree",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:34.989Z\",\"tool\":\"aidb_write\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"resolved\":null,\"sha256\":null,\"outcome\":\"rejected\",\"code\":\"CORPUS_WRITE_REFUSED\",\"error\":\"root carries a snapshot marker: /private/var/folders/hl/80t8brvs565cdqv752qqgphr0000gn/T/cairn-publisher-sandbox-Y35AIN/authoring/.snapshot.json exists; remove it if this tree is really the authoring tree\"}"
+      }
+    },
+    {
+      "name": "not-canonical-host",
+      "payload": {
+        "kind": "write",
+        "relativePath": "_global/personal/cairn/2026-09-23-sandbox-notes.md",
+        "content": "# Sandbox\n\n## Summary\n\nA note staged by the sandbox run.\n",
+        "source": "cairn-plane:owner:sandbox-owner"
+      },
+      "reply": {
+        "isError": true,
+        "text": "[CORPUS_WRITE_REFUSED] host is not the canonical host: this host is workstation-a, canonical is not-this-machine",
+        "stderr": "[cairn-mcp audit] {\"ts\":\"2026-09-23T23:03:35.567Z\",\"tool\":\"aidb_write\",\"source\":\"cairn-plane:owner:sandbox-owner\",\"requested\":\"_global/personal/cairn/2026-09-23-sandbox-notes.md\",\"resolved\":null,\"sha256\":null,\"outcome\":\"rejected\",\"code\":\"CORPUS_WRITE_REFUSED\",\"error\":\"host is not the canonical host: this host is workstation-a, canonical is not-this-machine\"}"
+      }
+    }
+  ]
+}

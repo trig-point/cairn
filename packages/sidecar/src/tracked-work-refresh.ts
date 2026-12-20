@@ -1,0 +1,954 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import type { CairnConfig } from "@cairn/contract/config";
+import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
+import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import type { OwnerAccess } from "./github-access.ts";
+import type { LeaseScheduler } from "./lease/index.ts";
+import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
+import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
+import { GitHubMergeReader, type AccessDecision, type MergeReads } from "./tracked-work-github.ts";
+import { linearVaultRowsSchema, type LinearVaultRows } from "@cairn/contract";
+import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
+import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import type { LinearQuota } from "./tracked-work-linear-quota.ts";
+import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
+import { SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
+import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
+import { startWebhooks } from "./webhooks.ts";
+import type { LinearConnectionsControl } from "./linear-connections-route.ts";
+
+/** The GitHub reader; it alone decides an owner's effective refusal. */
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readKeelFile" | "accessDecision">;
+
+export type TrackedWorkRefresherOptions = Readonly<{
+  store: TrackedWorkStore;
+  registry: TrackerDriverRegistry;
+  /** Each configured connection's policy; an item on any other connection is never evaluated for follow-ups. */
+  policies: ReadonlyMap<string, ConnectionPolicy>;
+  /** The ledger every Linear driver shares; a Linear follow-up is refused when it has no reserve, and with no ledger none is. */
+  quota?: LinearQuota;
+  now?: () => Date;
+  schedule?: LeaseScheduler;
+  diagnostics?: (message: unknown) => void;
+  merges?: MergePhase;
+  /** More connections may arrive through `reconcile`; until then an item on a connection not yet known is not read. */
+  awaitingConnections?: boolean;
+  /** Asked on every poll and refresh while connections are awaited, so a vault that did not answer is asked again. */
+  discover?: () => void;
+  /** Called with each evaluated item after its follow-ups are planned. */
+  notices?: KeelNotices | undefined;
+}>;
+
+/** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
+type MergeGroup = Readonly<{ prRef: ExternalRef; scopes: ScopeFor<"merge">[]; completedAt: number }>;
+/** A read the evaluator asked for that may run before the poll, and when its wait ends. */
+type FollowUp = Readonly<{ request: RefreshRequest; key: string; dueAt: number }>;
+type InFlight = Readonly<{ targeted: boolean; done: Promise<void> }>;
+
+const LINK_BATCH = 10;
+/** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
+const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
+// An item on a connection no longer configured is never read again, so its last reads are never called stale.
+const unconfigured: ConnectionPolicy = { derive: { refreshIntervalMs: { project: Infinity, membership: Infinity }, reviewStates: new Map() }, staleAfterMs: null };
+
+const NO_COST: ReadCost = { requests: 0, points: 0 };
+
+const addCost = (left: ReadCost, right: ReadCost): ReadCost =>
+  ({ requests: left.requests + right.requests, points: left.points === null || right.points === null ? null : left.points + right.points });
+
+const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
+
+const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+
+function scheduleUnref(delayMs: number, callback: () => void): () => void {
+  const handle = setTimeout(callback, delayMs);
+  handle.unref();
+  return () => clearTimeout(handle);
+}
+
+/**
+ * Reads each tracked project on its connection's interval, after syncing each tracked initiative's project list so a gained
+ * or lost project follows on that tick. Between ticks it re-evaluates items and runs at most three budgeted follow-ups each,
+ * never while a pass runs.
+ */
+export class TrackedWorkRefresher {
+  readonly #store: TrackedWorkStore;
+  #registry: TrackerDriverRegistry;
+  #policies: TrackedWorkRefresherOptions["policies"];
+  #awaiting: boolean;
+  readonly #quota: LinearQuota | undefined;
+  readonly #now: () => Date;
+  readonly #schedule: LeaseScheduler;
+  readonly #diagnostics: (message: unknown) => void;
+  readonly #shutdown = new AbortController();
+  readonly #timers = new Map<string, () => void>();
+  /** The wall-clock time each connection's next tick is due, which the sweep checks to catch a timer that never fired. */
+  readonly #pollDue = new Map<string, number>();
+  readonly #inFlight = new Map<string, InFlight>();
+  /** Aborts one item's read in flight; cleared when that read ends. */
+  readonly #cancels = new Map<string, AbortController>();
+  /** Connections whose pass is running; no follow-up starts while any is running. */
+  readonly #passing = new Set<string>();
+  /** Connections with an accepted membership read since startup; a connection's mirrors drain only once it is here. */
+  readonly #healthy = new Set<string>();
+  /** The last pass or initiative refresh queued for each connection; the next one waits behind it. */
+  readonly #queued = new Map<string, Promise<void>>();
+  /** Connections with a pass queued that has not started; a tick joins it. */
+  readonly #pending = new Set<string>();
+  /** Connections held by a Settings replace or remove while their old driver's reads end. */
+  readonly #held = new Set<string>();
+  readonly #discover: () => void;
+  readonly #ledger = new FollowUpLedger();
+  readonly #plans = new Map<string, readonly FollowUp[]>();
+  /** Merge reads that sent nothing and wrote nothing, not asked again until the item's next tick. */
+  readonly #suppressed = new Map<string, Set<string>>();
+  readonly #background = new Set<Promise<void>>();
+  #sweepCancel: (() => void) | undefined;
+  #wakeCancel: (() => void) | undefined;
+  readonly #merges: MergePhase | undefined;
+  /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
+  readonly #mergeFailures = new Map<string, number>();
+  readonly #notices: KeelNotices | undefined;
+
+  constructor(options: TrackedWorkRefresherOptions) {
+    this.#store = options.store;
+    this.#registry = options.registry;
+    this.#policies = options.policies;
+    this.#quota = options.quota;
+    this.#now = options.now ?? (() => new Date());
+    this.#schedule = options.schedule ?? scheduleUnref;
+    this.#diagnostics = options.diagnostics ?? (() => {});
+    this.#merges = options.merges;
+    this.#awaiting = options.awaitingConnections === true;
+    this.#discover = options.discover ?? (() => {});
+    this.#notices = options.notices;
+  }
+
+  start(): Promise<void> {
+    const connections = this.#registry.connections();
+    for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
+    this.#armSweep();
+    const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
+    for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
+    return pass;
+  }
+
+  /** Reads the initiative's projects now, then each project it gained. A failed read changes nothing and goes to diagnostics. */
+  refreshInitiative(initiativeId: string): void {
+    const connectionId = this.#store.listInitiatives().find((initiative) => initiative.initiativeId === initiativeId)?.ref.connectionId;
+    if (connectionId === undefined) return;
+    void this.#enqueue(connectionId, async () => {
+      for (const itemId of await this.#syncInitiatives((initiative) => initiative.initiativeId === initiativeId)) await this.refreshItem(itemId);
+    });
+  }
+
+  /**
+   * Takes a new set of connections, from the vault's first answer or a Settings change. A removed connection's timers
+   * stop at once; an added one is armed and all its items read, a `replaced` key reads them again under the new key,
+   * and the sweep follows the new shortest interval. Items that waited for the vault's first answer are read too.
+   */
+  reconcile(registry: TrackerDriverRegistry, policies: TrackedWorkRefresherOptions["policies"], replaced: readonly string[] = []): void {
+    const known = new Set(this.#registry.connections().map(([connectionId]) => connectionId));
+    const next = new Map(registry.connections());
+    const waited = this.#awaiting;
+    this.#registry = registry;
+    this.#policies = policies;
+    this.#awaiting = false;
+    for (const connectionId of known) if (!next.has(connectionId)) this.#disarm(connectionId);
+    const added = [...next].filter(([connectionId]) => !known.has(connectionId));
+    for (const [connectionId, driver] of added) {
+      this.#disarm(connectionId);
+      this.#arm(connectionId, driver.refreshIntervalMs);
+    }
+    this.#sweepCancel?.();
+    this.#sweepCancel = undefined;
+    this.#armSweep();
+    for (const connectionId of new Set([...added.map(([connectionId]) => connectionId), ...replaced])) void this.#queuePass(connectionId);
+    if (waited) this.#spawn(this.#pass(() => this.#store.listItems().filter((item) => !known.has(item.projectRef.connectionId) && !next.has(item.projectRef.connectionId)), []));
+  }
+
+  /**
+   * Does not start any read, pass or follow-up on the connection until `release`. Aborts its reads in flight and waits
+   * for them and its queued pass; once this resolves, its current driver sends nothing.
+   */
+  async hold(connectionId: string): Promise<void> {
+    this.#held.add(connectionId);
+    const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
+      this.#cancels.get(item.itemId)?.abort();
+      const running = this.#inFlight.get(item.itemId);
+      return running === undefined ? [] : [running.done];
+    });
+    await Promise.allSettled([...reads, this.#queued.get(connectionId)]);
+  }
+
+  release(connectionId: string): void {
+    this.#held.delete(connectionId);
+  }
+
+  /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
+  passConnection(connectionId: string): Promise<void> {
+    return this.#queuePass(connectionId);
+  }
+
+  #queuePass(connectionId: string, fresh = true): Promise<void> {
+    this.#pending.add(connectionId);
+    return this.#enqueue(connectionId, () => {
+      this.#pending.delete(connectionId);
+      return this.#pass(() => this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId), [connectionId], fresh);
+    });
+  }
+
+  /** Runs after the connection's earlier queued work; `hold` waits for whatever is queued. */
+  #enqueue(connectionId: string, run: () => Promise<void>): Promise<void> {
+    // With nothing ahead, the pass begins now, so a tick takes its tickets in the same turn.
+    const ahead = this.#queued.get(connectionId);
+    // A rejected entry ahead still lets this one run; its own spawn logs the rejection.
+    const pass = ahead === undefined ? run() : ahead.then(run, run);
+    this.#queued.set(connectionId, pass);
+    const tracked = pass.finally(() => {
+      if (this.#queued.get(connectionId) === pass) this.#queued.delete(connectionId);
+    });
+    this.#spawn(tracked);
+    return tracked.catch(() => undefined);
+  }
+
+  #disarm(connectionId: string): void {
+    this.#timers.get(connectionId)?.();
+    this.#timers.delete(connectionId);
+    this.#pollDue.delete(connectionId);
+  }
+
+  /** One read per item at a time: a second call while a whole-item read is in flight joins it, and one behind a follow-up waits for it. */
+  refreshItem(itemId: string, notices?: KeelNoticePass): Promise<void> {
+    // Checked before the store read: once stop() resolves, the store may close while a sweep is still looping.
+    if (this.#shutdown.signal.aborted) return Promise.resolve();
+    const item = this.#store.item(itemId);
+    if (item === undefined || this.#held.has(item.projectRef.connectionId)) return Promise.resolve();
+    // Its connection may still come from the vault, so `reconcile` reads it rather than recording it as unknown here.
+    if (this.#awaiting && this.#driverOf(item.projectRef.connectionId) === undefined) {
+      this.#discover();
+      return Promise.resolve();
+    }
+    const running = this.#inFlight.get(itemId);
+    if (running !== undefined) return running.targeted ? running.done.then(() => this.refreshItem(itemId, notices)) : running.done;
+    return this.#track(itemId, false, (signal) => this.#read(item, signal, notices));
+  }
+
+  /** Stops the item's read in flight, if any, before its next send or write. */
+  cancelItem(itemId: string): void {
+    this.#cancels.get(itemId)?.abort();
+  }
+
+  /** Resolves once every read and follow-up in flight has ended. */
+  async idle(): Promise<void> {
+    while (this.#inFlight.size > 0 || this.#background.size > 0) {
+      await Promise.allSettled([...this.#inFlight.values()].map(({ done }) => done).concat([...this.#background]));
+    }
+  }
+
+  /** Aborts reads in flight and waits for them, so nothing is written once this resolves and the store may close. */
+  async stop(): Promise<void> {
+    this.#shutdown.abort();
+    for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel]) cancel?.();
+    this.#timers.clear();
+    await this.idle();
+  }
+
+  #arm(connectionId: string, intervalMs: number): void {
+    if (this.#shutdown.signal.aborted) return;
+    this.#pollDue.set(connectionId, this.#now().getTime() + intervalMs);
+    this.#timers.set(connectionId, this.#schedule(intervalMs, () => this.#poll(connectionId)));
+  }
+
+  /** The only way a tick starts, from its timer or when the sweep finds it overdue; a tick during a pass joins that pass. */
+  #poll(connectionId: string): void {
+    if (this.#awaiting) this.#discover();
+    const driver = this.#driverOf(connectionId);
+    if (driver === undefined) return;
+    this.#timers.get(connectionId)?.();
+    this.#arm(connectionId, driver.refreshIntervalMs);
+    if (!this.#passing.has(connectionId) && !this.#pending.has(connectionId)) void this.#queuePass(connectionId, false);
+  }
+
+  /**
+   * The flag is set before the first item and cleared after the last, so a follow-up never starts between two reads of a pass.
+   * A `fresh` pass waits out a read in flight and starts its own, so the read uses the connection as it is now.
+   */
+  async #pass(items: () => readonly TrackedItem[], connectionIds: readonly string[], fresh = false): Promise<void> {
+    const notices = this.#notices?.pass();
+    for (const connectionId of connectionIds) this.#passing.add(connectionId);
+    try {
+      // Without a tracked initiative the pass starts its first read in the same tick.
+      const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
+      if (this.#store.listInitiatives().some(ours)) await this.#syncInitiatives(ours);
+      for (const item of items()) {
+        if (this.#shutdown.signal.aborted) return;
+        if (fresh) await this.#inFlight.get(item.itemId)?.done;
+        await this.refreshItem(item.itemId, notices);
+        await yieldToEventLoop();
+      }
+      // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
+      for (const connectionId of connectionIds) await this.#drain(connectionId);
+    } finally {
+      for (const connectionId of connectionIds) this.#passing.delete(connectionId);
+    }
+    await this.#dispatchDue(notices);
+  }
+
+  /** Applies each wanted initiative's current project list; a read that fails or finds no initiative leaves its projects as they were. Returns the new item IDs. */
+  async #syncInitiatives(wanted: (initiative: StoredInitiative) => boolean): Promise<string[]> {
+    const added: string[] = [];
+    for (const initiative of this.#store.listInitiatives().filter(wanted)) {
+      const driver = this.#driverOf(initiative.ref.connectionId);
+      if (driver === undefined || this.#held.has(initiative.ref.connectionId) || this.#shutdown.signal.aborted) continue;
+      const read = await driver.readInitiative(initiative.ref.externalId, this.#shutdown.signal);
+      if (read.outcome !== "read") {
+        this.#diagnostics(`Tracked initiative ${initiative.initiativeId} ${read.outcome === "failed" ? `read failed: ${read.failure}` : "was not found"} (${describeCost(read.cost)}); its projects stay.`);
+        continue;
+      }
+      const synced = this.#store.syncInitiative(initiative.initiativeId, { name: read.name, projectIds: read.projectIds });
+      if (synced.kind !== "synced") {
+        this.#diagnostics(`Tracked initiative ${initiative.initiativeId} was not updated: ${synced.kind}.`);
+        continue;
+      }
+      for (const itemId of synced.removed) this.cancelItem(itemId);
+      added.push(...synced.added);
+    }
+    return added;
+  }
+
+  #spawn(work: Promise<void>): void {
+    const tracked: Promise<void> = work.catch(this.#diagnostics).finally(() => this.#background.delete(tracked));
+    this.#background.add(tracked);
+  }
+
+  /** Held in the background set, so `stop` aborts the drain and waits for it before the store closes. */
+  async #drain(connectionId: string): Promise<void> {
+    const driver = this.#driverOf(connectionId);
+    if (driver?.mirror === undefined || this.#held.has(connectionId) || !this.#healthy.has(connectionId) || this.#shutdown.signal.aborted) return;
+    const drained = drainMirrors({ store: this.#store, mirror: driver.mirror, connectionId, now: this.#now, intervalMs: driver.refreshIntervalMs, signal: this.#shutdown.signal })
+      .catch(this.#diagnostics);
+    this.#background.add(drained);
+    try {
+      await drained;
+    } finally {
+      this.#background.delete(drained);
+    }
+  }
+
+  /** Registers a read under the item's abort and in-flight bookkeeping, which `stop` waits for. */
+  #track(itemId: string, targeted: boolean, body: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    const cancel = new AbortController();
+    this.#cancels.set(itemId, cancel);
+    const done = body(AbortSignal.any([this.#shutdown.signal, cancel.signal])).catch(this.#diagnostics).finally(() => {
+      this.#inFlight.delete(itemId);
+      if (this.#cancels.get(itemId) === cancel) this.#cancels.delete(itemId);
+    }).then(() => this.#rearm());
+    this.#inFlight.set(itemId, { targeted, done });
+    return done;
+  }
+
+  #driverOf(connectionId: string): TrackerDriver | undefined {
+    try {
+      return this.#registry.driverFor(connectionId);
+    } catch (error) {
+      if (error instanceof TrackerReadRefusal) return undefined;
+      throw error;
+    }
+  }
+
+  #armSweep(): void {
+    const intervals = this.#registry.connections().map(([, driver]) => driver.refreshIntervalMs);
+    if (this.#shutdown.signal.aborted || intervals.length === 0) return;
+    this.#sweepCancel = this.#schedule(Math.min(...intervals) / SWEEP_TICKS_PER_INTERVAL, () => {
+      this.#armSweep();
+      this.#spawn(this.#sweep());
+    });
+  }
+
+  /** Local reads only: a tick found overdue starts through `#poll`, and every other idle connection's items are evaluated. */
+  async #sweep(): Promise<void> {
+    if (this.#shutdown.signal.aborted) return;
+    const now = this.#now().getTime();
+    const overdue = new Set([...this.#pollDue].filter(([connectionId, due]) => now >= due && !this.#passing.has(connectionId)).map(([connectionId]) => connectionId));
+    for (const connectionId of overdue) this.#poll(connectionId);
+    const notices = this.#notices?.pass();
+    for (const item of this.#store.listItems()) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted) return;
+      const { connectionId } = item.projectRef;
+      if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId, notices);
+    }
+    await this.#dispatchDue(notices);
+  }
+
+  /** Derives the item from its stored rows and keeps the reads a repeat could answer, each with the time its wait ends. */
+  #evaluate(itemId: string, notices?: KeelNoticePass): void {
+    if (this.#shutdown.signal.aborted) return;
+    const item = this.#store.item(itemId);
+    const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
+    const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
+    if (item === undefined || policy === undefined || driver === undefined) {
+      this.#plans.delete(itemId);
+      this.#suppressed.delete(itemId);
+      this.#ledger.forget(itemId);
+      return;
+    }
+    const input = { item, evidence: loadItemEvidence(this.#store, item), evaluatedAt: this.#now().getTime(), policy: policy.derive };
+    const { refreshRequests, state } = deriveTrackedWork(input);
+    stageItemMirror(this.#store, driver.mirror?.settings, input, state);
+    this.#ledger.keep(itemId, new Set(refreshRequests.map(requestKey)));
+    const linksBlocked = this.#linksBlocked(item);
+    const quiet = this.#suppressed.get(itemId);
+    this.#plans.set(itemId, this.#ledger.remaining(itemId) <= 0 ? [] : refreshRequests.flatMap((request) => {
+      const key = requestKey(request);
+      const sendable = request.role === "links" ? !linksBlocked : request.role === "merge" ? this.#merges !== undefined : request.role === "project" || request.role === "membership";
+      if (!sendable || quiet?.has(key) === true) return [];
+      const row = this.#store.readObservation(request.subject, request.scope);
+      const latest = "latest" in row ? row.latest : undefined;
+      if (!retryable(request, latest?.failure ?? null)) return [];
+      return [{ request, key, dueAt: this.#ledger.dueAt(itemId, key, latest === undefined ? 0 : Date.parse(latest.startedAt), driver.refreshIntervalMs) }];
+    }));
+    try {
+      this.#notices?.evaluate({ item, evidence: input.evidence, evaluatedAt: input.evaluatedAt, policy, refreshIntervalMs: driver.refreshIntervalMs }, notices);
+    } catch (error) {
+      this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Links wait while membership fails for a reason a repeat cannot clear: no connection, credential or quota to read them with. */
+  #linksBlocked(item: TrackedItem): boolean {
+    const row = this.#store.readObservation(item.projectRef, { role: "membership" });
+    return "latest" in row && row.latest.outcome === "failed" && !MEMBERSHIP_RETRYABLE.has(row.latest.failure ?? "");
+  }
+
+  /** Polls come first: nothing is read again while a pass runs, and each pass calls back here when it finishes. */
+  async #dispatchDue(notices = this.#notices?.pass()): Promise<void> {
+    for (const itemId of [...this.#plans.keys()]) {
+      await yieldToEventLoop();
+      if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
+      if (this.#inFlight.has(itemId)) continue;
+      this.#evaluate(itemId, notices);
+      const item = this.#store.item(itemId);
+      const due = (this.#plans.get(itemId) ?? []).filter((entry) => entry.dueAt <= this.#now().getTime());
+      if (item !== undefined && due.length > 0) await this.#followUp(item, due, notices);
+    }
+    this.#rearm();
+  }
+
+  /** One timer for the earliest wait that has not ended, reset after every read so a finishing read cannot block it. */
+  #rearm(): void {
+    this.#wakeCancel?.();
+    this.#wakeCancel = undefined;
+    if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
+    const waiting = [...this.#plans].filter(([itemId]) => !this.#inFlight.has(itemId)).flatMap(([, wanted]) => wanted.map((entry) => entry.dueAt));
+    if (waiting.length === 0) return;
+    this.#wakeCancel = this.#schedule(Math.max(0, Math.min(...waiting) - this.#now().getTime()), () => {
+      this.#wakeCancel = undefined;
+      this.#spawn(this.#dispatchDue());
+    });
+  }
+
+  /** Project and membership requests are one membership read; links and merges are each one targeted read of the requested subjects. */
+  #followUp(item: TrackedItem, due: readonly FollowUp[], notices?: KeelNoticePass): Promise<void> {
+    const { itemId } = item;
+    if (this.#held.has(item.projectRef.connectionId)) return Promise.resolve();
+    return this.#track(itemId, true, async (signal) => {
+      const driver = this.#driverOf(item.projectRef.connectionId);
+      const named = (...roles: EvidenceRole[]) => due.filter((entry) => roles.includes(entry.request.role));
+      const step = async (wanted: readonly FollowUp[], run: (driver: TrackerDriver) => Promise<void>): Promise<void> => {
+        if (driver === undefined || wanted.length === 0 || signal.aborted || this.#ledger.remaining(itemId) <= 0) return;
+        this.#ledger.record(itemId, wanted.map((entry) => entry.key), this.#now().getTime());
+        await run(driver);
+      };
+      await step(named("project", "membership"), async () => {
+        const read = await this.#readMembership(item, signal, this.#quota?.headroom() ?? undefined);
+        if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
+      });
+      // One batch is one budgeted read; only its keys are charged, so members past ten wait for the next follow-up.
+      const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LINK_BATCH);
+      const ids = new Set(batch.map((entry) => entry.request.subject.externalId));
+      await step(batch, async (linear) => void await this.#readLinks(item.projectRef, linear, itemId, signal, { ids, refusal: this.#quota?.headroom() ?? undefined }));
+      const prs = new Set(named("merge").map((entry) => refKey(entry.request.subject)));
+      await step(named("merge"), (github) => this.#readMerges(item.projectRef, github.refreshIntervalMs, itemId, signal, prs));
+      this.#evaluate(itemId, notices);
+    });
+  }
+
+  async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
+    this.#ledger.poll(item.itemId);
+    this.#suppressed.delete(item.itemId);
+    const ref = item.projectRef;
+    const membership = await this.#readMembership(item, signal);
+    if (membership !== undefined) {
+      const { driver, stored } = membership;
+      if (stored) this.#healthy.add(ref.connectionId);
+      const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, item.itemId, signal)) : membership.cost;
+      this.#log(ref, membership.outcome, spent);
+      // A connection that is gone sends nothing, not even to GitHub.
+      if (driver !== undefined) await this.#readKeel(item, signal);
+      if (driver !== undefined && stored) await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
+    }
+    this.#evaluate(item.itemId, notices);
+  }
+
+  /**
+   * The project and membership rows of one read. A `refusal` writes that failure to both once instead of sending.
+   * `undefined` when the read did not happen (busy store, removed item, nothing new to write) or was aborted.
+   */
+  async #readMembership(item: TrackedItem, signal: AbortSignal, refusal?: string): Promise<Readonly<{ driver: TrackerDriver | undefined; stored: boolean; outcome: string; cost: ReadCost }> | undefined> {
+    const ref = item.projectRef;
+    if (refusal !== undefined && this.#holds(ref, { role: "project" }, refusal) && this.#holds(ref, { role: "membership" }, refusal)) return undefined;
+    const startedAt = this.#now().toISOString();
+    const project = this.#begin(ref, { role: "project" }, startedAt, item.itemId);
+    const membership = this.#begin(ref, { role: "membership" }, startedAt, item.itemId);
+    if (project.kind !== "begun" || membership.kind !== "begun") return undefined;
+    const failedWith = (failure: string): MembershipRead => {
+      const failed = { outcome: "failed", failure, readAt: this.#now().toISOString() } as const;
+      return { project: failed, membership: failed, cost: NO_COST };
+    };
+    let read: MembershipRead;
+    let driver: TrackerDriver | undefined;
+    try {
+      driver = this.#registry.driverFor(ref.connectionId);
+      read = refusal === undefined ? await driver.readMembership(ref.externalId, signal, this.#baseline(ref, driver.refreshIntervalMs)) : failedWith(refusal);
+    } catch (error) {
+      if (!(error instanceof TrackerReadRefusal)) throw error;
+      read = failedWith(error.reason);
+    }
+    if (signal.aborted) return undefined;
+    this.#commit(project.ticket, this.#keepKeelLink(ref, read.project), read.canonicalProjectId === undefined ? {} : { canonicalProjectId: read.canonicalProjectId });
+    const stored = this.#commit(membership.ticket, read.membership);
+    const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
+    return { driver, stored: stored === "accepted" && read.membership.outcome === "read", outcome, cost: read.cost };
+  }
+
+  #log(ref: ExternalRef, outcome: string, cost: ReadCost): void {
+    this.#diagnostics(`Tracked work: read ${ref.connectionId}/${ref.externalId}: ${outcome}, ${describeCost(cost)}.`);
+  }
+
+  /** True when the row's latest attempt already holds this failure. */
+  #holds(subject: ExternalRef, scope: RefreshScope, failure: string | undefined): boolean {
+    const row = this.#store.readObservation(subject, scope);
+    return failure !== undefined && "latest" in row && row.latest.failure === failure;
+  }
+
+  /** A read that leaves the project's links out keeps the last confirmed Keel link; a read that finds none clears it. */
+  #keepKeelLink(ref: ExternalRef, project: RefreshResult<"project">): RefreshResult<"project"> {
+    if (project.outcome !== "read" || project.snapshot.keelSource !== undefined) return project;
+    const earlier = this.#store.readObservation(ref, { role: "project" });
+    const kept = "confirmed" in earlier && earlier.confirmed?.outcome === "read" ? earlier.confirmed.snapshot.keelSource : undefined;
+    return kept === undefined ? project : { ...project, snapshot: { ...project.snapshot, keelSource: kept } };
+  }
+
+  /**
+   * The accepted members, reusable only when the latest membership attempt is that read. A completed member's stored
+   * blockers are due when its link scope is, so they share the hourly sweep. No lane assignment reaches the refresher yet.
+   */
+  #baseline(ref: ExternalRef, intervalMs: number): MembershipBaseline | undefined {
+    const observation = this.#store.readObservation(ref, { role: "membership" });
+    if (!("latest" in observation) || observation.confirmed?.outcome !== "read") return undefined;
+    const { members } = observation.confirmed.snapshot;
+    const blockersDue = new Set(members.flatMap((member) => member.presence === "present" && member.completion !== null && member.blockedBy.length > 0
+      && this.#linkDue(member.issueRef, member.completion, intervalMs) ? [member.issueRef.externalId] : []));
+    return { members, reusable: observation.latest.sequence === observation.confirmed.sequence, blockersDue };
+  }
+
+  /** A link scope is due when never read, when its last attempt failed, or on the hourly sweep. */
+  #linkDue(issueRef: ExternalRef, completion: CompletionObservation, intervalMs: number): boolean {
+    const observation = this.#store.readObservation(issueRef, { role: "links", completion });
+    if (!("latest" in observation) || observation.latest.outcome === "failed") return true;
+    return this.#aged(observation.latest.startedAt, LINK_SWEEP_MS, intervalMs);
+  }
+
+  /** True once `limitMs` has passed since `startedAt`, counting a tick that lands up to half an interval early. */
+  #aged(startedAt: string, limitMs: number, intervalMs: number): boolean {
+    return this.#now().getTime() - Date.parse(startedAt) >= limitMs - intervalMs / 2;
+  }
+
+  /**
+   * Reads the members due from the starting list, in batches that take their scopes from the stored membership just before each begins.
+   * A follow-up reads only the members it names, and a `refusal` is written to each of them in place of a send.
+   */
+  async #readLinks(projectRef: ExternalRef, driver: TrackerDriver, itemId: string, signal: AbortSignal, only?: Readonly<{ ids: ReadonlySet<string>; refusal: string | undefined }>): Promise<ReadCost> {
+    let spent = NO_COST;
+    const memberIds = [...this.#completedMembers(projectRef).values()]
+      .filter((member) => only === undefined ? this.#linkDue(member.issueRef, member.completion, driver.refreshIntervalMs)
+        : only.ids.has(member.issueRef.externalId) && !this.#holds(member.issueRef, { role: "links", completion: member.completion }, only.refusal))
+      .map((member) => member.issueRef.externalId);
+    for (let start = 0; start < memberIds.length; start += LINK_BATCH) {
+      const tickets: RefreshTicket<"links">[] = [];
+      const completed = this.#completedMembers(projectRef);
+      for (const memberId of memberIds.slice(start, start + LINK_BATCH)) {
+        const member = completed.get(memberId);
+        if (member === undefined) continue;
+        const begun = this.#begin(member.issueRef, { role: "links", completion: member.completion }, this.#now().toISOString(), itemId);
+        if (begun.kind === "begun") tickets.push(begun.ticket);
+      }
+      if (tickets.length === 0) continue;
+      const asked = tickets.map((ticket) => ticket.subject.externalId);
+      const refusal = only?.refusal;
+      const reads: LinkReads = refusal === undefined ? await driver.readLinks(asked, signal)
+        : Object.assign(new Map(asked.map((id): [string, RefreshResult<"links">] => [id, { outcome: "failed", failure: refusal, readAt: this.#now().toISOString() }])), { cost: NO_COST });
+      spent = addCost(spent, reads.cost);
+      if (signal.aborted) return spent;
+      for (const ticket of tickets) {
+        this.#commit(ticket, reads.get(ticket.subject.externalId) ?? { outcome: "failed", failure: "no-outcome", readAt: this.#now().toISOString() });
+      }
+    }
+    return spent;
+  }
+
+  /** One read of the item's keel source on every membership interval; a failed attempt leaves the last accepted keel. */
+  async #readKeel(item: TrackedItem, signal: AbortSignal): Promise<void> {
+    const reader = this.#merges;
+    const project = this.#store.readObservation(item.projectRef, { role: "project" });
+    const source = keelSourceOf(item, "confirmed" in project ? project.confirmed : null);
+    if (reader === undefined || !source || signal.aborted) return;
+    const begun = this.#begin(item.projectRef, { role: "keel", ...source }, this.#now().toISOString(), item.itemId);
+    if (begun.kind !== "begun") return;
+    const { result, record } = await reader.readKeelFile(source, signal);
+    if (!signal.aborted && record) this.#commit(begun.ticket, result);
+  }
+
+  /**
+   * Records refusals, then reads each PR once, open ones first, with a ticket per scope taken before the send so a reply lands only there.
+   * A follow-up reads only the PRs it names, without the rank, and sends nothing to an owner whose points window is unknown.
+   */
+  async #readMerges(projectRef: ExternalRef, intervalMs: number, itemId: string, signal: AbortSignal, only?: ReadonlySet<string>): Promise<void> {
+    const reader = this.#merges;
+    if (reader === undefined || signal.aborted) return;
+    const groups = [...this.#mergeGroups(projectRef).values()].filter((group) => only === undefined || only.has(refKey(group.prRef)));
+    const refused = await this.#recordRefusals(reader, groups, itemId, signal);
+    if (signal.aborted) return;
+    const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
+      const rank = only === undefined ? this.#mergeRank(group, intervalMs) : 0;
+      return rank === null ? [] : [{ group, rank }];
+    }).sort((left, right) => left.rank - right.rank || right.group.completedAt - left.group.completedAt);
+    const bound: { group: MergeGroup; tickets: RefreshTicket<"merge">[] }[] = [];
+    const startedAt = this.#now().toISOString();
+    for (const [index, { group }] of ordered.entries()) {
+      // Each ticket is a synchronous store write, so a large project hands the event loop back every batch.
+      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      const begun = group.scopes.map((scope) => this.#begin(group.prRef, scope, startedAt, itemId));
+      const tickets = begun.flatMap((entry) => (entry.kind === "begun" ? [entry.ticket] : []));
+      if (tickets.length === begun.length) bound.push({ group, tickets });
+    }
+    if (bound.length === 0) return;
+    const { reads } = await reader.readMerges(bound.map(({ group }) => group.prRef), signal, only !== undefined);
+    await this.#recordMerges(bound, reads, signal, itemId);
+    this.#diagnostics(`Tracked work: read ${[...reads.values()].filter((read) => read.sent).length} linked PRs of ${projectRef.connectionId}/${projectRef.externalId}.`);
+  }
+
+  /**
+   * Writes each sent PR's reply to every scope ticket it was asked under; only a real send writes retry state. A PR left unsent
+   * for budget or cooldown is recorded as failed without counting as an attempt; any other unsent PR writes nothing.
+   */
+  async #recordMerges(bound: readonly Readonly<{ group: MergeGroup; tickets: readonly RefreshTicket<"merge">[] }>[], reads: MergeReads["reads"], signal: AbortSignal, itemId: string): Promise<void> {
+    for (const [index, { group, tickets }] of bound.entries()) {
+      if (index > 0 && index % LINK_BATCH === 0) await yieldToEventLoop();
+      if (signal.aborted) return;
+      const key = refKey(group.prRef);
+      const read = reads.get(key);
+      if (read === undefined) continue;
+      if (!read.sent) {
+        this.#recordUnsent(group, tickets, read.result, itemId);
+        continue;
+      }
+      if (read.result.outcome === "failed") this.#mergeFailures.set(key, (this.#mergeFailures.get(key) ?? 0) + 1);
+      else this.#mergeFailures.delete(key);
+      for (const ticket of tickets) this.#commit(ticket, read.result);
+    }
+  }
+
+  #recordUnsent(group: MergeGroup, tickets: readonly RefreshTicket<"merge">[], result: RefreshResult<"merge">, itemId: string): void {
+    if (result.outcome !== "failed" || !RECORDED_REFUSALS.has(result.failure)) return this.#suppress(itemId, group);
+    for (const ticket of tickets) {
+      // A failed send is the last attempt that counts for rank and age, so a refusal never replaces it.
+      const row = this.#store.readObservation(ticket.subject, ticket.scope);
+      const sentFailure = "latest" in row && row.latest.outcome === "failed" && !RECORDED_REFUSALS.has(row.latest.failure ?? "");
+      if (!sentFailure) this.#commit(ticket, result);
+    }
+  }
+
+  /**
+   * Asks the reader for each owner's access and records a terminal refusal on every scope of that owner's PRs whose latest
+   * attempt does not already hold it, due or not. A deferral writes nothing and is not asked again until the next tick.
+   * Returns each owner's decision.
+   */
+  async #recordRefusals(reader: MergePhase, groups: readonly MergeGroup[], itemId: string, signal: AbortSignal): Promise<Map<string, AccessDecision>> {
+    const refused = new Map<string, AccessDecision>();
+    for (const owner of new Set(groups.flatMap((group) => ownerOf(group.prRef) ?? []))) refused.set(owner, await reader.accessDecision(owner));
+    if (signal.aborted) return refused;
+    const startedAt = this.#now().toISOString();
+    for (const group of groups) {
+      const decision = refused.get(ownerOf(group.prRef) ?? "");
+      if (decision?.kind === "deferred") this.#suppress(itemId, group);
+      if (decision?.kind !== "refused") continue;
+      for (const scope of group.scopes) {
+        const row = this.#store.readObservation(group.prRef, scope);
+        if ("latest" in row && row.latest.failure === decision.reason) continue;
+        const begun = this.#begin(group.prRef, scope, startedAt, itemId);
+        if (begun.kind === "begun") this.#commit(begun.ticket, { outcome: "failed", failure: decision.reason, readAt: startedAt });
+      }
+    }
+    return refused;
+  }
+
+  #suppress(itemId: string, group: MergeGroup): void {
+    const keys = this.#suppressed.get(itemId) ?? new Set<string>();
+    for (const scope of group.scopes) keys.add(requestKey({ role: "merge", subject: group.prRef, scope }));
+    this.#suppressed.set(itemId, keys);
+  }
+
+  /** Each linked PR of the current completed members, from their confirmed link reads, with one scope per linking member. */
+  #mergeGroups(projectRef: ExternalRef): Map<string, MergeGroup> {
+    const groups = new Map<string, MergeGroup>();
+    for (const { issueRef, completion } of this.#completedMembers(projectRef).values()) {
+      const links = this.#store.readObservation(issueRef, { role: "links", completion });
+      if (!("latest" in links) || links.confirmed?.outcome !== "read") continue;
+      for (const { prRef, linkGeneration } of links.confirmed.snapshot.links) {
+        const known = groups.get(refKey(prRef));
+        const scope: ScopeFor<"merge"> = { role: "merge", memberRef: issueRef, completion, linkGeneration };
+        const completedAt = Math.max(known?.completedAt ?? 0, Date.parse(completion.sourceChangedAt));
+        groups.set(refKey(prRef), { prRef, scopes: [...known?.scopes ?? [], scope], completedAt });
+      }
+    }
+    return groups;
+  }
+
+  /**
+   * 0 when an open PR is due again, 1 when a scope was never read, 2 when a failed or absent one is due, null otherwise; a final read is never due.
+   * Open and absent rows wait the link sweep and a failure waits longer each time; a written refusal is skipped, so rank and age read the last send.
+   */
+  #mergeRank(group: MergeGroup, intervalMs: number): 0 | 1 | 2 | null {
+    let rank: 0 | 1 | 2 | null = null;
+    for (const scope of group.scopes) {
+      const next = this.#scopeRank(group.prRef, scope, intervalMs);
+      if (next !== null && (rank === null || next < rank)) rank = next;
+    }
+    return rank;
+  }
+
+  #scopeRank(prRef: ExternalRef, scope: ScopeFor<"merge">, intervalMs: number): 0 | 1 | 2 | null {
+    const row = this.#store.readObservation(prRef, scope);
+    if (!("latest" in row)) return 1;
+    const attempt = row.latest.outcome === "failed" && RECORDED_REFUSALS.has(row.latest.failure ?? "") ? row.confirmed : row.latest;
+    if (attempt === null) return 1;
+    if (attempt.outcome === "failed") {
+      const wait = Math.min(intervalMs * 2 ** (this.#mergeFailures.get(refKey(prRef)) ?? 0), LINK_SWEEP_MS);
+      return this.#aged(attempt.startedAt, wait, intervalMs) ? 2 : null;
+    }
+    if (row.confirmed?.outcome === "read" && isFinalMergeSnapshot(row.confirmed.snapshot)) return null;
+    if (!this.#aged(attempt.startedAt, LINK_SWEEP_MS, intervalMs)) return null;
+    return row.confirmed?.outcome === "read" ? 0 : 2;
+  }
+
+  #completedMembers(projectRef: ExternalRef): Map<string, Readonly<{ issueRef: ExternalRef; completion: CompletionObservation }>> {
+    const observation = this.#store.readObservation(projectRef, { role: "membership" });
+    const members = "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [];
+    const completed = new Map<string, Readonly<{ issueRef: ExternalRef; completion: CompletionObservation }>>();
+    for (const member of members) {
+      if (member.presence === "present" && member.completion !== null) {
+        completed.set(member.issueRef.externalId, { issueRef: member.issueRef, completion: member.completion });
+      }
+    }
+    return completed;
+  }
+
+  /** What the store did with the result; a busy store answers `dropped`, and a schema-rejected snapshot lands as failed and answers `snapshot-rejected`. */
+  #commit<Role extends EvidenceRole>(ticket: RefreshTicket<Role>, result: RefreshResult<Role>, options: CommitOptions = {}): Exclude<CommitResult["kind"], "busy"> | "dropped" | "snapshot-rejected" {
+    try {
+      const settled = this.#settle(ticket, result, options);
+      return settled.kind === "busy" ? "dropped" : settled.kind;
+    } catch (error) {
+      // The store refuses a snapshot its schema rejects; the read still happened, so it lands as failed on the same ticket.
+      if (result.outcome !== "read") throw error;
+      this.#settle(ticket, { outcome: "failed", failure: "snapshot-rejected", readAt: result.readAt }, options);
+      return "snapshot-rejected";
+    }
+  }
+
+  /** A busy store skips the read with nothing written, so each busy begin is the only trace the read leaves. */
+  #begin<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope, startedAt: string, itemId: string): BeginResult<Scope["role"]> {
+    const begun = this.#store.beginRefresh(subject, scope, startedAt, itemId);
+    if (begun.kind === "busy") this.#diagnostics(`Tracked work: ${subject.connectionId}/${subject.externalId} ${scope.role}: the store was busy at begin, so the read was skipped.`);
+    return begun;
+  }
+
+  #settle<Role extends EvidenceRole>(ticket: RefreshTicket<Role>, result: RefreshResult<Role>, options: CommitOptions = {}): CommitResult {
+    const committed = this.#store.commitRefresh(ticket, result, options);
+    const subject = `${ticket.subject.connectionId}/${ticket.subject.externalId}`;
+    if (committed.kind === "busy") this.#diagnostics(`Tracked work: ${subject} ${ticket.role}: the store was busy at commit, so the read was dropped.`);
+    if (committed.kind === "accepted" && committed.filled === true) this.#diagnostics(`Tracked work: ${subject} stored its Linear project ID ${options.canonicalProjectId}.`);
+    return committed;
+  }
+}
+
+function keelNoticesFor(store: TrackedWorkStore | undefined, readers: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined, diagnostics: (message: unknown) => void): KeelNotices | undefined {
+  return store === undefined || readers === undefined ? undefined : new KeelNotices({ ...readers, store, diagnostics });
+}
+
+/** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
+const VAULT_STOP_WAIT_MS = 5_000;
+/** Delay before asking again a vault that did not answer. */
+const DISCOVERY_RETRY_MS = 60_000;
+const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
+
+/**
+ * Opens the tracked-work store when Linear is configured or a Settings vault exists; a store that cannot open leaves reads off.
+ * Config connections are read immediately; the vault is read after startup returns and retried until it responds.
+ * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
+ */
+export async function startTrackedWork(options: Readonly<{
+  config: CairnConfig;
+  statePath: string;
+  diagnostics: (message: unknown) => void;
+  /** Settings' owner lookup; without it no GitHub read runs and merge state stays not set up. */
+  ownerAccess?: ((owner: string) => Promise<OwnerAccess>) | undefined;
+  /** The owners with a ready credential, tried for a repository that moved away from its URL owner. */
+  readyOwners?: (() => Promise<readonly string[]>) | undefined;
+  /** The one Linear ledger, built where the sidecar is composed; Linear counts the hour per user, not per connection. */
+  quota: LinearQuota;
+  /** The Settings vault of Linear connections, where the platform has one. */
+  linearVault?: CredentialVault | undefined;
+  schedule?: LeaseScheduler;
+  fetchRequest?: typeof fetch;
+  /** The fleet, director and pane transport for outside-keel notices; without them none is sent. */
+  keelNotices?: Pick<KeelNoticeOptions, "reports" | "fleet" | "director"> | undefined;
+}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined }>> {
+  const { quota, ownerAccess, linearVault: vault, diagnostics } = options;
+  const configured = options.config.sidecar.linear?.connections;
+  // Configured webhooks still report why they stay off.
+  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined };
+  const connections = configured ?? {};
+  const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
+  const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
+  let snapshot = build(undefined).snapshot;
+  const path = trackedWorkStorePath(options.statePath);
+  const attempt = await tryTakeRunLock(trackedWorkHoldPath(path));
+  const hold = attempt.kind === "held" ? attempt.lock : undefined;
+  let store: TrackedWorkStore | undefined;
+  try {
+    if (attempt.kind !== "held") throw new Error(describeLockRefusal(attempt));
+    const opened = TrackedWorkStore.open(path);
+    if (opened.kind !== "opened") throw new Error("the store is busy");
+    store = opened.store;
+  } catch (error) {
+    hold?.release();
+    if (Object.keys(connections).length > 0) diagnostics(`Tracked work reads are off: the store at ${path} could not open (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  const schedule = options.schedule ?? scheduleUnref;
+  const intervalMs = () => {
+    const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
+    return intervals.length === 0 ? SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 : Math.min(...intervals);
+  };
+  // Built once: its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
+  const merges = ownerAccess === undefined || store === undefined ? undefined
+    : new GitHubMergeReader({ access: ownerAccess, ...options.readyOwners === undefined ? {} : { readyOwners: options.readyOwners }, refreshIntervalMs: intervalMs, ...(options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest }) });
+  let open = true;
+  let settled = vault === undefined;
+  let discovering: Promise<void> | undefined;
+  let lastFailure: string | undefined;
+  let retryCancel: (() => void) | undefined;
+  let logged = "";
+  // A connection gets its no-send pass whether Remove or a vault reread after a failed write drops it.
+  const swap = (next: ReturnType<typeof build>, replaced: readonly string[] = []) => {
+    const gone = [...snapshot.policies.keys()].filter((name) => !next.snapshot.policies.has(name));
+    snapshot = next.snapshot;
+    if (next.diagnostics.join("\n") !== logged) for (const message of next.diagnostics) diagnostics(message);
+    logged = next.diagnostics.join("\n");
+    refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
+    return Promise.all(refresher === undefined ? [] : gone.map((name) => refresher.passConnection(name)));
+  };
+  const discover = () => {
+    if (settled || discovering !== undefined || !open || vault === undefined) return;
+    discovering = readCredentialVault(vault, linearVaultRowsSchema).then((reading) => {
+      discovering = undefined;
+      if (!open || settled) return;
+      if (reading.kind === "rows" || reading.kind === "missing") {
+        settle();
+        void swap(build(reading.kind === "rows" ? reading.rows : []));
+        return;
+      }
+      if (reading.reason !== lastFailure) diagnostics(`Linear connections from Settings are off: ${reading.reason}.`);
+      lastFailure = reading.reason;
+      // With no connection armed, no poll would ask again, so the retry has its own timer.
+      retryCancel ??= schedule(DISCOVERY_RETRY_MS, () => {
+        retryCancel = undefined;
+        discover();
+      });
+    }).catch(diagnostics);
+  };
+  const settle = () => {
+    settled = true;
+    retryCancel?.();
+    retryCancel = undefined;
+  };
+  const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
+  const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices });
+  void refresher?.start();
+  discover();
+  const linear: LinearConnectionsControl = {
+    configured: connections,
+    storedWorkspaces: (name) => new Set((open ? store?.listItems() ?? [] : []).filter((item) => item.projectRef.connectionId === name).flatMap((item) => {
+      const project = store!.readObservation(item.projectRef, { role: "project" });
+      const url = "confirmed" in project && project.confirmed?.outcome === "read" ? project.confirmed.snapshot.url : "";
+      return LINEAR_WORKSPACE_URL.exec(url)?.[1] ?? [];
+    })),
+    loading: () => !settled,
+    async change(prior, next, write) {
+      const planned = build(next);
+      const kept = new Set(planned.snapshot.policies.keys());
+      const removed = [...snapshot.policies.keys()].filter((name) => !kept.has(name));
+      const generations = new Map(prior.map((row) => [row.name, row.generation]));
+      const replaced = next.filter((row) => kept.has(row.name) && !Object.hasOwn(connections, row.name) && generations.has(row.name) && generations.get(row.name) !== row.generation).map((row) => row.name);
+      const retiring = [...removed, ...replaced];
+      for (const name of retiring) await refresher?.hold(name);
+      try {
+        await write();
+      } catch (error) {
+        // A rejected write may still have changed the vault, so it is read again; until that read finishes, another Settings change is refused as still loading.
+        settled = false;
+        discover();
+        throw error;
+      } finally {
+        for (const name of retiring) refresher?.release(name);
+      }
+      await swap(planned, replaced);
+    },
+  };
+  // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
+  const stopWebhooks = startWebhooks({ ...options, connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+    const observation = store.readObservation(item.projectRef, { role: "membership" });
+    return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
+  }) : undefined) });
+  return {
+    linear,
+    access: {
+      store: () => (open ? store : undefined),
+      get connections() { return snapshot.connections; },
+      policyFor: (connectionId) => snapshot.policies.get(connectionId) ?? unconfigured,
+      refreshItem: (itemId) => void refresher?.refreshItem(itemId),
+      refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
+      cancelItem: (itemId) => refresher?.cancelItem(itemId),
+      mergeReader: merges !== undefined,
+    },
+    stop: async () => {
+      open = false;
+      retryCancel?.();
+      // A vault read past the wait finishes alone, and `open` drops what it returns.
+      const vaultSettled = new Promise<void>((settle) => {
+        const cancel = schedule(VAULT_STOP_WAIT_MS, settle);
+        void (discovering ?? Promise.resolve()).then(() => { cancel(); settle(); });
+      });
+      try { await stopWebhooks().catch(diagnostics); await vaultSettled; notices?.stop(); await refresher?.stop(); }
+      finally { store?.close(); hold?.release(); }
+    },
+  };
+}

@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
+import { loadImportScanner, readNightlyEntries, touchedNightlyFiles, type ImportScanner, type NightlyEntry } from "./ci-nightly-selection.mts";
+import { isMainModule } from "./main-module.mts";
+export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
+export type WorkspacePackage = { name: string; directory: string; dependencies: string[] };
+export function selectPackages(paths: string[] | null, packages: WorkspacePackage[], push = false) {
+  const all = packages.map((entry) => entry.name).sort();
+  const full = () => ({ mode: "full", packages: all, reason: "" });
+  if (push || paths === null || paths.length === 0) return full();
+  const codePaths = paths.filter((path) => !(
+    path.endsWith(".md") && !path.startsWith("packages/") && !path.startsWith("apps/")
+    && !path.split("/").some((part) => part.includes("fixtures"))
+  ));
+  if (codePaths.length === 0) return { mode: "affected", packages: [], reason: "docs-only" };
+  const selected = new Set<string>();
+  for (const path of codePaths) {
+    if (IGNORED_ROOT_DATA_FILES.includes(path)) continue;
+    const owner = [...packages].sort((left, right) => right.directory.length - left.directory.length).find((entry) => path.startsWith(`${entry.directory}/`));
+    if (!owner || path.includes("fixture") || path.split("/").some((part) => /(?:config|tsconfig|toolchain)/u.test(part)) || path.endsWith("package.json")) return full();
+    selected.add(owner.name);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const entry of packages) {
+      if (!selected.has(entry.name) && entry.dependencies.some((dependency) => selected.has(dependency))) {
+        selected.add(entry.name);
+        changed = true;
+      }
+    }
+  }
+  return { mode: "affected", packages: [...selected].sort(), reason: "" };
+}
+
+/** `touchedNightly` lists nightly-only files the diff touched; every entry is win32, so any of them needs the Windows job. */
+export function selectPlatforms(paths: string[] | null, touchedNightly: readonly string[] = []): { windows: boolean; macos: boolean } {
+  if (paths === null) return { windows: true, macos: true };
+  return {
+    windows: touchedNightly.length > 0 || paths.some((path) => /^packages\/(?:host-service|sidecar|review-store)\//u.test(path) || path.startsWith("packages/cli/src/setup/")
+      || /^packages\/(?:connector|herdr-client)\/(?:src|test)\//u.test(path)
+      || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
+    macos: paths.some((path) => /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
+      || /^packages\/[^/]+\/.*\.plist$/u.test(path) || path === "packages/critic-harness/test/seat-launcher.test.mts"),
+  };
+}
+
+export function readPackages(root: string): WorkspacePackage[] {
+  return ["packages", "apps"].flatMap((parent) => readdirSync(resolve(root, parent), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => {
+      const directory = `${parent}/${entry.name}`;
+      let manifest: { name: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+      try { manifest = JSON.parse(readFileSync(resolve(root, directory, "package.json"), "utf8")) as typeof manifest; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+      if (typeof manifest.name !== "string") throw new Error(`Missing package name: ${directory}`);
+      return [{ name: manifest.name, directory, dependencies: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies }) }];
+    }));
+}
+
+export function changedPaths(root: string, eventName: string | undefined): string[] | null {
+  if (eventName !== "pull_request") return null;
+  const diff = spawnSync("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD"], { cwd: root, encoding: "utf8", windowsHide: true });
+  return !diff.error && diff.status === 0 ? diff.stdout.split("\0").filter(Boolean) : null;
+}
+
+export function packageJob(name: string): string {
+  return name === "@cairn/cli" ? "cli" : name === "@cairn/sidecar" ? "sidecar" : "rest";
+}
+export function selectionOutputs(paths: string[] | null, selection: ReturnType<typeof selectPackages>, touchedNightly: readonly string[] | "skipped" = []): Record<string, string> {
+  const platforms = selectPlatforms(paths, touchedNightly === "skipped" ? [] : touchedNightly);
+  const web = selection.packages.includes("@cairn/web") || paths?.some(path => path.startsWith("packages/journeys/")) === true;
+  const build = selection.packages.length > 0;
+  const shards = Object.fromEntries<string>(["cli", "sidecar", "rest"].flatMap((job) => {
+    const owned = { ...selection, packages: selection.packages.filter((name) => packageJob(name) === job) };
+    const entries: [string, string][] = [[`selection_${job}`, JSON.stringify(owned)]];
+    if (job !== "rest") entries.push([`${job}_test`, String(owned.packages.length > 0)], [`${job}_reason`, owned.packages.length > 0 ? "" : selection.reason || "not-affected"]);
+    return entries;
+  }));
+  return { ...shards, windows: String(platforms.windows), macos: String(platforms.macos), windows_reason: platforms.windows ? "" : "platform-not-touched", macos_reason: platforms.macos ? "" : "platform-not-touched", mode: selection.mode, packages: JSON.stringify(selection.packages), docs_only: String(selection.reason === "docs-only"), web_tests: String(web), build_test: String(build), build_reason: build ? "" : selection.reason || "not-affected", web_reason: web ? "" : selection.reason || "not-affected", checks_reason: selection.reason, nightly_touched: touchedNightly === "skipped" ? "skipped" : JSON.stringify(touchedNightly) };
+}
+
+/** Fast CI names its skip (it has no TypeScript); a push touches none; an unreadable PR diff fails, since Windows selects its packages on its own. */
+export async function selectNightlyTouched(eventName: string | undefined, paths: string[] | null, entries: NightlyEntry[], readText: (file: string) => string,
+  environment: NodeJS.ProcessEnv = process.env, loadScanner: () => Promise<ImportScanner> = loadImportScanner): Promise<string[] | "skipped"> {
+  if (environment.CAIRN_NIGHTLY_SCAN === "skip") return "skipped";
+  if (eventName !== "pull_request" || paths?.length === 0) return [];
+  if (paths === null) throw new Error("Cannot read the PR's Git diff, so nightly-only tests cannot be selected");
+  return touchedNightlyFiles(paths, entries, readText, await loadScanner());
+}
+
+async function main() {
+  const root = process.cwd();
+  const paths = changedPaths(root, process.env.GITHUB_EVENT_NAME);
+  const selection = selectPackages(paths, readPackages(root), process.env.GITHUB_EVENT_NAME === "push");
+  const touched = await selectNightlyTouched(process.env.GITHUB_EVENT_NAME, paths, readNightlyEntries(), (file) => readFileSync(resolve(root, file), "utf8"));
+  const outputs = selectionOutputs(paths, selection, touched);
+  const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
+  process.stdout.write(lines);
+  if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+  appendFileSync(process.env.GITHUB_OUTPUT, lines);
+}
+if (isMainModule(process.argv[1], import.meta.url)) {
+  const started = process.hrtime.bigint();
+  try { await main(); }
+  catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
+  finally { await emitHelperRun("ci-package-selection.mts", started, Number(process.exitCode ?? 0), process.env); }
+}

@@ -1,0 +1,1010 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  CAIRN_TEST_SELECTION: pr
+
+jobs:
+  # Selects affected packages and platforms for this run.
+  route:
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      selection_cli: ${{ steps.selection.outputs.selection_cli }}
+      selection_sidecar: ${{ steps.selection.outputs.selection_sidecar }}
+      selection_rest: ${{ steps.selection.outputs.selection_rest }}
+      mode: ${{ steps.selection.outputs.mode }}
+      docs_only: ${{ steps.selection.outputs.docs_only }}
+      windows: ${{ steps.selection.outputs.windows }}
+      macos: ${{ steps.selection.outputs.macos }}
+      windows_reason: ${{ steps.selection.outputs.windows_reason }}
+      nightly_touched: ${{ steps.selection.outputs.nightly_touched }}
+      macos_reason: ${{ steps.selection.outputs.macos_reason }}
+      build_test: ${{ steps.selection.outputs.build_test }}
+      cli_test: ${{ steps.selection.outputs.cli_test }}
+      sidecar_test: ${{ steps.selection.outputs.sidecar_test }}
+      cli_reason: ${{ steps.selection.outputs.cli_reason }}
+      sidecar_reason: ${{ steps.selection.outputs.sidecar_reason }}
+      web_tests: ${{ steps.selection.outputs.web_tests }}
+      build_reason: ${{ steps.selection.outputs.build_reason }}
+      web_reason: ${{ steps.selection.outputs.web_reason }}
+      checks_reason: ${{ steps.selection.outputs.checks_reason }}
+    steps:
+      # A separate checkout avoids overwriting the workspace reused by later jobs.
+      - uses: actions/checkout@v4
+        with:
+          path: .route
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      # The selector reads nightly-only tests' imports with TypeScript's scanner; the pin matches package.json.
+      - name: Install the import scanner
+        if: ${{ github.event_name == 'pull_request' }}
+        run: npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/selector" typescript@5.8.3
+
+      - name: Select affected packages
+        id: selection
+        working-directory: .route
+        env:
+          CAIRN_SELECTOR_TYPESCRIPT: ${{ github.event_name == 'pull_request' && format('{0}/selector/node_modules/typescript/lib/typescript.js', runner.temp) || '' }}
+        run: node scripts/ci-package-selection.mts
+
+  build-test-cli:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.cli_test == 'true' }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CI_SELECTION: ${{ needs.route.outputs.selection_cli }}
+      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: "Selection mode: ${{ needs.route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "$SELECTION_MODE"
+
+      - name: Resolve test package selection
+        id: test_packages
+        run: node scripts/ci-test-selection.mts
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Build packages before tests
+        run: pnpm turbo run build --filter=@cairn/cli... --filter=@cairn/mcp...
+
+      - name: Test and typecheck selected packages
+        timeout-minutes: 8
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+        run: node scripts/ci-test-selection.mts --run
+
+      - name: Check coverage reports
+        id: coverage
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/coverage-reports.mts
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 3
+
+      - name: Report unfinished package test files
+        if: always()
+        run: node scripts/test-file-progress.mts --selection "${RUNNER_TEMP}/turbo-test-selection.json" --exclude '@cairn/journeys'
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  build-test-sidecar:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.sidecar_test == 'true' }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CI_SELECTION: ${{ needs.route.outputs.selection_sidecar }}
+      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: "Selection mode: ${{ needs.route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "$SELECTION_MODE"
+
+      - name: Resolve test package selection
+        id: test_packages
+        run: node scripts/ci-test-selection.mts
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Build packages before tests
+        run: pnpm turbo run build --filter=@cairn/sidecar... --filter=@cairn/mcp...
+
+      - name: Test and typecheck selected packages
+        timeout-minutes: 8
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+        run: node scripts/ci-test-selection.mts --run
+
+      - name: Check coverage reports
+        id: coverage
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/coverage-reports.mts
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 3
+
+      - name: Report unfinished package test files
+        if: always()
+        run: node scripts/test-file-progress.mts --selection "${RUNNER_TEMP}/turbo-test-selection.json" --exclude '@cairn/journeys'
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  build-test-rest:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.build_test == 'true' }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CI_SELECTION: ${{ needs.route.outputs.selection_rest }}
+      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: "Selection mode: ${{ needs.route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "$SELECTION_MODE"
+
+      - name: Resolve test package selection
+        if: fromJSON(env.CI_SELECTION).packages[0] != null
+        id: test_packages
+        run: node scripts/ci-test-selection.mts
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true'
+        with:
+          dotnet-version: 10.0.400
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/cairn-dotnet
+
+      - name: Build packages before tests
+        run: pnpm turbo run build
+
+      - name: Rebuild and compare Windows atomic assets
+        if: steps.test_packages.outputs.mode == 'full' || steps.test_packages.outputs.atomic_assets == 'true'
+        run: pnpm --filter @cairn/host-service assets:check
+
+      - name: Test and typecheck selected packages
+        if: fromJSON(env.CI_SELECTION).packages[0] != null
+        timeout-minutes: 8
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+        run: node scripts/ci-test-selection.mts --run
+
+      - name: Check coverage reports
+        id: coverage
+        if: fromJSON(env.CI_SELECTION).packages[0] != null
+        env:
+          CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/coverage-reports.mts
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() && fromJSON(env.CI_SELECTION).packages[0] != null }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 3
+
+      - name: Report unselected packages
+        if: fromJSON(env.CI_SELECTION).packages[0] == null
+        run: echo 'No packages selected for build-test-rest'
+
+      - name: Report unfinished package test files
+        if: always() && steps.test_packages.outcome != 'skipped'
+        run: node scripts/test-file-progress.mts --selection "${RUNNER_TEMP}/turbo-test-selection.json" --exclude '@cairn/journeys'
+
+      - name: Contract generated-artifact drift
+        run: pnpm contract:drift
+
+      - name: Static web build assertion
+        run: node scripts/assert-web-static-build.mts
+
+      - name: Web boundary red proofs
+        timeout-minutes: 8
+        run: node scripts/check-web-boundary-fixtures.mts
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  web-tests:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.web_tests == 'true' }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # Two shards keep the package-test step inside its limit; the plan reader splits the files.
+    # The width matches MATRIX_SHARDS in scripts/ci-runner.mts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: "Selection mode: ${{ needs.route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.route.outputs.mode }}
+        run: echo "$SELECTION_MODE"
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: "~/.cache/ms-playwright"
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium for web tests
+        run: exec node ci/install-chromium.mts
+
+      - name: Build packages before web tests
+        run: pnpm turbo run build
+
+      - name: Plan web package tests
+        run: node scripts/story-test-selection.mts --suite package --out "${RUNNER_TEMP}/cairn-web-test-plan.json"
+
+      - name: Web package tests
+        timeout-minutes: 8
+        env:
+          CAIRN_WEB_TEST_SHARD: ${{ matrix.shard }}/2
+        run: pnpm --filter @cairn/web test
+
+      # Shard 2 never holds more browser test files than shard 1, so it takes the journeys.
+      - name: PR browser checks with mocked networking
+        if: ${{ matrix.shard == 2 }}
+        timeout-minutes: 8
+        run: pnpm --filter @cairn/journeys test:pr
+
+      - name: Report unfinished web test files
+        if: always()
+        env:
+          WEB_TESTS_SELECTED: ${{ needs.route.outputs.web_tests }}
+        run: |
+          case "$WEB_TESTS_SELECTED" in
+            true|false) ;;
+            *) echo 'Web test selection is missing.' >&2; exit 1 ;;
+          esac
+          if [ "$WEB_TESTS_SELECTED" = false ]; then
+            echo 'Web tests not selected'
+          elif [ -f "${RUNNER_TEMP}/web-test-progress.txt" ] && grep -Fxq 'No web test files are planned for this run.' "${RUNNER_TEMP}/web-test-progress.txt"; then
+            echo 'No web test files are planned for this shard.'
+          elif [ ! -f "${RUNNER_TEMP}/web-test-progress.txt" ] || grep -Fxq 'No web test files have started.' "${RUNNER_TEMP}/web-test-progress.txt"; then
+            echo 'Web test execution did not start.'
+            exit 1
+          else
+            cat "${RUNNER_TEMP}/web-test-progress.txt"
+          fi
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  # Story tests a pull request selects from each story's import graph; every story on push to main.
+  storybook:
+    # Setting the STORYBOOK_CI repo variable to off skips this job until Web V1 ships; deleting the variable turns it back on.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && vars.STORYBOOK_CI != 'off' }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Turbo build outputs
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Build web dependencies
+        run: pnpm turbo run build --filter=@cairn/web^...
+
+      # Selection reads Storybook's own module graph. The stats path is published only after this build succeeds.
+      - name: Build Storybook module graph
+        id: storybook_graph
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          graph_directory="$(mktemp -d "${RUNNER_TEMP}/storybook-graph.XXXXXX")"
+          mkdir "${graph_directory}/stats"
+          pnpm --filter @cairn/web run build-storybook --output-dir "${graph_directory}/static" --stats-json "${graph_directory}/stats"
+          echo "stats_file=${graph_directory}/stats/preview-stats.json" >> "$GITHUB_OUTPUT"
+
+      # Without stats from a successful graph build the selector gets no --stats and runs every story.
+      - name: Select story tests
+        id: story_plan
+        env:
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          STORYBOOK_STATS: ${{ steps.storybook_graph.outcome == 'success' && steps.storybook_graph.outputs.stats_file || '' }}
+        run: |
+          stats_arguments=()
+          if [ -n "${STORYBOOK_STATS}" ]; then stats_arguments=(--stats "${STORYBOOK_STATS}"); fi
+          node scripts/story-test-selection.mts --suite story --base "${PULL_REQUEST_BASE_SHA}" "${stats_arguments[@]}" --out "${RUNNER_TEMP}/story-test-plan.json"
+
+      - name: Cache Playwright browsers
+        if: steps.story_plan.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: "~/.cache/ms-playwright"
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium for story tests
+        if: steps.story_plan.outputs.run == 'true'
+        run: exec node ci/install-chromium.mts
+
+      - name: Story tests
+        timeout-minutes: 8
+        if: steps.story_plan.outputs.run == 'true'
+        env:
+          CAIRN_WEB_TEST_PLAN: ${{ runner.temp }}/story-test-plan.json
+        run: pnpm --filter @cairn/web test
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  checks:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && (github.event_name == 'push' || vars.CI_PILOT != 'on') }}
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    # Running ESLint over the whole repository aborts with "JavaScript heap out of memory" at Node's default
+    # heap on this runner (incident-102, run 35163135602); it needs the same flag the baseline script sets.
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+
+      - name: "Selection mode: ${{ needs.route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.route.outputs.mode }}
+          DOCS_ONLY: ${{ needs.route.outputs.docs_only }}
+        run: |
+          echo "$SELECTION_MODE"
+          case "$DOCS_ONLY" in
+            true|false) ;;
+            *) echo 'Docs-only selection is missing.' >&2; exit 1 ;;
+          esac
+
+      - name: Config guard and red proof
+        timeout-minutes: 8
+        run: |
+          pnpm config:guard
+          node scripts/check-config-guard.mts --prove-red scripts/__config_guard_fixtures__
+          node scripts/check-retired-key-guard.mts --prove-red
+
+      - name: Install guide commands on docs-only PRs
+        timeout-minutes: 8
+        if: needs.route.outputs.docs_only == 'true'
+        run: node --test scripts/install-guide-commands.test.mts
+
+      - name: Cache Turbo build outputs
+        if: needs.route.outputs.docs_only == 'false'
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Build lint dependencies
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm turbo run build --filter=@cairn/contract... --filter=@cairn/corpus-core... --filter=@cairn/host-service... --filter=@cairn/review-store... --filter=@cairn/connector...
+
+      - name: ESLint affected files and packages
+        if: needs.route.outputs.docs_only == 'false'
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci-lint.mts
+
+      - name: Dependency-cruiser shrink-only baseline
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm depcruise:baseline
+
+      - name: Knip shrink-only baseline
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm knip:baseline
+
+      - name: Cross-package source-import fence
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm depcruise:cross-package
+
+      - name: Install gitleaks 8.30.1
+        if: needs.route.outputs.docs_only == 'false' && github.event_name == 'pull_request'
+        run: |
+          GITLEAKS_VERSION=8.30.1
+          case "$(uname -s)-$(uname -m)" in
+            Darwin-arm64) GITLEAKS_ARCHIVE="gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"; GITLEAKS_SHA256=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+            Linux-x86_64) GITLEAKS_ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"; GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            *) echo "no gitleaks archive pinned for $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_ARCHIVE}" \
+            -o "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "${GITLEAKS_SHA256}" "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" | sha256sum -c -
+          else
+            printf '%s  %s\n' "${GITLEAKS_SHA256}" "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" | shasum -a 256 -c -
+          fi
+          mkdir -p "${RUNNER_TEMP}/gitleaks"
+          tar -xzf "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" -C "${RUNNER_TEMP}/gitleaks" gitleaks
+          echo "${RUNNER_TEMP}/gitleaks" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/gitleaks/gitleaks" version
+
+      - name: Gitleaks committed-secret scan
+        if: needs.route.outputs.docs_only == 'false' && github.event_name == 'pull_request'
+        env:
+          GITLEAKS_LOG_OPTS: origin/${{ github.base_ref }}..HEAD
+        run: pnpm secrets --log-opts="${GITLEAKS_LOG_OPTS}"
+
+      - name: Strict TypeScript
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm typecheck:strict
+
+      - name: Cache Playwright browsers
+        if: needs.route.outputs.docs_only == 'false'
+        uses: actions/cache@v4
+        with:
+          path: "~/.cache/ms-playwright"
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium for checks
+        if: needs.route.outputs.docs_only == 'false'
+        run: exec node ci/install-chromium.mts
+
+      - name: Build packages before tests
+        if: needs.route.outputs.docs_only == 'false'
+        run: pnpm turbo run build
+
+      - name: Root script tests
+        if: needs.route.outputs.docs_only == 'false'
+        timeout-minutes: 8
+        run: |
+          pnpm test:scripts
+          node scripts/run-package-tests.mts --test site/page-deploy/render-guide.test.mts
+      - name: Send test file durations to Grafana
+        if: needs.route.outputs.docs_only == 'false' && always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+
+  # Platform suites report failures independently of the required Linux result.
+  windows:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.windows == 'true' }}
+    needs: route
+    runs-on: windows-latest
+    # Per-PR groups preserve queued checks from other pull requests.
+    concurrency:
+      group: ci-windows-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: false
+    timeout-minutes: 150
+    env:
+      CAIRN_TEST_SELECTION: pr
+      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+    # Use Windows PowerShell for every step.
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Add Git gzip to PATH
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
+          $candidates = @((Join-Path $gitRoot 'usr\bin'), 'C:\Program Files\Git\usr\bin')
+          $gzipDirectory = $candidates | Where-Object { Test-Path (Join-Path $_ 'gzip.exe') } | Select-Object -First 1
+          if (-not $gzipDirectory) { throw 'gzip.exe is missing from Git for Windows usr\bin.' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $gzipDirectory
+
+      - name: Verify gzip
+        run: (Get-Command gzip -ErrorAction Stop).Source
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Report runner account
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $elevated = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $line = "Runner account: $($identity.Name), elevated: $elevated"
+          $line
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line
+
+      - name: Cache Turbo build outputs
+        id: turbo_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-turbo-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Install
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve test package selection
+        id: selection
+        env:
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $affected = $false
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:PULL_REQUEST_BASE_SHA) {
+            git cat-file -e "$($env:PULL_REQUEST_BASE_SHA)^{commit}" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              git diff --quiet "$($env:PULL_REQUEST_BASE_SHA)...HEAD" -- .github/workflows/ci.yml ci/nightly-only.json
+              $affected = $LASTEXITCODE -eq 0
+            }
+          }
+          $arguments = @('turbo', 'run', 'test', 'typecheck', '--dry=json')
+          if ($affected) { $arguments += '--affected' } else { 'Push, changed CI workflow or nightly list, or unresolved base; selecting the full workspace.' }
+          $json = pnpm @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'turbo-test-selection.json'), ($json -join "`n"))
+          # An affected run may select no package (a web-only change); only then is an empty selection expected.
+          $scope = if ($affected) { 'affected' } else { 'full' }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "scope=$scope`n")
+
+      - name: Build packages before tests
+        id: build
+        run: pnpm turbo run build
+
+      - name: Typecheck by package
+        id: typecheck
+        timeout-minutes: 30
+        env:
+          SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
+        run: |
+          $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
+          node scripts/package-task-report.mts --task typecheck --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 10 @allowEmpty
+
+      - name: Test by package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: tests
+        timeout-minutes: 12
+        env:
+          SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
+        run: |
+          $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
+          node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 7 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
+
+      - name: Test touched nightly-only files
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]' }}
+        id: touched_nightly
+        timeout-minutes: 45
+        env:
+          CAIRN_TOUCHED_NIGHTLY_TESTS: ${{ needs.route.outputs.nightly_touched }}
+        run: node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
+
+      - name: Save Turbo build outputs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.turbo_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-turbo-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+
+      - name: Report unfinished package test files
+        id: progress
+        if: always()
+        env:
+          CAIRN_TOUCHED_NIGHTLY_TESTS: ${{ needs.route.outputs.nightly_touched }}
+        run: node scripts/test-file-progress.mts --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --exclude '@cairn/journeys'
+
+      - name: Windows results
+        if: always()
+        env:
+          INSTALL: ${{ steps.install.outcome }}
+          SELECTION: ${{ steps.selection.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          TYPECHECK: ${{ steps.typecheck.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          TOUCHED_NIGHTLY: ${{ steps.touched_nightly.outcome }}
+          TOUCHED_NIGHTLY_OK: ${{ steps.touched_nightly.outcome == ((needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]') && 'success' || 'skipped') }}
+          PROGRESS: ${{ steps.progress.outcome }}
+        run: |
+          $line = "Windows: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, typecheck $env:TYPECHECK, tests $env:TESTS, touched nightly-only tests $env:TOUCHED_NIGHTLY, test files $env:PROGRESS"
+          $line
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line
+          if ($env:TOUCHED_NIGHTLY_OK -ne 'true') {
+            "::error title=Windows results::$line"
+            exit 1
+          }
+          foreach ($outcome in @($env:INSTALL, $env:SELECTION, $env:BUILD, $env:TYPECHECK, $env:TESTS, $env:PROGRESS)) {
+            if ($outcome -ne 'success') {
+              "::error title=Windows results::$line"
+              exit 1
+            }
+          }
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  macos:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.macos == 'true' }}
+    needs: route
+    runs-on: macos-latest
+    timeout-minutes: 150
+    env:
+      CAIRN_TEST_SELECTION: pr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build packages before tests
+        id: build
+        run: pnpm turbo run build
+      - name: Plan package suites
+        run: pnpm turbo run test typecheck --dry=json > "$RUNNER_TEMP/turbo-test-selection.json"
+      - name: Typecheck by package
+        run: node scripts/package-task-report.mts --task typecheck --selection "$RUNNER_TEMP/turbo-test-selection.json" --ceiling-minutes 10
+      - name: Test by package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: node scripts/package-task-report.mts --task test --selection "$RUNNER_TEMP/turbo-test-selection.json" --ceiling-minutes 7 --exclude '@cairn/web' --exclude '@cairn/journeys'
+      - name: Send test file durations to Grafana
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts
+
+  coverage:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success' }}
+    needs: [route, build-test-cli, build-test-sidecar, build-test-rest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.2.2
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+      - run: pnpm --filter cairn... install --frozen-lockfile --ignore-scripts
+      - name: Find checked LCOV artifacts
+        uses: actions/github-script@v7
+        id: artifacts
+        with:
+          script: |
+            const { mkdtempSync } = require('node:fs');
+            const { join } = require('node:path');
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...context.repo, run_id: context.runId, per_page: 100
+            });
+            // A failed-jobs rerun leaves jobs that passed with their earlier attempt's artifact, so take each shard's newest checked attempt.
+            const ids = [];
+            for (const shard of ['cli', 'sidecar', 'rest']) {
+              const pattern = new RegExp(`^coverage-build-test-${shard}-(\\d+)$`);
+              const checked = artifacts.flatMap(artifact => {
+                const attempt = pattern.exec(artifact.name)?.[1];
+                return attempt && !artifact.expired && artifact.workflow_run?.id === context.runId
+                  && artifact.workflow_run?.head_sha === context.payload.pull_request.head.sha ? [{ id: artifact.id, attempt: Number(attempt) }] : [];
+              });
+              const newest = checked.filter(({ attempt }) => attempt === Math.max(...checked.map(({ attempt }) => attempt)));
+              if (newest.length > 1) throw new Error(`Duplicate checked LCOV artifact: coverage-build-test-${shard}-${newest[0].attempt}`);
+              if (newest.length === 1) ids.push(newest[0].id);
+            }
+            core.setOutput('ids', ids.join(','));
+            core.setOutput('directory', mkdtempSync(join(process.env.RUNNER_TEMP, 'cairn-coverage-')));
+      - uses: actions/download-artifact@v4
+        if: steps.artifacts.outputs.ids != ''
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.ids }}
+          path: ${{ steps.artifacts.outputs.directory }}
+          github-token: ${{ github.token }}
+      - name: Report changed-line coverage
+        env:
+          COVERAGE_ARTIFACTS: ${{ steps.artifacts.outputs.directory }}
+          CI_SELECTIONS: '[${{ needs.route.outputs.selection_cli }},${{ needs.route.outputs.selection_sidecar }},${{ needs.route.outputs.selection_rest }}]'
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node --disable-warning=ExperimentalWarning scripts/changed-line-coverage.mts
+
+  # Runs on drafts too: GitHub counts a skipped required check as passing (CAI-4120).
+  ci-result:
+    if: ${{ always() }}
+    needs: [route, build-test-cli, build-test-sidecar, build-test-rest, web-tests, checks]
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    # Touched nightly-only tests make CI result wait for the Windows job.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && needs.route.outputs.nightly_touched != '[]' && 160 || github.event_name == 'pull_request' && vars.CI_PILOT == 'on' && 45 || 5 }}
+    steps:
+      - name: Draft pull request
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error::Draft PR: CI has not run. Mark it ready for review."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: CI result
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+          CI_PILOT_PR: ${{ github.event_name == 'pull_request' && vars.CI_PILOT == 'on' }}
+          CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_ACTIONS_TOKEN: ${{ (github.event_name == 'pull_request' && (vars.CI_PILOT == 'on' || needs.route.outputs.nightly_touched != '[]')) && github.token || '' }}
+        run: node scripts/ci-result.mts
+
+  platform-result:
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
+    needs: [route, windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+      - name: Platform result
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-result.mts --platforms

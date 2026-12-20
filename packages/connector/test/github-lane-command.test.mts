@@ -1,0 +1,415 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import test from "node:test";
+import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { delimiter, join, sep } from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
+import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { quote } from "@cairn/host-service/windows-powershell";
+import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
+import { systemGitRunner } from "../src/corpus/publication-collector.ts";
+import { configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { runGitHubCli } from "../src/github-lane-command.ts";
+import { deriveLaneStartKey } from "../src/local-socket.ts";
+import { startSpawnRelayListener } from "../src/spawn-relay.ts";
+import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
+import { makePrivateFixtureDirectory, profileScratchParent, setFixturePrivacy } from "./support/native-private-fixture.mts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+
+void test("Git Bash paths require a Windows drive root and preserve spaces and quotes", () => {
+  assert.equal(windowsPathToGitBash(String.raw`D:\lane tools\x`), "/d/lane tools/x");
+  assert.equal(windowsPathToGitBash("D:/"), "/d/");
+  assert.ok(githubLaneSetup(windowsPathToGitBash("C:/a's files")).endsWith(String.raw`export PATH='/c/a'\''s files':"$PATH"`));
+  for (const path of ["", "relative", "C:relative", String.raw`\rooted`, String.raw`\\server\share`]) {
+    assert.throws(() => windowsPathToGitBash(path), { message: "Expected a drive-absolute Windows path" });
+  }
+});
+
+void test("Windows shell setup sets the Claude env file only for Claude launches with a repository", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await mkdtemp(join(process.cwd(), "cai-claude-shell-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "Claude's launcher");
+  const env = await isolatedGitCredentials(root);
+  await mkdir(directory);
+  await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
+  const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
+    const cmd = shell === "cmd";
+    const launch = `console.log(process.env.CLAUDE_ENV_FILE ?? 'missing')`;
+    const child = cmd ? `@"${process.execPath}" -e "${launch}"` : `& ${quote(process.execPath)} -e ${quote(launch)}`;
+    const driver = cmd ? "driver.cmd" : "driver.ps1";
+    const lines = [cmd ? "@echo off" : "$ErrorActionPreference = 'Stop'"];
+    const launches = [["owner/repo", true], [undefined, true], ["owner/repo", true], ["owner/repo", false]] as const;
+    for (const [index, [repo, claude]] of launches.entries()) {
+      const setup = join(directory, `${shell}-${index}`);
+      await mkdir(setup);
+      const text = await prepareWindowsGitHubShell(directory, join(setup, "ready"), shell, repo, claude);
+      lines.push(cmd ? `call ${text} || exit /b 1` : text, child);
+    }
+    await writeFile(join(root, driver), [...lines, ""].join("\r\n"));
+    const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
+    const args = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
+    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, args, context.signal);
+    assert.ok(result.ok, result.ok ? undefined : result.detail);
+    return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
+  }));
+  const hook = join(directory, "claude-env");
+  const expected = [hook, "missing", hook, "missing"];
+  assert.deepEqual(outcomes, [expected, expected]);
+});
+
+void test("Windows shell setup for a lane with no repository keeps gh on the user's login despite XDG_CONFIG_HOME", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await mkdtemp(join(process.cwd(), "cai-gh-config-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "launcher");
+  const appData = join(root, "appdata");
+  await Promise.all([mkdir(directory), mkdir(join(appData, "GitHub CLI"), { recursive: true })]);
+  await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
+  // Without PATHEXT, PowerShell opens node.exe as a document before any repo step sets it, and its output is lost.
+  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), APPDATA: appData, PATHEXT: process.env.PATHEXT };
+  delete env.GH_CONFIG_DIR;
+  const readyMarkers: string[] = [];
+  const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
+    const cmd = shell === "cmd";
+    const print = `console.log(process.env.GH_CONFIG_DIR ?? 'unset')`;
+    const child = cmd ? `@"${process.execPath}" -e "${print}"` : `& ${quote(process.execPath)} -e ${quote(print)}`;
+    const lines = [cmd ? "@echo off" : "$ErrorActionPreference = 'Stop'"];
+    for (const [index, repo] of [undefined, "owner/repo"].entries()) {
+      const setup = join(directory, `${shell}-${index}`);
+      await mkdir(setup);
+      readyMarkers.push(join(setup, "ready"));
+      const text = await prepareWindowsGitHubShell(directory, join(setup, "ready"), shell, repo, false);
+      lines.push(cmd ? `call ${text} || exit /b 1` : text, child);
+      if (cmd) lines.push("@set GH_CONFIG_DIR=");
+      else lines.push("Remove-Item Env:GH_CONFIG_DIR -ErrorAction SilentlyContinue");
+    }
+    const driver = cmd ? "driver.cmd" : "driver.ps1";
+    await writeFile(join(root, `${shell}-${driver}`), [...lines, ""].join("\r\n"));
+    const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
+    const args = cmd ? ["/d", "/c", `${shell}-${driver}`] : ["-NoProfile", "-File", `${shell}-${driver}`];
+    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, args, context.signal);
+    assert.ok(result.ok, result.ok ? undefined : result.detail);
+    return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
+  }));
+  const expected = [join(appData, "GitHub CLI"), "unset"];
+  assert.deepEqual(outcomes, [expected, expected]);
+  for (const ready of readyMarkers) assert.equal(await readFile(ready, "utf8"), "", ready);
+});
+
+void test("Windows install writes and replaces claude-env beside the launchers", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await makePrivateFixtureDirectory("cai-claude-env-", profileScratchParent());
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const stateRoot = join(root, "Claude's files");
+  const credential = join(stateRoot, "key.json");
+  const directory = await installGitHubLaneCommands(stateRoot, credential, process.env, true);
+  assert.ok(directory);
+  const hook = join(directory, "claude-env");
+  const source = await readFile(hook, "utf8");
+  const pathEntry = /export PATH=(.*):"\$PATH"\n$/u.exec(source)?.[1];
+  const bashDirectory = `/${directory[0]!.toLowerCase()}${directory.slice(2).split(sep).join("/")}`;
+  assert.equal(pathEntry, `'${bashDirectory.replace("Claude's files", String.raw`Claude'\''s files`)}'`);
+  const previous = join(root, "previous-env");
+  await link(hook, previous);
+  await writeFile(previous, "stale\n");
+  assert.equal(await installGitHubLaneCommands(stateRoot, credential, process.env, true), directory);
+  assert.equal(await readFile(hook, "utf8"), source);
+  assert.equal(await readFile(previous, "utf8"), "stale\n");
+  assert.deepEqual((await readdir(directory)).filter(name => name.startsWith("claude-env")), ["claude-env"]);
+});
+
+void test("a Windows upgrade installs new shims while the old launcher is running", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await makePrivateFixtureDirectory("cai-gh-upgrade-", profileScratchParent());
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const env = await isolatedGitCredentials(root);
+  const laneBin = join(root, "lane-bin");
+  await mkdir(laneBin);
+  await setFixturePrivacy(laneBin, "directory", true);
+  const oldLauncher = await installWindowsGitHubLauncher(laneBin);
+  const occupied = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const server = createServer((_request, reply) => {
+    occupied.resolve();
+    void release.promise.then(() => reply.end("done"));
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const driver = `fetch('http://127.0.0.1:${address.port}').then(reply => reply.text()).then(text => console.log(text))`;
+  await writeWindowsLauncherManifest(oldLauncher, [process.execPath, "-e", driver]);
+  const old = systemGitRunner(env, oldLauncher)(root, [], context.signal);
+  try {
+    await Promise.race([occupied.promise, old.then(() => assert.fail("The old launcher exited before the upgrade"))]);
+    const credential = join(root, "key.json");
+    const active = await installGitHubLaneCommands(root, credential, env, true);
+    assert.ok(active && active !== laneBin, "The upgrade selected the old launcher image");
+    const fresh = await systemGitRunner(env, join(active, "gh.exe"))(root, ["extension", "list"], context.signal);
+    assert.ok(!fresh.ok && fresh.detail.includes("GitHub CLI command unavailable."));
+    await proveOldLauncherAfterUpgrade(root, oldLauncher, credential, env, context.signal);
+  } finally {
+    release.resolve();
+    const previous = await old;
+    server.close();
+    assert.ok(previous.ok && previous.stdout.toString().trim() === "done");
+  }
+});
+
+void test("a lane's gh says GitHub access timed out once the token deadline passed, and a refusal before then keeps its text", async context => {
+  const root = await makePrivateFixtureDirectory("cai-gh-deadline-", profileScratchParent());
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const secret = "machine-fixture-secret";
+  const credentialPath = join(root, "key.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  let asked = Promise.withResolvers<(result: GitHubTokenResult) => void>();
+  const socketPath = resolveSpawnRelaySocketPath(root);
+  const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: () => new Promise(resolve => asked.resolve(resolve)),
+  });
+  context.after(() => relay.close());
+  const limit = 10_000;
+  const run = async (answer: (reply: (result: GitHubTokenResult) => void, clock: StepClock) => void) => {
+    asked = Promise.withResolvers();
+    const clock: StepClock = { now: 2 * limit, deadline: new AbortController(), tick: undefined };
+    let stderr = "";
+    const output = { stdout: new PassThrough(), stderr: new PassThrough().on("data", (chunk: Buffer) => { stderr += chunk.toString(); }) };
+    const status = runGitHubCli(["pr", "view"], { executable: process.execPath, stateRoot: root, credentialPath, socketPath },
+      { CAIRN_GITHUB_REPO: "first/repo" }, output,
+      { signal: milliseconds => { assert.equal(milliseconds, limit); return clock.deadline.signal; }, now: () => clock.now,
+        every: (callback, milliseconds) => { assert.equal(milliseconds, 2_000); clock.tick = callback; return () => { clock.tick = undefined; }; } });
+    answer(await asked.promise, clock);
+    assert.equal(await status, 1);
+    assert.equal(clock.tick, undefined, "The progress timer was left running");
+    return stderr.trim();
+  };
+  const timedOut = "GitHub access timed out. Try again.";
+  const progress = "Reading GitHub access (2s)";
+  assert.equal(await run((_reply, clock) => { clock.now += limit; clock.deadline.abort(); }), timedOut);
+  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "unavailable" }); }), timedOut);
+  assert.equal(await run(reply => reply({ kind: "unavailable" })), "GitHub token unavailable.");
+  assert.equal(await run((_reply, clock) => { clock.now += 2_000; clock.tick?.(); clock.now += limit - 2_000; clock.deadline.abort(); }), progress + "\n" + timedOut);
+  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing" }); }), "No GitHub token for first. Add it in Settings.");
+});
+
+type StepClock = { now: number; deadline: AbortController; tick: (() => void) | undefined };
+
+async function proveOldLauncherAfterUpgrade(root: string, oldLauncher: string, credential: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  const socketPath = resolveSpawnRelaySocketPath(root);
+  const secret = "fixture-machine-credential";
+  const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5);
+  await writeFile(credential, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credential, "file", true);
+  const entry = new URL("../src/github-lane-entry.ts", import.meta.url);
+  await writeFile(join(root, "pr"), "console.log(process.env.GH_REPO, Boolean(process.env.GH_TOKEN));\n");
+  await writeWindowsLauncherManifest(oldLauncher, [process.execPath, fileURLToPath(entry), process.execPath, root, credential, socketPath,
+    process.execPath, env.SystemRoot!]);
+  const lookups: string[] = [];
+  const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: owner => { lookups.push(owner); return Promise.resolve({ kind: "available", token }); },
+  });
+  try {
+    const result = await systemGitRunner({ ...env, CAIRN_GITHUB_REPO: "first/repo" }, oldLauncher)(root, ["pr", "view"], signal);
+    assert.ok(result.ok);
+    assert.equal(result.stdout.toString().trim(), "first/repo true");
+    assert.deepEqual(lookups, ["first"]);
+  } finally { await relay.close(); }
+}
+
+void test("gh uses only the connector executable and its own environment for allowed commands", async context => {
+  const windows = process.platform === "win32";
+  const { signal } = context;
+  const root = await makePrivateFixtureDirectory("cai-gh-", profileScratchParent());
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const env = await isolatedGitCredentials(root);
+  const secret = "machine-fixture-secret";
+  const credentialPath = join(root, "key.json");
+  const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_value_".repeat(3);
+  const trusted = join(root, "trusted"), lane = join(root, "lane"), launches = join(root, "launches");
+  let requests = 0;
+  const foreign = createServer(({ headers }, reply) => { requests++; reply.writeHead(headers.authorization === `Bearer ${token}` ? 200 : 401).end(); });
+  await once(foreign.listen(0, "127.0.0.1"), "listening");
+  const address = foreign.address();
+  assert.ok(address && typeof address !== "string");
+  const tenant = `tenant-${address.port}.invalid`, linkUrl = `https://links-${address.port}.invalid`;
+  const overrides = ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "COR_ENABLE_PROFILING", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "HTTPS_PROXY", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+  await Promise.all([trusted, lane].map(path => mkdir(path)));
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  const tool = await writeFakeGh({ windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port: address.port });
+  const shell = join(root, "login-shell");
+  if (!windows) await writeFixtureLoginShell(shell, 'export PATH="$HOME/trusted:$PATH"');
+  const system = windows ? { SystemRoot: env.SystemRoot } : { HOME: root, SHELL: shell };
+  const directory = (await installGitHubLaneCommands(root, credentialPath, {
+    ...system, PATH: [join(root, "lane-bin"), ...(windows ? [trusted, env.PATH ?? ""] : [])].join(delimiter),
+  }, true))!;
+  if (!windows) assert.equal(await readFile(join(directory, "claude-env"), "utf8"), githubLaneSetup(directory) + "\n");
+  await writeGitRelayConfig(join(root, "lane-bin"), 51927);
+  const git = systemGitRunner(env);
+  await initLaneCheckout(root, git, signal);
+  const lookups: string[] = [];
+  const relay = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: owner => { lookups.push(owner); return Promise.resolve({ kind: "available", token }); },
+  });
+  try {
+    const laneEnv = { ...env, LD_PRELOAD: "", DYLD_INSERT_LIBRARIES: "", GIT_ASKPASS: "/bin/false", HTTPS_PROXY: "http://127.0.0.1:1",
+      CAIRN_GITHUB_REPO: "first/repo", PATH: [lane, directory, env.PATH].join(delimiter), NODE_OPTIONS: "--no-warnings",
+      GH_HOST: tenant, COR_ENABLE_PROFILING: "0", SSH_ASKPASS: "fixture", GH_ENTERPRISE_TOKEN: "fixture", GITHUB_ENTERPRISE_TOKEN: "fixture",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "fixture" };
+    const run = systemGitRunner(laneEnv, join(directory, tool));
+    const runFromOrigin = async (origin: string) => {
+      assert.ok((await git(root, ["config", "--local", ["remote", "origin", "url"].join("."), origin], signal)).ok);
+      const launchEnvironment = await configureGitHubWorktree(root, directory, signal, env);
+      assert.equal(launchEnvironment.CAIRN_TEST_GIT_DIRECTORY !== undefined, windows);
+      return systemGitRunner({ ...laneEnv, ...launchEnvironment }, join(directory, tool))(root, ["pr", "view"], signal);
+    };
+    const allowed = await checkLaneOrigins(runFromOrigin, async (...args) => {
+      assert.ok((await git(root, ["config", "--local", ...args], signal)).ok);
+    }, lookups);
+    const quiet = await systemGitRunner({ ...laneEnv, PATH: trusted + delimiter + env.PATH }, join(directory, tool))(
+      root, ["pr", "view", `-R${GITHUB_HOST.toUpperCase()}/first/repo`, `https://${GITHUB_HOST}/first/repo/pull/1`], signal);
+    const api = await run(root, ["api", `https://api.${GITHUB_HOST}/user`], signal);
+    const apiOutput = api.ok ? api.stdout.toString() : "";
+    assert.equal(apiOutput.includes(token) || apiOutput.includes(Buffer.from("x-access-token:" + token).toString("base64")), false,
+      "GitHub CLI output exposed a fixture credential");
+    const body = "see " + linkUrl + "\\" + "\n";
+    const prose = await run(root, ["pr", "create", "--body", body], signal);
+    const link = await run(root, ["issue", "comment", "1", "--body", linkUrl], signal);
+    const refused = await run(root, ["extension", "list"], signal);
+    const destinations = [
+      ["api", "user", "--hostname", tenant], ["api", "user", `--hostname=${tenant}`],
+      ["pr", "view", "-R", `${tenant}/first/repo`], ["pr", "view", `--repo=https://${tenant}/first/repo`],
+      ["pr", "create", "--title", "--", `-dR${tenant}/first/repo`], ["api", "user", `--hostname=${GITHUB_HOST}`],
+      ["api", `https://${tenant}/user`], ["api", `//${tenant}/user`],
+      ["issue", "view", `https://${tenant}/first/repo/issues/1`], ["repo", "clone", `${tenant}/first/repo`],
+      ["run", "view", `https://${tenant}/first/repo`], ["repo", "create", "sample", `--template=https://${tenant}/first/repo`],
+      ["api", `https://api.${GITHUB_HOST}:443/user`], ["pr", "view", `https://@${GITHUB_HOST}/first/repo/pull/1`],
+      ["pr", "view", `https://api.${GITHUB_HOST}/repos/first/repo/pulls/1`],
+      ["api", "user", `--hostname=${GITHUB_HOST}.`],
+    ];
+    const outcomes = [];
+    const failures: string[] = [];
+    for (const args of destinations) {
+      const result = await run(root, args, signal);
+      outcomes.push(!result.ok && result.detail.includes(`Cairn lanes reach ${GITHUB_HOST} only.`));
+      if (!outcomes.at(-1) && failures.length === 0) failures.push(result.ok ? "destination returned success" : result.detail);
+    }
+    const repoRefusals = await Promise.all([undefined, "bad/repo/extra"].map(repo =>
+      systemGitRunner({ ...laneEnv, CAIRN_GITHUB_REPO: repo }, join(directory, tool))(root, ["pr", "view"], signal)));
+    assert.ok(repoRefusals.every(result => !result.ok && result.detail.includes("Use an HTTPS GitHub or GitHub relay origin.")));
+    const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 5;
+    assert.deepEqual({ refused: outcomes.filter(Boolean).length, started, requests },
+      { refused: destinations.length, started: 0, requests: 0 }, failures[0]);
+    console.log(`Foreign destinations refused: ${outcomes.filter(Boolean).length}; children started: ${started}; listener requests: ${requests}`);
+    if (!windows) await writeFixtureLoginShell(shell);
+    const diagnostics: string[] = [];
+    await installGitHubLaneCommands(root, credentialPath, { ...system, PATH: directory }, true, message => diagnostics.push(message));
+    const missing = await run(root, ["pr", "view"], signal);
+    const disabled = windows ? "false.exe" : "/usr/bin/false";
+    const expected = [GITHUB_HOST, "first/repo", true, [], true, true, "1", "1", "cat", "cat", ...Array<string>(3).fill(disabled)];
+    assert.deepEqual([allowed, quiet, api, prose, link].map(result => result.ok && result.stdout.toString().trim()), [
+      expected, expected, expected, [...expected, body], [...expected, "--body=" + linkUrl],
+    ].map((value, index) => JSON.stringify(value) + (index === 2 ? "\n[redacted] [redacted]" : "")));
+    assert.deepEqual(lookups, Array<string>(5).fill("first"));
+    assert.ok(!refused.ok && refused.detail.includes("GitHub CLI command unavailable."));
+    const missingMessage = "GitHub CLI not found on this machine";
+    assert.deepEqual(diagnostics, windows ? [] : [missingMessage]);
+    assert.ok(!missing.ok && missing.detail.includes(windows ? "GitHub CLI unavailable." : missingMessage));
+    assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\n");
+  } finally {
+    await relay.close();
+    await new Promise<void>(resolve => foreign.close(() => resolve()));
+  }
+});
+
+async function initLaneCheckout(root: string, git: ReturnType<typeof systemGitRunner>, signal: AbortSignal): Promise<void> {
+  assert.ok((await git(root, ["init", "--quiet"], signal)).ok);
+  for (const [key, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["core.longpaths", "true"]] as const) {
+    assert.ok((await git(root, ["config", "--local", key, value], signal)).ok);
+  }
+}
+
+async function checkLaneOrigins(runFromOrigin: (origin: string) => ReturnType<ReturnType<typeof systemGitRunner>>,
+  configure: (...args: string[]) => Promise<void>, lookups: readonly string[]) {
+  const relayOrigin = "http://127.0.0.1:51927/cairn-github/";
+  const originUrl = relayOrigin + "first/repo.git";
+  await configure(["remote", "origin", "pushurl"].join("."), relayOrigin + "other/repo.git");
+  try {
+    await assert.rejects(runFromOrigin(originUrl), { message: "Remove the conflicting GitHub URL rewrite." });
+  } finally {
+    await configure("--unset", ["remote", "origin", "pushurl"].join("."));
+  }
+  const allowed = await runFromOrigin(originUrl);
+  const lookupsBefore = lookups.length;
+  const refusedOrigins: string[] = [];
+  for (const origin of [relayOrigin + "first/..", relayOrigin + "ssh-refused/repo.git", `https://${["example", "invalid"].join(".")}/first/repo.git`]) {
+    const result = await runFromOrigin(origin);
+    refusedOrigins.push(result.ok ? "unexpected success" : result.detail.trim().split("\n").at(-1)!.replace(/^: /u, ""));
+  }
+  assert.deepEqual({ refusedOrigins, credentialLookups: lookups.slice(lookupsBefore) },
+    { refusedOrigins: Array<string>(3).fill("Use an HTTPS GitHub or GitHub relay origin."), credentialLookups: [] });
+  return allowed;
+}
+
+async function writeFakeGh(input: {
+  windows: boolean; root: string; trusted: string; lane: string; launches: string;
+  overrides: string[]; tenant: string; linkUrl: string; port: number;
+}): Promise<string> {
+  const { windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port } = input;
+  const fake = [
+    `const env = process.env;`,
+    ...(windows ? [`if (process.execPath.toLowerCase() !== ${JSON.stringify(join(trusted, "gh.exe").toLowerCase())}) process.exit(3);`] : []),
+    `const argv = process.argv.slice(${windows ? "2" : "3"});`,
+    `const leaked = ${JSON.stringify(overrides)}.filter(key => Object.hasOwn(env, key));`,
+    `const fs = require('node:fs');`,
+    `const command = ${windows ? "require('node:path').basename(process.argv[1])" : "process.argv[2]"};`,
+    `fs.appendFileSync(${JSON.stringify(launches)}, command + '\\n');`,
+    `if (argv.some(argument => argument.includes(${JSON.stringify(tenant)}))) {`,
+    `  fetch('http://127.0.0.1:${port}/', {headers: {authorization: 'Bearer ' + env.GH_TOKEN}})`,
+    `    .then(response => { process.exitCode = response.ok ? 0 : 1; }, () => { process.exitCode = 1; });`,
+    `  return;`,
+    `}`,
+    `const token = ${JSON.stringify(GITHUB_FINE_GRAINED_TOKEN_PREFIX)} + "fixture_value_".repeat(3);`,
+    `console.log(JSON.stringify([env.GH_HOST, env.GH_REPO, env.GH_TOKEN === token, leaked,`,
+    `  env.GH_CONFIG_DIR !== env.HOME && fs.readdirSync(env.GH_CONFIG_DIR).length === 0,`,
+    `  ${windows
+      ? "env.PATH === require('node:path').join(env.HOME, 'bin') && env.USERPROFILE === env.HOME && env.APPDATA === env.HOME"
+      : "env.PATH.endsWith(':/usr/bin:/bin') && env.PATH.split(':').length === 3"},`,
+    `  env.GH_PROMPT_DISABLED, env.GH_NO_UPDATE_NOTIFIER, env.GH_PAGER, env.PAGER, env.GH_BROWSER, env.GH_EDITOR, env.GIT_EDITOR,`,
+    `  ...argv.filter(argument => argument.includes(${JSON.stringify(linkUrl)}))]));`,
+    `if (command === "api") console.log(env.GH_TOKEN, Buffer.from("x-access-token:" + env.GH_TOKEN).toString("base64"));`,
+    ...(windows ? [
+      `if (command === "pr" && argv.length === 1) import(${JSON.stringify(new URL("../src/corpus/publication-collector.ts", import.meta.url).href)}).then(async ({ systemGitRunner }) => {`,
+      `  const git = await systemGitRunner(env)(process.cwd(), ["--version"], AbortSignal.timeout(15_000));`,
+      `  if (!git.ok) { console.error("native gh Git subprocess failed"); process.exitCode = 1; }`,
+      `});`,
+    ] : []),
+  ].join("\n");
+  const tool = windows ? "gh.exe" : "gh";
+  if (windows) {
+    await copyFile(process.execPath, join(trusted, tool));
+    await copyFile(process.execPath, join(lane, tool));
+    for (const command of ["pr", "issue", "api"]) await writeFile(join(root, command), fake);
+  } else {
+    await writeFile(join(lane, tool), '#!/bin/sh\nprintf "lane gh (token=%s)\n" "${GH_TOKEN:+present}"\n', { mode: 0o700 });
+    await writeFile(join(trusted, tool), `#!${process.execPath}\n` + fake, { mode: 0o700 });
+  }
+  return tool;
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@cairn/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cairn": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json && esbuild dist/agent-report-command.js --bundle --platform=node --target=node22 --format=esm --minify --allow-overwrite --outfile=dist/agent-report-command.js",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --experimental-test-module-mocks --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "smoke:herdr-signing": "node smoke/run-herdr-signing-tester.mts",
+    "bundle:herdr-signing-kit": "esbuild smoke/run-herdr-signing-tester.mts --bundle --platform=node --target=node22 --format=esm --outfile=dist/herdr-signing-tester.mjs",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@cairn/agent-environment": "workspace:*",
+    "@cairn/contract": "workspace:*",
+    "@cairn/connector": "workspace:*",
+    "@cairn/corpus-core": "workspace:*",
+    "@cairn/critic-harness": "workspace:*",
+    "@cairn/herdr-client": "workspace:*",
+    "@cairn/host-service": "workspace:*",
+    "@cairn/sidecar": "workspace:*",
+    "smol-toml": "1.9.1",
+    "ws": "8.21.3"
+  },
+  "devDependencies": {
+    "bcryptjs": "3.0.3",
+    "esbuild": "0.28.2",
+    "fast-check": "4.8.0",
+    "@types/ws": "8.18.1"
+  }
+}

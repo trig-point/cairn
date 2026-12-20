@@ -1,0 +1,75 @@
+{
+  "testInputs": { "uplinkUrl": "wss://uplink.example.test/connector", "corpusRepository": "git@github.com:tester/corpus.git" },
+  "capture": {
+    "machine": "M1",
+    "nodeVersion": "22.22.2",
+    "recordedAt": "2026-10-19T06:50:31.377Z",
+    "sourceSha256": "85fdb5fdc1a1008f2bfbada090636f91209cc724ace1a722b60cb2d0e7b75af6",
+    "fields": "selected non-secret response fields",
+    "identifiersReplaced": true,
+    "createdAndAdopted": {
+      "dns": 2,
+      "access": 1
+    },
+    "verifiedDeleted": {
+      "policy": 1,
+      "access": 1,
+      "dns": 2,
+      "tunnel": 1
+    }
+  },
+  "dns": {
+    "id": "023e105f4ecef8ad9ca31a8372d0c353",
+    "type": "CNAME",
+    "name": "browser.example.test",
+    "content": "11111111-2222-4333-8444-555555555555.cfargotunnel.com",
+    "proxied": true,
+    "comment": "cairn-setup test-host"
+  },
+  "app": {
+    "id": "22222222-3333-4444-8555-666666666666",
+    "name": "Cairn (browser.example.test)",
+    "type": "self_hosted",
+    "domain": "browser.example.test",
+    "aud": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "allowed_idps": [
+      "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    ],
+    "destinations": [
+      {
+        "type": "public",
+        "uri": "browser.example.test"
+      }
+    ],
+    "self_hosted_domains": [
+      "browser.example.test"
+    ]
+  },
+  "policy": {
+    "id": "33333333-4444-4555-8666-777777777777",
+    "name": "cairn-setup test-host",
+    "decision": "allow",
+    "include": [
+      {
+        "email": {
+          "email": "tester@example.test"
+        }
+      }
+    ],
+    "exclude": [],
+    "require": []
+  },
+  "zone": {
+    "id": "22222222222222222222222222222222",
+    "name": "example.test",
+    "status": "active",
+    "type": "full",
+    "account": {
+      "id": "11111111111111111111111111111111"
+    }
+  },
+  "organization": {
+    "name": "example.cloudflareaccess.com",
+    "auth_domain": "test.cloudflareaccess.com"
+  }
+}

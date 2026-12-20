@@ -1,0 +1,538 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Duplex } from "node:stream";
+import test from "node:test";
+import { HerdrDaemonClient, type DaemonRequestOptions } from "@cairn/herdr-client";
+import type { ConnectorActionReplyFrame } from "@cairn/contract/fleet";
+import {
+  ActionExecutor,
+  type ActionControlLink,
+  type ActionDaemonRequestClient,
+  type ActionExecutorOptions,
+  type ActionTimer,
+} from "../src/actions/executor.ts";
+import { readComposer } from "../src/actions/claude-prompt-input.ts";
+import type { PromptAttachmentPort } from "../src/actions/prompt-attachment-store.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { settle } from "./support/settle.mts";
+
+const NODE_ID = "node-a";
+const PANE_ID = "w1K:p1";
+const SESSION_ID = "5b529266-68ee-4cf1-9146-1ef00c34441a";
+const BUDGET_MILLISECONDS = 30_000;
+const REPORT_TEXT = "REPORT cairn-web-cai-2450 DONE artifact=/tmp/report.md [send 0a1b2c3d]";
+const IMAGE_PATH = "/state/prompt-images/a.png";
+const PNG_BASE64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).toString("base64");
+
+function fixture(name: string): string {
+  return readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+}
+
+// Real Claude Code screens: 2.1.293 from the CAI-2506 repro, 2.1.296 captured for CAI-2450.
+const RULE = "─".repeat(60);
+const IDLE_SCREEN = ["❯ an earlier prompt", "", "⏺ done", "", RULE, "❯", RULE, "  cwd │ Ctx: 3%"].join("\n");
+const PERMISSION_SCREEN = fixture("bash-permission-prompt");
+const QUESTION_SCREEN = fixture("claude-single-question-plain");
+const ASK_FORM_SCREEN = fixture("ask-user-question-form");
+const NO_COMPOSER_SCREEN = ["  Claude Code is starting", "", "  Loading configuration"].join("\n");
+// A pane narrowed from 120 to 109 columns before Claude redraws: each old rule wraps onto two lines.
+const WRAPPED_RULE = ["─".repeat(109), "─".repeat(11)];
+const MID_RESIZE_SCREEN = ["❯ an earlier prompt", "", "⏺ done", "", ...WRAPPED_RULE, "❯", ...WRAPPED_RULE, "  cwd │ Ctx: 3%"].join("\n");
+
+type DaemonCall = Readonly<{ method: string; params: Readonly<Record<string, unknown>> }>;
+type ScreenStep = string | Error;
+
+/** Answers agent.get with one agent kind and each pane read with the next scripted screen. */
+class GuardDaemon implements ActionDaemonRequestClient {
+  public readonly calls: DaemonCall[] = [];
+  public agentFailure: Error | undefined;
+  public afterPrompt: (() => void | Promise<void>) | undefined;
+  public recoveryDeadlines: number[] = [];
+  public promptFailure: Error | undefined;
+  /** Runs after agent.get answers, before the screen is read: how a menu opens mid-send. */
+  public afterAgentGet: (() => void) | undefined;
+  /** Replaces the agent record agent.get returns, to model an identity the daemon could not read. */
+  public agentRecord: unknown = undefined;
+  public agentRecordSet = false;
+  public screen: ScreenStep;
+  /** Screens the next pane reads return, in order, before falling back to screen. */
+  public screens: ScreenStep[] = [];
+  private readonly agentKind: string;
+
+  public constructor(agentKind: string, screen: ScreenStep) {
+    this.agentKind = agentKind;
+    this.screen = screen;
+  }
+
+  public request(
+    _nodeId: string,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    _expectedResultType: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<Readonly<Record<string, unknown>>> {
+    if (this.typed() && options.deadline !== undefined) this.recoveryDeadlines.push(options.deadline.atMs);
+    options.onAdmitted?.(7);
+    this.calls.push({ method, params });
+    if (method === "agent.get") {
+      if (this.agentFailure !== undefined) {
+        return Promise.reject(this.agentFailure);
+      }
+      this.afterAgentGet?.();
+      return Promise.resolve({ type: "agent_info", agent: this.agentRecordSet ? this.agentRecord : this.agent() });
+    }
+    if (method === "pane.read") {
+      const screen = this.screens.shift() ?? this.screen;
+      return screen instanceof Error
+        ? Promise.reject(screen)
+        : Promise.resolve({ type: "pane_read", read: { text: screen, truncated: false } });
+    }
+    if (method === "agent.prompt") {
+      return Promise.resolve(this.afterPrompt?.()).then(() => {
+        if (this.promptFailure !== undefined) throw this.promptFailure;
+        return { type: "agent_prompted", agent: this.agent() };
+      });
+    }
+    return Promise.resolve({ type: "ok" });
+  }
+
+  public methods(): string[] {
+    return this.calls.map((call) => call.method);
+  }
+
+  public typed(): boolean {
+    return this.calls.some((call) => call.method === "agent.prompt");
+  }
+
+  private agent(): Readonly<Record<string, unknown>> {
+    return {
+      agent: this.agentKind,
+      pane_id: PANE_ID,
+      terminal_id: "term_fixture",
+      agent_session: { agent: this.agentKind, kind: "id", source: `herdr:${this.agentKind}`, value: SESSION_ID },
+    };
+  }
+}
+
+/** Time the test steps: the earliest live timer fires only once the executor has gone idle. */
+class SteppedTime {
+  public nowMs = 0;
+  private readonly timers: { dueMs: number; callback: () => void; cancelled: boolean }[] = [];
+  public readonly clock = (): number => this.nowMs;
+  public readonly timer: ActionTimer = (callback, delayMs) => {
+    const scheduled = { dueMs: this.nowMs + delayMs, callback, cancelled: false };
+    this.timers.push(scheduled);
+    return () => {
+      scheduled.cancelled = true;
+    };
+  };
+
+  public step(): boolean {
+    const next = this.timers.filter((scheduled) => !scheduled.cancelled).sort((left, right) => left.dueMs - right.dueMs)[0];
+    if (next === undefined) return false;
+    next.cancelled = true;
+    this.nowMs = Math.max(this.nowMs, next.dueMs);
+    next.callback();
+    return true;
+  }
+}
+
+type SendOptions = Readonly<{
+  attachments?: PromptAttachmentPort; platform?: NodeJS.Platform; firstBrief?: string; clock?: () => number; frames?: string[]; diagnostics?: string[];
+  budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
+  verifySubmission?: true;
+  expectedAgent?: { terminalId: string; sessionId: string };
+  beforePrompt?: (executor: ActionExecutor, link: ActionControlLink) => Promise<void>; afterPrompt?: () => Promise<void>;
+}>;
+
+async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, options: SendOptions = {}): Promise<ConnectorActionReplyFrame> {
+  const frames = options.frames ?? [];
+  const link: ActionControlLink = { send: (text: string) => frames.push(text) };
+  const time = options.clock === undefined ? options.time ?? new SteppedTime() : undefined;
+  const executor = new ActionExecutor({
+    nodeId: NODE_ID,
+    platform: options.platform ?? "linux",
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
+    ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
+    ...(options.resizePane === undefined ? {} : { resizePane: options.resizePane }),
+    client: daemon,
+    maxBudgetMilliseconds: BUDGET_MILLISECONDS,
+    maxOutstandingActions: 4,
+    isCurrentLink: (candidate) => candidate === link,
+    ...(options.attachments === undefined ? {} : { promptAttachments: options.attachments }),
+    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string) => options.diagnostics?.push(message) }),
+  });
+  const base = { paneId: PANE_ID, text: options.firstBrief ?? REPORT_TEXT, ...(options.firstBrief === undefined ? {} : { firstClaudeBrief: { sessionId: SESSION_ID, terminalId: "term_fixture" } }) };
+  const prompt = { ...base, ...(options.expectedAgent === undefined ? {} : { expectedAgent: options.expectedAgent }), ...(options.verifySubmission ? { verifySubmission: true as const } : {}) };
+  const withImages = options.attachments === undefined ? prompt : { ...prompt, attachments: [{ data: PNG_BASE64 }] };
+  await options.beforePrompt?.(executor, link);
+  executor.receive({
+    type: "connector.action.request",
+    requestId: "prompt-1",
+    nodeId: NODE_ID,
+    budgetMs: options.budgetMs ?? (options.firstBrief === undefined ? BUDGET_MILLISECONDS : 1999),
+    ...(options.frames === undefined ? {} : { lateReplyGraceMs: 1000 }),
+    fence: 3,
+    daemonGeneration: 7,
+    action: "agent.prompt",
+    payload: guarded ? { ...withImages, composerGuard: true } : withImages,
+  }, link);
+  await options.afterPrompt?.();
+  const replyOf = () => frames
+    .map((frameText) => JSON.parse(frameText) as ConnectorActionReplyFrame)
+    .find((frame) => frame.type === "connector.action.reply" && frame.requestId === "prompt-1");
+  await settle();
+  while (replyOf() === undefined && time?.step() === true) {
+    await settle();
+  }
+  const reply = replyOf();
+  assert.ok(reply !== undefined, "the action replied");
+  return reply;
+}
+
+void test("a bound prompt refuses a replacement terminal or session before typing", async () => {
+  for (const expectedAgent of [{ terminalId: "old", sessionId: SESSION_ID }, { terminalId: "term_fixture", sessionId: "old" }]) {
+    const daemon = new GuardDaemon("codex", IDLE_SCREEN);
+    assert.equal(refusalCode(await sendPrompt(daemon, true, { expectedAgent })), "not-found");
+    assert.equal(daemon.typed(), false);
+  }
+});
+
+function refusalCode(reply: ConnectorActionReplyFrame): string {
+  return reply.outcome === "refused" ? reply.reason.code : `not refused: ${reply.outcome}`;
+}
+
+const hang = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+void test("a text prompt to working Claude reports held or submitted without another Enter", hang, async () => {
+  for (const submission of ["held", "confirmed"] as const) {
+    const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+    daemon.afterPrompt = () => {
+      daemon.screen = submission === "held"
+        ? [RULE, `❯\u00a0${REPORT_TEXT}`, RULE, "esc to interrupt"].join("\n")
+        : [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE, "esc to interrupt"].join("\n");
+    };
+    const diagnostics: string[] = [];
+    const reply = await sendPrompt(daemon, false, { verifySubmission: true, budgetMs: 1999, diagnostics });
+    assert.equal(reply.outcome, "ok");
+    assert.deepEqual(reply.result, { accepted: true, submission });
+    assert.equal(reply.executionDurationMs, submission === "held" ? 700 : 100);
+    assert.equal(daemon.calls.filter(({ method }) => method === "agent.prompt" || method === "pane.send_keys").length, 1);
+    assert.ok(diagnostics.some((line) => line.includes(`pane=${PANE_ID} submission=${submission === "held" ? "still-in-box" : "submitted"}`)));
+    assert.ok(diagnostics.every((line) => !line.includes(REPORT_TEXT)));
+  }
+});
+
+void test("text submission is unconfirmed without the baseline terminal identity", hang, async () => {
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  daemon.agentRecordSet = true;
+  daemon.agentRecord = { agent: "claude", pane_id: PANE_ID, agent_session: { agent: "claude", value: SESSION_ID } };
+  daemon.afterPrompt = () => { daemon.screen = [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE].join("\n"); };
+  const reply = await sendPrompt(daemon, false, { verifySubmission: true, budgetMs: 1999 });
+  assert.equal(reply.outcome, "ok");
+  assert.deepEqual(reply.result, { accepted: true, submission: "unconfirmed" });
+});
+
+function socketDaemon(peer: GuardDaemon, time: SteppedTime, beforeReply: (method: string) => void): HerdrDaemonClient {
+  const daemon = new HerdrDaemonClient({
+    nodeId: NODE_ID, stateFeedUrl: "unix:///prompt-test", callDeadlineMs: BUDGET_MILLISECONDS,
+    maxReplyFrameBytes: 65_536, clock: time.clock,
+    socketFactory: () => {
+      const socket = new Duplex({
+        read() {},
+        write(frame: Buffer, _encoding, done) {
+          const { id, method, params } = JSON.parse(frame.toString()) as { id: string; method: string; params: DaemonCall["params"] };
+          beforeReply(method);
+          const reply = method === "ping" ? Promise.resolve({ type: "pong", protocol: 22 }) : peer.request(NODE_ID, method, params, "");
+          void reply.then((result) => {
+            socket.push(`${JSON.stringify({ id, result })}\n`);
+            done();
+          }, done);
+        },
+      });
+      queueMicrotask(() => socket.emit("connect"));
+      return socket;
+    },
+  });
+  daemon.setFeedGeneration(7);
+  return daemon;
+}
+
+void test("a slow Claude baseline read still lets a single text send be confirmed", hang, async (context) => {
+  const time = new SteppedTime();
+  const peer = new GuardDaemon("claude", IDLE_SCREEN);
+  peer.afterPrompt = () => { peer.screen = [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE].join("\n"); };
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const daemon = socketDaemon(peer, time, (method) => {
+    if (!peer.typed() && (method === "agent.get" || method === "pane.read")) {
+      const elapsedMs = method === "agent.get" ? 250 : 125;
+      time.nowMs += elapsedMs;
+      context.mock.timers.tick(elapsedMs);
+    }
+  });
+  const reply = await sendPrompt(daemon, false, { verifySubmission: true, budgetMs: 1999, time });
+  assert.equal(reply.outcome, "ok");
+  assert.deepEqual(reply.result, { accepted: true, submission: "confirmed" });
+  assert.deepEqual(peer.methods(), ["agent.get", "pane.read", "agent.prompt", "agent.get", "pane.read"]);
+});
+
+void test("late Claude text confirmation reconciles an expired send without another Enter", hang, async () => {
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  const time = new SteppedTime();
+  const frames: string[] = [];
+  const write = Promise.withResolvers<void>();
+  daemon.afterPrompt = () => write.promise;
+  const reply = await sendPrompt(daemon, false, { verifySubmission: true, budgetMs: 1999, time, frames });
+  assert.equal(reply.outcome, "unknown");
+  daemon.screen = [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE].join("\n");
+  write.resolve();
+  await settle();
+  while (frames.length < 2 && time.step()) await settle();
+  const late = JSON.parse(frames[1] ?? "null") as ConnectorActionReplyFrame | null;
+  assert.equal(late?.outcome, "ok");
+  assert.deepEqual(late.result, { accepted: true, submission: "confirmed" });
+  assert.equal(daemon.methods().includes("pane.send_keys"), false);
+});
+
+void test("a Claude prompt reply inside the reply reserve can still be confirmed before the deadline", hang, async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const submittedScreen = [`❯ ${REPORT_TEXT}`, "", RULE, "❯", RULE].join("\n");
+  const heldScreen = [RULE, `❯\u00a0${REPORT_TEXT}`, RULE, "esc to interrupt"].join("\n");
+  for (const { readMs, screen, expectedOutcomes, submission } of [
+    { readMs: 0, screen: submittedScreen, expectedOutcomes: ["ok"], submission: "confirmed" },
+    { readMs: 0, screen: heldScreen, expectedOutcomes: ["ok"], submission: "unconfirmed" },
+    { readMs: 199, screen: submittedScreen, expectedOutcomes: ["unknown", "ok"], submission: "unconfirmed" },
+  ]) {
+    const time = new SteppedTime();
+    const peer = new GuardDaemon("claude", IDLE_SCREEN);
+    const frames: string[] = [];
+    const daemon = socketDaemon(peer, time, (method) => {
+      const elapsedMs = method === "agent.prompt" ? 1800 : method === "pane.read" && peer.typed() ? readMs : 0;
+      time.nowMs += elapsedMs;
+      context.mock.timers.tick(elapsedMs);
+    });
+    peer.afterPrompt = () => { peer.screen = screen; };
+    await sendPrompt(daemon, false, { verifySubmission: true, budgetMs: 1999, time, frames });
+    const replies = frames.map((frame) => JSON.parse(frame) as ConnectorActionReplyFrame);
+    assert.deepEqual(replies.map((reply) => reply.outcome), expectedOutcomes);
+    const finalReply = replies.at(-1);
+    assert.equal(finalReply?.outcome, "ok");
+    assert.deepEqual(finalReply.result, { accepted: true, submission });
+    assert.deepEqual(peer.methods(), ["agent.get", "pane.read", "agent.prompt", "agent.get", "pane.read"]);
+  }
+});
+
+void test("a guarded prompt over a permission prompt or a question refuses with nothing typed", hang, async () => {
+  for (const screen of [PERMISSION_SCREEN, QUESTION_SCREEN, ASK_FORM_SCREEN]) {
+    const daemon = new GuardDaemon("claude", screen);
+    assert.equal(refusalCode(await sendPrompt(daemon, true)), "prompt-menu-open");
+    assert.equal(daemon.typed(), false);
+  }
+});
+
+void test("a menu that opens after the agent check is still seen by the read just before typing", hang, async () => {
+  const boundAgent = { terminalId: "term_fixture", sessionId: SESSION_ID };
+  for (const expectedAgent of [undefined, boundAgent]) {
+    const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+    const time = new SteppedTime();
+    daemon.afterAgentGet = () => {
+      time.nowMs += 1;
+      if (time.nowMs === (expectedAgent === undefined ? 1 : 2)) daemon.screen = PERMISSION_SCREEN;
+    };
+    assert.equal(refusalCode(await sendPrompt(daemon, true, { time, ...(expectedAgent === undefined ? {} : { expectedAgent }) })), "prompt-menu-open");
+    assert.equal(daemon.typed(), false);
+  }
+});
+
+void test("a Claude screen with no recognisable composer refuses as unconfirmed, not as a menu", hang, async () => {
+  const daemon = new GuardDaemon("claude", NO_COMPOSER_SCREEN);
+  assert.equal(refusalCode(await sendPrompt(daemon, true)), "prompt-composer-unconfirmed");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a prompt whose first read lands mid-redraw after a resize is typed once the composer reads ready", hang, async () => {
+  assert.equal(readComposer(MID_RESIZE_SCREEN), "unconfirmed");
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  daemon.screens = [MID_RESIZE_SCREEN, MID_RESIZE_SCREEN];
+  const diagnostics: string[] = [];
+  const reply = await sendPrompt(daemon, true, { budgetMs: 1998, diagnostics });
+  assert.equal(reply.outcome, "ok");
+  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "pane.read", "pane.read", "agent.prompt"]);
+  assert.ok(diagnostics.some((line) => line.includes("guard=ready reads=3 outcome=ok")));
+});
+
+void test("a pane that never shows a composer is refused as unconfirmed inside its budget with nothing typed", hang, async () => {
+  const time = new SteppedTime();
+  const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
+  const reply = await sendPrompt(daemon, true, { budgetMs: 1998, time });
+  assert.equal(refusalCode(reply), "prompt-composer-unconfirmed");
+  assert.equal(daemon.typed(), false);
+  assert.ok(daemon.methods().filter((method) => method === "pane.read").length > 1);
+  assert.ok(time.nowMs < 1998, `refused at ${String(time.nowMs)} ms`);
+});
+
+void test("a prompt admitted while the same pane is resizing reads the screen only after the resize settles", hang, async () => {
+  const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
+  let finishResize = (): void => undefined;
+  let readsDuringResize = -1;
+  const reply = await sendPrompt(daemon, true, {
+    budgetMs: 1998,
+    resizePane: () => new Promise((resolve) => {
+      finishResize = () => resolve({ kind: "applied", geometry: { columns: 109, rows: 20 } });
+    }),
+    beforePrompt: async (executor, link) => {
+      executor.receive({
+        type: "connector.action.request", requestId: "resize-1", nodeId: NODE_ID, budgetMs: 5000, fence: 3, daemonGeneration: 7,
+        action: "pane.resize", payload: { paneId: PANE_ID, columns: 109, rows: 20, occupant: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+      }, link);
+      await settle();
+    },
+    afterPrompt: async () => {
+      await settle();
+      readsDuringResize = daemon.methods().filter((method) => method === "pane.read").length;
+      daemon.screen = IDLE_SCREEN;
+      finishResize();
+    },
+  });
+  assert.equal(readsDuringResize, 0);
+  assert.equal(reply.outcome, "ok");
+  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+});
+
+void test("a guard refusal logs one line with the request, the composer reading, the refusal code and the budget, never the prompt", hang, async () => {
+  const diagnostics: string[] = [];
+  await sendPrompt(new GuardDaemon("claude", NO_COMPOSER_SCREEN), true, { diagnostics });
+  const settledLines = diagnostics.filter((line) => line.includes("agent.prompt settled"));
+  assert.equal(settledLines.length, 1);
+  assert.match(settledLines[0] ?? "", /agent\.prompt settled request=prompt-1 pane=w1K:p1 submission=not-checked guard=unconfirmed reads=\d+ outcome=refused:prompt-composer-unconfirmed cause=ActionRefusalError:prompt-composer-unconfirmed sent=false elapsedMs=\d+ remainingMs=\d+ budgetMs=30000$/u);
+  assert.ok(diagnostics.every((line) => !line.includes(REPORT_TEXT)));
+});
+
+void test("a failed screen read or agent read refuses as unread with nothing typed", hang, async () => {
+  const unreadScreen = new GuardDaemon("claude", new Error("pane read timed out"));
+  assert.equal(refusalCode(await sendPrompt(unreadScreen, true)), "prompt-pane-unread");
+  assert.equal(unreadScreen.typed(), false);
+
+  const unreadAgent = new GuardDaemon("claude", IDLE_SCREEN);
+  unreadAgent.agentFailure = new Error("agent.get failed");
+  assert.equal(refusalCode(await sendPrompt(unreadAgent, true)), "prompt-pane-unread");
+  assert.equal(unreadAgent.typed(), false);
+});
+
+void test("a guarded prompt to a Codex pane types as before, without reading the screen", hang, async () => {
+  const daemon = new GuardDaemon("codex", PERMISSION_SCREEN);
+  assert.equal((await sendPrompt(daemon, true)).outcome, "ok");
+  assert.deepEqual(daemon.methods(), ["agent.get", "agent.prompt"]);
+});
+
+void test("a failure of the typing call itself after the guard passed is unknown, never a guard refusal", hang, async () => {
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  daemon.promptFailure = new Error("daemon connection dropped");
+  const reply = await sendPrompt(daemon, true);
+  assert.equal(reply.outcome, "unknown");
+  assert.equal(daemon.typed(), true);
+});
+
+void test("a menu that opens while the prompt's image is written is still refused, and the image is removed", hang, async () => {
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  const removed: string[][] = [];
+  const attachments: PromptAttachmentPort = {
+    write: () => {
+      daemon.screen = PERMISSION_SCREEN;
+      return Promise.resolve([IMAGE_PATH]);
+    },
+    remove: (paths) => {
+      removed.push([...paths]);
+      return Promise.resolve();
+    },
+    forgetPane: () => Promise.resolve(),
+  };
+  assert.equal(refusalCode(await sendPrompt(daemon, true, { attachments })), "prompt-menu-open");
+  assert.equal(daemon.typed(), false);
+  assert.deepEqual(removed, [[IMAGE_PATH]]);
+});
+
+void test("an agent identity the daemon could not read refuses as unread, not as a non-Claude pane", hang, async () => {
+  for (const record of [null, {}, { agent: 7 }]) {
+    const daemon = new GuardDaemon("claude", PERMISSION_SCREEN);
+    daemon.agentRecordSet = true;
+    daemon.agentRecord = record;
+    assert.equal(refusalCode(await sendPrompt(daemon, true)), "prompt-pane-unread", JSON.stringify(record));
+    assert.equal(daemon.typed(), false, JSON.stringify(record));
+  }
+});
+
+// rewrite-1: the guard acts only on a reading it has positively verified.
+const HISTORY_MENU_WORDS_SCREEN = [
+  "❯ Explain the phrase Do you want to proceed?",
+  "",
+  "⏺ It asks for confirmation before an action, as in a permission prompt that",
+  "  ends with Esc to cancel and lists ❯ 1. Yes and 2. No.",
+  "",
+  "❯ 1. Pick the first option from this list for me",
+  "",
+  "⏺ done",
+  "",
+  RULE,
+  "❯",
+  RULE,
+  "  cwd │ Ctx: 3%",
+].join("\n");
+
+void test("menu words in the conversation above an idle composer read as ready, not as a menu", hang, async () => {
+  assert.equal(readComposer(HISTORY_MENU_WORDS_SCREEN), "ready");
+  const daemon = new GuardDaemon("claude", HISTORY_MENU_WORDS_SCREEN);
+  assert.equal((await sendPrompt(daemon, true)).outcome, "ok");
+  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+});
+
+void test("a verified non-Claude kind types without a screen read, with or without a matching session", hang, async () => {
+  for (const record of [{ agent: "codex" }, { agent: "codex", agent_session: null }, { agent: "codex", agent_session: { agent: "codex", kind: "id", value: "s" } }]) {
+    const daemon = new GuardDaemon("claude", PERMISSION_SCREEN);
+    daemon.agentRecordSet = true;
+    daemon.agentRecord = record;
+    assert.equal((await sendPrompt(daemon, true)).outcome, "ok", JSON.stringify(record));
+    assert.deepEqual(daemon.methods(), ["agent.get", "agent.prompt"], JSON.stringify(record));
+  }
+});
+
+void test("a Windows Claude first brief still in the same composer gets only one Enter after the PTY ack", hang, async () => {
+  const brief = "Reply with READY in one short sentence. Do not use tools.";
+  const captureRule = "─".repeat(119);
+  const held = [captureRule, `❯\u00a0${brief}`, captureRule, "  ⏵⏵ auto mode on (shift+tab to cycle)                                                      ctrl+g to edit in Notepad"].join("\n");
+  for (const [screen, session, terminal, platform, enters, lineEnding = "\n"] of [
+    [held, SESSION_ID, "term_fixture", "win32", 1, ""],
+    [held, SESSION_ID, "term_fixture", "win32", 1, "\n"],
+    [held, "replacement", "term_fixture", "win32", 0],
+    [held, SESSION_ID, "replacement", "win32", 0],
+    [held, SESSION_ID, "term_fixture", "darwin", 0],
+    [held.replace("one short", "oneshort"), SESSION_ID, "term_fixture", "win32", 0],
+    [QUESTION_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
+    [IDLE_SCREEN, SESSION_ID, "term_fixture", "win32", 0],
+    [new Error("post-ack screen unreadable"), SESSION_ID, "term_fixture", "win32", 0],
+    [`❯ ${brief}\n\n${held}`, SESSION_ID, "term_fixture", "win32", 0],
+  ] as const) {
+    const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+    let elapsed = 0;
+    daemon.afterPrompt = () => {
+      elapsed = 1076;
+      daemon.screen = screen;
+      daemon.agentRecordSet = true;
+      daemon.agentRecord = { agent: "claude", pane_id: PANE_ID, agent_session: { value: session }, terminal_id: terminal };
+    };
+    const reply = await sendPrompt(daemon, true, { firstBrief: brief + lineEnding, platform, clock: () => elapsed });
+    assert.equal(reply.outcome, "ok");
+    assert.ok(daemon.recoveryDeadlines.every(deadline => deadline < 1999));
+    assert.deepEqual(daemon.calls.filter(call => call.method === "agent.prompt").map(call => call.params.text), [brief + lineEnding]);
+    assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), enters ? [["enter"]] : []);
+  }
+  const late = new GuardDaemon("claude", IDLE_SCREEN);
+  const frames: string[] = [];
+  let elapsed = 0;
+  late.afterPrompt = () => { elapsed = 2000; late.screen = held; };
+  await sendPrompt(late, true, { firstBrief: brief, platform: "win32", clock: () => elapsed, frames });
+  const replies = frames.map(frame => JSON.parse(frame) as ConnectorActionReplyFrame).filter(frame => frame.type === "connector.action.reply");
+  assert.deepEqual(replies.map(reply => reply.outcome), ["unknown", "ok"]);
+  assert.deepEqual(late.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+
+});

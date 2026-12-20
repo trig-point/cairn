@@ -1,0 +1,7 @@
+{
+  "capturedFrom": "CAI-2043 plane-services smoke on JETLINER, 2026-09-29T05:37:51.893Z, call 16 (disable)",
+  "operation": "disable",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"disabled\",\"enabled\":false}\r\n",
+  "stderr": ""
+}

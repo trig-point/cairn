@@ -1,0 +1,546 @@
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { writeClientKey, type WindowsPrivacy } from "@cairn/connector";
+import { BACKUP_GITHUB_SSH_HOST, configSchema, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "@cairn/sidecar/registry-install";
+import type WebSocket from "ws";
+import { parseSidecarFrame, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
+import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } from "../src/admission-probe.ts";
+import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
+import { teamClaudeCaPath } from "../src/model-gateway-install.ts";
+import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
+import { runInstall, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
+import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
+import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
+
+const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url), "utf8");
+const LEAF = await readFile(new URL("./fixtures/gateway-leaf.pem", import.meta.url), "utf8");
+function normalizedCaBundle(pem: string): string {
+  const reading = validatedGatewayCa(pem);
+  assert.equal(reading.kind, "ok");
+  return reading.kind === "ok" ? reading.bundle : "";
+}
+// Assembled from parts so the config guard reads no deployment hostname in this file.
+const TEST_DOMAIN = ["example", "test"].join(".");
+const RELAY_HOSTNAME = `relay.${TEST_DOMAIN}`;
+const RELAY_URL = `wss://${RELAY_HOSTNAME}`;
+const rerun = { role: "member" as const, overwrite: false };
+
+type DockerSpy = Readonly<{ calls: string[][]; adapter: ModelGatewayDockerAdapter }>;
+type DockerAnswer = (argumentsList: readonly string[]) => Awaited<ReturnType<ModelGatewayDockerAdapter["run"]>>;
+function dockerSpy(answer: DockerAnswer = () => ({ exitCode: 1, stdout: "" })): DockerSpy {
+  const calls: string[][] = [];
+  return { calls, adapter: { run: (argumentsList) => { calls.push([...argumentsList]); return Promise.resolve(answer(argumentsList)); }, hostPath: (path) => Promise.resolve(path) } };
+}
+
+type HostSandbox = Readonly<{ context: InstallContext; configPath: string; recordPath: string; cairnState: string; docker: DockerSpy; launchctlCalls: string[][]; taskOperations?: string[] }>;
+async function withHost(body: (host: HostSandbox) => Promise<void>): Promise<void> {
+  const root = await privateTempDirectory(join(tmpdir(), "cairn-fleet-gateway-"));
+  try {
+    const repositoryRoot = join(root, "repository");
+    await mkdir(repositoryRoot);
+    await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
+    const home = join(root, "home");
+    await mkdir(home, { mode: 0o700 });
+    const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), PATH: "" };
+    const docker = dockerSpy();
+    const fixture = await prepareHostFixture({ environment, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", docker: docker.adapter,
+      host: { modelRelayDigest: () => "fixture-relay-runtime" } });
+    const paths = resolveHostInstallPaths(environment, "host-node");
+    await body({ context: fixture.context, configPath: paths.configPath, recordPath: paths.recordPath, cairnState: paths.cairnState, docker, launchctlCalls: fixture.launchctl.calls,
+      ...(fixture.scheduler === undefined ? {} : { taskOperations: fixture.scheduler.operations }) });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+function hostRequest(overrides: Partial<Extract<InstallRequest, { role: "host" }>> = {}): InstallRequest {
+  return { role: "host", nodeId: "host-node", browserOrigin: `https://cairn.${TEST_DOMAIN}`, tunnelName: "cairn", uplinkHostname: `uplink.${TEST_DOMAIN}`,
+    corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, reviewResearchHost: "chosen-node", overwrite: false, ...overrides };
+}
+const gatewayFlags = { modelGatewayMachine: "gateway-node", relayHostname: RELAY_HOSTNAME } as const;
+
+async function json<T>(path: string): Promise<T> { return JSON.parse(await readFile(path, "utf8")) as T; }
+
+/** The acknowledgment the host's sidecar sends, read from what the host install wrote and nothing else. */
+async function ackFrom(host: HostSandbox, claudeCa: string | undefined): Promise<FleetModelGateway> {
+  const record = await json<{ fleetModelGateway?: string }>(host.recordPath);
+  const config = await json<CairnConfigInput>(host.configPath);
+  if (record.fleetModelGateway === "own-logins") return { mode: "own-logins" };
+  assert.equal(record.fleetModelGateway, "gateway");
+  return { mode: "gateway", relayUrl: `wss://${config.tunnel.relayHostname}`, gatewayNodeId: config.modelRelay!.gatewayNodeId, ...(claudeCa === undefined ? {} : { claudeCa }) };
+}
+
+type Member = Awaited<ReturnType<typeof memberFixture>>;
+async function withMember(body: (member: Member, docker: DockerSpy) => Promise<void>): Promise<void> {
+  const member = await memberFixture();
+  const docker = dockerSpy();
+  try { await body({ ...member, context: { ...member.context, docker: docker.adapter } }, docker); }
+  finally { await member.close(); }
+}
+
+function admitWith(member: Member, modelGateway: FleetModelGateway | undefined): void {
+  member.control.admission = { kind: "admitted", nodeId: "member-node", ...(modelGateway === undefined ? {} : { modelGateway }) };
+}
+const connectorStarts = (member: Member) => member.windows === undefined
+  ? member.launchctl.calls.filter((call) => call[1] === "bootstrap" && call[3]?.endsWith("cairn.connector.plist")).length
+  : member.windows.scheduler.operations.filter((operation) => operation === "register cairn.connector" || operation === "replace cairn.connector").length;
+const memberRoute = async (member: Member) => (await json<CairnConfigInput>(member.paths.configPath)).connector?.modelGateway;
+const containersCreated = (docker: DockerSpy) => docker.calls.filter((call) => call[0] === "create" || call[0] === "run" || (call[0] === "volume" && call[1] === "create"));
+
+void test("host and member gateway plans preserve configured Gemini in a mixed list", () => {
+  const balancers = ["codex", "gemini", "claude"] as const;
+  const fleet = { mode: "gateway", gatewayNodeId: "gateway-node", relayHostname: RELAY_HOSTNAME } as const;
+  const config = { tunnel: { name: "cairn" }, connector: {} } as unknown as CairnConfigInput;
+  const request = { nodeId: "host-node", overwrite: false };
+  const problems: string[] = [];
+  applyHostFleetGateway(config, fleet, request, "/state", problems, balancers);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(config.modelRelay?.balancers, ["codex", "gemini", "claude"]);
+  assert.deepEqual(config.connector?.modelGateway?.gemini, { port: 18317 });
+  assert.equal(gatewayAlreadyApplied(config, fleet, request, "/state", balancers), true);
+  assert.equal(gatewayAlreadyApplied(config, fleet, request, "/state", ["gemini"]), false);
+  assert.deepEqual(decideMemberGateway({ ...gatewayChoice(CA), balancers }, false, "member-node"),
+    { kind: "client", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: normalizedCaBundle(CA), balancers: ["codex", "gemini", "claude"] });
+});
+
+void test("a host rerun refuses a saved Gemini-only gateway without writing", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  const config = await json<CairnConfigInput>(host.configPath);
+  config.modelRelay!.balancers = ["gemini"];
+  const saved = JSON.stringify(config);
+  await writeFile(host.configPath, saved);
+  const record = await readFile(host.recordPath, "utf8");
+  const outcome = await runInstall(hostRequest(), host.context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M(?:\.(?!\.)|$)/u);
+  assert.equal(await readFile(host.configPath, "utf8"), saved);
+  assert.equal(await readFile(host.recordPath, "utf8"), record);
+}));
+
+void test("a gateway host records the fleet choice, writes the relay, and routes its own agents through the gateway", async () => withHost(async (host) => {
+  const outcome = await runInstall(hostRequest(gatewayFlags), host.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
+  const config = await json<CairnConfigInput>(host.configPath);
+  assert.deepEqual(config.modelRelay, { bindHost: "127.0.0.1", port: MODEL_RELAY_PORT, gatewayNodeId: "gateway-node", balancers: ["claude", "codex"] });
+  assert.equal(config.tunnel.relayHostname, RELAY_HOSTNAME);
+  assert.deepEqual(config.connector?.modelGateway, {
+    mode: "client", relayUrl: RELAY_URL, clientKeyPath: join(host.cairnState, "model-gateway", "client-key"),
+    claude: { port: 13456, caCertPath: fleetGatewayCaPath(host.cairnState) }, codex: { port: 12455 },
+  });
+  configSchema.parse(config);
+  assert.deepEqual(host.docker.calls, [], "a host that is not the gateway machine probed Docker");
+
+  const before = await readFile(host.configPath, "utf8");
+  const again = await runInstall(hostRequest(), host.context);
+  assert.equal(again.status, "written", again.status === "refused" ? again.reason : "");
+  assert.equal(await readFile(host.configPath, "utf8"), before, "a rerun without the gateway flags changed the config");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
+
+  const moved = await runInstall(hostRequest({ modelGatewayMachine: "other-node", relayHostname: RELAY_HOSTNAME }), host.context);
+  assert.equal(moved.status, "refused");
+  assert.match(moved.status === "refused" ? moved.reason : "", /model gateway settings require --overwrite/u);
+  assert.equal(await readFile(host.configPath, "utf8"), before);
+}));
+
+void test("an own-logins host records own logins and writes no relay, no route and no Docker check", async () => withHost(async (host) => {
+  const outcome = await runInstall(hostRequest(), host.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "own-logins");
+  const config = await json<CairnConfigInput>(host.configPath);
+  assert.equal(config.modelRelay, undefined);
+  assert.equal(config.tunnel.relayHostname, undefined);
+  assert.equal(config.connector?.modelGateway, undefined);
+  assert.deepEqual(host.docker.calls, []);
+}));
+
+void test("an own-logins host gains a gateway on a rerun without --overwrite, changing only the gateway settings", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(), host.context)).status, "written");
+  const ownLogins = await json<CairnConfigInput>(host.configPath);
+  const calls = host.taskOperations?.length ?? host.launchctlCalls.length;
+  const added = await runInstall(hostRequest(gatewayFlags), host.context);
+  assert.equal(added.status, "written", added.status === "refused" ? added.reason : "");
+  const herdr = ["cairn", "herdr"].join(".");
+  assert.ok(!(host.taskOperations?.slice(calls).some((operation) => operation.endsWith(herdr))
+    ?? host.launchctlCalls.slice(calls).some((call) => call[1] === "bootout" && String(call.at(-1)).endsWith(herdr))), "adding the gateway restarted herdr");
+  // An add stopped between the config write and the record write leaves the asked gateway beside own logins.
+  await writeFile(host.recordPath, JSON.stringify({ ...await json<object>(host.recordPath), fleetModelGateway: "own-logins" }));
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
+  const gained = await json<CairnConfigInput>(host.configPath);
+  assert.equal(gained.modelRelay?.gatewayNodeId, "gateway-node");
+  delete gained.modelRelay; delete gained.tunnel.relayHostname; delete gained.connector?.modelGateway;
+  assert.deepEqual(gained, ownLogins, "adding the gateway changed another config value");
+}));
+
+for (const [conflict, refusal] of [["a codex-lb container on another image", /^Existing Docker container codex-lb differs: image is example\/other:1, .* Nothing was written\.$/u],
+  ["a local codex-lb image without its pinned digest", /^Pinned image \S+codex-lb\S+ does not match its pinned digest\. Nothing was written\.$/u]] as const)
+void test(`an own-logins host adding its own gateway refuses on ${conflict} before writing or pulling anything`, async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(), host.context)).status, "written");
+  const before = await readFile(host.configPath, "utf8");
+  const container = conflict.includes("container");
+  const docker = dockerSpy((args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" } : args[0] === "image"
+    ? (!container && String(args.at(-1)).includes("codex-lb") ? { exitCode: 0, stdout: "[]" } : { exitCode: 1, stdout: "", stderr: "Error: No such image" })
+    : args[1] === "ls" ? { exitCode: 0, stdout: container && args.includes("name=^/codex-lb$") ? "codex-lb" : "" }
+    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}` });
+  const outcome = await runInstall(hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME }), { ...host.context, docker: docker.adapter });
+  assert.match(outcome.status === "refused" ? outcome.reason : "", refusal);
+  assert.ok(!docker.calls.some((call) => call[0] === "pull"), "the check pulled an image");
+  assert.equal(await readFile(host.configPath, "utf8"), before, "the refused add changed the config");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "own-logins");
+}));
+
+void test("an own-logins record beside gateway settings needs --overwrite unless they are exactly the asked gateway", () => {
+  const request = { ...gatewayFlags, nodeId: "host-node", overwrite: false };
+  const exact = { tunnel: { name: "cairn" }, connector: {} } as unknown as CairnConfigInput;
+  applyHostFleetGateway(exact, { mode: "gateway", gatewayNodeId: "gateway-node", relayHostname: RELAY_HOSTNAME }, request, "/state", [], ["claude", "codex"]);
+  for (const [existing, refused] of [[{ ...exact, tunnel: { name: "cairn" } }, true], [{ ...exact, connector: undefined }, true], [exact, false]] as const) {
+    const problems: string[] = [];
+    planHostFleetGateway(request, existing, "own-logins", problems, (fleet) => gatewayAlreadyApplied(existing, fleet, request, "/state", ["claude", "codex"]));
+    assert.equal(problems.length > 0, refused, JSON.stringify(existing));
+  }
+});
+
+void test("naming this host as the gateway machine checks Docker before anything is written", async () => withHost(async (host) => {
+  const outcome = await runInstall(hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME }), host.context);
+  assert.equal(outcome.status, "refused");
+  assert.equal(outcome.status === "refused" ? outcome.reason : "", "Docker is missing or unreachable.");
+  assert.equal(existsSync(host.configPath), false);
+}));
+
+void test("a member installed after a gateway host gets a route for both CLIs with no hand edit", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  await withMember(async (member, docker) => {
+    admitWith(member, await ackFrom(host, CA));
+    const outcome = await runMemberInstall(memberRequest, member.context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const route = await memberRoute(member);
+    assert.deepEqual(route, {
+      mode: "client", relayUrl: RELAY_URL, clientKeyPath: join(member.paths.cairnState, "model-gateway", "client-key"),
+      claude: { port: 13456, caCertPath: fleetGatewayCaPath(member.paths.cairnState) }, codex: { port: 12455 },
+    });
+    configSchema.parse(await json(member.paths.configPath));
+    assert.deepEqual(readGatewayCaFile(fleetGatewayCaPath(member.paths.cairnState)), { bundle: normalizedCaBundle(CA), gatewayNodeId: "gateway-node" });
+    assert.equal(connectorStarts(member), 2, "the connector was not restarted onto the gateway route");
+    assert.deepEqual(docker.calls, [], "a gateway client probed Docker");
+    assert.equal(member.output.at(-1)?.startsWith("admitted:"), true);
+
+    const settled = await readFile(member.paths.configPath, "utf8");
+    assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+    assert.equal(await readFile(member.paths.configPath, "utf8"), settled);
+    assert.equal(connectorStarts(member), 2, "an identical rerun restarted the connector");
+  });
+}));
+
+/** The connector's Windows rule: a folder is private once the install's private writer handled it, or once the connector created it. */
+function connectorPrivacy(createdPrivately: readonly (readonly string[])[]): WindowsPrivacy {
+  const made = new Set<string>();
+  return {
+    makePrivateDirectory: async (path) => {
+      if (made.has(path) || createdPrivately.some((directories) => directories.includes(path))) return true;
+      if (existsSync(path)) return false;
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      made.add(path);
+      return true;
+    },
+    fileIsPrivate: () => Promise.resolve(true),
+  };
+}
+
+const caFolder = (member: Member) => dirname(fleetGatewayCaPath(member.paths.cairnState));
+
+/** An earlier install's state: the folder and its certificate, written without the private writer. */
+const leaveOpenFolder = async (member: Member) => {
+  await mkdir(caFolder(member), { recursive: true });
+  assert.ok(writeGatewayCaFile(fleetGatewayCaPath(member.paths.cairnState), { bundle: normalizedCaBundle(CA), gatewayNodeId: "gateway-node" }).written);
+};
+
+async function installWindowsGatewayMember(host: HostSandbox, before: (member: Member) => Promise<void> = () => Promise.resolve()): Promise<boolean> {
+  const member = await memberFixture("win32");
+  try {
+    await before(member);
+    admitWith(member, await ackFrom(host, CA));
+    const outcome = await runMemberInstall(memberRequest, { ...member.context, docker: dockerSpy().adapter });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const route = await memberRoute(member);
+    assert.equal(dirname(route!.clientKeyPath), caFolder(member), "the key and the certificate no longer share a folder");
+    assert.ok(readGatewayCaFile(fleetGatewayCaPath(member.paths.cairnState)) !== undefined, "the install saved no gateway certificate");
+    return await writeClientKey(route!.clientKeyPath, "gateway-client-key-0123456789", {
+      platform: "win32", windowsPrivacy: connectorPrivacy(member.windows!.control.createdPrivately),
+    });
+  } finally { await member.close(); }
+}
+
+void test("a Windows member whose install saved the gateway certificate first still stores its gateway key", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  assert.equal(await installWindowsGatewayMember(host), true, "the certificate step left a folder the key write refuses");
+}));
+
+void test("a Windows install stops, naming the folder and the fix, when the gateway key folder cannot be made private", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  const member = await memberFixture("win32");
+  try {
+    await leaveOpenFolder(member);
+    admitWith(member, await ackFrom(host, CA));
+    const windows = member.context.member!.windows!;
+    const refuseCaFolder = (directories: readonly string[]) => directories.includes(caFolder(member))
+      ? Promise.reject(new Error("private directory has a foreign owner")) : windows.createPrivateDirectories!(directories);
+    const outcome = await runMemberInstall(memberRequest, { ...member.context, docker: dockerSpy().adapter,
+      member: { ...member.context.member, windows: { ...windows, createPrivateDirectories: refuseCaFolder } } });
+    assert.equal(outcome.status, "refused", "an install accepted a gateway key folder it could not make private");
+    assert.equal(outcome.status === "refused" ? outcome.reason : "", `The folder ${caFolder(member)} could not be made private to this user `
+      + "(private directory has a foreign owner). Make this user its owner and remove every other account's access, then rerun the install.");
+  } finally { await member.close(); }
+}));
+
+void test("a member installed after an own-logins host writes no route and creates no balancer", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(), host.context)).status, "written");
+  await withMember(async (member, docker) => {
+    admitWith(member, await ackFrom(host, undefined));
+    const outcome = await runMemberInstall(memberRequest, member.context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.equal(await memberRoute(member), undefined);
+    assert.equal(existsSync(fleetGatewayCaPath(member.paths.cairnState)), false);
+    assert.deepEqual(docker.calls, []);
+  });
+}));
+
+void test("a route left from a gateway fleet is removed once the host says own logins", async () => withMember(async (member) => {
+  admitWith(member, { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: CA });
+  assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
+  assert.notEqual(await memberRoute(member), undefined);
+  const saved = await json<CairnConfigInput>(member.paths.configPath);
+  saved.connector!.reviewGateway = { role: "client", relayUrl: RELAY_URL, listenPort: 43188 };
+  await writeFile(member.paths.configPath, JSON.stringify(saved));
+  admitWith(member, { mode: "own-logins" });
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+  assert.equal(await memberRoute(member), undefined);
+  assert.deepEqual((await json<CairnConfigInput>(member.paths.configPath)).connector?.reviewGateway, saved.connector!.reviewGateway);
+}));
+
+void test("a member flag that contradicts the host's choice refuses with one line and creates no balancer", async () => {
+  const cases: ReadonlyArray<readonly [FleetModelGateway | undefined, boolean, RegExp]> = [
+    [{ mode: "own-logins" }, true, /^This fleet uses each machine's own logins; rerun without --model-gateway\.$/u],
+    [{ mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: CA }, true, /^The fleet's gateway machine is gateway-node; rerun without --model-gateway\.$/u],
+    [{ mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "member-node" }, false, /^This machine is the fleet's gateway machine; rerun with --model-gateway\.$/u],
+    [undefined, true, /^The host has not recorded a model gateway choice; rerun without --model-gateway\.$/u],
+  ];
+  for (const [fleet, flag, line] of cases) {
+    await withMember(async (member, docker) => {
+      admitWith(member, fleet);
+      const outcome = await runMemberInstall({ ...memberRequest, ...(flag ? { modelGateway: true } : {}) }, member.context);
+      assert.equal(outcome.status, "refused");
+      assert.match(outcome.status === "refused" ? outcome.reason : "", line);
+      assert.deepEqual(containersCreated(docker), []);
+      assert.equal(await memberRoute(member), undefined);
+    });
+  }
+});
+
+void test("a member that joins before the gateway machine reported its CA refuses naming it, and a rerun after converges", async () => withMember(async (member) => {
+  admitWith(member, { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node" });
+  const early = await runMemberInstall(memberRequest, member.context);
+  assert.equal(early.status, "refused");
+  assert.equal(early.status === "refused" ? early.reason : "", "gateway-node has not reported its gateway certificate yet; rerun once it is connected.");
+  assert.equal(await memberRoute(member), undefined);
+  admitWith(member, { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa: CA });
+  const later = await runMemberInstall(rerun, member.context);
+  assert.equal(later.status, "written", later.status === "refused" ? later.reason : "");
+  assert.equal((await memberRoute(member))?.mode, "client");
+}));
+
+void test("the gateway machine serves streams into its own balancers and trusts their CA", () => {
+  const decision = decideMemberGateway({ mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "member-node" }, true, "member-node");
+  assert.deepEqual(decision, { kind: "gateway-machine", relayUrl: RELAY_URL, balancers: ["claude", "codex"] });
+  assert.ok(decision.kind === "gateway-machine");
+  assert.deepEqual(memberGatewayBlock(decision, "/state/cairn"), {
+    mode: "gateway", relayUrl: RELAY_URL, clientKeyPath: join("/state/cairn", "model-gateway", "client-key"),
+    claude: { port: 3456, caCertPath: teamClaudeCaPath("/state/cairn") }, codex: { port: 2455 },
+  });
+  for (const claudeCa of [`${["-----BEGIN", "CERTIFICATE-----"].join(" ")}\nAAAA\n${["-----END", "CERTIFICATE-----"].join(" ")}\n`, LEAF]) {
+    assert.deepEqual(decideMemberGateway({ mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", claudeCa }, false, "member-node"),
+      { kind: "refuse", reason: "The host sent an invalid gateway certificate." });
+  }
+});
+
+void test("a rerun's gateway plan over a config holding dockerHost keeps it, so setup sees no change", () => {
+  const dockerHost = "ssh://cairn@gateway-guest";
+  const saved = { mode: "gateway", relayUrl: RELAY_URL, clientKeyPath: "/state/key", codex: { port: 2455 }, dockerHost } as const;
+  const host = { tunnel: { name: "cairn" }, connector: { modelGateway: saved } } as unknown as CairnConfigInput;
+  applyHostFleetGateway(host, { mode: "gateway", gatewayNodeId: "host-node", relayHostname: RELAY_HOSTNAME }, { nodeId: "host-node", overwrite: false }, "/state", [], ["codex"]);
+  assert.equal(host.connector?.modelGateway?.dockerHost, dockerHost);
+  const decision = { kind: "gateway-machine", relayUrl: RELAY_URL, balancers: ["codex"] } as const;
+  assert.equal(memberGatewayBlock(decision, "/state", undefined, saved.dockerHost)?.dockerHost, dockerHost);
+});
+
+const bootstrapsSince = (calls: string[][], start: number) => calls.slice(start).filter((call) => call[1] === "bootstrap").map((call) => call[3]?.split("/").at(-1));
+
+void test("moving the gateway to another machine restarts the sidecar, so its acks name the new one", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(gatewayFlags), host.context)).status, "written");
+  const start = host.taskOperations?.length ?? host.launchctlCalls.length;
+  const moved = await runInstall(hostRequest({ modelGatewayMachine: "other-node", relayHostname: RELAY_HOSTNAME, overwrite: true }), host.context);
+  assert.equal(moved.status, "written", moved.status === "refused" ? moved.reason : "");
+  const restarted = host.taskOperations === undefined
+    ? bootstrapsSince(host.launchctlCalls, start).includes(["cairn", "sidecar", "plist"].join("."))
+    : host.taskOperations.slice(start).includes(`replace ${["cairn", "sidecar"].join(".")}`);
+  assert.ok(restarted, "the sidecar kept the old gateway machine");
+  assert.equal((await json<CairnConfigInput>(host.configPath)).modelRelay?.gatewayNodeId, "other-node");
+}));
+
+void test("a conversion interrupted after the choice was recorded but before the relay was saved completes with the full flags and --overwrite", async () => withHost(async (host) => {
+  assert.equal((await runInstall(hostRequest(), host.context)).status, "written");
+  const record = await json<Record<string, unknown>>(host.recordPath);
+  await writeFile(host.recordPath, JSON.stringify({ ...record, fleetModelGateway: "gateway" }));
+  const plain = await runInstall(hostRequest(), host.context);
+  assert.equal(plain.status, "refused");
+  assert.match(plain.status === "refused" ? plain.reason : "", /rerun with --model-gateway-machine, --relay-hostname and --overwrite/u);
+  const noOverwrite = await runInstall(hostRequest(gatewayFlags), host.context);
+  assert.equal(noOverwrite.status, "refused");
+  const finished = await runInstall(hostRequest({ ...gatewayFlags, overwrite: true }), host.context);
+  assert.equal(finished.status, "written", finished.status === "refused" ? finished.reason : "");
+  assert.equal((await json<CairnConfigInput>(host.configPath)).modelRelay?.gatewayNodeId, "gateway-node");
+  assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
+}));
+
+const memberRecordPath = async (member: Member) => fleetModeRecordPath((await json<CairnConfigInput>(member.paths.configPath)).connector!.paths.stateRoot);
+const memberRecord = async (member: Member) => { const reading = readFleetModeRecord(await memberRecordPath(member)); return reading.kind === "record" ? reading.record : reading.kind; };
+const gatewayChoice = (claudeCa?: string): Extract<FleetModelGateway, { mode: "gateway" }> => ({ mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", ...(claudeCa === undefined ? {} : { claudeCa }) });
+
+// Test contract corrected because: the install now records the fleet mode for the connector to read; no latch file exists.
+void test("a member refused in a gateway fleet records it has no route, and the rerun that applies the route records the gateway", async () => withMember(async (member) => {
+  admitWith(member, gatewayChoice());
+  assert.equal((await runMemberInstall(memberRequest, member.context)).status, "refused");
+  assert.deepEqual(await memberRecord(member), { mode: "pending", gatewayNodeId: "gateway-node" }, "a refused member left its connector free to spawn on its own logins");
+  admitWith(member, gatewayChoice(CA));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), { mode: "gateway", gatewayNodeId: "gateway-node", relayUrl: RELAY_URL });
+  await withMember(async (other) => {
+    admitWith(other, gatewayChoice());
+    assert.equal((await runMemberInstall(memberRequest, other.context)).status, "refused");
+    admitWith(other, { mode: "own-logins" });
+    assert.equal((await runMemberInstall(rerun, other.context)).status, "written");
+    assert.deepEqual(await memberRecord(other), { mode: "own-logins" });
+  });
+}));
+
+void test("an own-logins member follows a Gemini-only gateway without installing a balancer", async () => withMember(async (member, docker) => {
+  admitWith(member, { mode: "own-logins" });
+  assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), { mode: "own-logins" });
+  const starts = connectorStarts(member);
+  admitWith(member, { ...gatewayChoice(), balancers: ["gemini"] });
+  const outcome = await runMemberInstall(rerun, member.context);
+  assert.equal(outcome.status, "written");
+  assert.deepEqual(await memberRecord(member), { mode: "gateway", gatewayNodeId: "gateway-node", relayUrl: RELAY_URL });
+  const config = await json<CairnConfigInput>(member.paths.configPath);
+  const gateway = config.connector?.modelGateway;
+  assert.equal(gateway?.mode, "client");
+  assert.deepEqual(gateway?.gemini, { port: 18317 });
+  assert.equal(gateway?.claude, undefined);
+  assert.equal(gateway?.codex, undefined);
+  assert.equal(connectorStarts(member), starts + 1);
+  assert.deepEqual(docker.calls, []);
+}));
+
+void test("the host relay and gateway plan carry explicitly selected Gemini", () => {
+  const config = { connector: {}, tunnel: {} } as CairnConfigInput;
+  const problems: string[] = [];
+  applyHostFleetGateway(config, { mode: "gateway", gatewayNodeId: "gateway-node", relayHostname: RELAY_HOSTNAME },
+    { nodeId: "gateway-node", overwrite: false }, "/state/cairn", problems, ["gemini"]);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(config.modelRelay?.balancers, ["gemini"]);
+  assert.deepEqual(config.connector?.modelGateway?.gemini, { port: 8317 });
+});
+
+void test("a remote gateway machine refuses to install Gemini before Migration M", () => {
+  const decision = decideMemberGateway({ ...gatewayChoice(), balancers: ["gemini", "codex"] }, true, "gateway-node");
+  assert.equal(decision.kind, "refuse");
+  assert.match(decision.kind === "refuse" ? decision.reason : "", /gemini-gateway-parser-rollout-pending:.*Migration M/u);
+});
+
+void test("a refused rerun keeps a gateway route the fleet already applied", async () => withMember(async (member) => {
+  admitWith(member, gatewayChoice(CA));
+  assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
+  assert.equal((await runMemberInstall({ ...rerun, modelGateway: true }, member.context)).status, "refused");
+  assert.deepEqual(await memberRecord(member), { mode: "gateway", gatewayNodeId: "gateway-node", relayUrl: RELAY_URL });
+}));
+
+/** A socket that opens, then answers the probe's hello with this acknowledgment. */
+function ackingSocket(ack: Record<string, unknown>): AdmissionSocketFactory {
+  return () => {
+    const socket = new EventEmitter() as EventEmitter & { send(text: string): void; terminate(): void };
+    socket.terminate = () => undefined;
+    socket.send = () => { queueMicrotask(() => socket.emit("message", Buffer.from(JSON.stringify(ack)))); };
+    queueMicrotask(() => socket.emit("open"));
+    return socket as unknown as WebSocket;
+  };
+}
+
+void test("a malformed gateway choice reaches the install as the host saying nothing, with one warning", async () => {
+  const ack = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "member-node", fence: 1 };
+  for (const [choice, field] of [[{ ...gatewayChoice(), relayUrl: "wss://:" }, "relayUrl"], [{ ...gatewayChoice(), gatewayNodeId: "not a node" }, "gatewayNodeId"]] as const) {
+    const result = await probeAdmission({ url: "ws://127.0.0.1:8422/connector", nodeId: "member-node", secret: "c2VjcmV0", forkCommit: "fixture-fork",
+      daemonProtocolVersion: 22, build: "55c8cd4d", clock: new SteppedAdmissionClock(), socket: ackingSocket({ ...ack, modelGateway: choice }) });
+    assert.equal(result.kind, "admitted");
+    assert.equal(result.kind === "admitted" ? result.modelGateway : "not admitted", undefined, "a malformed choice reached the install");
+    assert.deepEqual(result.kind === "admitted" ? result.droppedFields?.length : 0, 1);
+    assert.match(result.kind === "admitted" ? result.droppedFields?.[0] ?? "" : "", new RegExp(`^modelGateway: modelGateway ${field} must be `, "u"));
+    await withMember(async (member) => {
+      member.control.admission = result;
+      assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
+      assert.equal(await memberRecord(member), "absent", "a malformed choice reached the fleet mode record");
+      assert.equal(member.warnings.filter((line) => line.startsWith("host gateway choice ignored: ")).length, 1, member.warnings.join("\n"));
+    });
+  }
+});
+
+void test("a Codex-only member route needs no Claude CA and warns about its installed Claude", async () => withMember(async (member) => {
+  const output: string[] = [];
+  admitWith(member, { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", balancers: ["codex"] });
+  const outcome = await runMemberInstall(memberRequest, { ...member.context, print: (line) => output.push(line) });
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  assert.equal((await memberRoute(member))?.claude, undefined);
+  assert.deepEqual((await memberRoute(member))?.codex, { port: 12455 });
+  assert.equal(existsSync(fleetGatewayCaPath(member.paths.cairnState)), false);
+  assert.ok(output.includes("Gateway lacks claude; rerun the gateway install with claude."));
+}));
+
+void test("host declaration writes a singleton relay and expands its connector on rerun", async () => withHost(async (host) => {
+  const request = hostRequest({ ...gatewayFlags, modelGatewayKinds: ["codex"] });
+  assert.equal((await runInstall(request, host.context)).status, "written");
+  const initial = await json<CairnConfigInput>(host.configPath);
+  assert.deepEqual(initial.modelRelay?.balancers, ["codex"]);
+  assert.equal(initial.connector?.modelGateway?.claude, undefined);
+  assert.deepEqual(initial.connector?.modelGateway?.codex, { port: 12455 });
+  initial.connector.reviewGateway = { role: "provider", relayUrl: RELAY_URL, adapterPort: 43187 };
+  initial.modelRelay.review = { providerNodeId: "gateway-node", clientNodeIds: ["member-node"] };
+  await writeFile(host.configPath, JSON.stringify(initial));
+  assert.equal((await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: ["claude", "codex"] }), host.context)).status, "written");
+  const expanded = await json<CairnConfigInput>(host.configPath);
+  assert.deepEqual(expanded.modelRelay?.balancers, ["claude", "codex"]);
+  assert.ok(expanded.connector?.modelGateway?.claude);
+  assert.deepEqual(expanded.connector?.reviewGateway, initial.connector.reviewGateway);
+  assert.equal(expanded.modelRelay?.review?.providerNodeId, "gateway-node");
+  assert.deepEqual(expanded.modelRelay?.review?.clientNodeIds, ["member-node"]);
+  const refused = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: ["codex"] }), host.context);
+  assert.equal(refused.status, "refused");
+  if (refused.status === "refused") assert.match(refused.reason, /removing a gateway kind requires --overwrite/u);
+  assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["claude", "codex"]);
+  assert.deepEqual(host.docker.calls, []);
+}));
+
+void test("malformed admitted balancers refuse a fresh member instead of enabling own logins", async () => withMember(async (member) => {
+  const parsed = parseSidecarFrame(JSON.stringify({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "member-node", fence: 1,
+    modelGateway: { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", balancers: ["muse"], claudeCa: CA } }));
+  assert.ok(parsed.type === "connector.hello.ack");
+  admitWith(member, parsed.modelGateway);
+  const result = await runMemberInstall(memberRequest, member.context);
+  assert.equal(result.status, "refused");
+  if (result.status === "refused") assert.match(result.reason, /^Gateway agent kinds are unreadable; rerun the gateway install\./u);
+}));

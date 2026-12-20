@@ -1,0 +1,590 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
+import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
+import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
+import {
+  recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
+  snapshotGitEnvironment, trustedSeatPath, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable,
+  resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, windowsGatewayReason,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+} from "@cairn/critic-harness";
+import { githubOwnerRepositoryKey } from "../backup/git.ts";
+import { emitCommandRun } from "../command-telemetry.ts";
+import { buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { activateReviewAdmission } from "./activate.ts";
+import { defaultSeatTools } from "./default-seat-tools.ts";
+import { readSharedRules } from "./shared-rules.ts";
+import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, verifyApproachReplay,
+  type ApproachOptions } from "./approach.ts";
+import { sampleCalibrationHost } from "./calibration-host.ts";
+import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
+import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
+  type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
+
+type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
+type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
+type Seat = PanelOptions["seats"][number];
+type Billing = PanelEnvelope["billing"];
+type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls">;
+type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
+type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
+  readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
+  readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
+  readonly gitCommand?: string };
+type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
+const maxPromptBytes = 256 * 1024;
+const maxStoredOutput = 1024 * 1024;
+
+function readPrompt(file: string): string {
+  const stat = statSync(file);
+  if (!stat.isFile() || stat.size > maxPromptBytes) throw new Error("Expected a review prompt file of at most 256 KiB");
+  const prompt = readFileSync(file, "utf8");
+  if (!prompt.trim() || Buffer.byteLength(prompt) > maxPromptBytes) throw new Error("Review prompt is empty or too large");
+  return prompt;
+}
+
+function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined, credentialHeaderFile: string | undefined): SeatProviderRoute | undefined {
+  const supported = process.platform === "win32" ? kind === "direct" : process.platform === "darwin" || process.platform === "linux";
+  if (!supported || !baseUrl || !credentialHeaderFile) return undefined;
+  try {
+    credentialEndpoint(kind, baseUrl);
+    return { kind, baseUrl, credentialHeaderFile };
+  } catch {
+    return undefined;
+  }
+}
+
+function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
+  ((...args: string[]) => Promise<string>) & { command?: string } {
+  if (process.platform === "win32") {
+    const command = resolveWindowsReviewGit(repo);
+    if (!command) throw new Error("Trusted Windows Git is unavailable");
+    const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: dirname(command) });
+    const deadline = Date.now() + 10_000;
+    return Object.assign((...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised),
+      { command });
+  }
+  const paths = trustedSeatPath(repo, process.env.PATH);
+  const command = "git";
+  if (!paths.length) throw new Error("Git is unavailable");
+  const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
+  const deadline = Date.now() + 10_000;
+  return (...args: string[]) => checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
+}
+
+async function checkoutSnapshot(repo: string, git: ReturnType<typeof reviewGit>): Promise<Checkout> {
+  if (realpathSync.native(await git("rev-parse", "--show-toplevel")) !== repo) throw new Error("Expected the review checkout root");
+  const headSha = await git("rev-parse", "--verify", "HEAD^{commit}");
+  return { repo, headSha, treeClean: await git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none") === "" };
+}
+
+async function resolveBase(git: ReturnType<typeof reviewGit>, baseRef: string): Promise<string> {
+  await git("check-ref-format", baseRef);
+  return git("rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`);
+}
+
+function requestedBilling(): Billing["requested"] | undefined {
+  const configured = process.env.CRITIC_BILLING;
+  const override = configured ? configured.trim() : undefined;
+  if (override !== undefined && override !== "work" && override !== "personal") {
+    throw new Error("CRITIC_BILLING must be work or personal");
+  }
+  return override;
+}
+
+async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGit> | undefined, routes: ApiRoutes,
+  override: Billing["requested"] | undefined, museBound: boolean): Promise<Billing> {
+  let remote = "";
+  try { remote = await git?.("remote", "get-url", "origin") ?? ""; } catch { /* A checkout can have no origin. */ }
+  const parsedRemote = URL.parse(remote);
+  const workOrg = process.env.CAIRN_WORK_GITHUB_ORG?.trim().toLowerCase();
+  const workRemote = workOrg
+    ? (parsedRemote && !remote.startsWith(`${BACKUP_GITHUB_SSH_HOST}:`)
+      ? ["https:", "http:", "ssh:"].includes(parsedRemote.protocol) && parsedRemote.hostname === BACKUP_GITHUB_SSH_HOST &&
+        parsedRemote.pathname.toLowerCase().startsWith(`/${workOrg}/`)
+      : !/[?#]/u.test(remote) && githubOwnerRepositoryKey(remote)?.startsWith(`${workOrg}/`) === true)
+    : false;
+  const workRoot = process.env.CAIRN_WORK_REPO_ROOT?.trim();
+  const workPath = workRoot ? relative(workRoot, options.repo) : "";
+  const underWorkRoot = Boolean(workRoot) && workPath !== ".." && !workPath.startsWith(`..${sep}`) && !isAbsolute(workPath);
+  const detected = workRemote || underWorkRoot ? "work" : "personal";
+  const chargedPools = git === undefined ? [] : [...new Set(options.seats.filter(seat => (seat.kind !== "muse" || museBound) &&
+    (seat.kind !== "gateway" && seat.kind !== "direct" || routes[seat.kind])).map(seat => seat.pool))];
+  const warnings = override === "personal" && chargedPools.includes("gateway-budget")
+    ? ["Gateway-only seats still draw the work budget."] : [];
+  for (const warning of warnings) process.stderr.write(`${warning}\n`);
+  return {
+    detected, requested: override ?? "work", overridden: override !== undefined, useGateway: override !== "personal", chargedPools,
+    ...(routes.gateway && chargedPools.includes("gateway-budget") ? { gatewayBaseUrl: routes.gateway.baseUrl } : {}), warnings,
+  };
+}
+
+function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchResult {
+  const idleStalls = result.idleStalls && { idleStalls: result.idleStalls };
+  const raw = result.usage;
+  const usage: SeatUsage | null = raw && {
+    inputTokens: raw.inputTokens, outputTokens: raw.outputTokens, cachedInputTokens: raw.cachedInputTokens,
+    reasoningTokens: raw.reasoningTokens, apiCalls: raw.apiCalls, pool,
+    costUsd: null, rateCardId: null, costUnavailable: pool === "dollars" ? "Rate card unavailable" : null,
+  };
+  const providerFinishReason = result.providerFinishReason;
+  if (result.status === "reviewed") {
+    const outcome = classifyCompletedReview(result.review, usage, servedModelIdentity(raw?.servedModel));
+    return { ...idleStalls, timedOut: false, outcome: { ...outcome, providerFinishReason },
+      ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
+  }
+  const { status, reason } = result;
+  const outcome: SeatOutcome = status === "unavailable" || status === "harness_error"
+    ? { status, reason, providerFinishReason } : { status, reason, usage, providerFinishReason };
+  return { ...idleStalls, timedOut: result.timedOut ?? false, outcome, ...(result.unverifiedDrain ? { unverifiedDrain: true } : {}) };
+}
+
+export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
+  operatorRules?: string): Promise<PanelLaunchResult> {
+  if (process.platform === "win32" && seat.kind === "muse") {
+    return { timedOut: false, outcome: { status: "unavailable", reason: "Muse is not qualified on Windows" } };
+  }
+  if (seat.kind !== "direct" && seat.kind !== "gateway") {
+    const expectedLauncher = profile[seat.kind];
+    return launchSignedInReviewSeat({ ...context, kind: seat.kind, expectedLauncher,
+      ...(operatorRules !== undefined && { operatorRules }),
+      ...(seat.kind === "muse" && { museContributorMode: profile.museContributorMode }),
+      ...(seat.kind === "muse" || evidenceDirectory === undefined || expectedLauncher === null ? {} : {
+        observeCredentials: (reading, launcher, at, store) => {
+          if (reviewLauncherFingerprint(launcher) !== expectedLauncher.digest) return;
+          recordReviewCredentials(evidenceDirectory, seat.id, { reading, launcher, at, digest: expectedLauncher.digest,
+            ...(store === undefined ? {} : { store }) });
+        },
+      }),
+      ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}) });
+  }
+  const route = routes[seat.kind];
+  if (!route) {
+    const reason = process.platform === "win32" && seat.kind === "gateway" ? windowsGatewayReason : "Seat credential handoff is unavailable";
+    return { timedOut: false, outcome: { status: "unavailable", reason } };
+  }
+  return mapApiResult(await launchReviewSeat({
+    ...context, targetBranch: options.targetBranch, input: { focus: context.prompt },
+    provider: seat.provider, model: seat.model, route,
+    providerUrls: seat.kind === "gateway" ? { gateway: new URL(route.baseUrl) } : { google: new URL(route.baseUrl) },
+    maxCompletionTokens: seat.tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
+    ...(seat.temperature === undefined ? {} : { temperature: seat.temperature }),
+  }), seat.pool);
+}
+
+function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string): {
+  manifest: Extract<ReviewRunManifest, { mode?: undefined }>; runDir: string; sidecarDir: string;
+} {
+  const runRoot = artifactRoot ?? resolveReviewRunsRoot();
+  const sidecarRoot = artifactRoot ?? options.sidecarDir ?? runRoot;
+  ensureReviewRunDirectory(runRoot);
+  if (sidecarRoot !== runRoot) ensureReviewRunDirectory(sidecarRoot);
+  const runDir = join(runRoot, runId);
+  const sidecarDir = join(sidecarRoot, runId);
+  mkdirSync(runDir, { mode: 0o700 });
+  try {
+    if (sidecarDir !== runDir) mkdirSync(sidecarDir, { mode: 0o700 });
+  } catch (error) {
+    rmSync(runDir, { recursive: true, force: true });
+    throw error;
+  }
+  const manifest: Extract<ReviewRunManifest, { mode?: undefined }> = {
+    runId, repo: options.repo, promptFile: basename(options.promptFile), targetBranch: options.targetBranch,
+    baseRemote: options.baseRemote, startedAt: new Date().toISOString(), pid: process.pid,
+    selectedSeatIds: options.seats.map(seat => seat.id), expectedSeats: options.seats.length,
+    ...(sidecarDir !== runDir ? { sidecarDir } : {}),
+  };
+  writeReviewRunManifest(runDir, manifest);
+  return { manifest, runDir, sidecarDir };
+}
+
+type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
+  artifactRoot?: string; commits?: Commits; profile?: string };
+type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
+
+function failure(error: unknown): ReviewRequestResult {
+  return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
+}
+
+type Commits = { readonly head: string | null; readonly base: string | null };
+
+function providerRoutes(): ApiRoutes {
+  return {
+    gateway: readRoute("gateway", process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE),
+    direct: readRoute("direct", process.env.CAIRN_REVIEW_GOOGLE_BASE_URL, process.env.CAIRN_REVIEW_GOOGLE_HEADER_FILE),
+  };
+}
+
+function panelProfile(options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes) {
+  let repo: string | undefined;
+  try { repo = realpathSync.native(options.repo); } catch { repo = undefined; }
+  const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
+  const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
+  return reviewPanelProfile({
+    seatIds: options.seats.map(seat => seat.id), billing,
+    gatewayUrl: routes.gateway?.baseUrl, directUrl: routes.direct?.baseUrl,
+    codex: repo !== undefined && options.seats.some(seat => seat.kind === "codex")
+      ? resolveReviewExecutable(repo, paths, "codex", options.codexCommand) : undefined,
+    claude: repo !== undefined && options.seats.some(seat => seat.kind === "sonnet" || seat.kind === "conventions")
+      ? resolveReviewExecutable(repo, paths, "claude") : undefined,
+    ...(museRepo !== undefined && { muse: resolveQualifiedMuse(museRepo, paths), museContributorMode: readMuseContributorMode(museRepo) }),
+  });
+}
+
+export function calibrationPanelIdentity(args: string[]) {
+  const options = parseReviewPanelOptions(args);
+  if (options === "help") throw new Error("Expected calibration panel options");
+  const billing = requestedBilling() ?? "work";
+  const profile = panelProfile(options, billing, providerRoutes());
+  return { identity: profile.key, complete: profile.complete, billing, seats: options.seats.map(seat => ({ id: seat.id,
+    route: seat.kind === "direct" || seat.kind === "gateway" ? seat.kind : "host" } as const)) };
+}
+
+export async function runCalibrationPanel(args: string[], identity: string, execution: ReviewExecution & {
+  artifactRoot: string; calibration: string; commits: Commits;
+}, output: (text: string) => void): Promise<number> {
+  if (process.platform === "win32") throw new Error("Review calibration requires macOS or Linux");
+  const options = parseReviewPanelOptions(args);
+  if (options === "help") throw new Error("Expected calibration panel options");
+  return runPanel(options, readPrompt(options.promptFile), output, { ...execution, profile: identity });
+}
+
+async function pinnedCommits(options: PanelOptions): Promise<Commits> {
+  let repo: string;
+  let git: ReturnType<typeof reviewGit>;
+  try { repo = realpathSync.native(options.repo); git = reviewGit(repo); }
+  catch { return { head: null, base: null }; }
+  const baseRef = `refs/remotes/${options.baseRemote}/${options.targetBranch}`;
+  if (options.expectedHead !== undefined) {
+    const snapshot = await checkoutSnapshot(repo, git);
+    if (!snapshot.treeClean) throw new Error("Expected a clean review checkout");
+    return { head: snapshot.headSha, base: await resolveBase(git, baseRef) };
+  }
+  const resolve = async (read: () => Promise<string>) => { try { return await read(); } catch { return null; } };
+  return { head: await resolve(() => git("rev-parse", "--verify", "HEAD^{commit}")),
+    base: await resolve(() => resolveBase(git, baseRef)) };
+}
+
+async function confirmPinnedCheckout(options: PanelOptions, context: { head: string; baseRef: string } | null): Promise<void> {
+  if (options.expectedHead === undefined || context === null) return;
+  const confirmed = await pinnedCommits(options);
+  if (confirmed.head !== context.head || confirmed.base !== context.baseRef) {
+    throw new Error("Review checkout changed during the run");
+  }
+}
+
+function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
+  routes: ApiRoutes, commits: Commits): string {
+  return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
+    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+    options.finalDisposition ?? null, options.sidecarDir ?? null, options.codexCommand ?? null, billing ?? null,
+    routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
+    createHash("sha256").update(prompt).digest("hex"),
+    ...(options.expectedHead === undefined ? [] : [options.expectedHead])])).digest("hex");
+}
+
+/** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
+async function acceptRequest(admission: ReviewAdmission, id: string, profile: string, fingerprint: string,
+  grantSignal: AbortSignal, waitSignal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
+  const began = performance.now();
+  let shown = began;
+  for (;;) {
+    let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
+    if (state.kind === "queued") {
+      try { await admission.grant(id, grantSignal, sampleCalibrationHost); return undefined; }
+      catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
+    }
+    while (state?.kind === "wait") {
+      const elapsed = performance.now() - began;
+      if (elapsed >= timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
+      if (performance.now() - shown >= 2_000) {
+        process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
+        shown = performance.now();
+      }
+      await delay(250, undefined, { signal: waitSignal });
+      state = admission.lookup(id, fingerprint);
+    }
+    if (state?.kind === "finished") return state.result;
+  }
+}
+
+function emit(result: ReviewRequestResult, output: (text: string) => void): number {
+  if (result.stderr) process.stderr.write(`${result.stderr}\n`);
+  if (result.stdout) output(result.stdout);
+  return result.exitCode;
+}
+
+async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
+  routes: ApiRoutes, execution: ReviewExecution) {
+  if (options.mode === "approach") {
+    const root = execution.artifactRoot ?? resolveReviewRunsRoot();
+    const approach = await prepareApproach(options, routes, options.briefHash, root);
+    return {
+      key: approach.key, fingerprint: () => approach.fingerprint,
+      verifyReplay: (result: ReviewRequestResult) => verifyApproachReplay(result, root, options),
+      run: async (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void): Promise<PanelRun> => ({
+        result: await runReservedApproach(options, prompt, root, approach, admission, AbortSignal.any([budget, abort.signal]), () => {
+          unverifiedDrain();
+          abort.abort();
+        }),
+      }),
+    };
+  }
+  const profile = panelProfile(options, billing, routes);
+  let commits = execution.commits;
+  return {
+    key: profile.key,
+    fingerprint: async () => {
+      commits = await pinnedCommits(options);
+      if (options.expectedHead !== undefined && commits.head !== options.expectedHead) {
+        throw new Error("Checkout HEAD differs from --expected-head");
+      }
+      return requestFingerprint(options, prompt, billing, routes, commits);
+    },
+    verifyReplay: undefined,
+    run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
+      runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
+        { isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+          evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
+  };
+}
+
+async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
+  let result = run.result;
+  if (Buffer.byteLength(result.stdout) > maxStoredOutput) result = { exitCode: 2, stdout: "", stderr: "Review result exceeds 1 MiB" };
+  const finalize = () => run.finalize?.(result.exitCode === 0 ? "completed" : "failed");
+  if (pinned) {
+    try { finalize(); }
+    catch (error) { result = failure(new Error("Review run manifest could not be finalized", { cause: error })); }
+  }
+  try { await publish(result); }
+  catch (error) { result = failure(new Error("Review result could not be recorded", { cause: error })); }
+  if (!pinned) {
+    try { finalize(); }
+    catch { process.stderr.write("Review run manifest could not be finalized\n"); }
+  }
+  return result;
+}
+
+async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
+  execution: ReviewExecution): Promise<number> {
+  const billing = options.mode === "approach" ? undefined : requestedBilling();
+  const runId = options.requestId;
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  if (execution.signal?.aborted) stop();
+  execution.signal?.addEventListener("abort", stop, { once: true });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
+  let admission: ReviewAdmission | undefined;
+  let held = false;
+  let drained = true;
+  try {
+    admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
+    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution);
+    if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
+    const ordinaryBudget = execution.calibration === undefined ? AbortSignal.timeout(options.timeoutMs) : undefined;
+    if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
+    else {
+      const fingerprint = await start.fingerprint();
+      const grantSignal = AbortSignal.any([abort.signal, ordinaryBudget!]);
+      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, grantSignal, abort.signal, options.timeoutMs);
+      if (recorded) {
+        start.verifyReplay?.(recorded);
+        process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
+        return emit(recorded, output);
+      }
+    }
+    held = true;
+    const budget = ordinaryBudget ?? AbortSignal.timeout(options.timeoutMs);
+    const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; })
+      .catch((error: unknown) => ({ result: failure(error) }));
+    held = false;
+    const activeAdmission = admission;
+    const result = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
+      result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
+    return emit(result, output);
+  } finally {
+    try { if (held) await admission?.finish(runId, drained); }
+    finally {
+      admission?.close();
+      execution.signal?.removeEventListener("abort", stop);
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.removeListener(signal, stop);
+    }
+  }
+}
+
+function recordedSeatRoute(seat: Seat, routes: ApiRoutes): NonNullable<PanelSeatResult["route"]> {
+  return seat.kind === "gateway" || seat.kind === "direct"
+    ? { kind: seat.kind, baseUrl: routes[seat.kind]?.baseUrl }
+    : { kind: "host" };
+}
+
+export function panelPreparationGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
+  abort: AbortController, windowsPreparation: SeatProcessGate["windowsPreparation"], seat?: string): SeatProcessGate {
+  const gate: SeatProcessGate = start => admission.launch(runId, signal, start, "preparation", seat).catch(error => {
+    if (seat !== undefined) abort.abort(error);
+    throw error;
+  });
+  if (windowsPreparation === undefined) return gate;
+  return Object.assign(settleWindowsGate(gate, "Review preparation failed"), { windowsPreparation });
+}
+
+function settleWindowsGate(gate: SeatProcessGate, failure: string): SeatProcessGate {
+  return async <TResult>(
+    start: (record: (pid: number | undefined) => void) => TResult,
+  ): Promise<Awaited<TResult>> => {
+    const result = await gate(async record => {
+      try { return { ok: true as const, value: await start(record) }; }
+      catch (error) { return { ok: false as const, error }; }
+    });
+    if (result.ok) return result.value;
+    throw result.error instanceof Error ? result.error : new Error(failure, { cause: result.error });
+  };
+}
+
+export function panelSeatGate(admission: Pick<ReviewAdmission, "launch">, runId: string, signal: AbortSignal,
+  abort: AbortController, seat: string, started: () => void): SeatProcessGate {
+  const windows = process.platform === "win32";
+  const gate: SeatProcessGate = action => admission.launch(runId, signal, record => action(pid => {
+    try { record(pid); }
+    catch (error) { if (windows) abort.abort(error); throw error; }
+    if (pid !== undefined) started();
+  }), "seat", seat).catch(error => { abort.abort(error); throw error; });
+  return windows ? settleWindowsGate(gate, "Review seat transport failed") : gate;
+}
+
+async function runReservedPanel(options: PanelOptions, prompt: string,
+  admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
+  billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
+    isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    evidenceDirectory: string | undefined;
+  }): Promise<PanelRun> {
+  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory } = execution;
+  const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
+  const finalize = (terminal: ReviewRunTerminalStatus) => finishReviewRunManifest(runDir, manifest, terminal);
+  const started = performance.now();
+  const signal = AbortSignal.any([budget, abort.signal]);
+  const windows = process.platform === "win32";
+  const windowsPreparation = windows ? {
+    deadline: Date.now() + options.timeoutMs,
+    unverifiedDrain: () => { unverifiedDrain(); abort.abort(); },
+  } : undefined;
+  const admitPreparation = (seat?: string) => panelPreparationGate(admission, runId, signal, abort, windowsPreparation, seat);
+  const preparationGate = calibration || windows ? admitPreparation() : undefined;
+  let settled = 0;
+  const progress = () => process.stderr.write(`Review panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`);
+  const interval = setInterval(progress, 15_000).unref();
+  const calibrationWatcher = calibration ? setInterval(() => {
+    try { admission.assertCalibrationRunning(runId); }
+    catch (error) { abort.abort(error); }
+  }, 250).unref() : undefined;
+  try {
+    let snapshot: Checkout | null = null;
+    let baseCommit: string | undefined;
+    let git: ReturnType<typeof reviewGit> | undefined;
+    const baseRef = `refs/remotes/${options.baseRemote}/${options.targetBranch}`;
+    try {
+      const repo = realpathSync.native(options.repo);
+      git = reviewGit(repo, preparationGate && { signal, gate: preparationGate });
+      snapshot = await checkoutSnapshot(repo, git);
+      baseCommit = await resolveBase(git, baseRef);
+    } catch { /* Missing checkout or base is recorded for every selected seat. */ }
+    // The fingerprint names these commits, so a checkout that moved while queued is not reviewed under it.
+    const moved = commits !== undefined && (snapshot?.headSha !== commits.head || baseCommit !== commits.base);
+    const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
+    const gitCommand = windows ? git?.command : undefined;
+    const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
+      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
+    const seatTools = windows ? { tools: undefined, warnings: ["Optional review tools are unavailable on Windows"] }
+      : await defaultSeatTools(context?.repo, !calibration);
+    const rules = readSharedRules(!calibration);
+    const billed = await billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null);
+    const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
+    const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
+    progress();
+    const pending = new Set(options.seats.map(seat => seat.id));
+    const seatStartedOrFailed = (id: string) => {
+      if (pending.delete(id) && pending.size === 0) {
+        try { admission.endBurst(runId); }
+        catch { process.stderr.write("Review startup remains reserved\n"); }
+      }
+    };
+    const finished = await Promise.allSettled(options.seats.map(async seat => {
+      const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
+      const seatPreparation = admitPreparation(seat.id);
+      const preparation = calibration || windows ? { preparationGate: seatPreparation }
+        : seat.kind === "muse" ? { qualificationGate: seatPreparation } : {};
+      const startedAt = new Date().toISOString();
+      const seatStart = performance.now();
+      let result: PanelLaunchResult;
+      try {
+        const remaining = Math.floor(options.timeoutMs - (seatStart - started));
+        result = context === null
+          ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
+          : remaining < 1
+            ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
+            : await launchSeat(seat, { ...context, timeoutMs: remaining, processGate, ...preparation, ...(seatTools.tools && { tools: seatTools.tools }) },
+            options, routes, profile, evidenceDirectory, rules.text);
+        if (result.unverifiedDrain) {
+          unverifiedDrain();
+          abort.abort();
+          result = { ...result, outcome: { status: "harness_error", reason: "Seat exit unverified" } };
+        }
+      } catch {
+        unverifiedDrain();
+        result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
+      } finally { seatStartedOrFailed(seat.id); }
+      const outcome: PanelSeatResult = { seat, route: recordedSeatRoute(seat, routes), startedAt, durationMs: Math.round(performance.now() - seatStart),
+        durationSource: "measured", ...result, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
+      try { writeSeatSidecar(sidecarDir, outcome); }
+      catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
+      settled += 1;
+      return outcome;
+    }));
+    const results = finished.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    await confirmPinnedCheckout(options, context);
+    const envelope = buildPanelEnvelope(results, {
+      ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
+      sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
+    });
+    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
+    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: "" }, finalize };
+  } catch (error) {
+    return { result: failure(error), finalize };
+  } finally {
+    clearInterval(interval);
+    clearInterval(calibrationWatcher);
+  }
+}
+
+export async function runReviewPanelCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
+  execution: ReviewExecution = {}): Promise<number> {
+  const started = process.hrtime.bigint();
+  let exitCode = 2;
+  try {
+    const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
+    const options = args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args) : parseReviewPanelOptions(args);
+    if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
+    else if (options === "help") {
+      output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
+      exitCode = 0;
+    } else if ("mode" in options) {
+      if (process.platform === "win32") throw new Error("Approach rounds are unavailable on Windows");
+      const brief = readApproachBrief(options.promptFile);
+      exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
+    } else {
+      exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+    }
+  } catch (error: unknown) {
+    process.stderr.write(`cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}\n`);
+  } finally {
+    await emitCommandRun("review-panel", started, exitCode, process.env);
+  }
+  return exitCode;
+}

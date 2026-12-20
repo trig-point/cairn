@@ -1,0 +1,30 @@
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+[0m[1m[2m[48;2;81;84;99m› [0m[48;2;81;84;99mFor a screen-capture fixture, ask me exactly this one short question as plain prose: Which color do you prefer, red or blue? Then finish your turn and wait for my answer. Use no tools and include no other text.   [0m
+[0m[48;2;81;84;99m  After I answer, reply only Noted. and finish your turn without asking another question.                                                                                                                              [0m
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+ 
+[0m[2m• [0mWhich color do you prefer, red or blue?
+ 
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+[0m[1m[2m[48;2;81;84;99m› [0m[48;2;81;84;99mBlue                                                                                                                                                                                                                 [0m
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+ 
+[0m[2m• [0mNoted.
+ 
+[0m[2m  Worked for 18s • 2:16 AM                                                                                                                                                                                             [0m
+ 
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+[0m[1m[2m[48;2;81;84;99m› [0m[48;2;81;84;99mFor a screen-capture fixture, ask me exactly this one short question as plain prose: Which season do you prefer, spring or autumn? Then finish your turn and wait for my answer. Use no tools and include no other   [0m
+[0m[48;2;81;84;99m  text. After I answer, reply only Acknowledged. and finish your turn without asking another question.                                                                                                                 [0m
+[0m[48;2;81;84;99m                                                                                                                                                                                                                       [0m
+ 
+[0m[2m• [0mWhich season do you prefer, spring or autumn?
+[0m[2m[38;2;149;156;183m  └ [0m[1m[38;2;149;156;183mTip:[0m[38;2;149;156;183m Use [0m[1m[38;2;149;156;183m/side[0m[38;2;149;156;183m to start a side conversation in a temporary fork without polluting the main thread.[0m
+ 
+[0m[2m  Worked for 17s • 2:21 AM                                                                                                                                                                                             [0m
+ 
+[0m[48;2;72;76;92m                                                                                                                                                                                                                       [0m
+[0m[1m[48;2;72;76;92m›[0m[48;2;72;76;92m [0m[2m[48;2;72;76;92mAsk Codex to do anything[0m[48;2;72;76;92m                                                                                                                                                                                             [0m
+[0m[48;2;72;76;92m                                                                                                                                                                                                                       [0m
+  [0m[38;2;242;181;144mContext 8% used[0m[38;2;149;156;183m · [0m[38;2;233;144;169mweekly 63% left[0m[38;2;149;156;183m · [0m[38;2;246;226;183mGPT-6.1-Sol xhigh[0m
+  [0m[1m[38;2;198;208;245m?[0m[38;2;149;156;183m for shortcuts[0m                                                                                                                                                                            [0m[38;2;149;156;183m⚠ [0m[38;2;196;167;103m6 warnings[0m[38;2;149;156;183m · [0m[1m[38;2;198;208;245mf2[0m[38;2;149;156;183m to view[0m

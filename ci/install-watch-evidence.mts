@@ -1,0 +1,127 @@
+import { mkdtemp, lstat, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { INSTALL_NOT_STARTED, isSafeAccessCode } from "../packages/journeys/support/install-helper-diagnostic.mts";
+import { installStages, isInstallMachine, isReadyCheck, parseReceiptJson, parseStageReceipt, readInstallBundle, readReceiptFile, type InstallPlatform, type InstallStage, type ReadyCheck } from "../packages/journeys/support/install-stage-receipts.mts";
+import { completeList, confirmedAbsent, idNumber, outside, record, unknownRead, type Command, type Read } from "./outside-read.mts";
+
+export const repository = "trig-point/cairn";
+export const workflow = "install-runs.yml";
+export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
+export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);
+const timestamp = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value) ? Date.parse(value) : NaN;
+const publisherStatuses: ReadonlySet<unknown> = new Set(["queued", "requested", "waiting", "pending", "in_progress", "completed"]);
+
+export type Run = { id: string; harness: string };
+export type Artifact = { name: string; created: number };
+export type Result = { outcome: "passed" | "failed" | "not tested"; stage?: InstallStage; errorCode?: string; check?: ReadyCheck | "producer-completion" };
+type Download = (name: string, file: string) => Promise<unknown>;
+export type Evidence = Read<Result> & { lastStage?: InstallStage };
+
+export async function findSlotBuild(command: Command, start: number): Promise<string> {
+  const query = new URLSearchParams({ sha: "main", until: new Date(start).toISOString(), per_page: "1" });
+  const [build, date] = (await command(["api", `repos/${repository}/commits?${query}`, "--jq", ".[0] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\t");
+  const committed = timestamp(date);
+  if (!sha(build) || !Number.isFinite(committed) || committed > start) throw new Error("MAIN_REF_INVALID");
+  return build;
+}
+
+export async function readPublisherListing(command: Command, endpoint: URL | string, deadline: number): Promise<unknown> {
+  const url = new URL(endpoint);
+  url.searchParams.set("per_page", "100");
+  const jobs = url.pathname.endsWith("/jobs");
+  const field = jobs ? "jobs" : "workflow_runs";
+  const rows = await completeList(command, url.pathname.slice(1) + url.search, field);
+  const textFields = jobs ? ["name"] : ["head_sha", "head_branch", "event"];
+  return { [field]: rows.map(row => {
+    if (!publisherStatuses.has(row.status) || textFields.some(key => typeof row[key] !== "string") || (!jobs && !idNumber(row.run_attempt)))
+      throw new Error("PUBLISHER_INVALID");
+    if (!jobs || row.status !== "completed") return row;
+    if (typeof row.conclusion !== "string") throw new Error("PUBLISHER_INVALID");
+    if (row.name !== "publish" || row.conclusion !== "success") return row;
+    const completed = timestamp(row.completed_at);
+    if (!Number.isFinite(completed)) throw new Error("PUBLISHER_INVALID");
+    return completed <= deadline ? row : { ...row, conclusion: "late" };
+  }) };
+}
+
+export async function findInstallRun(command: Command, date: string, deadline: number,
+  { createdSince }: { createdSince?: string } = {}): Promise<Run | typeof confirmedAbsent> {
+  const query = new URLSearchParams({ branch: "main", event: "workflow_dispatch", per_page: "100" });
+  if (createdSince) query.set("created", `>=${createdSince}`);
+  const path = `repos/${repository}/actions/workflows/${workflow}/runs?${query}`;
+  let earliest: { run: Run; number: number } | undefined;
+  for (const row of await completeList(command, path, "workflow_runs")) {
+    if (typeof row.display_title !== "string" || row.head_branch !== "main" || row.event !== "workflow_dispatch") throw new Error("GITHUB_RUN_INVALID");
+    if (row.display_title !== `Install runs ${date}`) continue;
+    const at = timestamp(row.created_at);
+    if (!idNumber(row.run_number) || !sha(row.head_sha) || !Number.isFinite(at))
+      throw new Error("GITHUB_RUN_INVALID");
+    if (at <= deadline && (!earliest || row.run_number < earliest.number))
+      earliest = { run: { id: String(row.id), harness: row.head_sha }, number: row.run_number };
+  }
+  return earliest?.run ?? confirmedAbsent;
+}
+
+export async function listInstallArtifacts(command: Command, run: Run): Promise<Artifact[]> {
+  return (await completeList(command, `repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts")).map(row => {
+    const created = timestamp(row.created_at);
+    if (typeof row.name !== "string" || !Number.isFinite(created)) throw new Error("GITHUB_ARTIFACT_INVALID");
+    return { name: row.name, created };
+  });
+}
+
+export async function downloadInstallJson(command: Command, run: Run, name: string, filename: string, repo = repository): Promise<unknown> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-install-artifact-"));
+  try {
+    await command(["run", "download", run.id, "--repo", repo, "--name", name, "--dir", directory]);
+    if (filename === "machine.json") {
+      const machine = await readReceiptFile(join(directory, filename));
+      return isInstallMachine(machine) ? (await readInstallBundle(directory, machine))?.receipts : undefined;
+    }
+    const files = await readdir(directory, { withFileTypes: true });
+    if (files.length !== 1 || files[0]?.name !== filename || !files[0].isFile()) return undefined;
+    const file = join(directory, filename);
+    return (await lstat(file)).size <= 4096 ? parseReceiptJson(await readFile(file, "utf8")) : undefined;
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+export async function readInstallEvidence(download: Download, run: Run, artifacts: Artifact[],
+  platform: InstallPlatform, build: string, deadline: number, expired: boolean): Promise<Evidence> {
+  const suffix = `${run.id}-1-${platform}`;
+  const resultName = `install-check-result-${suffix}`, stagePrefix = `install-stage-receipts-${suffix}-`;
+  const matching = artifacts.filter(({ name }) => name === resultName || name.startsWith(stagePrefix));
+  const belongs = (value: Record<string, unknown>) => value.run === run.id && value.attempt === "1" && value.platform === platform && value.build === build;
+  const available = matching.filter(artifact => artifact.created <= deadline);
+  const result = await outside(async () => {
+    if (!matching.length) return confirmedAbsent;
+    if (available.filter(artifact => artifact.name === resultName).length !== 1) return undefined;
+    const value = await download(resultName, "install-result.json");
+    if (record(value) && belongs(value) && value.harness === run.harness) return installResult(value);
+    return undefined;
+  });
+  if (result.kind !== "unknown") return result;
+  if (!expired) return unknownRead;
+  const listed = new Set(available.map(artifact => artifact.name)), bundleName = stagePrefix + "bundle";
+  const bundle = listed.has(bundleName) ? await outside(() => download(bundleName, "machine.json")) : undefined;
+  const bundledReceipts = bundle?.kind === "found" && Array.isArray(bundle.value) ? bundle.value.map(parseStageReceipt) : [];
+  for (const stage of installStages.toReversed()) {
+    if (bundledReceipts.some(item => item?.stage === stage && belongs(item))) return { ...unknownRead, lastStage: stage };
+    const name = stagePrefix + stage;
+    if (!listed.has(name)) continue;
+    const read = await outside(async () => parseStageReceipt(await download(name, `${stage}.json`)));
+    if (read.kind === "found" && read.value.stage === stage && belongs(read.value)) return { ...unknownRead, lastStage: stage };
+  }
+  return unknownRead;
+}
+
+export function installResult({ outcome, stage, check, errorCode }: Record<string, unknown>): Result | undefined {
+  if (stage !== undefined && !stageName(stage)) return undefined;
+  if (outcome === "passed" && stage === undefined && check === undefined && errorCode === undefined) return { outcome };
+  if (outcome === "failed" && stageName(stage) && check === undefined)
+    return { outcome, stage, ...((isSafeAccessCode(errorCode) || errorCode === INSTALL_NOT_STARTED) && { errorCode }) };
+  if (outcome === "not tested" && errorCode === undefined
+    && (check === undefined || (isReadyCheck(check) && stage === "machine-ready") || (check === "producer-completion" && stage === undefined)))
+    return { outcome, ...(stage && { stage }), ...(check && { check }) };
+  return undefined;
+}

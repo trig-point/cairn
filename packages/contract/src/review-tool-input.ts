@@ -1,0 +1,240 @@
+import { z } from "zod";
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
+
+export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
+export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
+const text = z.string().min(1);
+const reviewText = text.refine((value) => value.trim() !== "", { message: "Review text must be nonblank" });
+const trimmedText = z.string().trim().min(1);
+const dateTime = text.refine(isISO8601DateTime, { message: "Expected an ISO-8601 timestamp" });
+const count = z.number().int().nonnegative();
+const price = z.number().nonnegative();
+const verdict = z.enum(["pass", "block", "skipped", "unavailable", "unresolved", "error", "no-op"]);
+const repo = (schema: typeof text) => schema.refine((value) => value !== "__legacy__", {
+  message: 'repo "__legacy__" is reserved for legacy disposition migration',
+});
+
+const usage = z.strictObject({
+  inputTokens: count.nullable(),
+  outputTokens: count.nullable(),
+  cachedInputTokens: count.nullable(),
+  reasoningTokens: count.nullable().default(null),
+  apiCalls: count.nullable().default(null),
+  pool: z.enum(["dollars", "claude-cap", "codex-cap", "grok-subscription", "gateway-budget", "muse-cap"]).nullable().default(null),
+  costUsd: price.nullable().default(null),
+  rateCardId: text.nullable().default(null),
+  costUnavailable: text.nullable().default(null),
+}).refine((value) => value.pool !== "dollars" ||
+  (value.inputTokens !== null && value.outputTokens !== null && value.cachedInputTokens !== null),
+{ message: "dollars usage requires inputTokens, outputTokens and cachedInputTokens" })
+  .refine((value) => (value.costUsd === null) === (value.rateCardId === null),
+    { message: "costUsd and rateCardId must be supplied together" })
+  .refine((value) => value.costUsd === null || (value.pool === "dollars" && value.costUnavailable === null),
+    { message: "A priced seat requires dollar billing and no costUnavailable reason" })
+  .refine((value) => value.pool === null || value.costUsd !== null || value.costUnavailable !== null,
+    { message: "A billed seat requires either costUsd or costUnavailable" });
+
+const provider = { providerFinishReason: z.string().nullable().optional() };
+const metered = { usage: usage.nullable(), usageError: text.optional() };
+const modelEvidence = {
+  observedModel: text.refine((value) => value === value.trim()).optional(),
+  contributorMode: z.boolean().optional(),
+  toolFailureCount: count.optional(),
+};
+const nonReviewVerdict = { verdict: z.null().optional() };
+const reason = { ...nonReviewVerdict, reason: text, ...provider };
+const outcome = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("reviewed"), ...modelEvidence,
+    verdict: z.enum(["SHIP", "HOLD"]).nullable().optional(), text: reviewText, ...provider, ...metered,
+  }).refine((value) => {
+    if (value.verdict === undefined) return true;
+    const { verdict: parsed } = extractMachineVerdict(value.text);
+    return value.verdict === (parsed === "SHIP" || parsed === "HOLD" ? parsed : null);
+  }, { path: ["verdict"], message: "verdict must match the machine verdict extracted from review text" }),
+  z.strictObject({ status: z.enum(["unavailable", ...museRefusalStatuses]), ...reason }),
+  z.strictObject({ status: z.enum(["no_output", "truncated", "eval_void", "config_error"]), ...reason, ...metered }),
+  z.strictObject({
+    status: z.literal("under_delivered"), ...modelEvidence, ...nonReviewVerdict, text: reviewText,
+    announcedCount: count, deliveredCount: count, reason: text, ...provider, ...metered,
+  }).refine((value) => value.deliveredCount <= value.announcedCount, { message: "deliveredCount must not exceed announcedCount" }),
+  z.strictObject({ status: z.literal("harness_error"), ...nonReviewVerdict, reason: text,
+    text: z.string().optional(), ...provider, usageError: text.optional() }),
+]);
+
+export const roundInput = z.strictObject({
+  version: z.number().int().min(1).max(currentEnvelopeVersion).optional(),
+  correlationId: text,
+  repo: repo(text),
+  targetRef: text,
+  pr: z.number().int().positive().optional(),
+  supersedesRoundKey: trimmedText.optional(),
+  changedFiles: z.array(z.string()),
+  selectedSeatIds: z.array(text).optional(),
+  expectedSeats: count.optional(),
+  census: z.array(z.strictObject({
+    seatId: text, outcome, inspected: z.array(text),
+    startedAt: dateTime.optional(), durationMs: count.optional(),
+    durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
+    costUsd: price.nullable().optional(),
+  })).min(1),
+  findings: z.array(z.strictObject({
+    id: text, summary: text, severity: z.enum(["high", "medium", "low"]),
+    locations: z.array(z.string()), foundBy: text, corroboratedBy: z.array(text),
+    assessment: z.enum(["accepted", "false_positive", "hallucination", "unadjudicated"]).optional(),
+  })),
+  verdictsBySeat: z.record(z.string(), verdict).optional(),
+  adjudicator: text.optional(),
+  warnedFamilyIds: z.array(trimmedText).optional(),
+  disposition: z.literal("needs-rewrite").optional(),
+  dispositionReason: trimmedText.optional(),
+  survivingRequirements: trimmedText.optional(),
+  roundVerdict: z.enum(["SHIP", "HOLD"]).optional(),
+});
+
+export const queryInput = z.strictObject({
+  repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
+  roundKey: text.optional(), seat: text.optional(), verdict: verdict.optional(),
+  route: z.enum(["publish", "queue", "suppress"]).optional(),
+  from: text.optional(), to: text.optional(), limit: z.number().int().min(1).max(500).optional(),
+}).refine((filters) => [filters.pr, filters.roundId, filters.roundKey].filter((value) => value !== undefined).length <= 1,
+  { message: "pass at most one of pr, roundId, or roundKey" });
+
+const action = z.enum(dispositionActions);
+const severity = z.enum(dispositionSeverities);
+const optionalPatchText = trimmedText.nullable().optional();
+export const dispositionInput = z.strictObject({
+  repo: repo(trimmedText), clusterKey: trimmedText, action,
+  appliedRemedy: optionalPatchText, failedFixHistory: z.array(trimmedText).nullable().optional(),
+  dismissalReason: optionalPatchText, dismissalExpiresAt: dateTime.nullable().optional(),
+  severityClass: severity.nullable().optional(), familyLabel: optionalPatchText,
+}).refine((value) => value.action === "dismiss"
+  ? value.dismissalReason != null && value.dismissalExpiresAt != null
+  : value.dismissalReason == null && value.dismissalExpiresAt == null,
+{ message: "A dismissal requires a reason and expiry, which are only valid on a dismissal" });
+
+export const dispositionQueryInput = z.strictObject({
+  repo: trimmedText.optional(), clusterKey: trimmedText.optional(), action: action.optional(),
+  severityClass: severity.optional(), familyLabel: trimmedText.optional(), asOf: dateTime.optional(),
+});
+export const familyLabelsInput = z.strictObject({});
+
+export const recurrenceInput = z.strictObject({
+  repo: trimmedText.optional(),
+  from: text.optional(),
+  to: text.optional(),
+  windowDays: z.number().int().min(1).max(3650).optional(),
+}).refine((filters) => filters.from === undefined || filters.windowDays === undefined,
+  { message: "from cannot be combined with windowDays" });
+export const scorecardInput = z.strictObject({
+  repo: text.optional(),
+  seat: text.optional(),
+  from: text.optional(),
+  to: text.optional(),
+});
+
+export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
+  const { from, to } = filters;
+  if (from !== undefined && !isISO8601DateTime(from)) return "from must be an ISO-8601 timestamp";
+  if (to !== undefined && !isISO8601DateTime(to)) return "to must be an ISO-8601 timestamp";
+  if (from !== undefined && to !== undefined && Date.parse(from) > Date.parse(to)) return "from must not be later than to";
+  return undefined;
+}
+export { reviewDateError as recurrenceDateError };
+
+const rowTotals = z.strictObject({
+  reviews: z.number().int(),
+  hits: z.number().int(),
+  misses: z.number().int().nullable(),
+  falsePositives: z.number().int(),
+  hallucinations: z.number().int(),
+  unreachable: z.number().int(),
+});
+
+export const scorecardVerifyInput = z.strictObject({
+  contract: z.strictObject({
+    targetPath: text,
+    rowLabels: z.array(text),
+    blockquoteCount: count,
+    totals: z.record(z.string(), rowTotals),
+    floor: count,
+  }).refine((contract) => contract.rowLabels.every((label) => Object.hasOwn(contract.totals, label)),
+    { message: "contract.totals must hold an entry for every row label" })
+    .describe("The contract returned by review_scorecard_markdown for the emission just written."),
+});
+
+export type RoundFilters = z.infer<typeof queryInput>;
+export type DispositionFilters = z.infer<typeof dispositionQueryInput>;
+export type RecurrenceFilters = z.infer<typeof recurrenceInput>;
+export type RunningTotalsContract = z.infer<typeof scorecardVerifyInput>["contract"];
+export type RunningTotalsRow = RunningTotalsContract["totals"][string];
+
+const batchId = z.number().int().positive();
+const seatList = z.array(text).optional();
+export const backfillInput = z.strictObject({
+  apply: z.boolean().optional(),
+  sourcePaths: z.array(text).min(1).max(10).optional(),
+  supersede: batchId.optional(),
+  acceptWidening: seatList,
+  acceptDroppedSeats: seatList,
+  acceptShortfall: z.array(z.strictObject({ seat: text, reason: trimmedText })).optional(),
+  reactivate: batchId.optional(),
+  list: z.literal(true).optional(),
+  batchId: batchId.optional(),
+  limit: z.number().int().positive().max(500).optional(),
+  offset: z.number().int().nonnegative().optional(),
+}).superRefine((input, context) => {
+  for (const message of backfillModeProblems(input)) context.addIssue({ code: "custom", message });
+});
+export type BackfillInput = z.infer<typeof backfillInput>;
+
+/** Shared mode rule for the fleet wire's operation-ID check and the data host's dispatch. */
+export function backfillMode(input: Readonly<Record<string, unknown>>): "list" | "reactivate" | "apply" | "preview" {
+  if (input.list === true) return "list";
+  if (Object.hasOwn(input, "reactivate") && input.reactivate !== undefined) return "reactivate";
+  return input.apply === true ? "apply" : "preview";
+}
+
+function backfillModeProblems(input: BackfillInput): string[] {
+  const parseFields = [input.sourcePaths, input.supersede, input.acceptWidening, input.acceptDroppedSeats, input.acceptShortfall]
+    .some((value) => value !== undefined);
+  const paging = input.batchId !== undefined || input.limit !== undefined || input.offset !== undefined;
+  const mode = backfillMode(input);
+  if (mode === "list") {
+    return [
+      ...(input.reactivate !== undefined || input.apply !== undefined || parseFields
+        ? ["list mode cannot include parse, apply, or reactivate fields"] : []),
+      ...((input.limit !== undefined || input.offset !== undefined) && input.batchId === undefined
+        ? ["limit and offset require batchId"] : []),
+    ];
+  }
+  if (mode === "reactivate") {
+    return [
+      ...(input.apply !== true ? ["reactivate requires apply: true"] : []),
+      ...(parseFields || paging ? ["reactivate mode cannot include parse or list fields"] : []),
+    ];
+  }
+  return [...(paging ? ["batchId, limit, and offset require list: true"] : []), ...acceptanceProblems(input)];
+}
+
+function acceptanceProblems(input: BackfillInput): string[] {
+  const problems: string[] = [];
+  if (input.acceptWidening !== undefined && input.supersede === undefined) problems.push("acceptWidening requires a supersede");
+  if (input.acceptDroppedSeats !== undefined && (!input.apply || input.supersede === undefined)) {
+    problems.push("acceptDroppedSeats requires an applying supersede");
+  }
+  if (input.acceptShortfall !== undefined && input.supersede === undefined) problems.push("acceptShortfall requires a supersede");
+  for (const [field, seats] of [["acceptWidening", input.acceptWidening], ["acceptDroppedSeats", input.acceptDroppedSeats],
+    ["acceptShortfall", input.acceptShortfall?.map((entry) => entry.seat)]] as const) {
+    if (seats !== undefined && new Set(seats).size !== seats.length) problems.push(`${field} must not contain duplicate seats`);
+  }
+  return problems;
+}
+
+export const judgeRoundInput = z.strictObject({ roundKey: trimmedText, repoRoot: trimmedText, skip: z.boolean().optional() });
+
+export const JUDGE_HANDOFF_ENV = "CAIRN_REVIEW_JUDGE_CREDENTIAL_REF";
+
+export function isJudgeCredentialReference(value: string): boolean {
+  return /^seat-[A-Za-z0-9]{6}$/u.test(value);
+}

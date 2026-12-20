@@ -1,0 +1,81 @@
+import { RATE_LIMIT_FALLBACK_MS } from "./tracked-work-limits.ts";
+
+const HOUR_MS = 60 * 60_000;
+/** Half of Linear's 2,500-request hourly limit; the rest stays for other agents on the key. */
+export const HOURLY_REQUEST_BUDGET = 1_250;
+/** Half of Linear's 3,000,000-point hourly limit, shared by every agent on the key. */
+export const POINTS_BUDGET = 1_500_000;
+/** The costliest measured detail batch, with class label history (Dec 11): what a send counts for until its reply reports a cost. */
+export const RESERVED_SEND_POINTS = 5_760;
+
+/** The most requests one read may send; a follow-up leaves that many untouched each hour, with the same share of the points. */
+export const REQUEST_BUDGET_CEILING = 500;
+const FOLLOW_UP_RESERVE_POINTS = POINTS_BUDGET * REQUEST_BUDGET_CEILING / HOURLY_REQUEST_BUDGET;
+
+/** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
+export type Spend = { readonly at: number; points: number };
+export type Admission = Readonly<{ spend: Spend }> | Readonly<{ refusal: string }>;
+
+/**
+ * The request and point ledger and the cooldown for one Linear user's key, shared by every connection's driver because
+ * Linear counts the hour per user, not per workspace. A send in flight, or one whose reply gave no cost, stays counted
+ * at the reserve.
+ */
+export class LinearQuota {
+  readonly #now: () => Date;
+  #spends: Spend[] = [];
+  #retryAt = 0;
+  #limitStreak = 0;
+
+  constructor(now: () => Date) {
+    this.#now = now;
+  }
+
+  /**
+   * The refusal, or the spend this send now holds. Over the points budget means already past it, as a read's own cap does.
+   * `keepReserve` also refuses a send that would leave less than one follow-up read's reserve, for writes that must never crowd out reads.
+   */
+  admit(keepReserve = false): Admission {
+    const short = keepReserve ? this.#short(1) : null;
+    if (short !== null) return { refusal: short };
+    const now = this.#now().getTime();
+    if (now < this.#retryAt) return { refusal: "rate-limited" };
+    this.#spends = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
+    if (this.#spends.length >= HOURLY_REQUEST_BUDGET) return { refusal: "hourly-request-budget" };
+    if (this.#spends.reduce((sum, spend) => sum + spend.points, 0) > POINTS_BUDGET) return { refusal: "hourly-points-budget" };
+    const spend = { at: now, points: RESERVED_SEND_POINTS };
+    this.#spends.push(spend);
+    return { spend };
+  }
+
+  /** The limit a follow-up read would exceed with the reserve held back, or null. Changes nothing. */
+  headroom(): string | null {
+    return this.#short(0);
+  }
+
+  #short(sends: number): string | null {
+    const now = this.#now().getTime();
+    if (now < this.#retryAt) return "rate-limited";
+    const live = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
+    if (live.length + sends + REQUEST_BUDGET_CEILING > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
+    const points = live.reduce((sum, spend) => sum + spend.points, 0) + sends * RESERVED_SEND_POINTS;
+    return points + FOLLOW_UP_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
+  }
+
+  /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */
+  settle(spend: Spend, points: number | null): void {
+    if (points !== null) spend.points = points;
+  }
+
+  /** Waits `retry-after`, or the fallback without one; each limit in a row doubles the wait, up to one hour. */
+  coolDown(retryAfterSeconds: number | null): void {
+    const base = retryAfterSeconds !== null && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : RATE_LIMIT_FALLBACK_MS;
+    this.#retryAt = Math.max(this.#retryAt, this.#now().getTime() + Math.min(base * 2 ** this.#limitStreak, HOUR_MS));
+    this.#limitStreak += 1;
+  }
+
+  /** A reply that was not limited ends the run of limits. */
+  recovered(): void {
+    this.#limitStreak = 0;
+  }
+}

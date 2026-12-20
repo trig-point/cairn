@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
+
+import { SpawnHandler } from "../src/spawn/index.ts";
+import { pinnedWorkspace } from "./pinned-workspace.mts";
+import { identityHarness, IDENTITY_NODE_ID, until, type IdentityHarness } from "./cairn-agent-id-harness.mts";
+
+const workspace = await pinnedWorkspace();
+after(() => workspace.dispose());
+const REQUESTER = { ownerId: "resume-owner" };
+const ENDED_SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
+
+function spawnMessage(
+  kind: "claude" | "codex",
+  name: string,
+  resumeSessionId?: string,
+): AgentSpawnMessage {
+  return {
+    type: "agent.spawn",
+    requestId: `spawn-${name}`,
+    nodeId: IDENTITY_NODE_ID,
+    name,
+    kind,
+    workingDirectory: workspace.workingDirectory,
+    parentAgentId: null,
+    ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
+  };
+}
+
+function handlerFor(harness: IdentityHarness): SpawnHandler {
+  return new SpawnHandler({
+    machines: { isConnected: () => true },
+    port: harness.port,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    startTimeoutMs: 30_000,
+    readinessTimeoutMs: 20_000,
+    daemonCallTimeoutMs: 10_000,
+    bypassFor: (nodeId) => harness.bypassFor(nodeId),
+    resumeFor: (nodeId) => harness.resumeFor(nodeId),
+    openSessionFor: (nodeId, sessionId) => {
+      const open = harness.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);
+      return open === undefined ? undefined : { name: open.message.name };
+    },
+  });
+}
+
+async function withHarness(
+  sessionFind: ((sessionId: string) => boolean) | undefined,
+  run: (harness: IdentityHarness) => Promise<void>,
+): Promise<void> {
+  const harness = await identityHarness(sessionFind === undefined ? {} : { sessionFind });
+  try {
+    await run(harness);
+  } finally {
+    await harness.stop();
+  }
+}
+
+function errorText(message: ServerMessage): string {
+  return message.type === "error" ? message.message : `not an error: ${JSON.stringify(message)}`;
+}
+
+function spawned(message: ServerMessage): AgentSpawnedMessage {
+  if (message.type !== "agent.spawned") {
+    assert.fail(`not spawned: ${JSON.stringify(message)}`);
+  }
+  return message;
+}
+
+void test("a conversation the feed shows open is refused by name before any pane is made", async () => {
+  await withHarness(() => true, async (harness) => {
+    assert.equal(harness.resumeFor(IDENTITY_NODE_ID), true);
+    const pane = harness.world.resumeElsewhere("claude", ENDED_SESSION);
+    harness.world.rename(pane, "hand-resumed");
+    await until(() => harness.consumer.getRoster().some((entry) => entry.message.sessionId === ENDED_SESSION), "the open conversation in the feed");
+    const response = await handlerFor(harness).handleClientMessage(spawnMessage("claude", "second-copy", ENDED_SESSION), REQUESTER);
+    assert.equal(errorText(response), "Already open in hand-resumed.");
+    assert.equal(harness.world.methods.includes("workspace.create"), false);
+  });
+});
+
+void test("a conversation the machine cannot find is one short line, and the empty pane is closed", async () => {
+  await withHarness(() => false, async (harness) => {
+    const response = await handlerFor(harness).handleClientMessage(spawnMessage("codex", "lost", ENDED_SESSION), REQUESTER);
+    assert.match(errorText(response), /^Conversation not found on node-identity\. \(request=[a-f0-9-]{36}\)$/u);
+    assert.ok(harness.world.methods.includes("pane.close"), harness.world.methods.join(" "));
+    assert.deepEqual(harness.world.startArgs, []);
+  });
+});
+
+void test("resuming the conversation of an agent Cairn started brings back its Cairn agent ID", async () => {
+  await withHarness(() => true, async (harness) => {
+    const handler = handlerFor(harness);
+    const first = spawned(await handler.handleClientMessage(spawnMessage("claude", "first-run"), REQUESTER));
+    const firstArgs = harness.world.startArgs[0] ?? [];
+    const session = firstArgs[firstArgs.indexOf("--session-id") + 1] ?? "";
+    assert.ok(first.cairnAgentId !== undefined && session.length > 0);
+    harness.world.exitAgent(first.paneId);
+    await until(() => !harness.consumer.getRoster().some((entry) => entry.message.sessionId === session), "the ended agent leaving the feed");
+
+    const resumed = spawned(await handler.handleClientMessage(spawnMessage("claude", "second-run", session), REQUESTER));
+    assert.deepEqual(harness.world.startArgs[1], ["--resume", session]);
+    assert.equal(resumed.cairnAgentId, first.cairnAgentId);
+    assert.equal(resumed.cairnAgentIdStatus, "recorded");
+    assert.deepEqual((await harness.records()).map((record) => record.cairnAgentId), [first.cairnAgentId]);
+  });
+});
+
+void test("a resume whose start reply is lost after herdr took it is still opening, and settles from the feed", async () => {
+  await withHarness(() => true, async (harness) => {
+    harness.world.startModes.push("lost-reply");
+    const response = await handlerFor(harness).handleClientMessage(spawnMessage("claude", "slow-history", ENDED_SESSION), REQUESTER);
+    assert.equal(spawned(response).sessionId, ENDED_SESSION);
+  });
+});

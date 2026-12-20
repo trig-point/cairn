@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { findInstallRun, readInstallEvidence, readPublisherListing, repository } from "../ci/install-watch-evidence.mts";
+import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
+import { runInstallTick, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { confirmedAbsent, outside } from "../ci/outside-read.mts";
+import { publisherState } from "../packages/journeys/support/install-build.mts";
+const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
+const unavailable = () => Promise.reject(new Error("HTTP 429"));
+const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
+  published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable, ...extra });
+async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeof watchInstallSlot>, path: string, directory: string) => Promise<void>, date = "2026-11-26") {
+  const directory = await mkdtemp(join(tmpdir(), "install-watch-test-"));
+  try { await work((time, io) => watchInstallSlot(directory, io, () => Date.parse(`${date}T${time.length === 5 ? `${time}:00` : time}Z`)), join(directory, `${date}.json`), directory); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}
+void test("pin and deadline outcomes distinguish absence from unavailable evidence", async () => {
+  const published = async () => (await publisherState(build, { repository, apiUrl: "http://127.0.0.1", token: "" },
+    AbortSignal.abort(), fetch, endpoint => readPublisherListing(args => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
+      ? [{ total_count: 0, jobs: [] }] : [{ total_count: 1, workflow_runs: [
+        { id: 42, status: "invalid", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 },
+      ] }])), endpoint, Infinity))) === "verified";
+  for (const [date, before, deadline, reads, cause] of [
+    ["2026-03-08", "06:59", "07:30", { published: () => Promise.resolve(false) }, "BUILD_UNPUBLISHED"],
+    ["2026-03-08", "06:59", "07:30", { published: unavailable }, "EVIDENCE_UNAVAILABLE"],
+    ["2026-03-08", "06:59", "07:30", { published }, "EVIDENCE_UNAVAILABLE"],
+    ["2026-11-01", "06:00", "07:45", { findRun: unavailable }, "EVIDENCE_UNAVAILABLE"],
+    ["2026-11-26", "06:59", "10:00", { findRun: () => Promise.resolve(run) }, "EVIDENCE_UNAVAILABLE"],
+    ["2026-11-26", "06:59", "07:30", { head: unavailable }, "SLOT_PIN_MISSING"],
+  ] as const) await slot(async tick => {
+    const io = peer({ ...reads, dispatch: () => assert.fail("Dispatch without confirmed absence") });
+    assert.deepEqual([await tick(before, io), (await tick("07:00", io))?.results], [undefined, {}]);
+    assert.partialDeepStrictEqual((await tick(deadline, io))?.results.macos, { alert: "queued", cause });
+  }, date);
+  for (const time of ["07:00:59", "07:01:00", "07:29:59", "07:30:00"]) await slot(async tick => {
+    const saved = await tick(time, peer());
+    assert.equal(saved?.build ?? saved?.results.macos?.cause, time === "07:30:00" ? "SLOT_PIN_MISSING" : build, time);
+  });
+});
+void test("a slot keeps one dispatch claim after any reply", async () => {
+  for (const reply of [undefined, 408, 403, 500, "lost"] as const) await slot(async (tick, path) => {
+    let calls = 0;
+    const io = peer({ dispatch: async () => {
+      if (await readFile(path.replace(/\.json$/u, ".intent"), "utf8") === "") calls++;
+      return reply === "lost" ? Promise.reject(new Error("reply lost")) : reply;
+    } });
+    for (const time of ["07:00", "07:01", "07:40"]) await tick(time, io).catch(() => undefined);
+    const result = (await tick("07:45", io))?.results.macos;
+    assert.deepEqual([calls, result?.cause, result?.errorCode], [1, "RUN_MISSING", reply === 403 ? "DISPATCH_REFUSED" : undefined]);
+  });
+});
+void test("complete pages and validated evidence determine the first run and last stage", async () => {
+  const row = { id: 42, head_sha: run.harness, run_number: 6, display_title: "Install runs 2026-11-26",
+    head_branch: "main", event: "workflow_dispatch", created_at: "2026-11-26T06:59:00Z" };
+  for (const [total_count, date, expected] of [[2, "2026-11-26", { kind: "found", value: run }],
+    [3, "2026-11-26", { kind: "unknown", code: "EVIDENCE_UNAVAILABLE" }], [2, "2026-11-27", { kind: "absent" }]] as const) {
+    const command = () => Promise.resolve(JSON.stringify([{ total_count, workflow_runs: [{ ...row, id: 43, run_number: 7 }] }, { total_count, workflow_runs: [row] }]));
+    assert.deepEqual(await outside(() => findInstallRun(command, date, Infinity)), expected);
+  }
+  const identity = { run: "42", attempt: "1", platform: "macos", build, outcome: "passed" };
+  const artifacts = [{ name: "install-check-result-42-1-macos", created: 100 }, ...["setup", "health", "product-uninstall"]
+    .map((stage, index) => ({ name: `install-stage-receipts-42-1-macos-${stage}`, created: [90, 80, 101][index]! }))];
+  for (const check of ["desktop-session", "bad code", "HTTP 429", "no match"]) {
+    const download = async (_name: string, file: string) => file === "install-result.json"
+      ? check === "HTTP 429" ? unavailable() : { ...identity, harness: run.harness, outcome: "not tested", stage: "machine-ready", check }
+      : { ...identity, image: "image", instance: "guest", stage: file.slice(0, -5) };
+    assert.deepEqual(await readInstallEvidence(download, run, check === "no match" ? [] : artifacts, "macos", build, 100, true), check === "desktop-session"
+      ? { kind: "found", value: { outcome: "not tested", stage: "machine-ready", check } } : check === "no match" ? { kind: "absent" } : { kind: "unknown", code: "EVIDENCE_UNAVAILABLE", lastStage: "health" });
+  }
+});
+void test("Install alerts survive delivery failure and recover once per platform", () => slot(async (_tick, path, directory) => {
+  const messages: Parameters<NonNullable<Watcher["sendAlert"]>>[0][] = [];
+  let accepts = false;
+  const sendAlert: Watcher["sendAlert"] = message => { messages.push(message); return Promise.resolve(accepts); };
+  const night = (day: number, failed: boolean) => watchInstallSlot(directory, peer({
+    sendAlert, findRun: () => Promise.resolve(run), readRun: () => Promise.resolve(platform => Promise.resolve({ kind: "found",
+      value: failed && platform === "windows" ? { outcome: "failed", stage: "setup", errorCode: "ACCESS_INSTALL_FAILED" } : { outcome: "passed" } })),
+  }), () => Date.UTC(2026, 10, day, 7));
+  await night(25, false);
+  assert.deepEqual(messages, []);
+  await assert.rejects(night(26, true), { message: "WATCH_ALERTS_NOT_SENT" });
+  const persisted: unknown = JSON.parse(await readFile(path, "utf8"));
+  assert.partialDeepStrictEqual(persisted, { results: { windows: { alert: "not sent" } } });
+  await assert.rejects(night(26, true), { message: "WATCH_ALERTS_NOT_SENT" });
+  accepts = true;
+  await night(27, true);
+  await night(27, true);
+  await night(28, false);
+  await night(28, false);
+  await night(29, false);
+  const click = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/runs/${run.id}`;
+  const failure = { title: "Windows Install, 2026-11-26", message: "Failed at setup (installer error)", click };
+  assert.deepEqual(messages, [failure, failure, failure, { ...failure, title: "Windows Install, 2026-11-27" },
+    { title: "Windows Install, 2026-11-28", message: "Install check recovered", click }]);
+}));
+
+void test("Install alerts name missing proof and link to the workflow", async () => {
+  for (const [published, message] of [[true, "Missing before the run (dispatch refused)"],
+    [false, "Not tested before the run (build unpublished)"]] as const) await slot(async tick => {
+    const messages: Parameters<NonNullable<Watcher["sendAlert"]>>[0][] = [];
+    const io = peer({ published: () => Promise.resolve(published), dispatch: () => Promise.resolve(403),
+      sendAlert: payload => { messages.push(payload); return Promise.resolve(true); } });
+    for (const time of ["07:00", "07:45", "07:46"]) await tick(time, io);
+    assert.deepEqual(messages, ["macOS", "Windows"].map(platform => ({
+      title: `${platform} Install, 2026-11-26`, message,
+      click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/workflows/install-runs.yml`,
+    })));
+  });
+});
+
+const priorSlot = (directory: string, date: string, results: NonNullable<Awaited<ReturnType<typeof watchInstallSlot>>>["results"], mode = 0o600) =>
+  writeFile(join(directory, `${date}.json`), JSON.stringify({ date, build, published: true, run, results }), { mode });
+
+void test("bad Install slots are reported once and readable slots still finish", { skip: process.platform === "win32" }, async () => {
+  const older = "2026-11-25", current = "2026-11-26", queued = "2026-11-24";
+  for (const bad of [[current], [older], [older, current]]) await slot(async (_tick, _path, directory) => {
+    const reports: string[] = [], messages: string[] = [];
+    const failure = { outcome: "failed", stage: "setup" } as const;
+    await priorSlot(directory, queued, { windows: { ...failure, alert: "queued" } });
+    for (const date of bad) await priorSlot(directory, date, {}, 0o644);
+    const io = peer({ sendAlert: payload => { messages.push(payload.title); return Promise.resolve(true); },
+      findRun: () => Promise.resolve(run), readRun: () => Promise.resolve(platform =>
+        Promise.resolve({ kind: "found", value: platform === "macos" ? { outcome: "passed" } : failure })) });
+    const exit = await runInstallTick(directory, io, () => Date.UTC(2026, 10, 26, 7), diagnostic => reports.push(diagnostic));
+    const readable = bad.includes(current) ? [queued] : [queued, current];
+    assert.deepEqual(messages, readable.map(date => `Windows Install, ${date}`), bad.join(", "));
+    for (const date of readable) {
+      const saved: unknown = JSON.parse(await readFile(join(directory, `${date}.json`), "utf8"));
+      assert.partialDeepStrictEqual(saved, { results: { windows: { ...failure, alert: "delivered" },
+        ...(date === current && { macos: { outcome: "passed" } }) } });
+    }
+    assert.deepEqual(reports.sort(), bad.map(date => `SLOT_STATE_INVALID ${date}.json`));
+    assert.equal(exit, 1);
+  });
+});
+
+void test("a lost dispatch reply survives an alert delivery failure", () => slot(async (tick, _path, directory) => {
+  await priorSlot(directory, "2026-11-25", { windows: { outcome: "failed", stage: "setup", alert: "queued" } });
+  const io = peer({ sendAlert: () => Promise.resolve(false), dispatch: () => Promise.reject(new Error("DISPATCH_UNCONFIRMED")) });
+  await assert.rejects(tick("07:00", io), { name: "AggregateError", errors: [
+    new Error("DISPATCH_UNCONFIRMED"), new Error("WATCH_ALERTS_NOT_SENT"),
+  ] });
+}));
+
+void test("a newer failure supersedes an unsent Install recovery", () => slot(async (tick, _path, directory) => {
+  const messages: string[] = [];
+  await priorSlot(directory, "2026-11-25", { windows: { outcome: "passed", alert: "not sent" } });
+  await priorSlot(directory, "2026-11-26", { windows: { outcome: "failed", stage: "setup", alert: "delivered" } });
+  const io = peer({ sendAlert: payload => { messages.push(payload.message); return Promise.resolve(true); } });
+  await tick("07:00", io);
+  await tick("07:01", io);
+  assert.deepEqual(messages, []);
+  const recovery: unknown = JSON.parse(await readFile(join(directory, "2026-11-25.json"), "utf8"));
+  assert.deepEqual(recovery, { date: "2026-11-25", build, published: true, run, results: { windows: { outcome: "passed" } } });
+}));
+
+void test("unsafe state stays untouched", { skip: process.platform === "win32" }, async () => {
+  for (const { mode, results } of [{ mode: 0o600, results: { macos: {}, windows: { outcome: "failed" } } }, { mode: 0o644, results: {} }, { mode: 0o600, results: { macos: { outcome: "passed" }, windows: { outcome: "passed" } } }]) await slot(async (tick, path) => {
+    const original = JSON.stringify({ date: "2026-11-26", build, published: false, results });
+    await writeFile(path, original, { mode });
+    await assert.rejects(tick("07:00", peer()), /SLOT_STATE_INVALID/u);
+    assert.equal(await readFile(path, "utf8"), original);
+  });
+});

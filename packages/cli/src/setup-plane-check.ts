@@ -1,0 +1,163 @@
+#!/usr/bin/env node
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import type { Readable } from "node:stream";
+import { SETUP_PROBE_DIRECTORY, type AgentFeedStatusMessage } from "@cairn/contract";
+import { configSchema } from "@cairn/contract/config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { readProtectedText } from "./admission-files.ts";
+import { emitHelperRun } from "./command-telemetry.ts";
+import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
+import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupPlaneReport, type SetupPlaneProgress } from "./setup-final-types.ts";
+import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
+import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
+import { hostPlaneCredentialPath, hostPlaneEndpoint, openPlaneConnection, parsePlaneConfigJson, type PlaneEndpoint, type OpenPlaneConnection } from "./setup-plane-client.ts";
+
+type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[] };
+
+type Runtime = {
+  loadEndpoint?: typeof loadSetupHostEndpoint;
+  openPlane?: typeof openPlaneConnection;
+  checkAgent?: typeof checkPlaneAgent;
+  progress?: (progress: SetupPlaneProgress) => void;
+  pause?: (signal: AbortSignal) => Promise<void>;
+};
+
+function pauseOptions(pause: Runtime["pause"]): Pick<Runtime, "pause"> {
+  return pause === undefined ? {} : { pause };
+}
+
+async function loadSetupHostEndpoint(environment: NodeJS.ProcessEnv, machine: string): Promise<SetupEndpoint> {
+  const { configPath } = resolveHostInstallPaths(environment, machine);
+  const text = await readProtectedText(configPath);
+  if (text === undefined) throw new Error("Installed host configuration is missing.");
+  const parsed = configSchema.safeParse(parsePlaneConfigJson(text));
+  if (!parsed.success) throw new Error("Installed host configuration is invalid.");
+  if (parsed.data.daemon.nodeId !== machine) throw new Error("Installed host identity differs from setup.");
+  const expectedMachines = parsed.data.sidecar.fleet?.machines.map(row => row.nodeId);
+  if (expectedMachines === undefined || expectedMachines.length === 0) throw new Error("Host fleet inventory is missing.");
+  const credentialPath = hostPlaneCredentialPath(parsed.data);
+  const credentialText = await readProtectedText(credentialPath);
+  if (credentialText === undefined) throw new Error("Host fleet credential is unreadable.");
+  return { ...hostPlaneEndpoint(parsed.data, configPath, credentialPath, credentialText), expectedMachines };
+}
+
+async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnection, machine: string, signal: AbortSignal): Promise<Map<string, AgentFeedStatusMessage>> {
+  const plane = await open(endpoint, signal);
+  const statuses = new Map<string, AgentFeedStatusMessage>();
+  try {
+    const requestId = `setup-fleet-${randomUUID()}`;
+    const fromIndex = plane.history().length;
+    await awaitFeedSnapshot(plane, { feedId: `${requestId}-feed`, fenceId: requestId, nodeId: machine, signal, fromIndex });
+    const history = plane.history();
+    const localNode = history.find(message => message.type === "hello.ack")?.nodeId;
+    for (const message of history.slice(fromIndex)) {
+      if (message.type !== "agent.feed.status") continue;
+      const nodeId = message.nodeId ?? localNode;
+      if (nodeId === undefined) throw new Error("Machine identity is unreported.");
+      statuses.set(nodeId, message);
+    }
+  } finally { plane.close(); }
+  return statuses;
+}
+
+function installedKinds(status: AgentFeedStatusMessage): { kinds: ("claude" | "codex")[] } | { kind: "claude" | "codex" | "unknown"; reason: string } {
+  if (status.agentCliPresence === undefined) return { kind: "unknown", reason: "Installed agent presence is unreported." };
+  const kinds: ("claude" | "codex")[] = [];
+  // Connectors report only the agent kinds chosen during setup.
+  for (const kind of ["claude", "codex"] as const) {
+    const presence = status.agentCliPresence[kind];
+    if (presence === "present") kinds.push(kind);
+  }
+  return kinds.length === 0 ? { kind: "unknown", reason: "No installed agent kinds are reported." } : { kinds };
+}
+
+function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonNullable<SetupPlaneReport["failure"]> {
+  const { machine, kind, stage } = result;
+  const prefix = `${machine} ${kind} ${stage}: `;
+  let reason = result.reason ?? "Agent check failed.";
+  if (reason.startsWith(prefix)) reason = reason.slice(prefix.length);
+  if (result.cleanup !== "gone") reason += result.cleanup === "unconfirmed"
+    ? ` Agent ${result.name} may still be running: ${result.cleanupReason ?? "Cleanup unconfirmed."}` : ` ${result.cleanupReason ?? "No agent was started."}`;
+  return { machine, kind, stage, reason };
+}
+
+export async function checkSetupPlane(expected: readonly string[], environment: NodeJS.ProcessEnv, signal: AbortSignal, runtime: Runtime = {}): Promise<SetupPlaneReport> {
+  const report: SetupPlaneReport = { version: 1, ok: false, machines: [], results: [] };
+  let machine = expected[0] ?? "unknown";
+  let kind: "claude" | "codex" | "unknown" = "unknown";
+  try {
+    if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
+    const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, machine);
+    const open = runtime.openPlane ?? openPlaneConnection;
+    const statuses = await readFleetSnapshot(endpoint, open, machine, signal);
+    for (const node of new Set([...expected, ...endpoint.expectedMachines ?? []])) {
+      machine = node;
+      if (!statuses.has(node)) throw new Error("Machine is missing from the fleet snapshot.");
+    }
+    for (const [nodeId, status] of statuses) {
+      machine = nodeId;
+      if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
+      const inventory = installedKinds(status);
+      if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
+      const { kinds } = inventory;
+      report.machines.push({ nodeId, kinds });
+    }
+    for (const target of report.machines) {
+      for (const agentKind of target.kinds) {
+        machine = target.nodeId; kind = agentKind;
+        signal.throwIfAborted();
+        const nonce = randomUUID();
+        runtime.progress?.({ machine, kind, name: planeAgentCheckName(nonce) });
+        const result = await (runtime.checkAgent ?? checkPlaneAgent)({ machine, kind, workingDirectory: SETUP_PROBE_DIRECTORY }, environment, {
+          loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
+          ...pauseOptions(runtime.pause),
+        });
+        report.results.push(result);
+        if (!result.ok) {
+          report.failure = agentFailure(result);
+          return report;
+        }
+      }
+    }
+    report.ok = true;
+  } catch (error) {
+    report.failure = { machine, kind, stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet." };
+  }
+  return report;
+}
+
+export async function runSetupPlaneCli(args: readonly string[], environment: NodeJS.ProcessEnv, print: (line: string) => void, runtime: { clock?: ToolClock; pause?: Runtime["pause"]; input?: Readable } = {}): Promise<number> {
+  const started = process.hrtime.bigint();
+  const controller = new AbortController();
+  const cancel = (): void => { if (!controller.signal.aborted) controller.abort(); };
+  let disposeStdin: (() => void) | undefined;
+  const clock = runtime.clock ?? SYSTEM_TOOL_CLOCK;
+  const ceiling = clock.set(cancel, SETUP_FINAL_CHECK_TIMEOUT_MS);
+  process.on("SIGINT", cancel); process.on("SIGTERM", cancel);
+  let exitCode = 1;
+  try {
+    const { values } = parseArgs({ args: [...args], allowPositionals: false, options: { machine: { type: "string" }, host: { type: "string" }, "cancel-via-stdin": { type: "boolean" } } });
+    if (values.machine === undefined || values.host === undefined) throw new Error("Machine and host are required.");
+    if (values["cancel-via-stdin"]) disposeStdin = listenForStdinCancel(runtime.input ?? process.stdin, cancel);
+    const result = await checkSetupPlane([...new Set([values.machine, values.host])], environment, controller.signal,
+      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause) });
+    print(JSON.stringify(result));
+    exitCode = result.ok ? 0 : 1;
+  } catch (error) {
+    print(JSON.stringify({ version: 1, ok: false, machines: [], results: [], failure: {
+      machine: "unknown", kind: "unknown", stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
+    } }));
+  } finally {
+    disposeStdin?.();
+    process.off("SIGINT", cancel); process.off("SIGTERM", cancel); clock.clear(ceiling);
+    await emitHelperRun("setup-plane-check.mts", started, exitCode, environment);
+  }
+  return exitCode;
+}
+if (process.argv[1] !== undefined && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
+  process.exitCode = await runSetupPlaneCli(process.argv.slice(2), process.env, line => process.stdout.write(`${line}\n`));
+}

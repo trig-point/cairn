@@ -1,0 +1,10 @@
+{
+  "cleanReview": {
+    "envelopeHash": "c7583799be528aa87dbdf67c2fcda65f8c9e5a774a14c2c7f1aa9c2fbbda913a",
+    "actor": "runner-test",
+    "timestamp": "2026-08-28T18:00:00.000Z"
+  },
+  "readinessPacket": {
+    "wireBytesBase64": "eyJzdGF0ZW1lbnRUeXBlIjoiY2Fpcm4ucmVhZGluZXNzLmV2aWRlbmNlL3YxIiwiZXZpZGVuY2VDbGFzcyI6InBhbmVsX3ZlcmRpY3QiLCJoYXJuZXNzRGlnZXN0Ijoic2hhMjU2Ojc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzciLCJpZGVudGl0aWVzIjp7InByb2R1Y2VyS2luZCI6InBhbmVsIiwicHJvZHVjZXJJZCI6ImNhaXJuLXJldmlldyIsImludm9jYXRpb25JZCI6ImNsaS1pbnZvY2F0aW9uLTU2NyIsInBhbmVsUnVuSWQiOiJjbGktcGFuZWwtNTY3Iiwic2VhdElkIjoicGFuZWwifSwibWludGVkQXQiOiIyMDI2LTA4LTI4VDE4OjAwOjAwLjAwMFoiLCJvYnNlcnZlZEF0IjoiMjAyNi0wOC0yOFQxODowMDowMC4wMDBaIiwicGF5bG9hZERpZ2VzdCI6InNoYTI1NjpjNzU4Mzc5OWJlNTI4YWE4N2RiZGY2N2MyZmNkYTY1ZjhjOWU1YTc3NGExNGMyYzdmMWFhOWMyZmJiZGE5MTNhIn0="
+  }
+}

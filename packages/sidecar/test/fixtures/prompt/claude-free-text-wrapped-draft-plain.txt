@@ -1,0 +1,30 @@
+
+✻ Cogitated for 12s · done 5:10 AM
+
+❯ Ask the same AskUserQuestion again (Which color? Red or Blue). Do
+  nothing else.
+───────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color?
+
+  1. Red
+     Red
+  2. Blue
+     Blue
+❯ 3. LONGSTART word word word word word word word word word word word word
+     word word word word word word word word word word word word word
+     word word word word word word word word word word word word word word
+     word word word word word word word word word word word word word
+     word word word word word word word word
+     second line more more more more more more more more more more more
+     more more more more more more more more more more more more more more
+     more more more more more more more more more more more more more
+     more more more more more more more more more more more more more more
+     more more more more more more more more
+     third line LONGEND
+
+───────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · ctrl+g to edit in Vim · Esc to cancel

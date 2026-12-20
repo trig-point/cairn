@@ -1,0 +1,93 @@
+## ADDED Requirements
+
+### Requirement: One watcher owns each night's slot
+A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing that starts the nightly Install check; the workflow's own schedule trigger SHALL be removed in the same change that turns the watcher on. Each night has one slot identifier, the night's date in Eastern time. At 2:00 AM Eastern time the watcher SHALL select the head of main, wait for that commit's published build until 2:30 AM, and dispatch the Install check with that commit and the slot identifier as inputs. The workflow SHALL show the slot identifier in its run name, SHALL hold one concurrency group per slot identifier, and SHALL end as a duplicate, before any machine starts, when an earlier run for the same slot identifier exists.
+
+#### Scenario: A dispatch has been attempted
+- **WHEN** the watcher has claimed the slot's one dispatch attempt
+- **THEN** the claim stays in place for the life of the slot. The watcher lists runs by slot identifier and adopts one if it appears. A definite refusal is recorded as `DISPATCH_REFUSED`. No dispatch starts after 2:40 AM ET or once the slot has a final outcome.
+
+#### Scenario: Two runs are created for one slot
+- **WHEN** a second run starts for a slot identifier that already has a run
+- **THEN** the second run ends as a duplicate before any machine starts, and the watcher keeps the first
+
+### Requirement: Each platform gets exactly one final outcome per night
+For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when main's head has no published build by 2:30 AM Eastern time, naming the missing build, with no run started against an older build; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.
+
+#### Scenario: The build is not published in time
+- **WHEN** main's head has no published build by 2:30 AM Eastern time
+- **THEN** each platform's final outcome is "not tested", and the 2:45 AM rule does not apply
+
+#### Scenario: The run never starts
+- **WHEN** a build was selected and a complete listing confirms no run for the slot at 2:45 AM ET
+- **THEN** each platform's final outcome is "missing" with `RUN_MISSING` and any recorded `DISPATCH_REFUSED` code
+
+#### Scenario: The run starts and never finishes
+- **WHEN** a platform has no final result at 5:00 AM Eastern time
+- **THEN** that platform's final outcome is "missing", naming its furthest verified stage. `RESULT_MISSING` requires a complete artifact listing with no match for the run, attempt and platform. A listed artifact that yields no verified final leaves the result `EVIDENCE_UNAVAILABLE`.
+
+### Requirement: The operator is alerted on a failed, skipped or missing check
+For each platform whose final outcome is "failed", "not tested" or "missing", the watcher SHALL send the operator one phone notification naming the platform, the stage, the cause, and a link: the run when one exists, otherwise the Install runs workflow page. It SHALL send one message when that result recovers. A passing night sends nothing. The cause SHALL always be a fixed phrase chosen from a list kept with the watcher: one per outcome for "not tested" and "missing", and for "failed" the phrase mapped to the stage's reported error code, or "see the run" when the code is not on the list. No text from a log reaches the notification.
+
+#### Scenario: Install fails on Windows with a known error code
+- **WHEN** the Windows Install check fails at setup with an error code on the list
+- **THEN** the operator receives one notification with "Windows", "setup", that code's fixed phrase and the run link
+
+#### Scenario: The failure has no listed code
+- **WHEN** the failed stage reports no code, or one not on the list
+- **THEN** the cause reads "see the run"
+
+#### Scenario: The same failure repeats
+- **WHEN** the same platform and stage fail on consecutive nights
+- **THEN** the operator is notified once per night, not once per job
+
+### Requirement: Undelivered alerts are kept and retried
+The watcher SHALL keep every alert in a durable queue on its machine until the notification service accepts it, and SHALL retry on a backoff without limit. "Delivered" means the service accepted the publish. An alert older than one hour and still undelivered SHALL also be written to the Operator asks page.
+
+#### Scenario: Delivery is down
+- **WHEN** the notification service refuses or cannot be reached
+- **THEN** the alert stays queued across watcher restarts and is retried until accepted
+
+### Requirement: The fleet host reports whether it can admit members
+The fleet host SHALL expose a readiness signal computed with the same identity and file checks that admission uses. The watcher SHALL alert the operator within ten minutes when the signal reports the host cannot admit, or when the signal is older than ten minutes.
+
+#### Scenario: A protected file has the wrong owner
+- **WHEN** the host's protected config would be refused by admission's own check
+- **THEN** readiness reports "cannot admit" with a short fixed reason, and the operator is alerted
+
+#### Scenario: One request is denied
+- **WHEN** a single join request is denied for its own reason
+- **THEN** readiness is unchanged and no alert is sent
+
+### Requirement: A refused admission shows its reason
+When the host refuses an admission, the web app's approval SHALL show a short fixed reason from the host, not only "Admission failed".
+
+#### Scenario: Approval refused
+- **WHEN** the operator approves a join and the host refuses it
+- **THEN** the web app shows the host's short reason
+
+### Requirement: A failed check starts one fix lane, through the normal lane gate
+On a "failed" Install check, the watcher SHALL find or file one bug ticket for that night, platform and stage, keyed so a repeated event finds the same ticket, citing the failing command, its output location and the commit, with the allowlist reason for an install-run fix. It SHALL then start one lane on that ticket through the same lane-start approval every lane uses. When the ticket cannot be found or filed, or lane-start refuses, no lane starts and the operator's alert says so. After the lane's fix is available to test, the failed stage SHALL be rerun. The lane stops and alerts after one failed rerun. "Not tested" and "missing" start no lane.
+
+#### Scenario: A fix lane's rerun fails
+- **WHEN** the rerun after the first fix fails again
+- **THEN** no second lane starts, and the operator is alerted that the automatic fix did not work
+
+#### Scenario: The failure event arrives twice
+- **WHEN** the watcher sees the same failed result again for the same night
+- **THEN** it finds the same ticket and starts no second lane
+
+#### Scenario: Lane-start refuses
+- **WHEN** lane-start refuses the ticket
+- **THEN** no lane starts, and the alert names the refusal
+
+### Requirement: A second machine checks the watcher each morning
+A check on a different machine from the watcher SHALL, at 6:00 AM Eastern time, read the watcher's record for the night and alert the operator through its own route unless the record is readable, holds a final outcome for every platform, and shows a queued or delivered alert for every outcome other than "passed".
+
+#### Scenario: The watcher's machine is down
+- **WHEN** the second check cannot read a record for the night at 6:00 AM Eastern time
+- **THEN** the operator is alerted that the watcher did not finish the night
+
+#### Scenario: The watcher stopped after dispatching
+- **WHEN** the record exists but lacks a final outcome for a platform
+- **THEN** the operator is alerted that the watcher did not finish the night

@@ -1,0 +1,311 @@
+# Installation troubleshooting
+
+[Install overview](../onboarding.md)
+
+## Download and unpack problems
+
+These apply to the first step on the [macOS](macos.md#get-the-bootstrap) and [Windows](windows.md#get-the-bootstrap) pages.
+
+- **The check can't find the checksum file.** Some browsers save it with `.txt` added. Rename it to end in `.sha256`.
+- **The checksum doesn't match.** Download both files again.
+- **Edge shows the bundle's name ending in `.tar`, with the type Compressed Archive Folder.** Leave it as is; the saved file keeps its full `.tar.gz` name.
+- **Unpacking fails on Windows.** The bundle's paths can exceed Windows path limits. Use a new empty folder with a short path, such as `%USERPROFILE%\cz`, and unpack again.
+
+## Windows file ownership
+
+If you cloned, built or installed herdr in an elevated window, Administrators own those files. If a
+later step fails because of file ownership, clone again from a normal window. If a Cairn config file was
+written from an elevated window, Cairn can refuse to read it. Change the owner of just that
+file. Use one `icacls` call per file, because `icacls` rejects several files in one call with `Invalid parameter`:
+
+```powershell
+icacls "$env:USERPROFILE\.config\cairn\config.json" /setowner "$env:COMPUTERNAME\$env:USERNAME"
+```
+
+## Missing cloudflared
+
+If the install can't find cloudflared, it stops with:
+
+```text
+cairn: cannot resolve cloudflared; CLI status is present only, never logged in; nothing was written
+```
+
+## Windows SSH tool paths
+
+Fresh setup checks for the Windows OpenSSH Client at `$env:SystemRoot\System32\OpenSSH\ssh.exe`. If setup asks for it, install **OpenSSH Client** from **Optional features** in Windows Settings.
+
+If you are repairing SSH tools for an older GitHub-backed corpus install, `ssh`, `ssh-keyscan` and `ssh-keygen` should all resolve. If one is missing, add Git's SSH folder to your PATH. Git for Windows includes them; the [bootstrap](windows.md#get-the-bootstrap) checks for Git but doesn't install it.
+For the standard system-wide Git install, add its SSH folder to this shell and to your user PATH:
+
+```powershell
+$gitSsh = "$env:ProgramFiles\Git\usr\bin"
+if (-not (Test-Path "$gitSsh\ssh-keyscan.exe")) { throw 'Locate the Git installation before continuing.' }
+$env:Path = "$gitSsh;$env:Path"
+[Environment]::SetEnvironmentVariable('Path', "$gitSsh;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
+Get-Command ssh, ssh-keyscan, ssh-keygen | Select-Object Name, Source
+```
+
+If Git was installed for your user only, set `$gitSsh` to `$env:LOCALAPPDATA\Programs\Git\usr\bin` instead.
+The command should print all three tool paths and exit 0. If you can't find Git's SSH tools, stop.
+
+## Service PATH
+
+Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
+
+```bash
+"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex'
+```
+
+It should print an absolute path for each tool you installed. Run the Cairn install from
+a shell where Claude Code, Codex, or both resolve, because macOS launchd doesn't read your shell profile. If the
+connector's service environment doesn't say which CLIs are installed, it reports both. Once the services
+start, the installer checks that the connector reports every installed CLI as present. If the service's PATH
+is missing one of them, readiness fails even though the service is running:
+
+```text
+connector did not report recorded agent CLI present: <kind>
+```
+
+## Gateway client port in use
+
+`gateway-client-port-in-use` names the agent and local port. If the system can identify the process holding the port, setup names it too. Setup leaves the existing connector running.
+
+Choose a free local port from 1024 to 65535. With `cairn` already on PATH, rerun setup with `--claude-gateway-port <port>`, `--codex-gateway-port <port>` or `--gemini-gateway-port <port>`. Give each agent its own port. If you are installing with an answers file, set the port in `gatewayClientPorts` and rerun the installer with that file. Setup saves your choices for new agent launches. The defaults are 13456 for Claude Code, 12455 for Codex and 18317 for Gemini. Pass a default explicitly to switch back to it.
+
+Use these flags when the model gateway runs on another machine. Keep any `--join`, `--answers`, or adoption flags from the original command.
+
+## Model gateway flags
+
+If a member's gateway flag doesn't match what the host chose, the member stops with one of these lines:
+
+| The member says | Because |
+| --- | --- |
+| `This fleet uses each machine's own logins; rerun without --model-gateway.` | The host chose own logins. |
+| `The fleet's gateway machine is <gateway node>; rerun without --model-gateway.` | Another machine runs the balancers. |
+| `This machine is the fleet's gateway machine; rerun with --model-gateway.` | The host named this machine. |
+| `The host has not recorded a model gateway choice; rerun without --model-gateway.` | The host has no saved gateway choice. Rerun the host install first. |
+
+## Member can't read the corpus
+
+Members read the [corpus](corpus.md) through the host, so they have none while the host is down
+or can't be reached. A member's agents then get an error such as `host-unreachable` or
+`host-corpus-restarting`, and member setup stops at `member-install` or `member-corpus-read`. Get the host running and connected, check that its row is live
+in the web app, then run `cairn setup` on the member again.
+
+## herdr signing
+
+If the login keychain is locked, signing exits 1 and prints the keychain's path and how to recover it by hand:
+
+```text
+login-keychain-locked <login keychain path>
+Open Keychain Access and manually unlock the named keychain only if its password is known. Otherwise recover access using macOS keychain recovery guidance. Resetting can lose stored secrets and is outside this command. Never replace an unseen identity.
+Installed binary and keychains unchanged.
+```
+
+Follow those steps, then check in Keychain Access that the exact certificate and private key are there.
+If signing created the identity and then refused to sign, the output names the identity it left in
+place, with its SHA-1 and keychain. To remove it, find that SHA-1 in Keychain Access, then delete
+that certificate and its matching private key. Look at it before you create another identity.
+
+If signing reports `signing-pending`, run `cairn sign-herdr --discard-pending` from the same macOS account.
+Cairn checks the certificate and private key against the saved fingerprint. If Cairn announces a trust
+removal dialog, approve it only for the named signing certificate. If the command refuses, keep the
+marker and files and follow the printed reason.
+
+If discard reports `identity-trust-remains`, a user trust setting still names the pending certificate.
+If that certificate is still in Keychain Access, open it, expand Trust and choose Use System Defaults.
+If the certificate is gone, export your user trust settings, remove that SHA-1 and import the result.
+macOS asks for your password before it changes trust settings.
+
+```bash
+security trust-settings-export /tmp/user-trust.plist
+plutil -remove trustList.<SHA-1> /tmp/user-trust.plist
+security trust-settings-import /tmp/user-trust.plist
+```
+
+If discard reports `identity-key-uncomparable`, Cairn found an RSA-PSS certificate it cannot compare
+with the pending private key. In Keychain Access, delete the certificate with the pending SHA-1 and its
+private key, then rerun `cairn sign-herdr --discard-pending`.
+
+If signing reports `swap-pending`, keep the marker and the files it names. The refusal reports
+which recorded identity matches the installed target. Do not rerun signing or remove those files
+while swap repair is pending.
+
+If signing installed the signed binary and only the cleanup afterwards failed, the refusal says
+so. If that same run also created the identity, it ends by naming the identity to keep:
+
+```text
+signed-cleanup-failed signed file installed; target=<herdr path>; rollback=<rollback path>; lock=<lock path>
+Inspect the printed installed, rollback and pending paths before repair. Remove only recorded leftovers when no signer/updater is active; do not blindly restore or rerun creation.
+Identity now signs herdr: SHA-1=<SHA-1> keychain=<keychain path>
+Keep this certificate and its matching private key.
+```
+
+Don't delete that identity. The installed herdr is signed with it, and the next re-sign after an
+upgrade reuses it. A new identity may need a fresh Screen Recording grant. Remove only the
+leftover files the refusal names, and only while nothing is signing or updating herdr.
+
+### Known issues and workarounds
+
+- At the root of the folder browser, **Use this folder** can leave the working directory empty.
+  Type the full path into the spawn form instead, such as `C:\Users\yourname\project`.
+- **Software out of date** means a machine's Cairn build, Claude config, Claude Code or Codex differs from the
+  host's. Compare `cairn --version`, `claude --version` and `codex --version` on both machines, then update the
+  older one. Lane starts accept any Codex at or above the required version; a lower one is refused with
+  `Codex <version> or newer required`.
+- After its first prompt, a Windows Claude
+  agent page can show **Waiting for the spawned occurrence to appear in the live roster.**. Open that agent again from the rail.
+- F2 can type `OQ` instead of opening the
+  agent's view. Delete that text before you send a prompt, and avoid F2 until this is fixed.
+
+## Windows install refusals
+
+Use a normal PowerShell window on the machine itself. An administrator's OpenSSH session can be elevated, and any window opened from an elevated one is elevated too. Files you create there may be owned by Administrators; see [ownership repair](#windows-file-ownership).
+
+The installer refuses to run with an elevated administrator token, with a HOME, release checkout or Node path that isn't on a
+local drive, or in any herdr session other than the default. Every one of these refusals happens before anything is written.
+
+## Member admission
+
+Open the host's Cairn web app and approve the machine whose comparison code matches the member's
+screen. Leave setup running; browser approval can take up to ten minutes from the first pending
+acknowledgment. If the wait expires, rerun the same installer command, then approve the new request in the web app.
+The services stay installed, and setup keeps the same machine credential.
+
+A pending approval reports `not admitted: approval pending` followed by the rerun command.
+A refused browser join reports `not admitted: the host refused the join request` and prints
+`Rerun with --print-admit-line for terminal approval.` For a host without browser access, press Ctrl+C on the waiting member. Rerun
+`sh install.sh` or `install.ps1` with the same options plus `--print-admit-line`.
+Run the printed command on the host. If the host is still in setup, replace
+`cairn admit` with the staged command the host prints and keep the arguments
+from the member. Keep the reusable credential out of messages and shared files. A credential file alone does not prove admission.
+
+## Cloudflare checks
+
+Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
+
+## Fleet and service checks
+
+On macOS, inspect the services on the machine with the problem. Members have no sidecar
+or tunnel service:
+
+```bash
+launchctl print gui/$(id -u)/cairn.sidecar
+launchctl print gui/$(id -u)/cairn.tunnel
+launchctl print gui/$(id -u)/cairn.herdr
+launchctl print gui/$(id -u)/cairn.connector
+```
+
+If you installed with `--launch-daemon`, use `launchctl print system/cairn.herdr` and `launchctl print system/cairn.connector` for those two services.
+
+On Windows:
+
+```powershell
+Get-ScheduledTask -TaskName 'cairn.*' | Get-ScheduledTaskInfo
+```
+
+Check that the expected services are loaded. Browser health alone doesn't confirm member
+admission or agent replies; run the [final check](final-check.md) for those.
+A command-line HTTP request doesn't share your browser's Access sign-in, so check
+`https://<browser hostname>/healthz` in the signed-in browser.
+
+If an agent is missing, run `herdr agent list` on the machine where you expect it.
+Cairn can show only agents registered with that machine's herdr. A lane started through SSH
+may have registered on a different machine; check its herdr list too.
+
+## Connector restart
+
+If your shell can't find `cairn-connector`, run the installed connector with the bootstrap's
+Node on that machine. These commands read the installed release folder from
+`checkout.json`; you don't need to find the folder yourself.
+
+On macOS, in Terminal:
+
+```bash
+release=$("$HOME/.local/share/cairn/tools/node-v22.23.4/bin/node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).checkout' "$HOME/.local/share/cairn/tools/checkout.json")
+"$HOME/.local/share/cairn/tools/node-v22.23.4/bin/node" "$release/packages/connector/dist/bin.js" restart
+```
+
+On Windows, in a normal PowerShell window:
+
+```powershell
+$release = (Get-Content -LiteralPath "$env:LOCALAPPDATA\Cairn\tools\checkout.json" -Raw | ConvertFrom-Json).checkout
+& "$env:LOCALAPPDATA\Cairn\tools\node-v22.23.4\node.exe" (Join-Path $release 'packages\connector\dist\bin.js') restart
+```
+
+Wait for the machine's row in the web app to come back before starting more work.
+
+## Recover panes after a herdr restart
+
+Restart the connector as in [Day two](day-two.md#restart-the-connector), then list and rename
+any restored agents that have lost their names:
+
+```text
+herdr agent list
+herdr agent rename <pane> <name>
+```
+
+The fleet hides unnamed agents. A pane that ran a plain program comes back as a shell;
+rerun that program with `herdr pane run <pane> "<the program that pane ran>"`.
+Check the machine's row in the web app after recovery.
+
+## Upgrade recovery
+
+If the launcher says `cairn: Installed binary changed; rerun the bootstrap.`, run the
+bootstrap from the downloaded bundle again. Source edits don't update the installed release.
+Let setup finish before restarting services: it fills in required config fields.
+
+When an install moves saved web-build or corpus-bundle paths, it prints a `Moved` line.
+If it stops and names those paths instead, run `cairn install --role host --overwrite` on
+the host, or `cairn install --role member --overwrite` on the member. The install also repairs a
+Cairn-owned Claude corpus registration that still points to the previous folder.
+
+If setup or install stops with `Herdr would restart (<cause>), which ends its panes.`, finish or save
+the work in your agent panes, then rerun the same command with `--restart-herdr`.
+
+A `cairn install` rerun reads saved flags; leave out flags you don't need to change.
+The host keeps its saved node ID, and an explicit `--node-id` must match it.
+The gateway member still needs `--model-gateway`. See [Install flags](reference.md#install-flags).
+On Windows, stay logged on and keep the [WSL holder](reference.md#windows-wsl-gateway) running
+if Docker uses WSL.
+
+## Revoke recovery
+
+A revoke from the member only counts once it prints `Registry revoked`. If it doesn't,
+it prints a command to run on the host. Either way, finish on the host; the member can't
+check the host's cleanup.
+A revoked connector may keep relaunching until uninstall removes its service.
+
+On the host, if the output says teardown or gateway cleanup is unconfirmed, restore the sidecar or
+balancer named in the error, then run:
+
+```text
+cairn revoke <node> --restart-sidecar
+```
+
+The member stays revoked; this restarts the sidecar and checks the cleanup again.
+A retry without `--restart-sidecar` won't pass. If it still fails, keep the redacted error
+it prints for support.
+
+If cleanup reports no observed gateway key, check the gateway machine:
+
+```text
+docker ps --filter name=teamclaude --filter name=codex-lb
+```
+
+Expect a running container for each gateway kind: `teamclaude` for Claude and `codex-lb`
+for Codex. Start Docker Desktop if needed and rerun that machine's install. For a host gateway:
+
+```text
+cairn install --role host --node-id <host node> --model-gateway-machine <host node> --relay-hostname <relay hostname>
+```
+
+For a member gateway:
+
+```text
+cairn install --role member --node-id <gateway node> --model-gateway
+```
+
+Restart its connector, then retry revoke with `--restart-sidecar` on the host.
+Don't open balancer account stores or run `teamclaude accounts`; these can expose keys.
+The registry revocation stays committed even if cleanup can't be confirmed.

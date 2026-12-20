@@ -1,0 +1,8 @@
+{
+  "capturedFrom": "the Windows host in local mode (Windows Node v22.22.2, PowerShell 5.1), smoke/windows-task.mts fix-2 run, call 164-remove",
+  "capturedAt": "2026-09-28T14:56:43.024Z",
+  "operation": "remove",
+  "exitCode": 0,
+  "stdout": "cairn-task-result:{\"status\":\"removed\",\"jobActive\":0,\"launcherRemains\":false,\"taskRemains\":false}\r\n",
+  "stderr": ""
+}

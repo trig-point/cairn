@@ -1,0 +1,116 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  RECENT_LANES_LIMIT, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
+  supportedAgentKindFor, type AgentEffortLevel, type RecentClosedLane,
+} from "@cairn/contract";
+import type { CairnConfig } from "@cairn/contract/config";
+import type { AccessAssertionVerifier } from "./access/index.ts";
+import { verifySettingsOperator } from "./settings-http.ts";
+import type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+import { readFleet } from "./tracked-work-owners.ts";
+
+export type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+
+const text = (value: string | null | undefined): string | undefined => {
+  const trimmed = value?.trim();
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
+};
+
+function toEntry(
+  candidate: ClosedLaneCandidate,
+  liveSessions: ReadonlySet<string>,
+  freshMachines: ReadonlySet<string>,
+) {
+  const kind = supportedAgentKindFor(candidate.kind);
+  const name = text(candidate.name), machine = text(candidate.machine);
+  if (kind === undefined || name === undefined || machine === undefined || !freshMachines.has(machine)) return undefined;
+  if (candidate.phase !== "done") return undefined;
+  const rawEnded = text(candidate.endedAt);
+  const endedMs = rawEnded !== undefined && Number.isFinite(Date.parse(rawEnded)) ? Date.parse(rawEnded) : undefined;
+  const rawSession = text(candidate.sessionId);
+  const normalizedSession = rawSession?.toLowerCase();
+  if (normalizedSession !== undefined && liveSessions.has(normalizedSession)) return undefined;
+  const rawModel = text(candidate.model), rawEffort = text(candidate.effort);
+  const effort = rawEffort !== undefined && agentKindAcceptsEffort(kind, rawEffort) ? rawEffort as AgentEffortLevel : null;
+  const lane: RecentClosedLane = {
+    name, machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
+    workingDirectory: text(candidate.workingDirectory) ?? null,
+    sessionId: kind === "muse" ? null : rawSession ?? null,
+    model: rawModel !== undefined && rawModel !== UNRECORDED_LAUNCH_VALUE ? rawModel : null,
+    effort,
+  };
+  const key = normalizedSession === undefined ? `${machine}:${kind}:${name}:${candidate.order}` : `${machine}:${kind}:${normalizedSession}`;
+  return { key, sortMs: endedMs ?? -1, order: candidate.order, lane };
+}
+
+export function selectRecentClosedLanes(
+  candidates: readonly ClosedLaneCandidate[],
+  liveSessions: ReadonlySet<string>,
+  freshMachines: ReadonlySet<string>,
+  limit = RECENT_LANES_LIMIT,
+): RecentClosedLane[] {
+  const normalizedLive = new Set([...liveSessions].map((session) => session.trim().toLowerCase()));
+  for (const candidate of candidates) {
+    if (candidate.phase !== "done") {
+      const liveSession = text(candidate.sessionId)?.toLowerCase();
+      if (liveSession !== undefined) normalizedLive.add(liveSession);
+    }
+  }
+  const merged = new Map<string, { sortMs: number; order: number; lane: RecentClosedLane }>();
+  for (const candidate of candidates) {
+    const entry = toEntry(candidate, normalizedLive, freshMachines);
+    if (entry === undefined) continue;
+    const previous = merged.get(entry.key);
+    if (previous === undefined || entry.sortMs > previous.sortMs || (entry.sortMs === previous.sortMs && entry.order >= previous.order)) {
+      merged.set(entry.key, entry);
+    }
+  }
+  return [...merged.values()]
+    .sort((left, right) => right.sortMs - left.sortMs || right.order - left.order)
+    .slice(0, Math.min(limit, RECENT_LANES_LIMIT))
+    .map((entry) => entry.lane);
+}
+
+export function readRecentClosedLanes(
+  candidates: readonly ClosedLaneCandidate[],
+  feed: Parameters<typeof readFleet>[0],
+  limit = RECENT_LANES_LIMIT,
+): RecentClosedLane[] {
+  const fleet = readFleet(feed, () => undefined);
+  const liveSessions = new Set<string>();
+  for (const entry of fleet.roster) {
+    if (entry.message.sessionId !== null) liveSessions.add(entry.message.sessionId);
+  }
+  return selectRecentClosedLanes(candidates, liveSessions, fleet.stamping, limit);
+}
+
+function reply(response: ServerResponse, status: number, body: { lanes: readonly RecentClosedLane[] } | { error: string }): void {
+  if (response.destroyed) return;
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  response.end(JSON.stringify(body));
+}
+
+export function createRecentLanesHandler(
+  config: CairnConfig["sidecar"],
+  readRecentLanes: () => readonly RecentClosedLane[],
+  verifier: AccessAssertionVerifier | undefined,
+): (request: IncomingMessage, response: ServerResponse) => boolean {
+  return (request, response) => {
+    if (request.url !== RECENT_LANES_PATH) return false;
+    void serve(request, response, config, readRecentLanes, verifier).catch(() => {
+      if (!response.headersSent) reply(response, 503, { error: "Recent lanes unavailable" });
+    });
+    return true;
+  };
+}
+
+async function serve(
+  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  readRecentLanes: () => readonly RecentClosedLane[], verifier: AccessAssertionVerifier | undefined,
+): Promise<void> {
+  const live = await verifySettingsOperator(request, config, verifier);
+  if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
+  if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
+  const lanes = readRecentLanes().slice(0, RECENT_LANES_LIMIT);
+  return live() ? reply(response, 200, { lanes }) : reply(response, 403, { error: "Operator sign-in required" });
+}

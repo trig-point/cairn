@@ -1,0 +1,176 @@
+import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
+import { basename, dirname, join, delimiter, win32 } from "node:path";
+import { resolveFleetStatePath } from "@cairn/contract/config";
+import { createDockerBackendSelector } from "@cairn/host-service";
+import assert from "node:assert/strict";
+import { copyFile, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import os, { tmpdir } from "node:os";
+import { test } from "node:test";
+import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
+import { missingPrerequisites, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { withOutsideCommands } from "../src/outside-command.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
+import { SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { fixtureAgentResolution, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+const resolveAgentCli = fixtureAgentResolution;
+
+void test("prerequisites list every missing selection and never run an installer", async () => {
+  const commands: string[][] = [];
+  const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", runAgent: ({ command }, args) => {
+      commands.push([command, ...args]);
+      return Promise.resolve({ code: 127, output: "", missing: true });
+    }, selection: { agents: ["claude", "codex"], gateway: true },
+    visualCppPresent: () => false, selectDockerBackend: createDockerBackendSelector,
+    run: (command, args) => { commands.push([command, ...args]); return Promise.resolve({ code: 127, output: "", missing: true }); } });
+  assert.deepEqual(missing.map(line => line.split(": ")[0]), ["Git", "Claude Code", "Codex", "Docker Desktop", "Microsoft Visual C++ Runtime"]);
+  assert.ok(missing.every(line => line.includes("https://")));
+  assert.deepEqual(commands, [["git", "--version"], ["claude", "--version"], ["codex", "--version"], ["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"]]);
+  assert.throws(() => requirePrerequisites(missing), /Install these prerequisites/u);
+});
+
+void test("macOS checks pass silently, skip unselected tools, and avoid Apple's Git dialog without Command Line Tools", async () => {
+  for (const [agent, code, checked, missing] of [["codex", 0, ["xcode-select", "git", "codex"], []], ["claude", 1, ["xcode-select", "claude"], ["Xcode Command Line Tools", "Git", "Claude Code"]]] as const) {
+    const commands: string[] = [];
+    const run = (program: string) => { const command = basename(program); commands.push(command); return Promise.resolve({ code, output: code !== 0 ? "" : command === "xcode-select" ? "/Library/Developer/CommandLineTools" : command === "codex" ? "codex-cli 0.100.0" : `${command} version 2` }); };
+    const found = await missingPrerequisites({ resolveAgentCli, platform: "darwin", selection: { agents: [agent], gateway: false },
+      run, runAgent: ({ executable }) => run(executable) });
+    assert.deepEqual([commands, found.map(line => line.split(": ")[0])], [checked, missing]);
+    if (missing.length === 0) requirePrerequisites(found);
+  }
+});
+
+void test("empty, malformed and failed versions stay in the list", async () => {
+  for (const result of [{ code: 0, output: "" }, { code: 0, output: "wrong-tool 1" }, { code: 1, output: "broken" }]) {
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "linux", selection: { agents: ["claude"], gateway: false }, run: () => Promise.resolve(result), runAgent: () => Promise.resolve(result) });
+    assert.deepEqual(missing.map(line => line.split(": ")[0]), ["Git", "Claude Code"]);
+  }
+});
+
+void test("a cold first Codex start passes within the agent ceiling and a hung Codex is reported by name", async () => {
+  for (const finish of [44_000, Infinity]) {
+    const clock = new SteppedAdmissionClock();
+    const lines: string[] = [];
+    let during: string | undefined;
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: ["codex"], gateway: false },
+      visualCppPresent: () => true, clock, say: line => { lines.push(line); },
+      run: () => Promise.resolve({ code: 0, output: "git version 2" }),
+      runAgent: (_lookup, _args, timeout) => {
+        clock.step(2_000);
+        during = lines.at(-1);
+        clock.step(Math.min(finish, timeout) - 2_000);
+        return finish <= timeout ? Promise.resolve({ code: 0, output: "codex-cli 0.171.0" }) : Promise.reject(new Error("agent fixture timed out"));
+      } });
+    assert.equal(during, "cairn: checking Codex (2s)");
+    const hung = finish === Infinity;
+    assert.deepEqual(missing.map(line => line.split(" https://")[0]), hung ? ["Codex: cannot check (agent fixture timed out)."] : []);
+    assert.equal(lines.at(-1), hung ? "cairn: checking Codex (300s)" : "cairn: Codex checked in 44 s");
+    assert.equal(clock.pendingTimers(), 0);
+  }
+});
+
+void test("Windows prerequisites accept Docker in WSL with its daemon stopped", async () => {
+  const commands: string[][] = [];
+  const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },
+    selectDockerBackend: createDockerBackendSelector, visualCppPresent: () => true, runAgent: () => assert.fail("no agent selected"),
+    run: (command, args) => { commands.push([command, ...args]); return Promise.resolve(command === "docker" ? { code: 127, output: "", missing: true }
+      : { code: 0, output: command === "wsl.exe" ? "Docker version 28.0.0" : `${command} version 2` }); } });
+  assert.deepEqual(missing, []);
+  assert.deepEqual(commands.slice(-2), [["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"]]);
+});
+
+void test("Windows setup names the command when Git long paths are unset", async context => {
+  const root = await mkdtemp(join(tmpdir(), "prerequisite-longpaths-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const agents = ["codex"] as const;
+  const answers: Parameters<typeof checkSetupPrerequisites>[0] = { version: 1, role: "member", nodeId: "member", agents: [...agents], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: null } };
+  const environment = { ...await isolatedGitCredentials(root), USERPROFILE: root,
+    CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents, gateway: false }) };
+  await assert.rejects(checkSetupPrerequisites(answers, "win32", environment, context.signal),
+    { message: "Git long paths off. Run git config --global core.longpaths true." });
+});
+
+void test("direct Windows setup refreshes registry PATH before probing agents", { skip: process.platform === "win32" }, async context => {
+  const { fakeToolPowerShell } = await import("./support/setup-tool-powershell.mts");
+  const home = await mkdtemp(join(tmpdir(), "prerequisite-path-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const tools = join(home, "registry-tools");
+  await mkdir(tools);
+  await writeFile(join(tools, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
+  const lookup = { source: "C:\\tools\\claude.cmd", path: join(home, "agent-tools"), directory: tools };
+  const environment: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, ...await fakeToolPowerShell(home, { lookup,
+    script: `const source = require("node:fs").readFileSync(process.argv.at(-1), "utf8"); console.log(source.includes("$LASTEXITCODE") ? "2.1.319 (Claude Code)" : ${JSON.stringify(`${tools}${delimiter}${home}`)});`,
+  }) };
+  const shimShell = win32.join(environment.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const shellDirectory = `${lookup.path};${win32.dirname(process.execPath)}`;
+  await mkdir(shellDirectory, { recursive: true });
+  await copyFile(join(home, shimShell), join(shellDirectory, shimShell));
+  const answers = { nodeId: "member", agents: ["claude" as const], destination: { modelGatewayMachine: null } };
+  const progress: string[] = [];
+  await assert.rejects(checkSetupPrerequisites(answers as Parameters<typeof checkSetupPrerequisites>[0], "win32", environment, new AbortController().signal,
+    { isTerminal: false, write: text => { progress.push(text); } }), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Visual C\+\+ Runtime/u);
+    assert.doesNotMatch(error.message, /Git:|GitHub CLI:|Claude Code:/u);
+    return true;
+  });
+  assert.equal(progress[0], "cairn: checking prerequisites\n");
+});
+
+void test("setup finds Codex on the login shell PATH", { skip: process.platform === "win32" }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "prerequisite-login-path-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { executable, environment } = await loginShellAgent(home, "codex", 'console.log("codex-cli 0.171.0");');
+  await writeFile(join(home, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
+  const answers = { nodeId: "member", agents: ["codex"], destination: { modelGatewayMachine: null } } as Parameters<typeof checkSetupPrerequisites>[0];
+  const diagnostics: string[] = [];
+  const commandLog = join(home, "setup-commands.jsonl");
+  const check = (path: string) => withOutsideCommands({ platform: "linux", environment },
+    () => checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => diagnostics.push(text) }),
+    { path, recordReceipt: false });
+  const gh = join(home, "agent-bin", "gh");
+  await writeFile(gh, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  await check(commandLog);
+  const warning = "cairn: GitHub CLI not found on this machine\n";
+  assert.ok(!diagnostics.includes(warning));
+  const records = (await readFile(commandLog, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { arguments: string[]; limit: { kind: string; milliseconds: number } });
+  const logged = records.find(record => record.arguments.at(-1) === "gh")?.limit;
+  const laneBin = join(dirname(resolveFleetStatePath(undefined, environment)), "connector", "lane-bin");
+  await mkdir(laneBin, { recursive: true });
+  await writeFile(join(laneBin, "gh"), "#!/bin/sh\nexit 127\n", { mode: 0o700 });
+  environment.PATH = [laneBin, environment.PATH].join(delimiter);
+  await rm(gh);
+  await check(join(home, "setup-missing-gh.jsonl"));
+  assert.deepEqual({ logged, missing: diagnostics.includes(warning) },
+    { logged: { kind: "local", milliseconds: LOCAL_TOOL_HANG_CEILING_MS }, missing: true });
+  await rm(executable);
+  await assert.rejects(check(join(home, "setup-missing-codex.jsonl")), { message: /^Install these prerequisites, then rerun:\n {2}- Codex: missing\. https:\/\/\S+$/u });
+});
+
+void test("setup finds GitHub CLI through the account shell when SHELL is unset", { skip: process.platform === "win32" }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "prerequisite-account-shell-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const shell = join(home, "account-shell");
+  await writeFixtureLoginShell(shell, 'export PATH="$HOME/bin"');
+  const defaultProfile = join(home, ".zshrc");
+  await writeFile(defaultProfile, 'export PATH="$HOME"\n');
+  await mkdir(join(home, "bin"));
+  await writeFile(join(home, "bin", "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const account = os.userInfo();
+  const userInfo = context.mock.method(os, "userInfo", () => ({ ...account, shell }));
+  syncBuiltinESMExports();
+  context.after(() => { userInfo.mock.restore(); syncBuiltinESMExports(); });
+  const answers: Parameters<typeof checkSetupPrerequisites>[0] = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: null } };
+  const environment = { HOME: home, ZDOTDIR: home, ENV: defaultProfile, PATH: home,
+    CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: answers.agents, gateway: false }) };
+  const diagnostics: string[] = [];
+  const path = join(home, "setup-commands.jsonl");
+  await withOutsideCommands({ platform: "linux", environment },
+    () => checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => diagnostics.push(text) }),
+    { path, recordReceipt: false });
+  const records = (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { tool: string; exitCode: number });
+  assert.deepEqual({ commands: records.map(({ tool, exitCode }) => ({ tool, exitCode })), warnings: diagnostics.filter(line => line.includes("GitHub CLI not found")) },
+    { commands: [{ tool: basename(shell), exitCode: 0 }], warnings: [] });
+});

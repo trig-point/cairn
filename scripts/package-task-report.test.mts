@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  packagesFromSelection,
+  parseTestCounts,
+  renderHeader,
+  renderRow,
+  renderClosing,
+  runLaunch,
+  runPackages,
+  reportPackages,
+  type Ceiling,
+  type RunOutput,
+  type Launch,
+} from "./package-task-report.mts";
+
+const selection = JSON.stringify({
+  tasks: [
+    { task: "test", package: "@cairn/web", command: "vitest" },
+    { task: "test", package: "@cairn/cli", command: "node --test" },
+    { task: "test", package: "@cairn/contract", command: "node --test" },
+    { task: "test", package: "@cairn/no-tests", command: "<NONEXISTENT>" },
+    { task: "build", package: "@cairn/cli", command: "tsc" },
+    { task: "typecheck", package: "@cairn/sidecar", command: "tsc --noEmit" },
+  ],
+});
+
+void test("the selection yields packages with a real command for the task, minus exclusions", () => {
+  assert.deepEqual(packagesFromSelection(selection, "test", new Set(["@cairn/web"])), ["@cairn/cli", "@cairn/contract"]);
+  assert.deepEqual(packagesFromSelection(selection, "typecheck", new Set()), ["@cairn/sidecar"]);
+  assert.deepEqual(packagesFromSelection(JSON.stringify({ tasks: [] }), "test", new Set()), []);
+});
+
+void test("the report counts both the regular and serial Node test batches", () => {
+  const output = "ℹ tests 8\nℹ pass 7\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\n"
+    + "ℹ tests 3\nℹ pass 1\nℹ fail 2\nℹ cancelled 0\nℹ skipped 0\n";
+  assert.deepEqual(parseTestCounts(output), { tests: 11, pass: 8, fail: 2, cancelled: 0, skipped: 1 });
+});
+
+void test("each package gets its own outcome, and a test run that counts no tests is not a pass", async () => {
+  const runs = new Map<string, RunOutput>([
+    ["@cairn/a", { exitCode: 0, timedOut: false, output: "ℹ tests 2\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\n" }],
+    ["@cairn/b", { exitCode: 1, timedOut: false, output: "ℹ tests 3\nℹ pass 1\nℹ fail 2\n" }],
+    ["@cairn/c", { exitCode: null, timedOut: true, output: "started\n" }],
+    ["@cairn/d", { exitCode: 0, timedOut: false, output: "" }],
+    ["@cairn/e", { exitCode: 0, timedOut: false, output: "ℹ tests 0\nℹ pass 0\n" }],
+  ]);
+  const reported: string[] = [];
+  let now = 0;
+  const runPackage = (packageName: string): Promise<RunOutput> => {
+    now += 2_000;
+    const run = runs.get(packageName);
+    assert.ok(run);
+    return Promise.resolve(run);
+  };
+  const results = await runPackages([...runs.keys()], runPackage, { requireTests: true, onResult: (result) => { reported.push(`${result.packageName} ${result.outcome}`); return Promise.resolve(); }, clock: () => now });
+  assert.deepEqual(reported, ["@cairn/a passed", "@cairn/b failed", "@cairn/c timed out", "@cairn/d no tests", "@cairn/e no tests"]);
+  assert.equal(
+    renderHeader("test") + results.map(renderRow).join("") + renderClosing(results),
+    [
+      "### test by package",
+      "",
+      "| Package | Result | Tests | Pass | Fail | Cancelled | Skipped | Seconds |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| @cairn/a | passed | 2 | 2 | 0 | 0 | 0 | 2 |",
+      "| @cairn/b | failed (exit 1) | 3 | 1 | 2 |  |  | 2 |",
+      "| @cairn/c | timed out |  |  |  |  |  | 2 |",
+      "| @cairn/d | no tests |  |  |  |  |  | 2 |",
+      "| @cairn/e | no tests | 0 | 0 |  |  |  | 2 |",
+      "",
+      "1 of 5 passed.",
+      "",
+    ].join("\n"),
+  );
+});
+
+const script = fileURLToPath(new URL("package-task-report.mts", import.meta.url));
+
+const touchedLaunches = new Map<string, Launch>([
+  ["@cairn/first", { command: "first", args: [], shell: false }],
+  ["@cairn/second", { command: "second", args: [], shell: false }],
+]);
+
+async function runTouchedFixture(firstMinutes: number, firstExit = 0) {
+  const minute = 60_000;
+  let now = 0;
+  let output = "";
+  const launched: string[] = [];
+  const ceilings: number[] = [];
+  const expiredAt: number[] = [];
+  let expiry: { at: number; expire: () => void } | undefined;
+  const exit = await reportPackages(touchedLaunches, "Touched nightly-only tests", { budgetMinutes: 14 }, {
+    requireTests: true,
+    clock: () => now,
+    write: (text) => { output += text; },
+    ceilingFactory: (milliseconds) => (expire) => {
+      ceilings.push(milliseconds / minute);
+      expiry = { at: now + milliseconds, expire };
+      return () => { expiry = undefined; };
+    },
+    launch: (launch, ceiling) => {
+      launched.push(launch.command);
+      let timedOut = false;
+      const cancel = ceiling(() => { timedOut = true; });
+      now += (launch.command === "first" ? firstMinutes : 1) * minute;
+      if (launch.command === "second" && expiry && now >= expiry.at) {
+        expiredAt.push(now / minute);
+        expiry.expire();
+      }
+      cancel();
+      const exitCode = timedOut ? null : launch.command === "first" ? firstExit : 0;
+      return Promise.resolve({ exitCode, timedOut, output: "tests 1\n" });
+    },
+  });
+  return { launched, ceilings, expiredAt, output, exit };
+}
+
+void test("a two-package touched selection whose first package nearly fills the budget still runs the second with the time left", async () => {
+  const result = await runTouchedFixture(13);
+  assert.deepEqual(result.launched, ["first", "second"]);
+  assert.deepEqual(result.ceilings, [14, 1]);
+  assert.deepEqual(result.expiredAt, [14]);
+  assert.match(result.output, /\| @cairn\/first \| passed \|/u);
+  assert.match(result.output, /\| @cairn\/second \| timed out \|/u);
+  assert.match(result.output, /@cairn\/second .*: timed out at the shared 14-minute budget/u);
+  assert.equal(result.exit, 1);
+});
+
+void test("a package whose turn comes after the deadline is not started and fails the run", async () => {
+  const result = await runTouchedFixture(14);
+  assert.deepEqual(result.launched, ["first"]);
+  assert.deepEqual(result.ceilings, [14]);
+  assert.match(result.output, /\| @cairn\/first \| passed \|/u);
+  assert.match(result.output, /\| @cairn\/second \| not started \|/u);
+  assert.match(result.output, /@cairn\/second .*: not started \(shared 14-minute budget expired\)/u);
+  assert.equal(result.exit, 1);
+});
+
+void test("a failing touched file fails the step", async () => {
+  const result = await runTouchedFixture(1, 1);
+  assert.deepEqual(result.launched, ["first", "second"]);
+  assert.match(result.output, /\| @cairn\/first \| failed \(exit 1\) \|/u);
+  assert.match(result.output, /\| @cairn\/second \| passed \|/u);
+  assert.equal(result.exit, 1);
+});
+
+function runScript(argumentList: readonly string[], summary: string, entrypoint = script, cwd = process.cwd()): Promise<{ code: number; stdout: string; stderr: string }> {
+  const environment: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: summary, GITHUB_JOB: "windows", CI_RUNNER_ROUTES: "", RUNNER_NAME: "junction-fixture" };
+  delete environment.NODE_TEST_CONTEXT;
+  delete environment.RUNNER_TEMP;
+  delete environment.CAIRN_TOUCHED_NIGHTLY_TESTS;
+  return new Promise((resolve) => {
+    execFile(process.execPath, [entrypoint, ...argumentList], { cwd, env: environment, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({ code: typeof error?.code === "number" ? error.code : 0, stdout, stderr });
+    });
+  });
+}
+
+void test("the command fails an empty selection unless told to expect one, and exits 2 on bad input", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "package-task-report-"));
+  try {
+    const empty = join(directory, "empty.json");
+    const summary = join(directory, "summary.md");
+    const linked = join(directory, "scripts");
+    await symlink(fileURLToPath(new URL(".", import.meta.url)), linked, process.platform === "win32" ? "junction" : "dir");
+    await writeFile(empty, JSON.stringify({ tasks: [] }));
+    const fixed = ["--task", "test", "--selection", empty, "--ceiling-minutes", "1"];
+    assert.equal((await runScript(fixed, summary, join(linked, "package-task-report.mts"))).code, 1);
+    assert.equal((await runScript([...fixed, "--allow-empty"], summary)).code, 0);
+    assert.equal(await readFile(summary, "utf8"), "### test by package\n\nNo package has a test task in the selection.\n\n".repeat(2));
+    await writeFile(empty, "{}");
+    const refused = await runScript(["--task", "test", "--selection", empty, "--ceiling-minutes", "1"], summary);
+    assert.equal(refused.code, 2);
+    assert.match(refused.stderr, /no tasks list/u);
+    assert.equal((await runScript(["--task", "test"], summary)).code, 2);
+    const nightly = await runScript(["--touched-nightly-only", "--budget-minutes", "14"], summary);
+    assert.equal(nightly.code, 2);
+    assert.match(nightly.stderr, /No touched nightly-only test files selected/u);
+    const oldNightly = await runScript(["--touched-nightly-only", "--ceiling-minutes", "14"], summary);
+    assert.equal(oldNightly.code, 2);
+    assert.match(oldNightly.stderr, /usage: --touched-nightly-only --budget-minutes/u);
+    const budgetTask = await runScript([...fixed, "--budget-minutes", "5"], summary);
+    assert.equal(budgetTask.code, 2);
+    assert.match(budgetTask.stderr, /--budget-minutes requires --touched-nightly-only/u);
+    const progress = await runScript([], summary, join(linked, "test-file-progress.mts"));
+    assert.equal(progress.code, 1);
+    assert.match(progress.stderr, /RUNNER_TEMP is not set/u);
+    const runner = await runScript(["report"], summary, join(linked, "ci-runner.mts"));
+    assert.equal(runner.code, 0);
+    assert.ok((await readFile(summary, "utf8")).endsWith("CI runner: self-hosted: route job failed, using the fallback (runner junction-fixture)\n"));
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name: "@cairn/empty-report-fixture", private: true, packageManager: "pnpm@11.2.2", scripts: { test: "node --test --test-reporter=spec" } }));
+    await writeFile(empty, JSON.stringify({ tasks: [{ task: "test", package: "@cairn/empty-report-fixture", command: "node --test --test-reporter=spec" }] }));
+    const result = await runScript(["--task", "test", "--selection", empty, "--ceiling-minutes", "1"], summary, script, directory);
+    assert.equal(result.code, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /no tests \| 0/u);
+    assert.match(await readFile(summary, "utf8"), /0 of 1 passed/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const node = { command: process.execPath, shell: false } as const;
+const neverExpires: Ceiling = () => () => undefined;
+
+void test("the report keeps both batch summaries beyond the diagnostic output limit", async () => {
+  const first = "ℹ tests 3\r\nℹ pass 2\r\nℹ fail 0\r\nℹ cancelled 0\r\nℹ skipped 1\r\n";
+  const second = "ℹ tests 8\nℹ pass 8\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0";
+  const child = String.raw`process.stdout.write(${JSON.stringify(first)});
+    process.stderr.write('diagnostic text\n'.repeat(5000));
+    process.stdout.write('verbose serial output\n'.repeat(3500));
+    process.stdout.write(${JSON.stringify(second)});`;
+  const run = await runLaunch({ ...node, args: ["-e", child] }, neverExpires, () => undefined);
+  assert.equal(run.output.length, 65_536);
+  assert.ok(!run.output.includes(first));
+  const [result] = await runPackages(["@cairn/cli"], () => Promise.resolve(run), { requireTests: true });
+  assert.equal(result?.outcome, "passed");
+  assert.deepEqual(result?.counts, { tests: 11, pass: 10, fail: 0, cancelled: 0, skipped: 1 });
+});
+
+void test("a launch reports its exit code and output", async () => {
+  const run = await runLaunch({ ...node, args: ["-e", "console.log('ℹ tests 1'); process.exit(3)"] }, neverExpires, () => undefined);
+  assert.equal(run.exitCode, 3);
+  assert.equal(run.timedOut, false);
+  assert.equal(run.output, "ℹ tests 1\n");
+});
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
+    return false;
+  }
+}
+
+void test("an expired ceiling kills the launch and its child, and says it timed out", async () => {
+  let expire: (() => void) | undefined;
+  const ceiling: Ceiling = (onExpire) => {
+    expire = onExpire;
+    return () => undefined;
+  };
+  // The parent starts a grandchild that idles forever; the kill must take down both.
+  const child = [
+    "const { spawn } = require('node:child_process');",
+    "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true });",
+    "console.log('started ' + grandchild.pid);",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+  let grandchildPid: number | undefined;
+  const run = await runLaunch({ ...node, args: ["-e", child] }, ceiling, (chunk) => {
+    const match = /started (\d+)/u.exec(chunk);
+    if (match?.[1] !== undefined && expire !== undefined) {
+      grandchildPid = Number(match[1]);
+      expire();
+    }
+  });
+  assert.equal(run.timedOut, true);
+  assert.notEqual(run.exitCode, 0);
+  assert.ok(grandchildPid !== undefined);
+  // A killed grandchild can linger as a zombie until init reaps it, so poll for it to go rather than check once.
+  while (isAlive(grandchildPid)) await new Promise((resolve) => setTimeout(resolve, 10));
+});

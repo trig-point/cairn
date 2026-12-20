@@ -1,0 +1,20 @@
+{
+  "upstream": "aidb-standalone",
+  "revision": "b86e568e32b09d814bced5e26683ff984d39d2cd",
+  "path": "packages/review/src/review-backfill.ts",
+  "sha256": "eaf15e9a5577fa6109ec9c3bcf256f2464f83799f9db6ff8d65512149c76c11a",
+  "importSubstitutions": {
+    "./seat-id.ts": "../round/payload.ts",
+    "./scorecard-types.ts": "./reconciliation.ts"
+  },
+  "internalDeclarations": [
+    "function splitMarkdownRow",
+    "function canonicalLegacySeat",
+    "interface LegacyBackfillProblem"
+  ],
+  "removedReexport": "export type {LegacyReconciliation} from \"./reconciliation.ts\";",
+  "commentSubstitutions": {
+    "  // The contributor pattern was missed on the first pass of the tier move and would have silently\n  // backfilled the new seat's history onto the row that was just voided.": "  // Keep contributor history separate from the voided seat.",
+    "/** Exported for the totals generator (CAI-648), which must read this table back in the same dialect. */": "/** Splits a scorecard row while preserving escaped pipes. */"
+  }
+}

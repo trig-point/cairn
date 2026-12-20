@@ -1,0 +1,2249 @@
+import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
+import { createRailGroupsDisposition } from "./rail-groups.ts";
+import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
+import { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
+import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
+import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
+import { LaneReservations, type ReservationPolicy } from "./spawn/reservations.ts";
+import { readRecentClosedLanes } from "./recent-lanes.ts";
+import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
+import { SpawnRelay } from "./spawn-relay.ts";
+import { LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
+import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
+import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
+import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
+import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
+import { GeminiGatewayCapabilities } from "./connector-uplink/gemini-gateway-capabilities.ts";
+import { FleetDefaultsSource } from "./fleet-defaults.ts";
+import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
+import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { isLiveOperator } from "./access/index.ts";
+import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
+import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
+import { directorInboxDisposition } from "./director-inbox.ts";
+import { askOwner, openTicketAsks, operatorAskDisposition, type DirectorDesignation } from "./operator-asks.ts";
+import { createAgentRolesDisposition, SenderIdentityStore } from "./sender-identity.ts";
+import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
+import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
+import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import {
+  DEFAULT_CONNECTOR_PROCESS_TABLE_MAX_BUFFER_BYTES,
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
+  DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+  resolveFleetStateLockPath,
+  resolveFleetStatePath,
+  resolveDispatchRosterPath,
+  HERDR_DEFAULT_SESSION_LABEL,
+  getProviderUsageSource,
+  type CairnConfig,
+  type ConfigEnvironment,
+} from "@cairn/contract/config";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { hostJoinDestination } from "@cairn/contract/fleet";
+import {
+  ActiveRunReader,
+  activeRunDirectory,
+  AgentIdentityCache,
+  AgentParentLinks,
+  ClaudeSessionStatusReader,
+  DispatchRosterReader,
+  LaneTicketReader,
+  claudeSessionStatusReaderFor,
+  machineLoadSampler,
+  pushCheckSampler,
+  type ReadPushChecks,
+  mergeDispatchRoster,
+  resolveAgentIdentitiesPath,
+  resolveAgentParentLinksPath,
+  resolveClaudeHome,
+  stampFeedEvent,
+  stampLaneTickets,
+} from "@cairn/connector";
+import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
+import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
+import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
+import {
+  AppliedPaneGeometry,
+  Deadline,
+  monotonicNowMs,
+  type HerdrSocketFeedSourceOptions,
+  type MonotonicClock,
+} from "@cairn/herdr-client";
+import {
+  HerdrDaemonClient,
+  HerdrPaneObserver,
+} from "./daemon/index.ts";
+import {
+  FeedConsumer,
+  HerdrSocketFeedSource,
+  LaunchRecordStore,
+  type DaemonFeedSource,
+  type FeedEventListener,
+  type FeedSourceLifecycle,
+  type FeedUnsubscribe,
+  type RawFeedEvent,
+} from "./feed/index.ts";
+import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
+import { GitHubActionsActivity } from "./github-actions.ts";
+import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
+import { readFleet, stampCheck } from "./tracked-work-owners.ts";
+import { startTrackedWork } from "./tracked-work-refresh.ts";
+import { LinearQuota } from "./tracked-work-linear-quota.ts";
+import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
+import { createRemoteAnswerPort } from "./answer/remote-port.ts";
+import { LeaseRegistry, type LeaseTransitionEvent } from "./lease/index.ts";
+import {
+  MachineAuthorityRegistry,
+  type AuthorityDispatcherPort,
+} from "./connector-uplink/machine-authority.ts";
+import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
+import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
+import { feedSessionActivity } from "./input/session-activity.ts";
+import {
+  RemotePaneObserver,
+  type RemotePaneReadDispatcher,
+} from "./input/remote-observer.ts";
+import { createRemoteInputPort } from "./input/remote-port.ts";
+import { SessionKillHandler } from "./kill/index.ts";
+import { RemoteKillPort } from "./kill/remote-port.ts";
+import { RemoteKillObservationPort } from "./kill/observation-port.ts";
+import { SpawnHandler, type SpawnDirectoryResolver } from "./spawn/index.ts";
+import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
+import {
+  createRemoteDirectoryListing,
+  createRemoteDirectoryResolver,
+  type DirectoryListingPort,
+  type DirectoryResolverPort,
+} from "./directory/index.ts";
+import { PaneRecentReader } from "./pane-recent/index.ts";
+import { SessionListReader } from "./session-list/index.ts";
+import { SessionTranscriptReader } from "./transcript/index.ts";
+import { authoringFolderFor, createConfiguredCorpusReader, type CorpusReaderPort } from "./corpus/index.ts";
+import { CorpusPublicationStore } from "./corpus-publication/store.ts";
+import {
+  FeedLeaseRouterController,
+  MessageRouter,
+  type RouterHandlerContext,
+} from "./router/index.ts";
+import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { AgentForgetHandler } from "./forget/index.ts";
+import { AgentRenameHandler } from "./rename/index.ts";
+import { AgentParentHandler } from "./parent/index.ts";
+import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "./restart/index.ts";
+import { RemoteRestartPort } from "./restart/remote-port.ts";
+import { CorpusWriteHandler } from "./corpus-write/index.ts";
+import { CorpusReadRouter } from "./corpus-read/index.ts";
+import { CorpusApprovalHandler } from "./corpus-approval/index.ts";
+import { CorpusInboxHandler } from "./corpus-inbox/index.ts";
+import {
+  UnavailablePaneSourceProvider,
+  type PaneSourceProvider,
+} from "./attach/pane-sources.ts";
+import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
+import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS } from "./shutdown.ts";
+import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
+import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
+import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
+import { LaneAutoClose } from "./router/lane-auto-close.ts";
+import { ReportPrompts } from "./router/report-prompts.ts";
+import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
+import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
+import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
+import {
+  MemoryRevocationStore,
+  RevocableMachineRegistry,
+  type MachineAdmission,
+  type MachineCredentialVerifier,
+  type RevocationStore,
+} from "./connector-uplink/registry.ts";
+import {
+  DurableRevocationStore,
+  RevocationStateIndeterminateError,
+} from "./connector-uplink/revocation-store.ts";
+import {
+  MachineRegistryReloader,
+  readMachineRegistryCredential,
+  type FleetReloadEffects,
+  type FleetReloadOutcome,
+  type MachineRegistryRow,
+} from "./connector-uplink/registry-reload.ts";
+
+export type ComposeSidecarOptions = Readonly<{
+  laneTemplatesPath?: StartSidecarOptions["laneTemplatesPath"];
+  providerSettingsPaths?: StartSidecarOptions["providerSettingsPaths"];
+  paneSources?: PaneSourceProvider;
+  /**
+   * Feed sources for machines that reach the sidecar over their own connector leg (task 2.10).
+   * They join this machine's own daemon source, whose fleet metadata uses the connector's roster
+   * merger so local and remote rows follow the same grouping rules.
+   */
+  feedSources?: readonly DaemonFeedSource[];
+  daemonClient?: HerdrDaemonClient;
+  /** Extra argv handed to every started agent; the smoke uses it to pin codex to a read-only sandbox. */
+  agentArgs?: readonly string[];
+  /**
+   * Stands in for the durable store. The durable store's own crash behaviour is proven directly in
+   * its tests; composition needs a store it can hold mid-commit to prove the admission gate, and an
+   * injected store owns no lock file.
+   */
+  revocationStore?: RevocationStore;
+  /** Admits director and orchestrator rows; no caller sets it until CAI-4953. */
+  allowManagementRoles?: boolean;
+  /** Where composition reports, so a test can read the recovery step an unreadable state logs. */
+  onDiagnostic?: (message: unknown) => void;
+  feedTimer?: HerdrSocketFeedSourceOptions["timer"];
+  /** Replaces the reader of this machine's Claude session files; "none" composes a machine without one. */
+  localClaudeSessionStatus?: ClaudeSessionStatusReader | "none";
+  fenceReadinessTimer?: FenceReadinessTimer | undefined;
+  fenceReadinessClock?: MonotonicClock | undefined;
+  joinClock?: JoinClock;
+  /** A local Access key set, so a smoke can sign an operator session; production fetches Cloudflare's. */
+  accessKeySet?: StartSidecarOptions["accessKeySet"];
+  profileSeparation?: () => Promise<"isolated" | "accepted-gap">;
+  profileEnvironment?: NodeJS.ProcessEnv;
+  /** Locates the state home for the model-gateway and vault folders (override in tests to use a temp folder). Defaults to process.env. */
+  stateEnvironment?: ConfigEnvironment;
+  /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
+  releaseBuild?: string;
+  readPushChecks?: ReadPushChecks;
+  signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
+  laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
+}>;
+
+/**
+ * The sidecar's own node, read straight from its daemon. Each complete list is stamped with Cairn
+ * agent IDs from the store the local connector writes, then merged with the roster and the parent
+ * assignments, in the connector's order, so a host row carries what the connector's binder would give it (CAI-2194).
+ * The store is only read here; the local connector writes its display hints.
+ */
+export class LocalMetadataFeedSource implements DaemonFeedSource {
+  public readonly nodeId: string;
+  public readonly heartbeatIntervalMs: number;
+  readonly #source: DaemonFeedSource;
+  readonly #roster: DispatchRosterReader | undefined;
+  readonly #parentLinks: AgentParentLinks | undefined;
+  readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
+  readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
+  readonly #laneTickets: LaneTicketReader | undefined;
+  readonly #activeRuns: ActiveRunReader | undefined;
+  readonly #diagnostics: (message: unknown) => void;
+
+  public constructor(options: Readonly<{
+    source: DaemonFeedSource;
+    rosterPath?: string;
+    identities?: Readonly<{ path: string; herdrSession: string }>;
+    /** Stamps this machine's Claude agents with their session file's status, as a connector would (CAI-2472). */
+    claudeSessionStatus?: ClaudeSessionStatusReader;
+    /** This machine's connector state root, whose start store says which ticket each lane launched for. */
+    connectorStateRoot?: string;
+    /** Stamps this machine's panes with the run-and-notify run they wait on, as a connector would (CAI-6101). */
+    activeRuns?: ActiveRunReader;
+    diagnostics: (message: unknown) => void;
+  }>) {
+    this.#source = options.source;
+    this.#sessionStatus = options.claudeSessionStatus;
+    this.#activeRuns = options.activeRuns;
+    this.#laneTickets = options.connectorStateRoot === undefined ? undefined
+      : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
+    this.nodeId = options.source.nodeId;
+    if (options.source.heartbeatIntervalMs === undefined) {
+      throw new Error("Local metadata feed source requires a heartbeat interval");
+    }
+    this.heartbeatIntervalMs = options.source.heartbeatIntervalMs;
+    this.#diagnostics = options.diagnostics;
+    this.#roster = options.rosterPath === undefined
+      ? undefined
+      : new DispatchRosterReader({
+          path: options.rosterPath,
+          nodeId: options.source.nodeId,
+          onDiagnostic: (message, error) => options.diagnostics(error ?? message),
+        });
+    // An assignment from set-parent or the picker overrides the roster's launch parent, as on the connector (CAI-6087).
+    this.#parentLinks = options.rosterPath === undefined
+      ? undefined
+      : new AgentParentLinks({
+          path: resolveAgentParentLinksPath(options.rosterPath),
+          nodeId: options.source.nodeId,
+          onDiagnostic: (message) => options.diagnostics(message),
+        });
+    this.#identities = options.identities === undefined
+      ? undefined
+      : {
+          cache: new AgentIdentityCache(options.identities.path, (message) => options.diagnostics(message)),
+          herdrSession: options.identities.herdrSession,
+        };
+  }
+
+  public subscribe(
+    listener: FeedEventListener,
+    lifecycle: FeedSourceLifecycle,
+  ): FeedUnsubscribe {
+    this.#roster?.start();
+    let unsubscribe: FeedUnsubscribe;
+    try {
+      unsubscribe = this.#source.subscribe((event, position) => {
+        const stamped = this.#stampTickets(this.#stamp(event));
+        const merged = this.#roster?.apply(stamped) ?? mergeDispatchRoster(
+          stamped,
+          new Map(),
+          this.nodeId,
+          (message) => this.#diagnostics(message),
+        );
+        const parented = this.#parentLinks?.apply(merged) ?? merged;
+        const withStatus = this.#sessionStatus?.apply(parented) ?? parented;
+        listener(this.#activeRuns?.apply(withStatus) ?? withStatus, position);
+      }, lifecycle);
+    } catch (error: unknown) {
+      this.#roster?.stop();
+      throw error;
+    }
+    return () => {
+      unsubscribe();
+      this.#roster?.stop();
+      this.#laneTickets?.close();
+    };
+  }
+
+  #stampTickets(event: RawFeedEvent): RawFeedEvent {
+    const tickets = this.#laneTickets;
+    return tickets === undefined ? event
+      : stampLaneTickets(event, ids => tickets.read(ids), (message, error) => this.#diagnostics(error ?? message));
+  }
+
+  #stamp(event: RawFeedEvent): RawFeedEvent {
+    return this.#identities === undefined
+      ? event
+      : stampFeedEvent(event, this.#identities.cache.current(), this.#identities.herdrSession).event;
+  }
+}
+
+function createLocalMetadataFeedSource(options: Readonly<{
+  config: CairnConfig;
+  daemonClient: HerdrDaemonClient;
+  hasUplink: boolean;
+  diagnostics: (message: unknown) => void;
+  timer?: HerdrSocketFeedSourceOptions["timer"];
+  appliedPaneGeometry?: AppliedPaneGeometry;
+  claudeSessionStatus?: ClaudeSessionStatusReader | undefined;
+}>): DaemonFeedSource {
+  const daemonSource = new HerdrSocketFeedSource({
+    nodeId: options.config.daemon.nodeId,
+    stateFeedUrl: options.config.daemon.stateFeedUrl,
+    heartbeatIntervalMs: options.config.feed.heartbeatIntervalMilliseconds,
+    agentListTimeoutMs:
+      options.config.feed.heartbeatSilenceMilliseconds
+      - options.config.feed.heartbeatIntervalMilliseconds,
+    retryForProcessLifetime: true,
+    onDiagnostic: options.diagnostics,
+    ...(options.timer === undefined ? {} : { timer: options.timer }),
+    ...(options.appliedPaneGeometry === undefined
+      ? {}
+      : { appliedPaneGeometry: options.appliedPaneGeometry }),
+    onConnectionGenerationChange: (generation) => {
+      options.daemonClient.setFeedGeneration(generation);
+    },
+  });
+  const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
+  const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
+  const activeRuns = new ActiveRunReader({
+    directory: activeRunDirectory(process.env, homedir()),
+    session: herdrSession,
+    onDiagnostic: (message, error) => options.diagnostics(error ?? message),
+  });
+  if (!options.hasUplink) {
+    return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, activeRuns });
+  }
+  const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
+  return new LocalMetadataFeedSource({
+    source: daemonSource,
+    diagnostics: options.diagnostics,
+    ...sessionStatus,
+    activeRuns,
+    rosterPath,
+    ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
+    // The same path and session the local connector's binder reads (connector bin.ts).
+    identities: {
+      path: resolveAgentIdentitiesPath(rosterPath),
+      herdrSession,
+    },
+  });
+}
+
+/**
+ * Which nodes stamp Claude agents with their session status. Because the sidecar's node comes from
+ * its daemon feed rather than an uplink, it uses this process's own reader instead of its connector's hello.
+ */
+export function claudeSessionStatusCapability(
+  localNodeId: string,
+  localReads: boolean,
+  uplinkReads: (nodeId: string) => boolean,
+): (nodeId: string) => boolean {
+  return (nodeId) => nodeId === localNodeId ? localReads : uplinkReads(nodeId);
+}
+
+/** The composed sidecar, plus the fleet leg when the config carried one, which task 2.16 routes
+ * a browser resize into and the smoke drives directly. */
+export type ComposedSidecar = SidecarHandle &
+  Readonly<{
+    connectorUplink: ConnectorUplinkServer | undefined;
+    pendingJoins: PendingJoinSource;
+    readFleetOccupancy(maxLoadAgeMs?: number): FleetOccupancyReport;
+    readUsageSnapshot(): UsageSnapshot;
+    bulkMoves: BulkMoves | undefined;
+    /**
+     * Applies the machine registry of `nextConfig`, or of the config this sidecar was composed from
+     * when none is given. Only the registry is re-read: every other key still needs a restart.
+     */
+    reloadFleet(nextConfig?: CairnConfig, expectedDigest?: string): Promise<FleetReloadOutcome>;
+    invalidateLaneAdmissionConfig(): void;
+  }>;
+
+/**
+ * Admission stays shut until the startup reconciliation has committed. Before this gate the uplink
+ * listened first and was fail-closed only because an empty registry answers unknown to every secret,
+ * so a later change that warm-started the registry from the store would have opened that window with
+ * nothing reporting it. Exported because a dial against the composed sidecar cannot tell this gate
+ * from that empty registry: only a populated registry behind it can.
+ */
+class StartupAdmissionGate implements MachineCredentialVerifier {
+  private readonly registry: RevocableMachineRegistry;
+  private reconciled = false;
+  private sealed = false;
+  private readonly onSeal: () => void;
+
+  public constructor(registry: RevocableMachineRegistry, onSeal: () => void = () => undefined) {
+    this.registry = registry;
+    this.onSeal = onSeal;
+  }
+
+  public openAfterReconciliation(): void {
+    this.reconciled = true;
+  }
+
+  /**
+   * Shut for the rest of this process. Used when a commit could not confirm itself: the document on
+   * disk may be more revoked than the registry in memory, and admitting from the weaker of the two
+   * is the failure this prevents.
+   */
+  public sealAfterIndeterminateCommit(): void {
+    if (this.sealed) return;
+    this.sealed = true;
+    this.onSeal();
+  }
+
+  public availability(): "available" | "unavailable" {
+    return this.sealed || !this.reconciled ? "unavailable" : "available";
+  }
+
+  public resolve(secret: string): MachineAdmission {
+    if (this.availability() === "unavailable") {
+      return { kind: "unavailable" };
+    }
+    return this.registry.resolve(secret);
+  }
+
+  public resolveHash(secretHash: string): MachineAdmission {
+    return this.availability() === "available" ? this.registry.resolveHash(secretHash) : { kind: "unavailable" };
+  }
+}
+
+class FleetCompositionError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = "FleetCompositionError";
+  }
+}
+
+type DirectoryListingCompositionOptions = Readonly<{
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  callDeadlineMs: number;
+}>;
+
+function createDirectoryResolverPort(
+  options: DirectoryListingCompositionOptions,
+): DirectoryResolverPort {
+  return createRemoteDirectoryResolver({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
+    callDeadlineMs: options.callDeadlineMs,
+  });
+}
+
+type TransferCompatibleLeaseEvent = LeaseTransitionEvent | Readonly<{
+  kind: "transferred";
+  fromKey: Readonly<{ nodeId: string }>;
+  toKey: Readonly<{ nodeId: string }>;
+}>;
+
+function leaseCapabilityNodeIds(
+  event: TransferCompatibleLeaseEvent,
+): readonly string[] {
+  if (event.kind !== "transferred") {
+    return [event.key.nodeId];
+  }
+  return event.toKey.nodeId === event.fromKey.nodeId
+    ? [event.fromKey.nodeId]
+    : [event.fromKey.nodeId, event.toKey.nodeId];
+}
+
+function republishLeaseCapabilityStatus(
+  consumer: FeedConsumer,
+  event: TransferCompatibleLeaseEvent,
+): void {
+  for (const nodeId of leaseCapabilityNodeIds(event)) {
+    consumer.republishStatus(nodeId);
+  }
+}
+
+export function subscribePromptReconnect(
+  consumer: FeedConsumer,
+  authority: MachineAuthorityRegistry,
+  nodeId: string,
+  listener: () => void,
+): () => void {
+  const wakeWhenReady = (changedNodeId: string): void => {
+    if (changedNodeId === nodeId && consumer.rosterGenerationFor(nodeId) !== undefined
+      && authority.controlReadiness(nodeId).acknowledgedFence !== undefined) listener();
+  };
+  const stopRoster = consumer.onRosterComplete(wakeWhenReady);
+  const stopAcknowledgement = authority.onFenceAcknowledged(wakeWhenReady);
+  return () => { stopRoster(); stopAcknowledgement(); };
+}
+
+function createDirectoryListingPort(
+  options: DirectoryListingCompositionOptions,
+): DirectoryListingPort {
+  return createRemoteDirectoryListing({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
+    callDeadlineMs: options.callDeadlineMs,
+  });
+}
+
+/** Host lanes run as the sidecar's own user; a store they can write runs under the lane-gap-accepted ruling. */
+function hostProfileSeparation(authoringRoot: string) {
+  return async () => await profileStoreSeparation(authoringRoot, process.getuid?.()) === "isolated"
+    ? "isolated" as const
+    : "accepted-gap" as const;
+}
+
+function composeProfile(config: CairnConfig, options: ComposeSidecarOptions, diagnose: (error: unknown) => void) {
+  const folder = authoringFolderFor(config);
+  const store = folder.kind === "configured"
+    ? createAgentProfileStore(folder.path, config.daemon.nodeId, diagnose, options.profileEnvironment)
+    : undefined;
+  const reader = store ?? (config.corpus.canonicalNodeId === config.daemon.nodeId ? undefined : null);
+  return {
+    store,
+    routes: store === undefined || folder.kind !== "configured" ? undefined
+      : new AgentProfileRoutes(config, store, options.profileSeparation ?? hostProfileSeparation(folder.path)),
+    readSpawnProfile: createSpawnProfileReader(reader, diagnose),
+  };
+}
+
+function agentProfileUplinkOptions(
+  store: ReturnType<typeof createAgentProfileStore>,
+  admissionGate: StartupAdmissionGate,
+  machineRegistry: RevocableMachineRegistry,
+): Pick<ConnectorUplinkServerOptions, "agentProfile"> {
+  if (store === undefined) return {};
+  return { agentProfile: {
+    reader: store,
+    launchAuthorization: store,
+    isCurrentCredential: (nodeId, generation) => admissionGate.availability() === "available"
+      && machineRegistry.snapshot.admitted.some((member) => member.nodeId === nodeId && member.credentialGeneration === generation),
+  } };
+}
+
+function signInPairUplinkOptions(
+  pair: ComposeSidecarOptions["signInPair"],
+  admissionGate: StartupAdmissionGate,
+  machineRegistry: RevocableMachineRegistry,
+): Pick<ConnectorUplinkServerOptions, "signInPair"> {
+  if (pair === undefined || pair[0] === pair[1]) return {};
+  return {
+    signInPair: {
+      pair: [...pair],
+      readCommittedRegistry: () => admissionGate.availability() === "available" ? machineRegistry.snapshot : undefined,
+    },
+  };
+}
+
+function unusedSuffixedMachineName(nodeId: string, usedLabels: ReadonlySet<string>): string {
+  const base = machineNameSchema.safeParse(nodeId).success ? nodeId : "Machine";
+  let index = 2;
+  let fallback: string;
+  do {
+    const suffix = `-${String(index++)}`;
+    fallback = base.slice(0, 64 - suffix.length) + suffix;
+  } while (usedLabels.has(fallback.toLowerCase()));
+  return fallback;
+}
+
+function fleetDefaultMachineNames(
+  admitted: RevocableMachineRegistry["snapshot"]["admitted"],
+  hostNodeId: string,
+): ReadonlyMap<string, string> {
+  const savedNodeIds = new Set<string>();
+  const savedLabels = new Set<string>();
+  const names = new Map(admitted.map(({ nodeId, machineName, machineNameIsDefault, operatorMachineName }) => {
+    // Older reports can contain a saved CLI name without the default marker.
+    const savedName = operatorMachineName || (machineNameIsDefault === true ? undefined : machineName);
+    if (savedName !== undefined) {
+      savedNodeIds.add(nodeId);
+      savedLabels.add(savedName.toLowerCase());
+    }
+    return [nodeId, savedName ?? machineName ?? nodeId];
+  }));
+  if (!names.has(hostNodeId)) names.set(hostNodeId, hostNodeId);
+  const usedLabels = new Set([...names.keys(), ...names.values()].map(name => name.toLowerCase()));
+  // A node ID fallback can also collide with another machine's reported name.
+  let changed: boolean;
+  do {
+    changed = false;
+    for (const [label, group] of Map.groupBy(names, ([, name]) => name.toLowerCase())) {
+      if (group.length < 2) continue;
+      const nodeIdOwner = group.find(([nodeId, name]) => name === nodeId && !savedLabels.has(label))?.[0];
+      for (const [nodeId, name] of group) {
+        if (savedNodeIds.has(nodeId) || nodeId === nodeIdOwner) continue;
+        let fallback = nodeId;
+        if (savedLabels.has(fallback.toLowerCase()) || fallback === name) {
+          fallback = unusedSuffixedMachineName(nodeId, usedLabels);
+          usedLabels.add(fallback.toLowerCase());
+        }
+        names.set(nodeId, fallback);
+        changed = true;
+      }
+    }
+  } while (changed);
+  return names;
+}
+
+function setupHostAuthenticator(hostNodeId: string, admissionGate: StartupAdmissionGate, machineRegistry: RevocableMachineRegistry) {
+  return (secret: string) => {
+    const admitted = admissionGate.resolve(secret);
+    if (admitted.kind !== "admitted" || admitted.nodeId !== hostNodeId) return undefined;
+    return () => admissionGate.availability() === "available" && machineRegistry.snapshot.admitted.some(
+      member => member.nodeId === hostNodeId && member.credentialGeneration === admitted.credentialGeneration,
+    );
+  };
+}
+
+/**
+ * Where the fleet rows come from. `sidecar.fleet.machines` is the registry; a config that carries
+ * only the older connector credential is served as a one-row registry so a machine already in the
+ * fleet keeps working, and the deprecation line names the key that replaces it. Exported for the
+ * reload test, because resolving these rows is the step that reads a file and can fail.
+ */
+export async function fleetRegistryRows(
+  config: CairnConfig,
+  onDiagnostic: (message: string) => void,
+): Promise<readonly MachineRegistryRow[]> {
+  const fleet = config.sidecar.fleet;
+  if (fleet !== undefined) {
+    return fleet.machines;
+  }
+  const connector = config.connector;
+  if (connector === undefined) {
+    return [];
+  }
+  onDiagnostic(
+    "config key connector.uplink.credentialPath is serving as a one-row fleet registry; sidecar.fleet.machines replaces it",
+  );
+  // The row's node id is the credential file's own, because there is no registry row to name one.
+  const credential = await readMachineRegistryCredential(connector.uplink.credentialPath);
+  return [{ nodeId: credential.nodeId, credentialPath: connector.uplink.credentialPath }];
+}
+
+function configuredDirectorCopyCrews(config: CairnConfig["sidecar"], diagnostics: (message: string) => void) {
+  if (!config.directorCopyCrews?.length) diagnostics("Director copies disabled. No crews configured.");
+  return config.directorCopyCrews;
+}
+
+function reportLegacyFleetUplink(
+  hasFleetUplink: boolean,
+  hasConnectorUplink: boolean,
+  diagnostics: (message: unknown) => void,
+): void {
+  if (hasFleetUplink || !hasConnectorUplink) return;
+  diagnostics(
+    "config keys connector.uplink.bindHost and connector.uplink.port are serving as the fleet uplink listener; sidecar.fleet.uplink replaces them",
+  );
+}
+
+// The sidecar reads its own machine from its daemon rather than through an uplink, so it stamps its own agents.
+function localClaudeSessionStatusReader(
+  config: CairnConfig,
+  option: ClaudeSessionStatusReader | "none" | undefined,
+  diagnostics: (message: unknown) => void,
+): ClaudeSessionStatusReader | undefined {
+  if (option === "none") return undefined;
+  return option ?? claudeSessionStatusReaderFor({
+    claudeHome: resolveClaudeHome(config.connector?.transcript.claudeHome, process.env, homedir()).path,
+    platform: process.platform,
+    processTableTimeoutMs: config.input.daemonCallDeadlineMilliseconds,
+    processTableMaxBufferBytes: config.connector?.uplink.processTableMaxBufferBytes ?? DEFAULT_CONNECTOR_PROCESS_TABLE_MAX_BUFFER_BYTES,
+    heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
+    onDiagnostic: diagnostics,
+  });
+}
+
+export type HarnessStatusComposition = Readonly<{
+  /** The machine's harness field, derived from a fresh snapshot; undefined on a plane with no uplink. */
+  harnessFor: (nodeId: string) => HarnessStatusField | undefined;
+  /** Recomputes every field and restates each machine whose field moved since its last status. */
+  inputsChanged: () => void;
+}>;
+
+/**
+ * Drift is derived state. Every machine's harness field is a pure function of one snapshot: the
+ * host's control leg, each machine's feed availability as the browser sees it, and every report.
+ * Each status reads it whole, and every change to any input recomputes it whole.
+ */
+export function startPaneStatus(status: PaneOccupancyActionResult["status"]): "live" | "missing" | "unknown" {
+  return status === "occupied" ? "live" : status === "empty" ? "missing" : "unknown";
+}
+
+export function composeHarnessStatus(options: Readonly<{
+  hostNodeId: string;
+  uplink: () => Pick<ConnectorUplinkServer, "harnessFor" | "hasControlLeg"> | undefined;
+  feed: () => Pick<FeedConsumer, "availability" | "restateStatuses"> | undefined;
+}>): HarnessStatusComposition {
+  // What each machine's last status said, so a recompute restates only the machines that moved.
+  const stated = new Map<string, HarnessStatusField>();
+  const derive = (): ReadonlyMap<string, HarnessStatusField> => {
+    const uplink = options.uplink();
+    const machines = new Map(Array.from(options.feed()?.availability() ?? [], ([nodeId, available]) =>
+      [nodeId, { available, reading: uplink?.harnessFor(nodeId) }] as const));
+    return deriveHarnessStatuses({
+      hostNodeId: options.hostNodeId,
+      hostLegConnected: uplink?.hasControlLeg(options.hostNodeId) === true,
+      machines,
+    });
+  };
+  return {
+    harnessFor: (nodeId) => {
+      // A plane with no uplink has no connector to report harnesses, so it states nothing about them.
+      if (options.uplink() === undefined) return undefined;
+      const field = derive().get(nodeId);
+      if (field !== undefined) stated.set(nodeId, field);
+      return field;
+    },
+    inputsChanged: () => {
+      options.feed()?.restateStatuses(movedMachines(stated, derive()));
+    },
+  };
+}
+
+/** The machines whose stated field differs from the fresh one; a machine no longer on the feed is forgotten. */
+function movedMachines(stated: Map<string, HarnessStatusField>, statuses: ReadonlyMap<string, HarnessStatusField>): string[] {
+  const moved: string[] = [];
+  for (const [nodeId, field] of stated) {
+    const next = statuses.get(nodeId);
+    if (next === undefined) stated.delete(nodeId);
+    else if (!isDeepStrictEqual(field, next)) moved.push(nodeId);
+  }
+  return moved;
+}
+
+const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
+const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
+
+function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
+  admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
+  if (vault === undefined) return undefined;
+  const routes = new GitHubAccessRoutes(config.sidecar, vault);
+  uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
+  return routes;
+}
+
+export async function composeSidecar(
+  config: CairnConfig,
+  options: ComposeSidecarOptions = {},
+): Promise<ComposedSidecar> {
+  const diagnostics = options.onDiagnostic ?? ((error: unknown): void => {
+    console.error(error);
+  });
+  // Read off the config rather than by resolving the rows: resolving reads a credential file, and
+  // that read belongs inside the reload's protected body, not ahead of it (F4).
+  const configuredMachineCount = config.sidecar.fleet?.machines.length ?? 0;
+  const sidecarIncarnation = randomUUID();
+  const sidecarFleetUplink = config.sidecar.fleet?.uplink;
+  const connectorUplink = config.connector?.uplink;
+  const configuredUplink = sidecarFleetUplink ?? connectorUplink;
+  const hostNodeId = config.daemon.nodeId;
+  const loadInterval = connectorUplink?.keepaliveIntervalMilliseconds ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS;
+  const loadFreshness = 3 * loadInterval;
+  reportLegacyFleetUplink(sidecarFleetUplink !== undefined, connectorUplink !== undefined, diagnostics);
+  if (configuredMachineCount > 0 && configuredUplink === undefined) {
+    throw new FleetCompositionError(
+      `sidecar.fleet.machines names ${configuredMachineCount} machine(s) but config key "sidecar.fleet.uplink" is absent, so there is no uplink for them to dial`,
+    );
+  }
+  // A no-uplink sidecar serves its own daemon only for feed observation.
+  const machineRegistry = new RevocableMachineRegistry();
+  const admissionGate = new StartupAdmissionGate(machineRegistry, () => { void pendingJoins.seal(); });
+  const pendingJoins = new PendingJoinStore(admissionGate, options.joinClock, (message) => diagnostics(message), createJoinAdmitter(config.fleet?.reviewResearchHostNodeId));
+  const statePath = resolveFleetStatePath(config.sidecar.fleet?.statePath);
+  const injectedStore = options.revocationStore;
+  let revocationStore: RevocationStore;
+  let closeRevocationStore: () => Promise<void>;
+  if (injectedStore === undefined && configuredUplink === undefined) {
+    // No fleet uplink means no machine can be admitted here, so there is no revocation to remember.
+    // Opening a store anyway would take the shared state lock, and every sidecar composed
+    // on this machine would contend for one lock none of them needs.
+    revocationStore = new MemoryRevocationStore();
+    closeRevocationStore = (): Promise<void> => Promise.resolve();
+  } else if (injectedStore === undefined) {
+    const durableStore = new DurableRevocationStore({
+      statePath,
+      lockPath: resolveFleetStateLockPath(statePath),
+    });
+    // The lock before anything else: a second sidecar on this state directory must refuse to start
+    // rather than reach the point where two processes replace one document.
+    await durableStore.open();
+    revocationStore = durableStore;
+    closeRevocationStore = (): Promise<void> => durableStore.close();
+  } else {
+    revocationStore = injectedStore;
+    closeRevocationStore = (): Promise<void> => Promise.resolve();
+  }
+  // Read before the uplink listens. A document this sidecar cannot read must never become a
+  // listening socket, because the reload would then be deciding admission from a revoked set it
+  // could not load. The browser is unaffected: only the fleet leg is closed.
+  // Held by this sidecar whatever its uplink: with none, every reply names canonical-not-connected.
+  const corpusPublication = new CorpusPublicationStore({
+    canonicalNodeId: config.corpus.canonicalNodeId,
+    onDiagnostic: (message) => diagnostics(message),
+  });
+  // Read by stores built before the consumer; set once it exists.
+  const composedConsumer: { current: FeedConsumer | undefined } = { current: undefined };
+  const fleetStateReadable = await revocationStateIsReadable(
+    revocationStore,
+    statePath,
+    diagnostics,
+  );
+  const admittedGeneration = (nodeId: string): number | undefined => {
+    // The registry can revoke a credential before its control socket closes.
+    if (admissionGate.availability() !== "available") return undefined;
+    return machineRegistry.snapshot.admitted.find((member) => member.nodeId === nodeId)?.credentialGeneration;
+  };
+  const providerUsage = new ProviderUsageReadings({
+    admittedGeneration,
+    sourceFor: (provider) => getProviderUsageSource(config, provider),
+  });
+  const loadAllowsStart: NonNullable<ReservationPolicy["loadAllowsStart"]> = (nodeId) => {
+    if (nodeId === hostNodeId) return laneLoadAllowsStart(lastHostLoad, performance.now(), loadFreshness);
+    const generation = admittedGeneration(nodeId);
+    if (generation === undefined) return undefined;
+    return laneLoadAllowsStart(uplink?.machineLoadFor(nodeId, generation), performance.now(), loadFreshness);
+  };
+  const lanePolicyFor = (candidate: CairnConfig) => laneReservationPolicy(candidate, options.laneLoadAllowsStart, loadAllowsStart, (nodeId) => {
+    const generation = admittedGeneration(nodeId);
+    if (generation === undefined) return undefined;
+    const reading = uplink?.laneCalibrationFor(nodeId, generation);
+    return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
+  });
+  const { reservations, close: closeFleetState } = await composeLaneReservations({
+    config, statePath, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
+    uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
+    inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
+  });
+  closeRevocationStore = closeFleetState;
+  const localAppliedPaneGeometry = configuredUplink === undefined || !fleetStateReadable
+    ? undefined
+    : new AppliedPaneGeometry({ onDiagnostic: diagnostics });
+  const fleetDefaultsSource = config.sidecar.fleetDefaults === undefined
+    ? undefined : new FleetDefaultsSource(
+        resolveFleetDefaultsSourcePath(config.sidecar.fleetDefaults.path),
+        undefined,
+        diagnostics,
+      );
+  const harnessStatus = composeHarnessStatus({
+    hostNodeId: config.daemon.nodeId,
+    uplink: () => uplink,
+    feed: () => composedConsumer.current,
+  });
+  // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
+  const gatewayKeys = composeGatewayKeys({
+    ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
+    gatewayNodeId: config.modelRelay?.gatewayNodeId,
+    uplinkConfigured: configuredUplink !== undefined,
+    fleetStateReadable,
+    authority: () => machineAuthority,
+    uplink: () => uplink,
+    registry: machineRegistry,
+    onDiagnostic: (message) => diagnostics(message),
+  });
+  const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
+  const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
+  const fleetModelGateway = composeFleetModelGateway({
+    cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate,
+    relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
+  });
+  // The uplink listens before the router exists, so a lane dial in that window is refused.
+  const profile = composeProfile(config, options, diagnostics);
+  const { readSpawnProfile } = profile;
+  const laneRoute: { serve?: (lane: UplinkLane) => void } = {};
+  let shuttingDown = false;
+  const uplink = configuredUplink === undefined || !fleetStateReadable
+    ? undefined
+    : await ConnectorUplinkServer.start({
+        bindHost: configuredUplink.bindHost,
+        port: configuredUplink.port,
+        helloTimeoutMs: connectorUplink?.helloTimeoutMilliseconds
+          ?? config.sidecar.helloTimeoutMilliseconds,
+        keepaliveIntervalMs: connectorUplink?.keepaliveIntervalMilliseconds
+          ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS,
+        keepaliveTimeoutMs: connectorUplink?.keepaliveTimeoutMilliseconds
+          ?? DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS,
+        initialTransitAllowanceMs: config.sidecar.uplink.initialTransitAllowanceMs,
+        maximumTransitAllowanceMs: config.sidecar.uplink.maximumTransitAllowanceMs,
+        minimumActionBudgetMs: config.sidecar.uplink.minimumActionBudgetMs,
+        lateReplyGraceMs: config.sidecar.uplink.lateReplyGraceMs,
+        maxPendingActions: config.sidecar.uplink.maxPendingActions,
+        maxObservationActions: config.sidecar.uplink.maxObservationActions,
+        verifier: admissionGate,
+        pendingJoins,
+        saveMachineName: async (nodeId, generation, name, isDefault) => {
+          if (await fleetReloader.setMachineName(nodeId, generation, name, isDefault)) {
+            const feed = composedConsumer.current;
+            feed?.restateStatuses(feed.availability().keys());
+          }
+        },
+        geminiGatewayRegistry: {
+          admitted: () => admissionGate.availability() === "available" ? machineRegistry.snapshot.admitted : undefined,
+          store: GeminiGatewayCapabilities.open(statePath, diagnostics),
+        },
+        joinDestination: hostJoinDestination(config),
+        incarnation: sidecarIncarnation,
+        build: options.releaseBuild,
+        localNodeId: config.daemon.nodeId,
+        corpusPublication,
+        providerUsage,
+        fleetDefaultsFor: () => fleetDefaultsSource?.current(),
+        onGatewayKeyState: (nodeId, report) => gatewayKeys?.helloReceived(nodeId, report),
+        onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
+        onHarnessInputChange: () => harnessStatus.inputsChanged(),
+        ...fleetModelGateway,
+        canonicalCorpusNodeId: config.corpus.canonicalNodeId,
+        reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
+        reviewSeatWorkerNodeId: config.reviewHistory?.seatWorkerNodeId,
+        ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
+        ...signInPairUplinkOptions(options.signInPair, admissionGate, machineRegistry),
+        onLane: (lane) => {
+          if (laneRoute.serve === undefined) {
+            lane.socket.close(1013, "sidecar is still starting");
+            return;
+          }
+          laneRoute.serve(lane);
+        },
+        onFeedGenerationChange: (nodeId) => {
+          if (nodeId === config.daemon.nodeId) {
+            localAppliedPaneGeometry?.clear();
+          }
+        },
+        onDiagnostic: (message, error) => diagnostics(error ?? message),
+      });
+  // The fence owns per-machine dispatch authority, so the server that carries the legs holds it.
+  // Bind the server dispatcher before composing handlers that can issue a remote mutation.
+  const machineAuthority = new MachineAuthorityRegistry({
+    sendOnControlLeg: (nodeId, frame) => uplink?.sendOnControlLeg(nodeId, frame) ?? false,
+    managedStartRefusal: (nodeId, action, paneId, effect) =>
+      managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), action, paneId, effect),
+    onDiagnostic: (message, error) => diagnostics(error ?? message),
+  });
+  const removeGatewayKeyReadiness = watchGatewayKeyReadiness(machineAuthority, gatewayKeys);
+  if (uplink !== undefined) {
+    uplink.useAuthority(machineAuthority);
+    machineAuthority.bindDispatcher(
+      uplink.actionDispatcher as unknown as AuthorityDispatcherPort,
+    );
+  }
+  const paneSources = options.paneSources ?? uplink ?? new UnavailablePaneSourceProvider();
+  const daemonClient = options.daemonClient ?? new HerdrDaemonClient({
+    nodeId: config.daemon.nodeId,
+    stateFeedUrl: config.daemon.stateFeedUrl,
+    callDeadlineMs: config.input.daemonCallDeadlineMilliseconds,
+    maxReplyFrameBytes: config.input.maxReplyFrameBytes,
+  });
+  const localSessionStatus = localClaudeSessionStatusReader(config, options.localClaudeSessionStatus, diagnostics);
+  const source = createLocalMetadataFeedSource({
+    config,
+    daemonClient,
+    hasUplink: uplink !== undefined,
+    diagnostics,
+    claudeSessionStatus: localSessionStatus,
+    ...(options.feedTimer === undefined ? {} : { timer: options.feedTimer }),
+    ...(localAppliedPaneGeometry === undefined ? {} : { appliedPaneGeometry: localAppliedPaneGeometry }),
+  });
+  const answerPort = composedAnswerPort({
+    config,
+    uplink,
+    machineAuthority,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const questionIdentityTracker = new QuestionIdentityTracker();
+  // The epoch is stamped into every questionId on the wire, so it is minted once for the process
+  // here and nowhere else: a later rotation would refuse every answer already in flight.
+  questionIdentityTracker.beginSession();
+  // One store, written by the spawn handler and read by the feed, so a spawn's model and effort
+  // reach every later agent.state for that agent (CAI-1879).
+  const launchRecords = new LaunchRecordStore();
+  const machineNameFor = (nodeId: string): string | undefined => {
+    const { admitted } = machineRegistry.snapshot;
+    const member = admitted.find(row => row.nodeId === nodeId);
+    const name = fleetDefaultMachineNames(admitted, hostNodeId).get(nodeId);
+    return name !== nodeId || name === member?.machineName || name === member?.operatorMachineName ? name : undefined;
+  };
+  const turnCheckpoint = new TurnCheckpointStore({
+    path: `${statePath}.turn-completions.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
+    machineNameFor,
+    launchRecords,
+    turnCheckpoint,
+    actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
+      ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
+    launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
+    readsClaudeSessionStatusFor: claudeSessionStatusCapability(
+      config.daemon.nodeId,
+      localSessionStatus !== undefined,
+      (nodeId) => uplink?.readsClaudeSessionStatusFor(nodeId) === true,
+    ),
+    bypassFor: (nodeId: string) => uplink?.bypassFor(nodeId),
+    agentCliPresenceFor: (nodeId: string) => uplink?.agentCliPresenceFor(nodeId),
+    launchRoutesFor: (nodeId: string) => uplink?.launchRoutesFor(nodeId),
+    launchEnvironmentFor: (nodeId: string) => uplink?.launchEnvironmentFor(nodeId),
+    corpusHelperFor: (nodeId: string) => uplink?.corpusHelperFor(nodeId),
+    corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
+    fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
+    harnessFor: harnessStatus.harnessFor,
+    slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
+    onAvailabilityChange: () => harnessStatus.inputsChanged(),
+    fleetDefaultsSourceFor: (nodeId: string) => nodeId === config.daemon.nodeId ? fleetDefaultsSource?.status() : undefined,
+    onDiagnostic: diagnostics,
+    question: {
+      observer: questionIdentityTracker,
+      reader: answerPort,
+      paneReadLines: config.question.paneReadLines,
+    },
+  });
+  uplink?.useFeedConsumer(consumer);
+  composedConsumer.current = consumer;
+  consumer.useLaneReservations(reservations);
+  fleetDefaultsSource?.start(() => consumer.republishStatus(config.daemon.nodeId));
+  // Every fleet machine reaches the consumer through the reloader, at composition exactly as on a
+  // later SIGHUP, so the duplicate-id check and the ordered apply phase have one home each.
+  // Which machines THIS process registered a feed source for. The store now remembers admissions
+  // across a restart, so the startup reconciliation can compute the removal of a machine that was
+  // never live here; tearing down feed state it never built is what the consumer refuses (F5).
+  const locallyRegisteredMachines = new Set<string>();
+  const fleetReloadEffects: FleetReloadEffects = {
+    removeMachine: (nodeId) => {
+      if (!locallyRegisteredMachines.delete(nodeId)) {
+        // Revoked before this process registered it: only its saved turn state is left to delete. The local
+        // daemon's feed is never registered here and keeps its turns.
+        if (nodeId !== config.daemon.nodeId) consumer.forgetTurns(nodeId);
+        return;
+      }
+      consumer.removeMachine(nodeId);
+    },
+    closeRevokedLegs: (admittedGenerations) => {
+      uplink?.closeRevokedLegs(admittedGenerations);
+      gatewayKeys?.registryChanged();
+      consumer.restateStatuses(consumer.availability().keys());
+    },
+    addMachine: (nodeId) => {
+      if (uplink === undefined) {
+        throw new FleetCompositionError(`machine ${nodeId} has no uplink to be admitted on`);
+      }
+      if (nodeId === config.daemon.nodeId) {
+        // The local connector is admitted for its pane bytes, and this identity is already on the
+        // roster through the daemon feed above; a second source would be a duplicate node id.
+        // Left out of the registered set, so its removal also leaves that daemon feed alone.
+        return;
+      }
+      // Attributed by the credential's node id, never by this sidecar's own daemon identity.
+      consumer.addMachine(uplink.feedSourceFor(nodeId));
+      locallyRegisteredMachines.add(nodeId);
+    },
+  };
+  const fleetReloader = new MachineRegistryReloader({
+    allowManagementRoles: options.allowManagementRoles ?? false,
+    registry: machineRegistry,
+    store: revocationStore,
+    effects: fleetReloadEffects,
+    readCredential: readMachineRegistryCredential,
+    onDiagnostic: (message, error) => diagnostics(error ?? message),
+    onPublished: () => pendingJoins.reconcile(),
+    nameWritesAvailable: () => admissionGate.availability() === "available",
+    onIndeterminateCommit: () => {
+      // The document may already be the new one, so the registry still live here could admit a
+      // secret the file has revoked. Stop admitting rather than serve the weaker of the two.
+      admissionGate.sealAfterIndeterminateCommit();
+      invalidateLaneAdmissionConfig();
+      diagnostics(
+        `the fleet revocation state at ${statePath} could not be confirmed after being written, so this sidecar admits no further connector; the browser keeps being served. Recovery: restart the sidecar, which reads the document back and reconciles from it.`,
+      );
+    },
+  });
+  const registerAdmittedMachines = (): readonly string[] => {
+    const failures: string[] = [];
+    for (const nodeId of machineRegistry.admittedGenerations().keys()) {
+      if (locallyRegisteredMachines.has(nodeId)) {
+        continue;
+      }
+      try {
+        fleetReloadEffects.addMachine(nodeId);
+      } catch (error: unknown) {
+        failures.push(
+          `machine ${nodeId} could not be registered after the startup reconciliation: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return failures;
+  };
+  let laneConfigEpoch = 0;
+  let inboxFleetMachines = config.sidecar.fleet?.machines;
+  let laneAutoClose: LaneAutoClose | undefined = undefined;
+  let explicitLaneMode = config.sidecar.fleet?.laneCapacityMode !== undefined;
+  const invalidateLaneAdmissionConfig = (): void => {
+    laneConfigEpoch += 1;
+    reservations?.invalidatePolicy();
+    laneAutoClose?.updateSettings(undefined);
+  };
+  uplink?.useSelfRevokeHandler(createSelfRevokeHandler({ environment: process.env, registry: machineRegistry,
+    reloader: fleetReloader, rows: (next) => fleetRegistryRows(next, diagnostics),
+    seal: () => { admissionGate.sealAfterIndeterminateCommit(); invalidateLaneAdmissionConfig(); }, diagnostic: diagnostics,
+  }));
+  // `reloadFrom`, so resolving the rows is part of the serialized reload: a legacy credential file
+  // that has gone missing since startup is a refused reload rather than a rejection (F4).
+  const reloadFleet = async (nextConfig?: CairnConfig, expectedDigest?: string): Promise<FleetReloadOutcome> => {
+    let epoch: number;
+    const candidatePolicy = nextConfig === undefined ? undefined : lanePolicyFor(nextConfig);
+    diagnostics(`${new Date().toISOString()} fleet registry reload started`);
+    const outcome = await fleetReloader.reloadFrom(async () => {
+      epoch = laneConfigEpoch;
+      if (expectedDigest !== undefined) {
+        try { await verifyReloadConfigDigest(process.env, expectedDigest); }
+        catch (error) {
+          if (error instanceof ExactReloadConfigError) invalidateLaneAdmissionConfig();
+          throw error;
+        }
+      }
+      if (candidatePolicy !== undefined) {
+        try {
+          if (reservations === undefined || resolveFleetStatePath(nextConfig?.sidecar.fleet?.statePath) !== statePath) {
+            throw new Error("Lane admission requires the current fleet state path and lock");
+          }
+        } catch (error) { invalidateLaneAdmissionConfig(); throw error; }
+      }
+      return await fleetRegistryRows(nextConfig ?? config, diagnostics);
+    }, (result) => {
+      if (result.kind === "refused" && (result.cause === "unavailable" || result.cause === "indeterminate")) {
+        invalidateLaneAdmissionConfig();
+      }
+    }, () => {
+      if (nextConfig === undefined || epoch !== laneConfigEpoch) return;
+      inboxFleetMachines = nextConfig.sidecar.fleet?.machines;
+      const hasMode = nextConfig.sidecar.fleet?.laneCapacityMode !== undefined;
+      if (candidatePolicy === undefined || (explicitLaneMode && !hasMode)) reservations?.invalidatePolicy();
+      else reservations?.updatePolicy(candidatePolicy);
+      explicitLaneMode ||= hasMode;
+      laneAutoClose?.updateSettings(nextConfig.sidecar.laneAutoClose);
+    });
+    diagnostics(`${new Date().toISOString()} fleet registry reload ${outcome.kind}`);
+    return outcome;
+  };
+  if (fleetStateReadable) {
+    // This reload IS the startup reconciliation: every secret the document still calls admitted but
+    // the configured rows no longer name is moved to the revoked set by the commit, so a machine
+    // removed while the sidecar was stopped is revoked before its first dial can be answered.
+    const initialLoad = await reloadFleet();
+    if (initialLoad.kind === "refused") {
+      // Loud at startup, unlike a later reload: there is no previous registry to keep, so a sidecar
+      // that came up anyway would serve an empty fleet and look healthy doing it.
+      await uplink?.close();
+      fleetDefaultsSource?.close();
+      consumer.close();
+      turnCheckpoint.close();
+      await closeRevocationStore();
+      throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
+    }
+    // The store remembers admissions across a restart, so a machine carried unchanged or rotated
+    // while this sidecar was stopped arrives already admitted and never appears in a reload's added
+    // set. Registering by what is admitted, minus what this process already built, covers both.
+    for (const failure of registerAdmittedMachines()) {
+      diagnostics(failure);
+    }
+    // A delete that failed before a restart is not remembered, so saved turns for any machine outside the fleet are deleted now.
+    consumer.forgetTurnsExcept(new Set([config.daemon.nodeId, source.nodeId, ...(options.feedSources ?? []).map(feed => feed.nodeId),
+      ...machineRegistry.admittedGenerations().keys()]));
+    admissionGate.openAfterReconciliation();
+  }
+  const leases = new LeaseRegistry({
+    ttlMs: config.lease.ttlMilliseconds,
+    onListenerError: diagnostics,
+  });
+  // Track the outgoing holder before lease listeners wake writers under the new lease.
+  const removeAuthorityLeaseSubscription = machineAuthority.observeLeases(leases);
+  const removeAuthorityCapabilitySubscription = leases.onLeaseEvent((event) =>
+    republishLeaseCapabilityStatus(consumer, event));
+  const answerHandler = new QuestionAnswerHandler({
+    reader: consumer,
+    leases,
+    // Answer daemon calls share the kill timeout until answer-specific config exists.
+    port: answerPort,
+    identityTracker: questionIdentityTracker,
+    readLines: config.question.paneReadLines,
+    confirmationTimeoutMs: config.input.deliveryTimeoutMilliseconds,
+    confirmationPollIntervalMs: config.input.pollIntervalMilliseconds,
+    clock: options.fenceReadinessClock,
+    timer: options.fenceReadinessTimer,
+  });
+  const removeDaemonAvailabilitySubscription = consumer.subscribe((message) => {
+    if (
+      message.nodeId === config.daemon.nodeId
+      && message.message.type === "agent.feed.status"
+      && message.message.status === "feed-unavailable"
+    ) {
+      daemonClient.setFeedGeneration(undefined);
+    }
+  });
+  let readDesignatedDirector: () => DirectorDesignation | null = () => null;
+  const senderIdentity = new SenderIdentityStore({
+    path: `${statePath}.sender-identity.sqlite`,
+    readDesignatedDirector: () => readDesignatedDirector(),
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  const resolvePromptSender = (message: SessionPromptMessage, context: RouterHandlerContext): PromptSender | undefined =>
+    senderIdentity.resolvePromptSender({
+      isOperator: isLiveOperator(context),
+      ...(context.laneNodeId === undefined ? {} : { laneNodeId: context.laneNodeId }),
+      ...(message.senderRef === undefined ? {} : { senderRef: message.senderRef }),
+      targetNodeId: message.nodeId,
+      targetSessionId: message.sessionId,
+      ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
+    }, consumer.getRoster());
+  const inputHandler = new SessionInputHandler({
+    questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
+    onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
+    promptSender: senderIdentity,
+    leases,
+    locator: { locate: (nodeId, sessionId) => {
+      const located = consumer.locateSession(nodeId, sessionId);
+      return located === undefined ? undefined : { paneId: located.paneId, occurrenceId: located.occurrenceId };
+    } },
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+    isReadyForPrompt: (nodeId) => consumer.rosterGenerationFor(nodeId) !== undefined
+      && machineAuthority.controlReadiness(nodeId).acknowledgedFence !== undefined,
+    onReconnect: (nodeId, listener) => subscribePromptReconnect(consumer, machineAuthority, nodeId, listener),
+    occurrenceLocator: consumer,
+    inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
+    inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
+    port: composedInputPort({
+      config,
+      uplink,
+      machineAuthority,
+    }),
+    observer: composedInputObserver({
+      config,
+      daemonClient,
+      uplink,
+      machineAuthority,
+    }),
+    deliveryTimeoutMs: config.input.deliveryTimeoutMilliseconds,
+    pollIntervalMs: config.input.pollIntervalMilliseconds,
+    observationLines: config.input.observationLines,
+    activity: feedSessionActivity(consumer),
+  });
+  const paneSizing = composedPaneSizing({
+    machineAuthority,
+    leases,
+    consumer,
+    uplink,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    onDiagnostic: (message) => diagnostics(message),
+    onResizeStarted: async (request, outcome) => {
+      if (
+        localAppliedPaneGeometry === undefined
+        || request.nodeId !== config.daemon.nodeId
+      ) {
+        return;
+      }
+      await localAppliedPaneGeometry.track(
+        request.paneId,
+        { columns: request.geometry.width, rows: request.geometry.height },
+        outcome,
+      );
+    },
+  });
+  const forgetHandler = new AgentForgetHandler({
+    reservations,
+    onDiagnostic: diagnostics,
+    authority: machineAuthority,
+    feed: consumer,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
+    callDeadlineMs: config.kill.daemonCallTimeoutMilliseconds,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
+    roster: () => consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => ({ ...message, nodeId, name: message.agentName ?? "",
+      ...(role === undefined ? {} : { role }),
+      ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }) })),
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
+    timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+  const renameHandler = new AgentRenameHandler({
+    authority: machineAuthority,
+    feed: consumer,
+    leases,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    feedDueMs: config.kill.deadlineMilliseconds,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
+    (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
+  const restartHandler = new AgentRestartHandler({
+    onDiagnostic: diagnostics,
+    ...bulkMoves?.restartAdmission(leases),
+    feed: consumer,
+    leases,
+    port: new RemoteRestartPort({
+      authority: machineAuthority,
+      capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+      callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+      startDeadlineMs: config.spawn.startTimeoutMilliseconds,
+      timer: options.fenceReadinessTimer,
+      clock: options.fenceReadinessClock,
+    }),
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
+    resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
+    bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
+    geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
+    holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
+    launchRecordFor: (nodeId, paneId, agentName) => launchRecords.lookup(nodeId, paneId, agentName),
+    wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
+    stopWaitMs: RESTART_STOP_WAIT_MS,
+    startWaitMs: config.spawn.startTimeoutMilliseconds,
+    inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
+      inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
+  });
+  const corpusHandlers = composedCorpusHandlers({
+    config,
+    diagnostics,
+    uplink,
+    machineAuthority,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
+    reservations,
+    bulkMoves,
+    config,
+    consumer,
+    senderIdentity,
+    readDesignatedDirector: () => readDesignatedDirector(),
+    launchRecords,
+    diagnostics,
+    uplink,
+    machineAuthority,
+    readSpawnProfile,
+    directoryResolver: createDirectoryResolverPort({
+      uplink,
+      machineAuthority,
+      callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    }),
+    agentArgs: options.agentArgs ?? [],
+    fenceReadinessTimer: options.fenceReadinessTimer,
+    fenceReadinessClock: options.fenceReadinessClock,
+  });
+  uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    readSpawnProfile,
+    observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
+  }));
+  uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
+  const directoryListingPort = createDirectoryListingPort({
+    uplink,
+    machineAuthority,
+    callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+  });
+  const directoryResolverPort = createDirectoryResolverPort({
+    uplink,
+    machineAuthority,
+    callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+  });
+  const paneRecentReader = new PaneRecentReader({
+    authority: machineAuthority,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+    listsPane: (nodeId, paneId) => consumer.listsPane(nodeId, paneId),
+    callDeadlineMs: config.input.recentReadDeadlineMilliseconds,
+  });
+  const sessionListReader = new SessionListReader({
+    authority: machineAuthority,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+    callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+  });
+  const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity });
+  const corpusReading = composedCorpusReading(config, diagnostics);
+  const killPort = composedKillPort({ config, consumer, uplink, machineAuthority, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+  const killHandler = new SessionKillHandler({
+    onDiagnostic: diagnostics,
+    feed: consumer,
+    leases,
+    port: killPort,
+    deadlineMs: config.kill.deadlineMilliseconds,
+    inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
+      inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
+    report: {
+      port: new RemoteKillObservationPort({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+        budgetMs: config.kill.observationBudgetMilliseconds,
+      }),
+      feed: consumer,
+      captureCapMs: config.kill.captureCapMilliseconds,
+      capturesProcessesOnClose: (nodeId) => uplink?.capturesProcessesOnClose(nodeId) === true,
+      observationBudgetMs: config.kill.observationBudgetMilliseconds,
+      retentionMs: config.kill.reportRetentionMilliseconds ?? config.kill.deadlineMilliseconds,
+      maxCapturedProcesses: config.kill.maxCapturedProcesses,
+    },
+  });
+  const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
+    holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
+    resolveSender: resolvePromptSender,
+    closedLaneCommand: message => reservations?.closedLaneCommand(message),
+    diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
+    diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
+  const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
+    leaseResumeWindowMs: config.lease.resumeWindowMilliseconds,
+    paneSources,
+    paneAttachOptions: {
+      maxQueueBytes: config.attach.maxQueueBytes,
+      stalledSendTimeoutMs: config.attach.stalledSendTimeoutMilliseconds,
+      maxFrameRingBytes: config.attach.maxFrameRingBytes,
+      rebaselineTimeoutMs: config.attach.rebaselineTimeoutMilliseconds,
+    },
+    inputHandler,
+    reportPrompts,
+    resolvePromptSender,
+    resizeHandler: paneSizing.resizeHandler,
+    forgetHandler,
+    renameHandler,
+    parentHandler,
+    restartHandler,
+    ...corpusHandlers,
+    spawnHandler,
+    readSpawnProfile,
+    killHandler,
+    startRelease: reservations,
+    listStuckStarts: reservations?.listStuckStarts.bind(reservations),
+    checkStartPane: async (nodeId, paneId) => {
+      const read = machineAuthority.dispatch(nodeId, {
+        sessionKey: { nodeId, sessionId: "pane.occupancy" }, ownerId: "pane.occupancy", epoch: 0,
+      }, "pane.occupancy", { paneId },
+      { deadline: Deadline.after(config.input.deliveryTimeoutMilliseconds, monotonicNowMs), mutation: false });
+      if (read.kind === "refused") return "unknown";
+      const { settlement } = await read.settled;
+      if (settlement.outcome === "ok") return startPaneStatus(settlement.result.status);
+      if (settlement.outcome === "refused" && typeof settlement.reason === "object"
+        && settlement.reason !== null && "code" in settlement.reason && settlement.reason.code === "not-found") return "missing";
+      return "unknown";
+    },
+    answerHandler,
+    directoryListingPort,
+    directoryResolverPort,
+    ...corpusReading,
+    corpusPublication,
+    paneRecentReader,
+    sessionListReader,
+    transcriptReader: transcripts.reader,
+  });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
+  let acceptingUsage = true;
+  const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
+  const currentReviewAdmission = (nodeId: string) => {
+    if (admissionGate.availability() !== "available") return undefined;
+    const member = machineRegistry.snapshot.admitted.find(candidate => candidate.nodeId === nodeId);
+    return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
+  };
+  const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
+  const directorCopyCrews = configuredDirectorCopyCrews(config.sidecar, diagnostics);
+  const asks = operatorAskDisposition(`${statePath}.operator-asks`, askOrigin, configuredUplink !== undefined,
+    askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
+      diagnostics, directorCopyCrews),
+    memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
+      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")));
+  const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
+  const inbox = directorInboxDisposition({
+    path: `${statePath}.director-inbox.sqlite`,
+    hosted: configuredUplink !== undefined, feed: consumer,
+    identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    onError: error => diagnostics(error),
+  });
+  readDesignatedDirector = () => asks.readDirectorDesignation();
+  const railGroups = createRailGroupsDisposition(asks.openDatabase);
+  const agentRoles = createAgentRolesDisposition(senderIdentity);
+  const vaultDirectory = cairnStateDirectory;
+  const githubVault = githubAccessVault(vaultDirectory);
+  const linearVault = linearConnectionsVault(vaultDirectory);
+  const linearQuota = new LinearQuota(() => new Date());
+  const stampsTickets = stampCheck({ hostNodeId, hostHasUplink: uplink !== undefined, hostHasConnector: config.connector !== undefined, protocolOf: (nodeId) => uplink?.controlProtocolFor(nodeId) });
+  const trackedWork = await startTrackedWork({ config, statePath, diagnostics, ownerAccess: ownerAccessFor(githubVault), readyOwners: readyOwnersFor(githubVault), quota: linearQuota, linearVault,
+    keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
+  const router = new MessageRouter({
+    dispositions: {
+      ...controller.createDispositionTable(inbox),
+      "operator.ask.request": asks,
+      "operator.ruling.request": rulings,
+      "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
+        const localHost = context.setupHostCurrent?.() === true;
+        const browserOperator = isLiveOperator(context) && consumer.availability().has(nodeId);
+        if ((!localHost && !browserOperator) || context.socketOpen?.() === false) {
+          context.send({ type: "error", code: "unauthorized", requestId, message: "Machine name change denied" });
+          return;
+        }
+        const trimmedName = name.trim();
+        if ((localHost || trimmedName !== "") && !machineNameSchema.safeParse(trimmedName).success) {
+          context.send({ type: "error", code: "validation-failed", requestId, message: "Invalid machine name" });
+          return;
+        }
+        const outcome = await fleetReloader.setOperatorMachineName(nodeId, trimmedName, context.setupHostCurrent)
+          .catch((error: unknown) => {
+            if (!(error instanceof RevocationStateIndeterminateError)) throw error;
+            return "unconfirmed" as const;
+          });
+        if (outcome === "unconfirmed") {
+          context.send({ type: "error", code: "delivery-unconfirmed", requestId, message: "Rename may have been saved. Check Fleet Settings." });
+          return;
+        }
+        if (outcome !== "saved") {
+          const unknownNode = localHost && outcome === "not-found";
+          context.send({ type: "error", code: unknownNode ? "not-found" : "unauthorized", requestId,
+            message: unknownNode ? "Unknown machine node ID." : "Machine name change denied" });
+          return;
+        }
+        consumer.restateStatuses(consumer.availability().keys(), true);
+        context.send({ type: "fleet.machine.name.saved", requestId });
+      } },
+      "fleet.rail-groups.request": railGroups.disposition,
+      "agent.roles.request": agentRoles.disposition,
+      ...createTrackedWorkDispositions(trackedWork.access, {
+        diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),
+        asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
+        freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
+          admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
+        }) ?? { kind: "unknown" },
+      }),
+    },
+    acceptingUsage: () => acceptingUsage,
+    readUsageSnapshot: () => providerUsage.read(),
+    readFleetHealth: createFleetHealthReader({
+      hostNodeId,
+      corpusNodeId: config.corpus.canonicalNodeId,
+      corpusReader: corpusReading.corpusReaderPort,
+      feed: consumer,
+      members: () => machineRegistry.admittedGenerations().keys(),
+      feedTtlMs: config.feed.heartbeatSilenceMilliseconds,
+      gateway: fleetModelGateway.modelGatewayFor,
+      gatewayEvidence: (nodeId, gateway) => uplink?.gatewayHealthFor(nodeId, admittedGeneration(nodeId), gateway),
+    }),
+    readReviewCredentials: () => fleetReviewCredentials(
+      new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]),
+      nodeId => uplink?.reviewCredentialsFor(nodeId, admittedGeneration(nodeId)),
+    ),
+    readLaneCredentials: () => fleetLaneCredentials(
+      new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]),
+      nodeId => uplink?.laneCredentialsFor(nodeId, admittedGeneration(nodeId)),
+    ),
+    pendingJoins,
+    nodeIdDefault: config.daemon.nodeId,
+    diagnostics,
+    monotonicNow: options.fenceReadinessClock,
+    onConnectionOpen: (context) => controller.openConnection(context),
+    onConnectionClose: (context) => {
+      asks.disconnect(context);
+      railGroups.disconnect(context);
+      agentRoles.disconnect(context);
+      controller.closeConnection(context);
+    },
+  });
+  const agentProfile = profile.routes;
+  laneRoute.serve = (lane) => {
+    const laneCredentialCurrent = () => acceptingUsage && admittedGeneration(lane.nodeId) === lane.credentialGeneration;
+    if (lane.socket.protocol === LANE_PROFILE_SUBPROTOCOL) {
+      if (agentProfile === undefined) lane.socket.close(1011, "Profile host unavailable");
+      else agentProfile.serveLane(lane, laneCredentialCurrent);
+      return;
+    }
+    const credential = machineRegistry.snapshot.admitted.find(member =>
+      member.nodeId === lane.nodeId && member.credentialGeneration === lane.credentialGeneration);
+    serveBrowserSocket(lane.socket, {
+      helloTimeoutMilliseconds: config.sidecar.helloTimeoutMilliseconds,
+      nodeId: config.daemon.nodeId,
+      // A presented resume token cannot adopt another session's leases.
+      resolveIdentity: () => controller.resolveIdentity(undefined),
+      onConnection: (connection) => router.onConnection(connection),
+      inputOrigin: "automation",
+      laneNodeId: lane.nodeId,
+      laneCredentialCurrent,
+      laneAskOwner: askOwner(credential),
+      revoked: lane.revoked,
+    });
+  };
+
+  const sampleHostLoad = machineLoadSampler();
+  const hostLoad = () => ({ sessionId: sidecarIncarnation, sample: sampleHostLoad(), receivedAt: performance.now() });
+  let lastHostLoad = hostLoad();
+  const hostPushChecks = pushCheckSampler(options.readPushChecks);
+  const pushCheckReadings = () => {
+    const local = hostPushChecks.current();
+    return [
+      ...(local === undefined ? [] : [[hostNodeId, { ...local, sessionId: sidecarIncarnation }] as const]),
+      ...(uplink?.pushCheckReadings() ?? []).filter(([nodeId]) => nodeId !== hostNodeId),
+    ];
+  };
+  const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions);
+  const readOccupancy = (maxLoadAgeMs = loadFreshness): FleetOccupancyReport => {
+    const occupancy = readFleetOccupancy(
+      consumer.occupancyInventory(),
+      [[hostNodeId, lastHostLoad], ...(uplink?.machineLoads() ?? []).filter(([nodeId]) => nodeId !== hostNodeId)],
+      performance.now(), config.feed.heartbeatSilenceMilliseconds,
+      Number.isFinite(maxLoadAgeMs) && maxLoadAgeMs >= 0 ? Math.min(maxLoadAgeMs, loadFreshness) : 0,
+      pushCheckReadings(), loadFreshness,
+    );
+    const actions = actionsActivity.read(Object.keys(occupancy.nodes));
+    return {
+      ...occupancy,
+      nodes: Object.fromEntries(Object.entries(occupancy.nodes).map(([nodeId, reading]) => [
+        nodeId, {
+          ...reading,
+          githubActions: actions.nodes[nodeId]!,
+          reviewCapacity: reportReviewCapacity(uplink?.reviewCapacityFor(nodeId)),
+        },
+      ])),
+      githubActions: actions.fleet,
+    };
+  };
+
+  const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
+  let sidecar: SidecarHandle;
+  try {
+    sidecar = await startSidecar(config.sidecar, {
+      ...(agentProfile === undefined ? {} : { agentProfile }),
+      githubAccess,
+      linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota }),
+      laneTemplatesPath: options.laneTemplatesPath,
+      providerSettingsPaths: options.providerSettingsPaths,
+      railGroupsHosted: configuredUplink !== undefined,
+      nodeId: config.daemon.nodeId,
+      authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
+      readFleetOccupancy: readOccupancy,
+      readLaneCounts: () => countLiveLanes(consumer.laneCountInventory()),
+      readRecentLanes: () => (
+        reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
+      ),
+      onConnection: (connection) => router.onConnection(connection),
+      resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
+      ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
+      build: options.releaseBuild,
+      readReady: () => laneRoute.serve !== undefined && !shuttingDown,
+    });
+  } catch (error: unknown) {
+    inbox.close();
+    rulings.close();
+    asks.close();
+    senderIdentity.close();
+    await trackedWork.stop();
+    await uplink?.close();
+    router.close();
+    controller.close();
+    removeDaemonAvailabilitySubscription();
+    paneSizing.removeSubscriptions();
+    removeAuthorityCapabilitySubscription?.();
+    removeAuthorityLeaseSubscription?.();
+    transcripts.removeSubscription();
+    fleetDefaultsSource?.close();
+    consumer.close();
+    turnCheckpoint.close();
+    await closeRevocationStore();
+    throw error;
+  }
+
+  void hostPushChecks.refresh();
+  const recoverLaneReservations = () => { void recoverReservations().catch(diagnostics); };
+  reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
+  recoverLaneReservations();
+  const loadTimer = setInterval(() => {
+    recoverLaneReservations();
+    lastHostLoad = hostLoad();
+    void hostPushChecks.refresh();
+  }, loadInterval).unref();
+  const stopActionsPoll = actionsActivity.start();
+  let closePromise: Promise<void> | undefined;
+  return {
+    address: sidecar.address,
+    connectorUplink: uplink,
+    bulkMoves,
+    pendingJoins,
+    reloadFleet,
+    invalidateLaneAdmissionConfig,
+    readFleetOccupancy: readOccupancy,
+    readUsageSnapshot: () => providerUsage.read(),
+    close(): Promise<void> {
+      closePromise ??= (async () => {
+        // Readiness drops first, so a deploy check sees 503 for the whole drain.
+        shuttingDown = true;
+        laneAutoClose?.close();
+        const drained = await drainWithin(drainRouterThenReports(router, reportPrompts));
+        if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
+        // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
+        // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
+        consumer.freezeTurnCheckpoint();
+        laneFinishedNotices.close();
+        reportPrompts.close();
+        // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
+        router.closeConnections();
+        acceptingUsage = false;
+        inbox.close();
+        rulings.close();
+        asks.close();
+        senderIdentity.close();
+        clearInterval(loadTimer);
+        hostPushChecks.close();
+        stopActionsPoll();
+        await sidecar.close().finally(async () => {
+          await trackedWork.stop();
+          gatewayKeys?.stop();
+          removeGatewayKeyReadiness();
+          await uplink?.close();
+          router.close();
+          controller.close();
+          removeDaemonAvailabilitySubscription();
+          paneSizing.removeSubscriptions();
+          removeAuthorityCapabilitySubscription?.();
+          removeAuthorityLeaseSubscription?.();
+          transcripts.removeSubscription();
+          fleetDefaultsSource?.close();
+          consumer.close();
+          turnCheckpoint.close();
+          // Last, so the lock outlives every other shutdown step: a second sidecar starting the
+          // instant this one released would otherwise meet a half-closed uplink.
+          await closeRevocationStore();
+        });
+      })();
+      return closePromise;
+    },
+  };
+}
+
+/**
+ * The chat view's transcript route. A session is listed when the published roster names it on
+ * that machine; a departure the feed publishes keeps the pane's last session readable for the grace.
+ */
+function composedTranscriptReader(options: Readonly<{
+  config: CairnConfig;
+  consumer: FeedConsumer;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  senderIdentity: SenderIdentityStore;
+}>): Readonly<{ reader: SessionTranscriptReader; removeSubscription: () => void }> {
+  const { config, consumer, uplink } = options;
+  const reader = new SessionTranscriptReader({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+    listsSession: (nodeId, sessionId) =>
+      consumer.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId),
+    departedSessionGraceMs: config.sidecar.transcript.departedSessionGraceMilliseconds,
+    callDeadlineMs: config.input.recentReadDeadlineMilliseconds,
+    annotateItems: (nodeId, sessionId, items) => options.senderIdentity.annotateTranscriptItems(nodeId, sessionId, items),
+  });
+  const removeSubscription = consumer.subscribe((observation) => {
+    const message = observation.message;
+    if (message.type === "agent.gone" && message.sessionId !== null) {
+      reader.noteDeparture(observation.nodeId, message.paneId, message.sessionId);
+    }
+  });
+  return { reader, removeSubscription };
+}
+
+// No corpus configured: no reader is built, so no corpus folder is ever opened (CAI-2060).
+function composedCorpusReading(
+  config: CairnConfig,
+  diagnostics: (message: unknown) => void,
+): Readonly<{ corpusReaderPort?: CorpusReaderPort; noCorpusConfigured: boolean }> {
+  if (config.corpus.canonicalNodeId === undefined) {
+    return { noCorpusConfigured: true };
+  }
+  const corpusReaderPort = createConfiguredCorpusReader({
+    nodeId: config.daemon.nodeId,
+    authoringFolder: authoringFolderFor(config),
+    diagnostics,
+  });
+  return { corpusReaderPort, noCorpusConfigured: false };
+}
+
+/** The pane size reconciler, the resize handler in front of it, and the events that wake it. */
+function composedPaneSizing(options: Readonly<{
+  machineAuthority: MachineAuthorityRegistry;
+  leases: LeaseRegistry;
+  consumer: FeedConsumer;
+  uplink: ConnectorUplinkServer | undefined;
+  callDeadlineMs: number;
+  onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
+  onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
+}>): Readonly<{ resizeHandler: PaneResizeHandler; removeSubscriptions: () => void }> {
+  const { machineAuthority, leases, consumer } = options;
+  const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
+    options.uplink?.offeredCapabilitiesFor(nodeId) ?? [];
+  const reconciler = new PaneSizeReconciler({
+    authority: machineAuthority,
+    leases,
+    feed: consumer,
+    offeredCapabilitiesFor,
+    callDeadlineMs: options.callDeadlineMs,
+    onDiagnostic: options.onDiagnostic,
+    onResizeStarted: options.onResizeStarted,
+  });
+  const removers = [
+    consumer.subscribe((message) => reconciler.observeFeed(message)),
+    leases.onLeaseEvent((event) => {
+      if (event.kind === "transferred") {
+        reconciler.leaseChanged(event.fromKey);
+        reconciler.leaseChanged(event.toKey);
+      } else reconciler.leaseChanged(event.key);
+    }),
+    machineAuthority.onFenceAcknowledged((nodeId) => reconciler.readinessChanged(nodeId)),
+    machineAuthority.onControlAdmitted((nodeId) => reconciler.readinessChanged(nodeId)),
+  ];
+  return {
+    resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    removeSubscriptions: () => {
+      for (const remove of removers) {
+        remove();
+      }
+    },
+  };
+}
+
+/** Both corpus routes exist only when the config names a canonical machine; otherwise the router answers no-corpus. */
+function composedCorpusHandlers(options: Readonly<{
+  config: CairnConfig;
+  diagnostics: (error: unknown) => void;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  timer?: FenceReadinessTimer | undefined;
+  clock?: MonotonicClock | undefined;
+}>): Readonly<{ corpusInboxHandler?: CorpusInboxHandler; corpusApprovalHandler?: CorpusApprovalHandler }> {
+  const canonicalNodeId = options.config.corpus.canonicalNodeId;
+  if (canonicalNodeId === undefined) {
+    return {};
+  }
+  const routing = {
+    authority: options.machineAuthority,
+    canonicalNodeId,
+    capabilitiesFor: (nodeId: string) => options.uplink?.actionCapabilitiesFor(nodeId),
+    isConnectedFor: (nodeId: string) => options.uplink?.hasControlLeg(nodeId) ?? false,
+    callDeadlineMs: options.config.corpus.writeTimeoutMilliseconds,
+    timer: options.timer,
+    clock: options.clock,
+  };
+  options.uplink?.useCorpusRelay(new CorpusWriteHandler(routing));
+  options.uplink?.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
+  return {
+    corpusInboxHandler: new CorpusInboxHandler(routing),
+    corpusApprovalHandler: new CorpusApprovalHandler({
+      ...routing, epochFor: (nodeId) => options.uplink?.corpusApprovalEpochFor(nodeId), onRefusal: options.diagnostics,
+    }),
+  };
+}
+
+function composedInputPort(options: Readonly<{
+  config: CairnConfig;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+}>): import("./input/index.ts").DaemonInputPort {
+  return createRemoteInputPort({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
+    promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
+    isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
+    transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
+    callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,
+  });
+}
+
+function composedInputObserver(options: Readonly<{
+  config: CairnConfig;
+  daemonClient: HerdrDaemonClient;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+}>): PaneObserver {
+  const localObserver = new HerdrPaneObserver(options.daemonClient);
+  if (options.uplink === undefined) {
+    return localObserver;
+  }
+  return createNodeRoutedPaneObserver({
+    localNodeId: options.config.daemon.nodeId,
+    local: localObserver,
+    remote: new RemotePaneObserver({
+      dispatcher: remotePaneReadDispatcher(
+        options.machineAuthority,
+        options.config.input.deliveryTimeoutMilliseconds,
+      ),
+      hasCapability: (nodeId) =>
+        options.uplink?.actionCapabilitiesFor(nodeId).includes("pane.read") === true,
+      isConnected: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
+    }),
+  });
+}
+
+function remotePaneReadDispatcher(
+  authority: MachineAuthorityRegistry,
+  callDeadlineMs: number,
+): RemotePaneReadDispatcher {
+  return {
+    dispatchRead: async (nodeId, payload) => {
+      const outcome = authority.dispatch(
+        nodeId,
+        {
+          sessionKey: { nodeId, sessionId: "pane.read" },
+          ownerId: "pane.read",
+          epoch: 0,
+        },
+        "pane.read",
+        payload,
+        { deadline: Deadline.after(callDeadlineMs, monotonicNowMs), mutation: false },
+      );
+      if (outcome.kind === "refused") {
+        return { outcome: "refused", reason: outcome.reason };
+      }
+      const settlement = (await outcome.settled).settlement;
+      if (settlement.outcome === "ok") {
+        return { outcome: "ok", text: settlement.result.text };
+      }
+      if (settlement.outcome === "unknown") {
+        return { outcome: "unknown", cause: settlement.cause };
+      }
+      return { outcome: settlement.outcome, reason: settlement.reason };
+    },
+  };
+}
+
+function composedFeedGenerationFor(options: Readonly<{
+  config: CairnConfig;
+  consumer: FeedConsumer;
+  uplink: ConnectorUplinkServer | undefined;
+}>): (nodeId: string) => number | undefined {
+  // Local records follow the daemon feed, whose reconnect count differs from the connector's.
+  return (nodeId) => nodeId === options.config.daemon.nodeId
+    ? options.consumer.feedGenerationFor(nodeId)
+    : options.uplink?.feedGenerationFor(nodeId);
+}
+
+function composedKillPort(options: Readonly<{
+  config: CairnConfig;
+  consumer: FeedConsumer;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  timer?: FenceReadinessTimer | undefined;
+  clock?: MonotonicClock | undefined;
+}>): RemoteKillPort {
+  return new RemoteKillPort({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
+    isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
+    feedGenerationFor: composedFeedGenerationFor(options),
+    callDeadlineMs: options.config.kill.daemonCallTimeoutMilliseconds,
+    closeCaptureMaxBudgetFor: (nodeId) => options.uplink?.closeCaptureMaxBudgetFor(nodeId),
+    timer: options.timer,
+    clock: options.clock,
+  });
+}
+
+function createSpawnDirectoryResolver(options: Readonly<{
+  directoryResolver: DirectoryResolverPort;
+}>): SpawnDirectoryResolver {
+  return {
+    resolve: async (nodeId, path, requester) => {
+      const response = await options.directoryResolver.resolve({
+        type: "directory.resolve",
+        requestId: requester.requestId ?? `spawn-resolve-${randomUUID()}`,
+        nodeId,
+        path,
+      });
+      if (response.type === "directory.resolved" && "absolutePath" in response) return { absolutePath: response.absolutePath };
+      if (response.type === "directory.resolved" && "reason" in response) {
+        return { reason: response.reason };
+      }
+      return { reason: "invalid" };
+    },
+  };
+}
+
+function laneReservationPolicy(
+  config: CairnConfig,
+  overrideLoadAllowsStart: ReservationPolicy["loadAllowsStart"],
+  loadAllowsStart: ReservationPolicy["loadAllowsStart"],
+  measuredLimit: (nodeId: string) => number | undefined,
+): ReservationPolicy | undefined {
+  const mode = config.sidecar.fleet?.laneCapacityMode;
+  if (mode === undefined && overrideLoadAllowsStart === undefined) return undefined;
+  const ceilings = config.sidecar.fleet?.laneCeilings ?? {};
+  const policy = { ceilings, loadAllowsStart: overrideLoadAllowsStart ?? loadAllowsStart };
+  return mode === "measured" ? { ...policy, mode, measuredLimit }
+    : { ...policy, mode: mode ?? "configured" };
+}
+
+async function composeLaneReservations(options: Readonly<{
+  config: CairnConfig;
+  statePath: string;
+  policy: ReservationPolicy | undefined;
+  closeLock(): Promise<void>;
+  uplinkConfigured: boolean;
+  injectedStore: RevocationStore | undefined;
+  fleetStateReadable: boolean;
+  inventory(): Parameters<typeof readFleetOccupancy>[0];
+}>) {
+  const { config, policy, statePath, closeLock } = options;
+  let reservations: LaneReservations | undefined;
+  try {
+    if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
+      reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
+        readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
+    } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
+  } catch (error) {
+    await closeLock();
+    throw error;
+  }
+  return {
+    reservations,
+    close: async () => {
+      try { reservations?.close(); }
+      finally { await closeLock(); }
+    },
+  };
+}
+
+function composedSpawnHandler(options: Readonly<{
+  reservations: LaneReservations | undefined;
+  bulkMoves: BulkMoves | undefined;
+  config: CairnConfig;
+  consumer: FeedConsumer;
+  senderIdentity: SenderIdentityStore;
+  readDesignatedDirector: () => DirectorDesignation | null;
+  diagnostics: (message: unknown) => void;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  directoryResolver: DirectoryResolverPort;
+  agentArgs: readonly string[];
+  launchRecords: LaunchRecordStore;
+  readSpawnProfile: ReadSpawnProfile;
+  fenceReadinessTimer?: FenceReadinessTimer | undefined;
+  fenceReadinessClock?: MonotonicClock | undefined;
+}>) {
+  options.reservations?.useLiveFleet(nodeId => options.consumer.liveFleetInventory(nodeId));
+  let loggedDirectorReadFailure = false;
+  let loggedParentRoleReadFailure = false;
+  const uplink = options.uplink;
+  const machineAuthority = options.machineAuthority;
+  const isManagedKind = (kind: string) => kind === "claude" || kind === "codex" || kind === "muse";
+  const managedRoute = (nodeId: string, kind: string) => {
+    if (!isManagedKind(kind)) return undefined;
+    const status = uplink?.launchRoutesFor(nodeId)?.[kind]?.route;
+    if (status === "unusable" || (kind === "muse" && status === "configured")) return undefined;
+    return uplink?.managedRoutesFor(nodeId)?.[kind];
+  };
+  const remotePort = new RemoteSpawnPort({
+    managedRouteFor: managedRoute,
+    authority: machineAuthority,
+    records: options.consumer,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    // A pending fence raise hides agent.start.attempt from capabilitiesFor; whether a start reads its settlement follows the leg's offer.
+    offeredCapabilitiesFor: (nodeId) => uplink?.offeredCapabilitiesFor(nodeId) ?? [],
+    protocolFor: (nodeId) => uplink?.controlProtocolFor(nodeId),
+    readSpawnProfile: options.readSpawnProfile,
+    feedGenerationFor: composedFeedGenerationFor(options),
+    callDeadlineMs: options.config.spawn.daemonCallTimeoutMilliseconds,
+    createdEntryLifetimeMs: remoteSpawnOwnershipLifetimeMs(options.config.spawn),
+    fenceReadinessTimer: options.fenceReadinessTimer,
+    fenceReadinessClock: options.fenceReadinessClock,
+    timer: (callback, delayMs) => {
+      const timeout = setTimeout(callback, delayMs);
+      return () => clearTimeout(timeout);
+    },
+    onDiagnostic: options.diagnostics,
+  });
+  const spawnDirectoryResolver = createSpawnDirectoryResolver({
+    directoryResolver: options.directoryResolver,
+  });
+  const handler = new SpawnHandler({
+    ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
+    readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
+    placement: {
+      nodes: () => uplink?.controlNodeIds() ?? [],
+      read(nodeId, kind) {
+        if (!isManagedKind(kind)) return "Connector route confirmation unavailable";
+        const launchStatus = uplink?.launchRoutesFor(nodeId)?.[kind];
+        if (launchStatus?.route === "unusable") return `Launch route unavailable (${launchStatus.reason})`;
+        const route = managedRoute(nodeId, kind);
+        if (route === undefined) return "Connector route confirmation unavailable";
+        const hold = options.bulkMoves?.holdForPlacement(nodeId);
+        if (hold === "held") return "Source held for move";
+        if (hold !== "clear") return "Source admission unavailable";
+        const { leg, daemonGeneration } = machineAuthority.controlReadiness(nodeId);
+        if (leg === undefined || daemonGeneration === undefined) return "Connector not ready";
+        if (kind === "muse") {
+          const harness = uplink?.harnessFor(nodeId);
+          const muse = harness?.freshness === "current" ? harness.report?.muse : undefined;
+          if (muse?.status === "unknown" && muse.reason === "not-installed") return "Muse is not installed on this machine";
+        }
+        const runtime = uplink?.controlHarnessVersion(nodeId, kind);
+        if (runtime === undefined) return "Runtime unavailable";
+        if (remotePort.missingSpawnCapability(nodeId) !== undefined) return "Connector cannot launch";
+        if (uplink?.offeredCapabilitiesFor(nodeId).includes("directory.resolve") !== true) {
+          return "Workspace resolution unavailable";
+        }
+        return { leg, daemonGeneration, runtime, route };
+      },
+    },
+    machines: {
+      isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+    },
+    port: remotePort,
+    directoryResolver: spawnDirectoryResolver,
+    startTimeoutMs: options.config.spawn.startTimeoutMilliseconds,
+    readinessTimeoutMs: options.config.spawn.readinessTimeoutMilliseconds,
+    daemonCallTimeoutMs: options.config.spawn.daemonCallTimeoutMilliseconds,
+    onDiagnostic: options.diagnostics,
+    agentArgs: options.agentArgs,
+    beginManagedLaunch: (nodeId, requestId, target) => options.consumer.beginManagedLaunch(nodeId, requestId, target),
+    recordLaunch: (nodeId, paneId, launch) => {
+      options.launchRecords.record(nodeId, paneId, launch);
+    },
+    forgetLaunch: (nodeId, paneId) => {
+      options.launchRecords.forget(nodeId, paneId);
+    },
+    parentRoster: () => {
+      const roles = new Map<string, AgentRole>();
+      try {
+        const director = options.readDesignatedDirector();
+        if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
+        loggedDirectorReadFailure = false;
+      } catch (error: unknown) {
+        if (!loggedDirectorReadFailure) {
+          loggedDirectorReadFailure = true;
+          const detail = error instanceof Error ? error.message : "store error";
+          options.diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+        }
+      }
+      try {
+        const entries = options.senderIdentity.listRoles().map(({ ref, role }) =>
+          [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
+        for (const [key, role] of entries) roles.set(key, role);
+        loggedParentRoleReadFailure = false;
+      } catch (error: unknown) {
+        if (!loggedParentRoleReadFailure) {
+          loggedParentRoleReadFailure = true;
+          const detail = error instanceof Error ? error.message : "store error";
+          options.diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+        }
+      }
+      return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
+        // Parent lookup uses the raw Herdr name instead of the row's display label.
+        const agent = { ...message, nodeId, name: message.agentName ?? "" };
+        const ref = stableAgentRef(agent);
+        const storedRole = ref === undefined ? undefined : roles.get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+        const parentRole = isGroupLeader(storedRole) ? storedRole : role;
+        return {
+          ...agent,
+          ...(parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(parentRef) }),
+          ...(parentRole === undefined ? {} : { role: parentRole }),
+        };
+      });
+    },
+    supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
+    launchRouteFor: (nodeId, kind) => {
+      const routes = uplink?.launchRoutesFor(nodeId);
+      return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
+    },
+    bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
+    resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
+    conditionalCloseFor: (nodeId) => uplink?.conditionalPaneCloseFor(nodeId) === true,
+    openSessionFor: (nodeId, sessionId) => {
+      const open = options.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);
+      return open === undefined ? undefined : { name: open.message.name };
+    },
+  });
+  return {
+    handler,
+    // The pass reads its rows one at a time, so a fence wait on each would stall the rest.
+    recover: async () => await options.reservations?.recover((row) =>
+      remotePort.recoverAttempt(row.request.nodeId, row.id, true, undefined, { waitForFenceAcknowledgement: false })),
+  };
+}
+
+function composedAnswerPort(options: Readonly<{
+  config: CairnConfig;
+  uplink: ConnectorUplinkServer | undefined;
+  machineAuthority: MachineAuthorityRegistry;
+  timer?: FenceReadinessTimer | undefined;
+  clock?: MonotonicClock | undefined;
+}>): ReturnType<typeof createRemoteAnswerPort> {
+  return createRemoteAnswerPort({
+    authority: options.machineAuthority,
+    capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
+    callDeadlineMs: options.config.kill.daemonCallTimeoutMilliseconds,
+    timer: options.timer,
+    clock: options.clock,
+  });
+}
+
+/**
+ * Whether the revocation document can be loaded at all. A failure is reported with the recovery step
+ * and answered by closing the fleet leg, never by carrying on with an empty revoked set.
+ */
+async function revocationStateIsReadable(
+  store: RevocationStore,
+  statePath: string,
+  diagnostics: (message: unknown) => void,
+): Promise<boolean> {
+  try {
+    await store.read();
+    return true;
+  } catch (error: unknown) {
+    if (error instanceof RevocationStateUnsupportedVersionError) {
+      diagnostics(`Fleet uplink disabled at ${statePath}: ${error.message}. Upgrade the sidecar to a writer for this version.`);
+      return false;
+    }
+    diagnostics(error);
+    diagnostics(
+      `the fleet revocation state at ${statePath} could not be read, so no connector is admitted and the uplink is not listening; the browser keeps being served. Recovery: restore that file from a backup, or remove it to start a fresh revocation history, then restart the sidecar.`,
+    );
+    return false;
+  }
+}

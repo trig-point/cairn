@@ -1,0 +1,1 @@
+export { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "@cairn/host-service";

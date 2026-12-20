@@ -1,0 +1,22 @@
+{
+  "herdr": {
+    "Label": "<string>",
+    "LimitLoadToSessionType": "<string>",
+    "ProgramArguments": ["zsh", "<string>", "herdr"],
+    "RunAtLoad": false,
+    "KeepAlive": false,
+    "StandardOutPath": "<string>",
+    "StandardErrorPath": "<string>"
+  },
+  "connector": {
+    "EnvironmentVariables": {"HOME": "<string>", "PATH": "<string>", "XDG_CONFIG_HOME": "<string>", "XDG_STATE_HOME": "<string>"},
+    "KeepAlive": false,
+    "Label": "<string>",
+    "ProgramArguments": ["node", "<string>"],
+    "RunAtLoad": false,
+    "StandardErrorPath": "<string>",
+    "StandardOutPath": "<string>",
+    "ThrottleInterval": 0,
+    "WorkingDirectory": "<string>"
+  }
+}

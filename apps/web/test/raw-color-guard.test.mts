@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { relative, resolve } from "node:path";
+import test from "node:test";
+import { findRawColorLiterals, collectSourceFiles } from "./support/raw-color-scan.mts";
+
+const appRoot = resolve(import.meta.dirname, "..");
+const sourceRoot = resolve(appRoot, "src");
+
+void test("browser source keeps raw colors in the token stylesheet", async () => {
+  const sourceFilePaths = await collectSourceFiles(sourceRoot);
+  if (sourceFilePaths.length === 0) {
+    throw new Error("raw-color guard found no browser source files");
+  }
+
+  const findings: string[] = [];
+  for (const sourceFilePath of sourceFilePaths) {
+    const sourceText = await readFile(sourceFilePath, "utf8");
+    const rawColorLiterals = findRawColorLiterals(sourceText);
+    if (rawColorLiterals.length > 0) {
+      findings.push(
+        `${relative(appRoot, sourceFilePath)}: ${rawColorLiterals.join(", ")}`,
+      );
+    }
+  }
+
+  assert.deepEqual(
+    findings,
+    [],
+    `raw colors found outside token stylesheets (src/styles.css, src/features/corpus/ui/corpus-desktop.css):\n${findings.join("\n")}`,
+  );
+});
+
+void test("findRawColorLiterals detects raw color syntax", () => {
+  assert.deepEqual(
+    findRawColorLiterals(
+      "#abc #abcdef #12345678 rgb( rgba( hsl( hsla( oklch(",
+    ),
+    ["#abc", "#abcdef", "#12345678", "rgb(", "rgba(", "hsl(", "hsla(", "oklch("],
+  );
+  assert.deepEqual(
+    findRawColorLiterals("var(--color-x) plain-word"),
+    [],
+  );
+});

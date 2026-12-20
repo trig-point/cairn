@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { linkDirectory } from "../../../test-support/symlink.mts";
+import { applyState, planState } from "../src/uninstall-state.ts";
+import { ownedLaunchers, stateLayout } from "../src/uninstall-layout.ts";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+
+const roots: string[] = [];
+test.after(async () => { for (const root of roots) await rm(root, { recursive: true, force: true }); });
+
+void test("uninstall ignores a stale launcher whose parent is a file", async () => {
+  const { root } = await scratch();
+  const parent = join(root, "former-bin");
+  await writeFile(parent, "regular file");
+  await writeFile(join(root, "launcher.json"), JSON.stringify({ [join(parent, "cairn")]: ["0".repeat(64)] }));
+  assert.deepEqual(await ownedLaunchers(root, "darwin"), []);
+});
+
+void test("CAI-3707: custom corpus scratch is removed only for the recorded node outside protected roots", async () => {
+  const { root, corpus } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const ownScratch = join(root, ".cairn-corpus-sync-local-node");
+  const otherScratch = join(root, ".cairn-corpus-sync-other-node");
+  for (const directory of [ownScratch, otherScratch]) await mkdir(directory);
+  await mkdir(paths.cairnState, { recursive: true });
+  await writeFile(paths.corpusBootstrapPath, JSON.stringify({ root: corpus, nodeId: "local-node" }));
+  const layout = await stateLayout(paths, environment, process.platform, [corpus], process.execPath, [], false, []);
+  const plan = await planState(layout);
+  assert.ok(plan.remove.includes(ownScratch));
+  assert.ok(!plan.remove.includes(otherScratch));
+  const protectedPlan = await planState({ ...layout, protectedRoots: [root] });
+  assert.ok(!protectedPlan.remove.includes(ownScratch));
+  await applyState(plan.remove, layout.protectedRoots, () => undefined);
+  await assert.rejects(lstat(ownScratch), { code: "ENOENT" });
+  assert.ok((await lstat(otherScratch)).isDirectory());
+  assert.equal(await readFile(join(corpus, "document.md"), "utf8"), "authored bytes\n");
+});
+
+async function scratch() {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "cairn-uninstall-state-"));
+  roots.push(root);
+  const corpus = join(root, "corpus");
+  await mkdir(join(corpus, ".git"), { recursive: true });
+  await writeFile(join(corpus, "document.md"), "authored bytes\n");
+  const tree = join(root, "state", "connector");
+  await mkdir(tree, { recursive: true });
+  await writeFile(join(tree, "fleet-mode.json"), "{}\n");
+  return { root, corpus, tree };
+}
+
+void test("CAI-3707: a linked corpus parent without scratch does not abort uninstall planning", async () => {
+  const { root } = await scratch();
+  const parent = join(root, "moved");
+  const linked = join(root, "linked");
+  await mkdir(join(parent, "authoring"), { recursive: true });
+  await linkDirectory(parent, linked);
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  await mkdir(paths.cairnState, { recursive: true });
+  await writeFile(paths.corpusBootstrapPath, JSON.stringify({ root: join(linked, "authoring"), nodeId: "local-node" }));
+  await assert.doesNotReject(async () => planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, [])));
+  const scratchPath = join(parent, ".cairn-corpus-sync-local-node");
+  await mkdir(scratchPath);
+  const layout = () => stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []);
+  assert.ok((await planState(await layout())).remove.includes(scratchPath));
+  await mkdir(join(parent, ".git"));
+  const kept = (await planState(await layout())).kept.find(({ path }) => path === scratchPath);
+  assert.match(kept?.reason ?? "", /Git checkout or worktree retained/u);
+  assert.equal(kept?.removable, true);
+});
+
+void test("CAI-3156: a link to a checkout inside a Cairn folder is removed as a link and the checkout is unchanged", async () => {
+  const { corpus, tree } = await scratch();
+  await linkDirectory(corpus, join(tree, "corpus-link"));
+  const plan = await planState({ entries: [{ path: tree, kind: "tree" }], folders: [], protectedRoots: [], kept: [] });
+  assert.deepEqual(plan.remove, [tree]);
+  await applyState(plan.remove, [], () => undefined);
+  await assert.rejects(lstat(tree), { code: "ENOENT" });
+  assert.equal(await readFile(join(corpus, "document.md"), "utf8"), "authored bytes\n");
+});
+
+void test("CAI-3156: a checkout that appears inside a planned tree after planning stops the removal and survives", async () => {
+  const { tree } = await scratch();
+  const plan = await planState({ entries: [{ path: tree, kind: "tree" }], folders: [], protectedRoots: [], kept: [] });
+  await mkdir(join(tree, "late-clone", ".git"), { recursive: true });
+  await writeFile(join(tree, "late-clone", "document.md"), "late bytes\n");
+  await assert.rejects(applyState(plan.remove, [], () => undefined), /Git checkout or agent login retained/u);
+  assert.equal(await readFile(join(tree, "late-clone", "document.md"), "utf8"), "late bytes\n");
+  // Control: without the late checkout the same plan removes the tree.
+  const fresh = await scratch();
+  await applyState((await planState({ entries: [{ path: fresh.tree, kind: "tree" }], folders: [], protectedRoots: [], kept: [] })).remove, [], () => undefined);
+  await assert.rejects(lstat(fresh.tree), { code: "ENOENT" });
+});
+
+void test("CAI-3156: a Cairn folder holding files Cairn did not write is kept and named, never removed", async () => {
+  const { root, tree } = await scratch();
+  const folder = join(root, "state");
+  await writeFile(join(folder, "operator-notes.txt"), "not Cairn's\n");
+  const plan = await planState({ entries: [{ path: tree, kind: "tree" }], folders: [{ path: folder }], protectedRoots: [], kept: [] });
+  assert.deepEqual(plan.remove, [tree]);
+  assert.deepEqual(plan.kept, [{ path: folder, reason: "it also holds files Cairn did not write" }]);
+  await applyState(plan.remove, [], () => undefined);
+  assert.equal(await readFile(join(folder, "operator-notes.txt"), "utf8"), "not Cairn's\n");
+});
+
+void test("CAI-3156: an agent login named as a protected root inside a planned tree is kept", async () => {
+  const { tree } = await scratch();
+  const login = join(tree, "codex-home");
+  await mkdir(login);
+  await writeFile(join(login, "auth.json"), "login bytes\n");
+  const plan = await planState({ entries: [{ path: tree, kind: "tree" }], folders: [], protectedRoots: [login], kept: [] });
+  assert.ok(plan.kept.some((kept) => kept.path === login));
+  await applyState(plan.remove, [login], () => undefined);
+  assert.equal(await readFile(join(login, "auth.json"), "utf8"), "login bytes\n");
+  await assert.rejects(lstat(join(tree, "fleet-mode.json")), { code: "ENOENT" });
+});
+
+void test("CAI-3738: an unclosed corpus-sync run folder is removed with its bare private.git; one holding another checkout, and a bare repository elsewhere, are kept", async () => {
+  const { root, tree } = await scratch();
+  const runName = "run-a9bc00f2-1d2e-4f50-8a6b-0c1d2e3f4a5b-vqAogp";
+  const syncScratch = join(root, "state", ".cairn-corpus-sync-local-node");
+  const elsewhere = join(tree, runName, "private.git");
+  const holding = join(syncScratch, runName.replace("vqAogp", "7E8Gsa"));
+  for (const bare of [join(syncScratch, runName, "private.git"), elsewhere, join(holding, "private.git")]) {
+    await mkdir(join(bare, "objects"), { recursive: true });
+    await writeFile(join(bare, "HEAD"), "ref: refs/heads/main\n");
+  }
+  await mkdir(join(holding, "project", ".git"), { recursive: true });
+  const plan = await planState({ entries: [{ path: syncScratch, kind: "tree" }, { path: tree, kind: "tree" }], folders: [], protectedRoots: [], kept: [] });
+  assert.ok(plan.kept.some(({ path }) => path === elsewhere) && plan.kept.some(({ path }) => path === join(holding, "project")));
+  assert.ok(plan.remove.includes(join(syncScratch, runName)));
+  await applyState(plan.remove, [], () => undefined);
+  await assert.rejects(lstat(join(syncScratch, runName)), { code: "ENOENT" });
+  assert.ok((await lstat(join(holding, "project", ".git"))).isDirectory());
+  assert.equal(await readFile(join(elsewhere, "HEAD"), "utf8"), "ref: refs/heads/main\n");
+});

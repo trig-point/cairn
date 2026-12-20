@@ -1,0 +1,198 @@
+name: Fast CI
+run-name: "Fast CI for PR #${{ github.event.pull_request.number }} at ${{ github.sha }}"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: fast-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  CAIRN_TEST_SELECTION: pr
+
+jobs:
+  fast-route:
+    if: ${{ (github.event_name == 'push' || github.event.pull_request.draft == false) && vars.CI_PILOT == 'on' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.selection.outputs.mode }}
+      docs_only: ${{ steps.selection.outputs.docs_only }}
+    steps:
+      # A separate checkout avoids overwriting the workspace reused by later jobs.
+      - uses: actions/checkout@v4
+        with:
+          path: .route
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - name: Select affected packages
+        id: selection
+        working-directory: .route
+        # Fast CI has no TypeScript and does not read nightly_touched; ci.yml's route does the scan.
+        env:
+          CAIRN_NIGHTLY_SCAN: skip
+        run: node scripts/ci-package-selection.mts
+
+  fast-ci:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
+    needs: fast-route
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    # Running ESLint over the whole repository aborts with "JavaScript heap out of memory" at Node's default
+    # heap on this runner (incident-102, run 35163135602); it needs the same flag the baseline script sets.
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The runner context is not available in job-level env, so the browser cache path is exported here.
+      - name: Set the browser cache path
+        run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+
+      - name: "Selection mode: ${{ needs.fast-route.outputs.mode }}"
+        env:
+          SELECTION_MODE: ${{ needs.fast-route.outputs.mode }}
+          DOCS_ONLY: ${{ needs.fast-route.outputs.docs_only }}
+        run: |
+          echo "$SELECTION_MODE"
+          case "$DOCS_ONLY" in
+            true|false) ;;
+            *) echo 'Docs-only selection is missing.' >&2; exit 1 ;;
+          esac
+
+      - name: Config guard and red proof
+        timeout-minutes: 8
+        run: |
+          pnpm config:guard
+          node scripts/check-config-guard.mts --prove-red scripts/__config_guard_fixtures__
+          node scripts/check-retired-key-guard.mts --prove-red
+
+      - name: Install guide commands on docs-only PRs
+        timeout-minutes: 8
+        if: needs.fast-route.outputs.docs_only == 'true'
+        run: node --test scripts/install-guide-commands.test.mts
+
+      - name: Cache Turbo build outputs
+        if: needs.fast-route.outputs.docs_only == 'false'
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-checks-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-checks-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
+
+      - name: Build lint dependencies
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm turbo run build --filter=@cairn/contract... --filter=@cairn/corpus-core... --filter=@cairn/host-service... --filter=@cairn/review-store... --filter=@cairn/connector...
+
+      - name: ESLint affected files and packages
+        if: needs.fast-route.outputs.docs_only == 'false'
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci-lint.mts
+
+      - name: Dependency-cruiser shrink-only baseline
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm depcruise:baseline
+
+      - name: Knip shrink-only baseline
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm knip:baseline
+
+      - name: Cross-package source-import fence
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm depcruise:cross-package
+
+      - name: Install gitleaks 8.30.1
+        if: needs.fast-route.outputs.docs_only == 'false' && github.event_name == 'pull_request'
+        run: |
+          GITLEAKS_VERSION=8.30.1
+          case "$(uname -s)-$(uname -m)" in
+            Darwin-arm64) GITLEAKS_ARCHIVE="gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"; GITLEAKS_SHA256=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+            Linux-x86_64) GITLEAKS_ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"; GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            *) echo "no gitleaks archive pinned for $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          curl -sSfL "${GITHUB_SERVER_URL}/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_ARCHIVE}" \
+            -o "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "${GITLEAKS_SHA256}" "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" | sha256sum -c -
+          else
+            printf '%s  %s\n' "${GITLEAKS_SHA256}" "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" | shasum -a 256 -c -
+          fi
+          mkdir -p "${RUNNER_TEMP}/gitleaks"
+          tar -xzf "${RUNNER_TEMP}/${GITLEAKS_ARCHIVE}" -C "${RUNNER_TEMP}/gitleaks" gitleaks
+          echo "${RUNNER_TEMP}/gitleaks" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/gitleaks/gitleaks" version
+
+      - name: Gitleaks committed-secret scan
+        if: needs.fast-route.outputs.docs_only == 'false' && github.event_name == 'pull_request'
+        env:
+          GITLEAKS_LOG_OPTS: origin/${{ github.base_ref }}..HEAD
+        run: pnpm secrets --log-opts="${GITLEAKS_LOG_OPTS}"
+
+      - name: Strict TypeScript
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm typecheck:strict
+
+      - name: Cache Playwright browsers
+        if: needs.fast-route.outputs.docs_only == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium for checks
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: exec node ci/install-chromium.mts
+
+      - name: Build packages before tests
+        if: needs.fast-route.outputs.docs_only == 'false'
+        run: pnpm turbo run build
+
+      - name: Root script tests
+        if: needs.fast-route.outputs.docs_only == 'false'
+        timeout-minutes: 8
+        run: |
+          pnpm test:scripts
+          node scripts/run-package-tests.mts --test site/page-deploy/render-guide.test.mts
+      - name: Send test file durations to Grafana
+        if: needs.fast-route.outputs.docs_only == 'false' && always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
+          OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+        run: node scripts/test-file-telemetry.mts

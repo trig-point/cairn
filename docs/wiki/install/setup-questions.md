@@ -1,0 +1,57 @@
+# Setup questions
+
+[Install overview](../onboarding.md)
+
+What each setup question means. A member gets the host's answers from the host's uplink address, so setup asks only for the member's node ID, which agents run there, and the scheduled review repository.
+
+## Host or member?
+
+You pick one machine to be the host. It runs the server your browser talks to, and it keeps your corpus. Every other machine is a member and joins the host. The host can be macOS or Windows, and you can add as many macOS and Windows members as you like. One fleet is for one person and one corpus.
+
+```mermaid
+flowchart TD
+  host["Host: run setup"] --> join["It prints its uplink address"]
+  join --> member["Member: run setup with --join and that address"]
+  member --> admit["Approve the member in the host's web app (fallback: --print-admit-line)"]
+  admit --> member
+  member --> check["Host: run cairn setup check once every member has joined"]
+```
+
+## Node ID
+
+The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.
+
+## Machine name
+
+The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
+
+## Claude Code and Codex
+
+Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
+
+## Model gateway
+
+On the host, setup asks `Gateway for Claude Code?` and `Gateway for Codex?` for the whole fleet, including agents used only by members. If either answer is yes, setup asks `Gateway machine's node ID?` once. One kind can use the gateway while the other uses its own login. [Model routes](reference.md#member-model-routes) has the details.
+
+## Cloudflare domain and hostnames
+
+Setup asks for the cairn-setup token before the domain and hostname questions, then lists the domains it can see. Type a number or domain name; Enter selects the only domain when there is one. The browser, uplink and relay prompts offer `cairn`, `cairn-uplink` and `cairn-relay` under that domain after checking DNS. Taken names get the next free numbered variant, or no default. Reruns offer your saved names. [Domain and hostnames](cloudflare.md#domain-and-hostnames) covers each one, the naming rules and an example.
+
+The `install` and `agents` parts skip the token and DNS reads. Only plain `cairn setup` and the `connect` part contact Cloudflare.
+
+## Allowed sign-in email
+
+The one email address Cloudflare Access lets into the web app.
+
+## Scheduled review repository
+
+On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to skip)?`. It names the GitHub repository that scheduled reviews read, the same value as `--scheduled-review-repository` in [install flags](reference.md#install-flags). Press Enter to leave it unset; setup then prints `Scheduled reviews not set up.`
+
+`cairn setup --adopt-connector` skips this question because the adopted connector keeps its existing config. It also drops the field from an `--answers` file and prints `Ignored scheduledReviewRepository; set it with cairn setup --answers <file>.` If the adopted connector has no repository, setup prints `Scheduled reviews not set up; rerun cairn setup to add it.` To set it later:
+
+- Run plain `cairn setup`, answer n at the summary and y at `Change the answers? [Y/n]`, then type the repository.
+- Run plain `cairn setup --answers <file>` with `scheduledReviewRepository` in the file's answers.
+
+## Changing an answer
+
+Setup saves your answers and offers them again on a rerun. To change one, answer n at the summary, then y at `Change the answers? [Y/n]` to go through the questions with your saved answers as defaults. Answer n there to stop without changes.

@@ -1,0 +1,19 @@
+{
+	"adapter": "qwen3-embedding-0.6b",
+	"adapterDigest": "sha256:1686459f97e5c3f3d6e802a21027db96d55eeb35d5c40a509ac322ac5fff00f3",
+	"request": {
+		"path": "/embed",
+		"body": {
+			"inputs": [
+				""
+			],
+			"normalize": true,
+			"truncate": false
+		}
+	},
+	"status": 400,
+	"body": {
+		"error": "Input validation error: `inputs` cannot be empty",
+		"error_type": "Empty"
+	}
+}

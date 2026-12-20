@@ -1,0 +1,311 @@
+name: Build archive
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Published SemVer tag
+        required: true
+        type: string
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-archive-${{ inputs.release-tag && 'release-notes' || github.sha }}
+  cancel-in-progress: false
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+jobs:
+  archive:
+    if: inputs.release-tag == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.saved.outputs.artifact-id || steps.upload.outputs.artifact-id }}
+      already-published: ${{ steps.published.outputs.found }}
+    env:
+      ARCHIVE: cairn-${{ github.sha }}.tar.gz
+      BOOTSTRAP: cairn-bootstrap-${{ github.sha }}.tar.gz
+      BUILD_ARTIFACT: cairn-build-${{ github.sha }}
+      CAIRN_DOWNLOADS_HOST: ${{ vars.CAIRN_DOWNLOADS_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - name: Check for the published archive
+        if: github.event_name != 'push' || github.run_attempt != '1'
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$RUNNER_TEMP/releases.json"
+          node --input-type=module -e '
+          import { readFileSync, appendFileSync } from "node:fs";
+          const releases = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/releases.json`, "utf8")).flat();
+          const release = releases.find(value => value.tag_name === `build-${process.env.GITHUB_SHA}`);
+          const names = new Set(release?.assets.map(asset => asset.name));
+          const found = [process.env.ARCHIVE, process.env.BOOTSTRAP].every(name => names.has(name) && names.has(`${name}.sha256`));
+          appendFileSync(process.env.GITHUB_OUTPUT, `found=${found}\n`);'
+
+      - name: Find this run's build artifact
+        id: saved
+        if: github.run_attempt != '1' && steps.published.outputs.found != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Packing again can change bytes an earlier attempt already published.
+        run: |
+          artifacts="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -f "name=$BUILD_ARTIFACT")"
+          node --input-type=module -e '
+            import { appendFileSync, readFileSync } from "node:fs";
+            const { BUILD_ARTIFACT, GITHUB_RUN_ID, GITHUB_SHA, GITHUB_OUTPUT } = process.env;
+            const { total_count: count, artifacts } = JSON.parse(readFileSync(0, "utf8"));
+            if (!Array.isArray(artifacts) || count !== artifacts.length || count > 1)
+              throw new Error("Expected at most one build artifact for this run");
+            let artifactId = "";
+            if (count === 1) {
+              const [artifact] = artifacts;
+              if (artifact?.name !== BUILD_ARTIFACT || artifact.expired !== false ||
+                  String(artifact.workflow_run?.id) !== GITHUB_RUN_ID || artifact.workflow_run?.head_sha !== GITHUB_SHA ||
+                  !Number.isSafeInteger(artifact.id) || artifact.id < 1)
+                throw new Error("Invalid build artifact for this run");
+              artifactId = String(artifact.id);
+            }
+            appendFileSync(GITHUB_OUTPUT, `artifact-id=${artifactId}\n`);
+          ' <<< "$artifacts"
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: &build-needed ${{ steps.published.outputs.found != 'true' && steps.saved.outputs.artifact-id == '' }}
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        if: *build-needed
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - if: *build-needed
+        run: pnpm install --frozen-lockfile
+
+      - if: *build-needed
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_SHA.txt
+          # Turbo's web build cache does not key on the root stamp.
+          pnpm build --force
+
+      - name: Pack the archive and its checksum
+        if: *build-needed
+        run: node scripts/build-archive.mts pack --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/archive"
+
+      - name: Upload the built archives and checksums
+        if: *build-needed
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_ARTIFACT }}
+          path: |
+            ${{ runner.temp }}/archive/cairn-${{ github.sha }}.tar.gz
+            ${{ runner.temp }}/archive/cairn-${{ github.sha }}.tar.gz.sha256
+            ${{ runner.temp }}/archive/cairn-bootstrap-${{ github.sha }}.tar.gz
+            ${{ runner.temp }}/archive/cairn-bootstrap-${{ github.sha }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+      - name: Public publishing state
+        if: vars.CAIRN_PUBLIC_DOWNLOADS != 'on' || github.event_name != 'push' || github.ref != 'refs/heads/main'
+        env:
+          PUBLIC_DOWNLOADS: ${{ vars.CAIRN_PUBLIC_DOWNLOADS || '' }}
+        run: |
+          if [ "$PUBLIC_DOWNLOADS" != on ]; then echo "Public publishing is off: CAIRN_PUBLIC_DOWNLOADS is not on." | tee -a "$GITHUB_STEP_SUMMARY"
+          else echo "Public publishing skipped: only pushes to main publish." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  release:
+    needs: [archive, publish]
+    # A rejected public upload must leave the existing private release intact.
+    if: ${{ !cancelled() && needs.archive.result == 'success' && needs.archive.outputs.already-published != 'true' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      ARCHIVE: cairn-${{ github.sha }}.tar.gz
+      BOOTSTRAP: cairn-bootstrap-${{ github.sha }}.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - run: pnpm --filter cairn... install --frozen-lockfile --ignore-scripts
+
+      - &download-build
+        name: Download the built archives
+        uses: actions/download-artifact@v4
+        with:
+          # An empty ID would download every artifact in the run.
+          artifact-ids: ${{ needs.archive.outputs.artifact-id || 'missing' }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/archive
+
+      - name: Publish release build-${{ github.sha }}
+        working-directory: ${{ runner.temp }}/archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s "$ARCHIVE"
+          test -s "$ARCHIVE.sha256"
+          test -s "$BOOTSTRAP"
+          test -s "$BOOTSTRAP.sha256"
+          sha256sum --check "$ARCHIVE.sha256"
+          sha256sum --check "$BOOTSTRAP.sha256"
+          release_tag="build-$GITHUB_SHA"
+          list_asset_digests() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release_tag" \
+              --jq '.assets[] | select(.state == "uploaded") | "\(.digest)  \(.name)"'
+          }
+          if ! published_assets="$(list_asset_digests 2>/dev/null)"; then
+            gh release create "$release_tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "Build ${GITHUB_SHA:0:9}" --notes "Built archive of $GITHUB_SHA."
+            published_assets=''
+          fi
+          expected_assets="$(sha256sum "$ARCHIVE" "$ARCHIVE.sha256" "$BOOTSTRAP" "$BOOTSTRAP.sha256")"
+          assets_to_upload=()
+          # Clobber deletes an existing asset before uploading its replacement.
+          while read -r digest asset; do
+            if ! grep -Fxq -- "sha256:$digest  $asset" <<< "$published_assets"; then
+              assets_to_upload+=("$asset")
+            fi
+          done <<< "$expected_assets"
+          if (( ${#assets_to_upload[@]} > 0 )); then
+            gh release upload "$release_tag" "${assets_to_upload[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            published_assets="$(list_asset_digests)"
+            while read -r digest asset; do
+              grep -Fxq -- "sha256:$digest  $asset" <<< "$published_assets"
+            done <<< "$expected_assets"
+          fi
+
+      - name: Delete build releases outside retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/build-archive.mts prune --repo "$GITHUB_REPOSITORY"
+
+  # The R2 and Pages secrets live only in the public-downloads environment, whose branch rule allows main,
+  # so a branch run or a branch-edited workflow cannot reach them.
+  publish:
+    needs: archive
+    if: vars.CAIRN_PUBLIC_DOWNLOADS == 'on' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.archive.outputs.already-published != 'true'
+    environment: public-downloads
+    # Secret jobs never use a persistent runner, where an earlier branch job could leave a tool behind.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      # No package cache: the archive job can save one from the persistent runner, so secret jobs install clean.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - *download-build
+
+      - name: Publish build-${{ github.sha }} publicly
+        env:
+          CAIRN_DOWNLOADS_HOST: ${{ vars.CAIRN_DOWNLOADS_HOST }}
+          CAIRN_R2_ENDPOINT: ${{ vars.CAIRN_R2_ENDPOINT }}
+          CAIRN_R2_ACCESS_KEY_ID: ${{ secrets.CAIRN_R2_ACCESS_KEY_ID }}
+          CAIRN_R2_SECRET_ACCESS_KEY: ${{ secrets.CAIRN_R2_SECRET_ACCESS_KEY }}
+        run: node scripts/build-archive.mts publish-public --commit "$GITHUB_SHA" --dir "$RUNNER_TEMP/archive"
+
+  page:
+    needs: [publish, release]
+    if: ${{ !cancelled() && vars.CAIRN_PUBLIC_DOWNLOADS == 'on' && (github.event_name == 'push' && success() || github.event_name == 'workflow_dispatch' && inputs.release-tag != '') && github.ref == 'refs/heads/main' }}
+    environment: public-downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One deploy and prune at a time, so each sees the page the previous run left.
+    # With three or more queued, GitHub cancels the older pending run; the newest still deploys.
+    concurrency:
+      group: download-page
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.2.2
+          run_install: false
+
+      # No package cache: the archive job can save one from the persistent runner, so secret jobs install clean.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # Wrangler and its whole dependency tree come from this folder's own lockfile, outside the workspace.
+      - run: pnpm --dir site/page-deploy install --ignore-workspace --frozen-lockfile --ignore-scripts
+
+      - name: Deploy the download page for build-${{ github.sha }} and prune public builds
+        env:
+          CAIRN_PAGES_DEPLOY_TOKEN: ${{ secrets.CAIRN_PAGES_DEPLOY_TOKEN }}
+          CAIRN_CLOUDFLARE_ACCOUNT_ID: ${{ vars.CAIRN_CLOUDFLARE_ACCOUNT_ID }}
+          CAIRN_DOWNLOADS_HOST: ${{ vars.CAIRN_DOWNLOADS_HOST }}
+          CAIRN_DOWNLOADS_PAGE_HOST: ${{ vars.CAIRN_DOWNLOADS_PAGE_HOST }}
+          CAIRN_R2_ENDPOINT: ${{ vars.CAIRN_R2_ENDPOINT }}
+          CAIRN_R2_ACCESS_KEY_ID: ${{ secrets.CAIRN_R2_ACCESS_KEY_ID }}
+          CAIRN_R2_SECRET_ACCESS_KEY: ${{ secrets.CAIRN_R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          args=()
+          if [ -n "$RELEASE_TAG" ]; then args=(--release-tag "$RELEASE_TAG"); fi
+          node scripts/build-archive.mts deploy-page --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+
