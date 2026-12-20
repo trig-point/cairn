@@ -2,7 +2,9 @@ import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
 import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
+import { securePrivateDirectory } from "@cairn/host-service";
 import { preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { ConfigPublicationError, nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
@@ -87,7 +89,7 @@ function protection(context: CorpusInitContext) {
 
 async function prepareCorpusFiles(inputs: LocalCorpusInputs, context: CorpusInitContext) {
   await mkdir(dirname(inputs.root), { recursive: true, mode: 0o700 });
-  const temporary = await mkdtemp(join(dirname(inputs.root), ".cairn-corpus-"));
+  const temporary = await stagingFolder(dirname(inputs.root), context.platform);
   // Its name is known only once made; a failed init keeps it to resume, so uninstall must be able to find it.
   try { await recordInstallWrite(corpusSite(context), { kind: "folder", path: temporary }, "created"); }
   catch (error) { await rm(temporary, { recursive: true, force: true }); throw error; }
@@ -97,6 +99,16 @@ async function prepareCorpusFiles(inputs: LocalCorpusInputs, context: CorpusInit
   const template = createBootstrapTemplate();
   await writeTemplate(temporary, template);
   return { temporary, device: String(metadata.dev), inode: String(metadata.ino), template };
+}
+
+// The staging folder becomes the corpus root. mkdtemp gives it the token's default owner, which is Administrators
+// in an elevated shell, so on Windows it is created owned by this user instead (CAI-6254).
+async function stagingFolder(parent: string, platform: NodeJS.Platform): Promise<string> {
+  if (platform !== "win32") return mkdtemp(join(parent, ".cairn-corpus-"));
+  const temporary = join(parent, `.cairn-corpus-${randomBytes(6).toString("hex")}`);
+  await requireAbsent(temporary);
+  await securePrivateDirectory(temporary, { platform });
+  return temporary;
 }
 
 async function recordedLocation(record: LocalCorpusPending): Promise<string> {

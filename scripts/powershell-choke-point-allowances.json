@@ -2534,8 +2534,8 @@
       "reason": "moveWindowsCorpus in exclusiveCorpusMove; readWindowsKeyDescriptor in requirePrivateFile (2)"
     },
     "packages/cli/src/corpus-init.ts": {
-      "count": 14,
-      "reason": "bootstrapLocalUnderLock in runCorpusCommand; createCorpusWriteOperations in runCorpusCommand; createWindowsConfigWriteOperations in createCorpusWriteOperations; exclusiveCorpusMove in bootstrapLocalUnderLock; localPending in bootstrapLocalUnderLock; localPending in inspectCorpusInitialization; localPending in runCorpusCommand; nativeDirectoryProtection in bootstrapLocalUnderLock; nativeDirectoryProtection in inspectCorpusInitialization; nativeDirectoryProtection in protection; preflightCorpusBootstrapInputs in inspectCorpusInitialization; preflightCorpusBootstrapInputs in runCorpusCommand (2); readLocalCorpusPending in localPending"
+      "count": 17,
+      "reason": "bootstrapLocalUnderLock in runCorpusCommand; createCorpusWriteOperations in runCorpusCommand; createWindowsConfigWriteOperations in createCorpusWriteOperations; exclusiveCorpusMove in bootstrapLocalUnderLock; localPending in bootstrapLocalUnderLock; localPending in inspectCorpusInitialization; localPending in runCorpusCommand; nativeDirectoryProtection in bootstrapLocalUnderLock; nativeDirectoryProtection in inspectCorpusInitialization; nativeDirectoryProtection in protection; preflightCorpusBootstrapInputs in inspectCorpusInitialization; preflightCorpusBootstrapInputs in runCorpusCommand (2); prepareCorpusFiles in bootstrapLocalUnderLock; readLocalCorpusPending in localPending; securePrivateDirectory in stagingFolder; stagingFolder in prepareCorpusFiles"
     },
     "packages/cli/src/corpus-pending.ts": {
       "count": 7,
