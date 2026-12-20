@@ -357,6 +357,14 @@ void test("returns empty state for an absent log but types other read failures",
   await assert.rejects(() => directoryStore.load(), IdentityStoreReadError);
 });
 
+void test("loads an empty identity state when the log and its parent folders do not exist", async () => {
+  const {filePath} = await createStore();
+  const state = await new JsonLinesIdentityStore(join(filePath, "..", "missing", "deeper", "identity.jsonl")).load();
+
+  assert.equal(state.topics.size, 0);
+  assert.equal(state.terms.size, 0);
+});
+
 void test("fails loudly on malformed and truncated trailing records", async () => {
   const first = await createStore();
   await writeFile(first.filePath, "{\"type\":\"topic-created\"", "utf8");

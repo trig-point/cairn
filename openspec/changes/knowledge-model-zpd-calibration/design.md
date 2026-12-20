@@ -67,11 +67,11 @@ unfamiliar word is introduced bare, and it switches off below a confidence floor
 **Confidence is reliability-weighted, not count-weighted.** Otherwise one mined "he used the word"
 reads like an answered question, and the action policy treats it as knowledge.
 
-**Recency outweighs age, so the level can fall.** Two things depend on this. Software knowledge is
-perishable, so a frozen level produces confidently wrong dense explanations about APIs that changed.
-And without it, a repeated correction never wins: each self-report is individually weak, so it loses
-to one old strong reading forever, and the operator ends up correcting the same thing every session. The most
-frequent real signal must not be the one the system discounts most.
+**A level never falls with time; only the operator's explicit statement lowers it.** Settled by the operator on
+Dec 20, 2026, replacing the August rule that recency outweighs age. Agents assume he is at the same
+level until he says otherwise ("it's been a while, take it down a notch"), and that statement is
+recorded as an attested observation, so a recorded correction wins without being repeated. Staleness
+shows in retrievability, never in the level.
 
 **Early observations are flagged calibration-era.** Sparse, self-written, importer-seeded data is
 anchoring debt, and a wrong prior is worse than `NO_DATA` because `NO_DATA` still admits a guess.
@@ -103,7 +103,8 @@ follow/apply split, and decay of accessibility rather than of competence.
 ## Risks / Trade-offs
 
 - **A wrong high estimate produces confident talking-over.** → Reliability-weighted confidence, the
-  gloss forced at low confidence, recency weighting, and evidence attached to every estimate.
+  gloss forced at low confidence, retrievability reported apart from the level, and evidence attached
+  to every estimate.
 - **A wrong low estimate reads as condescension.** → The optimism bias on depth, `NO_DATA` at peer
   register, and the import test so ordinary vocabulary is never glossed.
 - **The record is written by the agent it governs.** → Observable events only; no admissible

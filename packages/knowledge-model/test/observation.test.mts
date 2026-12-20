@@ -69,6 +69,45 @@ void test("defines one total reliability table with five supported pairs", () =>
   assert.ok(SOURCE_RELIABILITY_WEIGHTS["self-report"] > SOURCE_RELIABILITY_WEIGHTS.mined);
 });
 
+void test("the source and event reliability tables hold exactly the hand-listed pairs", () => {
+  const selfReportReason = "self-report has no V1 writer and no event defined to produce it.";
+  const minedReason = "mined has no V1 writer and no event defined to produce it.";
+  const expectedEventReliability = {
+    live: {
+      "answered-question": {status: "supported", reliabilityWeight: 4},
+      "corrected-model": {status: "supported", reliabilityWeight: 4},
+      "asked-term-meaning": {status: "supported", reliabilityWeight: 4},
+      "authored-artifact": {status: "supported", reliabilityWeight: 4},
+    },
+    "authored-artifact": {
+      "answered-question": {status: "unsupported", reason: "An artifact cannot answer a question."},
+      "corrected-model": {status: "unsupported", reason: "An artifact cannot correct a model."},
+      "asked-term-meaning": {status: "unsupported", reason: "An artifact cannot ask what a term means."},
+      "authored-artifact": {status: "supported", reliabilityWeight: 3},
+    },
+    "self-report": {
+      "answered-question": {status: "unsupported", reason: selfReportReason},
+      "corrected-model": {status: "unsupported", reason: selfReportReason},
+      "asked-term-meaning": {status: "unsupported", reason: selfReportReason},
+      "authored-artifact": {status: "unsupported", reason: selfReportReason},
+    },
+    mined: {
+      "answered-question": {status: "unsupported", reason: minedReason},
+      "corrected-model": {status: "unsupported", reason: minedReason},
+      "asked-term-meaning": {status: "unsupported", reason: minedReason},
+      "authored-artifact": {status: "unsupported", reason: minedReason},
+    },
+  };
+
+  assert.deepEqual(SOURCE_RELIABILITY_WEIGHTS, {live: 4, "authored-artifact": 3, "self-report": 2, mined: 1});
+  assert.deepEqual(Object.keys(SOURCE_EVENT_RELIABILITY).sort(), Object.keys(expectedEventReliability).sort());
+  for (const [source, events] of Object.entries(expectedEventReliability)) {
+    const actualEvents = SOURCE_EVENT_RELIABILITY[source as keyof typeof SOURCE_EVENT_RELIABILITY];
+    assert.deepEqual(Object.keys(actualEvents).sort(), Object.keys(events).sort(), source);
+    assert.deepEqual(actualEvents, events, source);
+  }
+});
+
 for (const derivedField of ["sourceId", "reliabilityWeight", "calibrationEra"] as const) {
   void test(`rejects caller-supplied ${derivedField} by name`, () => {
     assert.throws(

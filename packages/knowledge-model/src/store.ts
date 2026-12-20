@@ -1,5 +1,7 @@
 import {appendFile, readFile} from "node:fs/promises";
 
+import {isAbsentLog} from "./absent-log.ts";
+
 import {
   freezeTermRecord,
   freezeTopicRecord,
@@ -380,7 +382,9 @@ export class JsonLinesIdentityStore implements IdentityStore {
     try {
       contents = await readFile(this.#filePath, "utf8");
     } catch (error: unknown) {
-      if (isFileNotFound(error)) return freezeState(emptyMutableState());
+      if (isFileNotFound(error) && (await isAbsentLog(this.#filePath))) {
+        return freezeState(emptyMutableState());
+      }
       throw new IdentityStoreReadError(this.#filePath, error);
     }
     if (contents.length === 0) return freezeState(emptyMutableState());

@@ -66,6 +66,14 @@ for (const path of [
   });
 }
 
+void test("a knowledge model source or test change alone selects Windows CI", () => {
+  const selected = ["packages/knowledge-model/src/store.ts", "packages/knowledge-model/test/identity.test.mts"].map(path => {
+    const paths = [path];
+    return selectionOutputs(paths, selectPackages(paths, packages)).windows;
+  });
+  assert.deepEqual(selected, ["true", "true"]);
+});
+
 void test("a diff that touches only a CLI file with a Windows branch skips Windows CI", () => {
   const paths = ["packages/cli/src/release-link.ts"];
   assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "false");

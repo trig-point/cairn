@@ -465,6 +465,14 @@ void test("observation corruption does not block a separate identity store", asy
   assert.equal((await identityStore.load()).topics.has(topicId), true);
 });
 
+void test("loads an empty observation state when the log and its parent folders do not exist", async () => {
+  const {filePath} = await createStore();
+  const state = await new JsonLinesObservationStore(join(filePath, "..", "missing", "deeper", "observations.jsonl")).load();
+
+  assert.equal(state.observations.length, 0);
+  assert.equal(state.tombstones.length, 0);
+});
+
 void test("types read, corruption, and append failures without silent success", async () => {
   const first = await createStore();
   const directoryStore = new JsonLinesObservationStore(join(first.filePath, "child.jsonl"));

@@ -74,11 +74,12 @@ long time, that is the blanket plainer-language downshift this change exists to 
 
 ### Requirement: A stated correction governs the exchange and accumulates in the record
 When the operator states his own level, the consumer MUST adopt it for the rest of the exchange regardless of
-what the stored estimate says, and MUST append it as an observation with the self-report source kind.
+what the stored estimate says. When the statement is explicit, the agent MUST record it as an attested
+observation through the AIDB write path. Otherwise, and for an agent that cannot write, the agent
+adopts the correction only for the current exchange.
 
-The exchange-scoped override is separate from the stored read. Repeated self-reports across exchanges
-must be able to move the derived level, so that correcting the same thing twice is not required
-indefinitely.
+The exchange-scoped override is separate from the stored read. A recorded explicit statement moves the
+derived level, so that correcting the same thing twice is not required.
 
 #### Scenario: Correction mid-explanation
 - **WHEN** the operator says he already knows the concept being scaffolded
@@ -86,8 +87,13 @@ indefinitely.
   returns
 
 #### Scenario: The same correction twice
-- **WHEN** the operator makes the same correction in a later exchange
-- **THEN** the derived level has moved toward his stated level rather than requiring a third
+- **WHEN** the operator made an explicit correction that was recorded, and a later exchange reads the subject
+- **THEN** the derived level reflects his stated level and he does not need to correct it again
+
+#### Scenario: A correction that is not recorded
+- **WHEN** the operator corrects the register without an explicit statement of his level, or the agent cannot write
+- **THEN** the agent adopts the correction for the current exchange only
+- **AND** no observation is appended
 
 ### Requirement: The contract applies to explanations addressed to the operator, decided by audience
 The contract SHALL apply where the reader is the operator, including ordinary working sessions. It MUST NOT

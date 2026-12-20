@@ -34,8 +34,8 @@ the same failures back in. Both are cited in `design.md`.
   on subjects someone registered in advance, which excludes everything he actually wants to learn.
 - **One level scale and one reliability scale**, each defined in a single place.
 - A **derived estimate** returning level, confidence, retrievability and conflict as separate fields.
-  Confidence is reliability-weighted, so weak evidence cannot read as knowledge. Recent evidence
-  outweighs old, so the level can fall and a repeated correction stops being needed.
+  Confidence is reliability-weighted, so weak evidence cannot read as knowledge. A level never falls
+  with time; only the operator's explicit statement, recorded as an attested observation, lowers it.
 - **Conflicts retained, not resolved.** The optimism bias moves to the action policy, governs depth
   only, and switches off below a confidence floor.
 - **Low confidence forces a gloss** whatever the level says, which is what stops a single weak reading
@@ -68,10 +68,11 @@ the same failures back in. Both are cited in `design.md`.
   corpus topics.
 - `knowledge-topic-placement`: placing an unknown subject by asking, and measuring it with a short quiz.
 - `knowledge-estimate-derivation`: the level scale, the four read fields, reliability-weighted
-  confidence, recency weighting, retained conflicts, and `NO_DATA`.
+  confidence, retrievability, retained conflicts, and `NO_DATA`.
 - `knowledge-calibrated-explanation`: the consumption contract, the gloss rule, where the optimism
   lives, the audience test, honest adherence reporting, and the manual path.
-- `knowledge-corpus-bootstrap`: mining artifacts that carry a positive authorship signal.
+- `knowledge-corpus-bootstrap`: mining artifacts that carry a positive authorship signal. No task builds
+  it: task 6.1 is removed (CAI-1162 cancelled).
 
 ### Modified Capabilities
 
