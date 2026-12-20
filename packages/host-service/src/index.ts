@@ -63,7 +63,7 @@ export { BACKUP_ROLES, backupJobServiceSpec, isBackupRole, PINNED_NODE_VERSION, 
 export type { SystemdUserServiceOptions } from "./systemd-user.ts";
 export { createSystemdUserServiceManager, readSystemdUserLinger, SYSTEMD_RESTART_PAUSE_SECONDS, SYSTEMD_SYSTEM_PATH } from "./systemd-user.ts";
 export type { ScriptInvocation, SharedPowerShellReport, StepFailure } from "./windows-powershell.ts";
-export { quote, readWindowsBootIdentity, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
+export { quote, readWindowsBootIdentity, readWindowsCliVersion, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
 export type { LauncherPauses, RunJobAnswer, RunJobScript, RunLauncher } from "./windows-run-job.ts";
 export { readRunJobAnswer, runJobName, runJobScriptInvocation, runLauncherInvocation } from "./windows-run-job.ts";
 export type { AccessEntry, KeyDescriptor, KeyDescriptorReading } from "./windows-key-acl.ts";
