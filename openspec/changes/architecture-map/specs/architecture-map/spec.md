@@ -2,12 +2,12 @@
 
 ### Requirement: The architecture model is one checked-in file at three levels
 
-The repository SHALL hold one JSON model of Cairn's architecture. Each box SHALL have a unique kebab-case id, a kind from a closed set (`person`, `system`, `outside-service`, `program`, `store`, `part`), a name, a parent where its level needs one, a technology line, a description, and at least one code pointer. A program SHALL list the libraries it uses. Each connection SHALL have a unique id, two ends, a kind from a closed set (`http`, `websocket`, `socket`, `process`, `file`, `call`), a label of at most 60 characters, and at least one code pointer. A code pointer SHALL be a repository path plus a symbol, which is text that must appear in that file. The model SHALL contain repository paths and plain descriptions only: no machine names, personal paths or employer references.
+The repository SHALL hold one JSON model of Cairn's architecture, with one box or connection per line. Each box SHALL have a unique kebab-case id, a kind from a closed set, a name, a technology line, a description of at most 120 characters, and at least one code pointer. Each kind SHALL have exactly one allowed parent kind: `person`, `system` and `outside-service` have no parent; `program` and `store` sit in a `system`; `part` sits in a `program`. Only a program SHALL list the libraries it uses. Each connection SHALL have a unique id, two ends, a kind from a closed set (`http`, `websocket`, `socket`, `process`, `file`, `call`), a label of at most 60 characters, and at least one code pointer; neither end SHALL be a box that has parts. A code pointer SHALL be a repository path plus a non-empty symbol: the declaration or call text as written in that file. The model SHALL contain repository paths and plain descriptions only: no machine names, personal paths or employer references.
 
 #### Scenario: A part sits inside a program
 
 - **WHEN** the model gives the sidecar a part named "Web server"
-- **THEN** that part's parent is the sidecar program, and the part is drawn only in the sidecar's parts view
+- **THEN** that part's parent is the sidecar program, and the part is drawn only on the sidecar's parts level
 
 #### Scenario: A library is not a box
 
@@ -16,7 +16,7 @@ The repository SHALL hold one JSON model of Cairn's architecture. Each box SHALL
 
 ### Requirement: The model check rejects a malformed model or a broken pointer
 
-A check SHALL validate the model and resolve every code pointer against the files in a checkout. It SHALL fail, naming each problem, on a repeated or non-kebab-case id, a kind outside its closed set, a missing parent or connection end, a parent of the wrong kind, a connection whose end is a box that has parts (the connection belongs on one of those parts), a connection label over 60 characters, a description over 120 characters, a library list on a box that is not a program, a box or connection with no pointer, a pointer to a missing file, or a pointer whose symbol does not appear in its file. It SHALL exit 0 only when no problem is found, and SHALL give the same result on Windows and Linux checkouts of the same commit.
+A check SHALL validate the model and resolve every code pointer against the files in a checkout. It SHALL fail, naming each problem, on: a repeated or non-kebab-case id; a kind outside its closed set; a parent of a kind the parent rule does not allow; a missing parent or connection end; a connection end that is a box with parts; a connection label over 60 characters; a description over 120 characters; a library list on a box that is not a program; a box or connection with no pointer; an empty symbol; a pointer to a missing file; a pointer whose symbol does not appear in its file. It SHALL exit 0 only when no problem is found. A file's line endings SHALL NOT change the result.
 
 #### Scenario: A renamed file breaks a pointer
 
@@ -28,10 +28,25 @@ A check SHALL validate the model and resolve every code pointer against the file
 - **WHEN** a pointer's symbol no longer appears in its file
 - **THEN** the check exits non-zero and names the box or connection, the file and the symbol
 
+#### Scenario: An empty symbol
+
+- **WHEN** a pointer's symbol is the empty string
+- **THEN** the check exits non-zero and names the box or connection, even though every file contains the empty string
+
 #### Scenario: A connection ends on a box that has parts
 
 - **WHEN** a connection joins the `cairn` CLI to the sidecar program, and the sidecar has parts
 - **THEN** the check exits non-zero and names the connection, because the line belongs on one of the sidecar's parts
+
+#### Scenario: A part placed in the system
+
+- **WHEN** a box of kind `part` has the Cairn system as its parent
+- **THEN** the check exits non-zero and names the box and the parent kind it needs
+
+#### Scenario: CRLF line endings
+
+- **WHEN** the same pointed-at file is read once with LF line endings and once with CRLF
+- **THEN** the check gives the same result both times
 
 #### Scenario: The real model passes
 
@@ -40,50 +55,60 @@ A check SHALL validate the model and resolve every code pointer against the file
 
 ### Requirement: The check runs on pull requests in memory and nightly against the code
 
-The check's cases SHALL run on pull requests with the other tests, using in-memory models: for each rule, one model it accepts and one it rejects. The nightly workflow SHALL run the check against the checked-in model and the code on main, and a failure SHALL appear in the nightly results like any other failed step.
+The check's cases SHALL run on pull requests with the web package's tests, using in-memory models and an in-memory file reader: for each rule, one model it accepts and one it rejects. The nightly workflow SHALL run the check against the checked-in model and the code on main, and a failure SHALL fail that nightly step with the check's output.
+
+#### Scenario: A pull request changes the check
+
+- **WHEN** a pull request changes the model's validator
+- **THEN** the in-memory accepted and rejected cases run in that pull request's CI
 
 #### Scenario: A pointer breaks on main
 
 - **WHEN** a merged change renames a file the model points at
-- **THEN** the next nightly run reports the check as failed and names the broken pointer
+- **THEN** the next nightly run fails the check's step and names the broken pointer
 
 ### Requirement: The architecture page starts at the system level
 
-Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, Cairn, and the outside services Cairn talks to, with the connections between them.
+Cairn Web SHALL have an Architecture page, reached from the main navigation, that draws the system level first: the operator, the Cairn system, and the outside services Cairn talks to, with the connections between them.
 
 #### Scenario: Opening the page
 
-- **WHEN** the operator opens the Architecture page with no view in the URL
+- **WHEN** the operator opens the Architecture page with no level in the URL
 - **THEN** the page shows the system level and its connections
 
 ### Requirement: The operator can move between levels
 
-From the system level the operator SHALL be able to open the programs and stores level, and from a program that has parts SHALL be able to open that program's parts. A connection stored between parts SHALL appear on a coarser level as a connection from the box that contains that part, and SHALL not appear when both ends sit inside the same box. A breadcrumb SHALL return to any coarser level.
+Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes SHALL be drawn as one line. A breadcrumb SHALL return to any coarser level.
 
 #### Scenario: Opening the sidecar's parts
 
-- **WHEN** the operator selects the sidecar on the programs level and chooses Show parts
+- **WHEN** the operator opens the sidecar on the programs level
 - **THEN** the page shows the sidecar's parts, the connections between them, and the outside boxes they connect to
 
-#### Scenario: A part-level connection on the programs level
+#### Scenario: A part-level connection on coarser levels
 
 - **WHEN** a connection joins a sidecar part to the web app
-- **THEN** the programs level shows one connection between the sidecar and the web app
+- **THEN** the programs level shows one line between the sidecar and the web app, and the system level does not draw it, because both ends sit inside Cairn
 
 ### Requirement: Selecting a box shows its details
 
-Selecting a box SHALL open a side panel showing its name, kind, technology, description, the libraries it uses, its connections in and out with their labels, and a link for each code pointer to that file on the repository's main branch.
+Opening a box that has no children SHALL select it. A details panel SHALL show the selected box, or, when nothing is selected, the box whose level is shown: its name, kind, technology, description, the libraries it uses, its connections in and out with their labels (including its parts' connections), and a link for each code pointer to that file on the repository's main branch.
 
-#### Scenario: Selecting the connector
+#### Scenario: Selecting the connector's uplink part
 
-- **WHEN** the operator selects the connector
-- **THEN** the side panel lists its connections with labels, such as its link to the sidecar, and links each code pointer to the file on GitHub
+- **WHEN** the operator opens a part of the connector that has no children
+- **THEN** the details panel lists that part's connections with labels and links each code pointer to the file on GitHub
 
-### Requirement: The URL keeps the view and the selection
+#### Scenario: The sidecar's own details
 
-The current level, the program whose parts are shown, and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown id in the URL SHALL fall back to the system level with nothing selected.
+- **WHEN** the operator is on the sidecar's parts level with nothing selected
+- **THEN** the details panel shows the sidecar, including the connections of all its parts
 
-#### Scenario: Refreshing a parts view
+### Requirement: The URL keeps the level and the selection
+
+The current level and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown id in the URL SHALL fall back to the system level with nothing selected.
+
+#### Scenario: Refreshing a parts level
 
 - **WHEN** the operator refreshes the page while viewing the sidecar's parts with a part selected
 - **THEN** the page shows the sidecar's parts with the same part selected
