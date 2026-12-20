@@ -2378,7 +2378,7 @@ function inventoryRows(
 }
 
 const FEED_METADATA_FIELDS = [
-  "slash_commands", "parent_link", "parent_links_unavailable",
+  "slash_commands", "parent_link", "parent_links_unavailable", "dispatch_roster_unavailable",
   "parent_agent_id", "parent_label", "parent_name", "parent_node",
 ] as const;
 

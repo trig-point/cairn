@@ -1189,6 +1189,8 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.cairnAgentId === undefined ? {} : { cairnAgentId: options.cairnAgentId }),
     ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
     ...(options.resumeSessionId === undefined ? {} : { resumeSessionId: options.resumeSessionId }),
+    ...(options.agentRole === undefined ? {} : { agentRole: options.agentRole }),
+    ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };
 }
 

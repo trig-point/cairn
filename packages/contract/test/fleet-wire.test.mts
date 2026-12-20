@@ -2224,7 +2224,7 @@ void test("an agent's observed launch crosses the uplink intact, and an unknown 
   );
 });
 
-void test("parent assignment and explicit null survive the connector wire and raw feed", () => {
+void test("parent assignment, explicit null and an unreadable dispatch roster survive the connector wire and raw feed", () => {
   const parent = { ref: { kind: "session", node: "parent-node", value: '["codex","session-2"]' }, label: "parent-orch" } as const;
   for (const selection of [parent, null]) {
     const frame = { type: "connector.action.request", requestId: "set-1", nodeId: "child-node", budgetMs: 1000, fence: 1, daemonGeneration: 1, action: "agent.parent.set", payload: { paneId: "pane-1", occupant: { terminalId: "term-1", sessionId: "session-1" }, parent: selection } };
@@ -2234,6 +2234,8 @@ void test("parent assignment and explicit null survive the connector wire and ra
     const event = { event: "agent.list", agents: [{ terminal_id: "term-1", pane_id: "pane-1", workspace_id: "workspace-1", agent_status: "idle", parent_link: selection }] };
     assert.deepEqual(parseRawFeedEvent(event), event);
   }
+  const unreadableRoster = { event: "agent.list", agents: [{ terminal_id: "term-1", pane_id: "pane-1", workspace_id: "workspace-1", agent_status: "idle", dispatch_roster_unavailable: true }] };
+  assert.deepEqual(parseRawFeedEvent(unreadableRoster), unreadableRoster);
   const hello = { type: "connector.hello", protocolVersion: 30, forkCommit: "test", daemonProtocolVersion: 20, agentParentSet: true };
   assert.deepEqual(parseConnectorFrame(JSON.stringify(hello)), hello);
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, agentParentSet: "yes" })));

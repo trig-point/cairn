@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
+import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
 import test from "node:test";
 
 import { LEASE_RENEW_CAPABILITY } from "@cairn/contract";
@@ -42,6 +43,8 @@ import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const NODE_ID = "office-mac";
+const REMOVED_NODE = "removed-machine";
+const OTHER_NODE = "other-machine";
 const OPERATOR = "operator-browser";
 const operatorCurrent = () => true;
 const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
@@ -76,6 +79,7 @@ function agent(overrides: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
 /** The retained records and roster ticks of one machine, applied by hand. */
 class FakeFeed implements RestartFeedView {
   readonly records = new Map<string, Readonly<{ snapshot: RawAgentSnapshot; occurrenceId: string }>>();
+  readonly elsewhere = new Map<string, readonly RawAgentSnapshot[]>();
   readonly #observers = new Set<RawRecordObserver>();
   readonly #rosterListeners = new Set<RosterCompleteListener>();
 
@@ -97,6 +101,9 @@ class FakeFeed implements RestartFeedView {
   }
 
   public observeRawRecords(nodeId: string, observer: RawRecordObserver): () => void {
+    // The real consumer throws for a machine the registry removed.
+    if (nodeId === REMOVED_NODE) throw new Error(`Unknown daemon feed machine: ${nodeId}`);
+    for (const record of this.elsewhere.get(nodeId) ?? []) observer({ generation: 1, record, occurrenceId: "elsewhere" });
     if (nodeId === NODE_ID) {
       for (const { snapshot, occurrenceId } of this.records.values()) {
         observer({ generation: 1, record: snapshot, occurrenceId });
@@ -273,6 +280,7 @@ function world(options: Readonly<{
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
   onDiagnostic?: (error: unknown) => void;
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -293,6 +301,7 @@ function world(options: Readonly<{
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     launchRecordFor: (_nodeId, _paneId, agentName) =>
       options.launchRecord?.agentName === agentName && feed.records.has(TERMINAL) ? options.launchRecord : undefined,
@@ -367,6 +376,71 @@ function errorOf(response: ServerMessage): ErrorMessage {
 function hasWrite(port: FakePort, write: PortCall["write"]): boolean {
   return port.calls.some((call) => call.write === write);
 }
+
+async function relaunchPayload(snapshot: RawAgentSnapshot, others: readonly RawAgentSnapshot[],
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"], elsewhere?: readonly RawAgentSnapshot[]) {
+  const target = world({ snapshot, geminiRouteFor: () => GEMINI_GATEWAY, ...(storedRoleFor === undefined ? {} : { storedRoleFor }) });
+  for (const other of others) target.feed.apply(other);
+  if (elsewhere !== undefined) target.feed.elsewhere.set(OTHER_NODE, elsewhere);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit is entered");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
+  const start = target.port.calls.find((call) => call.write === "start");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply({ ...snapshot, permission_mode: "bypass", state_change_seq: 14 }, "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  return start?.write === "start" ? start.payload : assert.fail("no relaunch payload");
+}
+
+const ABSENT = "absent";
+
+void test("a relaunch's role on the wire follows the evidence: a found role, null only for a checked absence, and nothing otherwise", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-restart-role-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const unbound = agent({ cairn_agent_id: null, cairn_agent_id_status: "unproven" });
+  for (const [label, snapshot, designated, sessionRole, closed, expected] of [
+    ["found under the Cairn ref", agent(), true, undefined, false, "director"],
+    ["bound, no role under either ref", agent(), false, undefined, false, null],
+    ["unproven identity, director saved under its Cairn ref", { ...unbound, cairn_agent_id: CAIRN_AGENT_ID }, true, undefined, false, ABSENT],
+    ["unreadable identity store", agent({ cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), true, undefined, false, ABSENT],
+    ["found under the session ref", unbound, false, "orchestrator", false, "orchestrator"],
+    ["role store cannot be read", agent(), true, undefined, true, ABSENT],
+  ] as const) {
+    const designation = { ref: { kind: "cairn" as const, node: NODE_ID, value: CAIRN_AGENT_ID }, label: "boss", updatedAt: "2026-12-20T08:00:00.000Z" };
+    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => designated ? designation : null });
+    if (sessionRole !== undefined) store.setRole({ kind: "session", node: NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, sessionRole);
+    if (closed) store.close();
+    const payload = await relaunchPayload(snapshot, [], storedRoleLookup(store, () => undefined));
+    store.close();
+    assert.equal("agentRole" in payload ? payload.agentRole : ABSENT, expected, label);
+  }
+});
+
+void test("a relaunch's parent on the wire follows the evidence: a found ID, null for no parent or a re-parent without an ID, and nothing otherwise", async () => {
+  const parentId = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const noParent = { parent_name: null, parent_node: null } as const;
+  const link = (kind: "cairn" | "session", value: string) => agent({ ...noParent, parent_link: { ref: { kind, node: NODE_ID, value }, label: "orch" } });
+  const parent = agent({ ...noParent, terminal_id: "term_orch", name: "claude-cairn-orch", cairn_agent_id: parentId, pane_id: "w1:p1" });
+  for (const [label, snapshot, others, elsewhere, expected] of [
+    ["Cairn parent link", link("cairn", parentId), [], undefined, parentId],
+    ["session parent link, a re-parent without an ID", link("session", JSON.stringify(["claude", SESSION_ID])), [], undefined, null],
+    ["parent links unavailable", agent({ parent_links_unavailable: true }), [parent], undefined, ABSENT],
+    ["orphaned lane keeps its parent's ID without a name", agent({ ...noParent, parent_agent_id: parentId }), [], undefined, parentId],
+    ["named parent", agent(), [parent], undefined, parentId],
+    ["same-machine parent", agent({ parent_node: null }), [parent], undefined, parentId],
+    ["parent on another machine", agent({ parent_node: OTHER_NODE }), [], [parent], parentId],
+    ["no parent", agent(noParent), [], undefined, null],
+    ["dispatch roster unreadable", agent({ ...noParent, dispatch_roster_unavailable: true }), [], undefined, ABSENT],
+    ["parent's machine removed", agent({ parent_node: REMOVED_NODE }), [], undefined, ABSENT],
+    ["unbound named parent", agent(), [{ ...parent, cairn_agent_id: null, cairn_agent_id_status: "unproven" as const }], undefined, ABSENT],
+    ["two rows with the parent's name", agent(), [parent, { ...parent, terminal_id: "term_orch_2", pane_id: "w1:p2" }], undefined, ABSENT],
+    ["parent node without a name", agent({ parent_name: null }), [], undefined, ABSENT],
+  ] as const) {
+    const payload = await relaunchPayload(snapshot, others, undefined, elsewhere);
+    assert.equal("parentAgentId" in payload ? payload.parentAgentId : ABSENT, expected, label);
+  }
+});
 
 void test("an idle agent is stopped at an empty box and resumed in bypass in the same pane", async () => {
   const target = world({ geminiRouteFor: () => GEMINI_GATEWAY });

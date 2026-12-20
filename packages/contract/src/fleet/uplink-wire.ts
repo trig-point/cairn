@@ -1,5 +1,6 @@
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "../model-balancer-ids.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./agent-id.ts";
+import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { readReviewSeatFrame, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, type ReviewSeatReply, type ReviewSeatRequest } from "./review-seat-relay.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
@@ -591,6 +592,10 @@ export type AgentStartActionPayload = Readonly<{
   resumeSessionId?: string;
   /** The managed lane's ticket, recorded on the start's attempt after the launch is written. */
   ticket?: string;
+  /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
+  agentRole?: AgentRole | null;
+  /** The grouping parent's Cairn agent ID; null means no parent, absent means the sidecar could not find out. */
+  parentAgentId?: string | null;
 }>;
 
 /**
@@ -2609,7 +2614,25 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {
+  const value = record.agentRole;
+  if (value === null) return null;
+  if (!isAgentRole(value)) throw new UplinkWireError("Uplink agent.start payload field agentRole is not a known role");
+  return value;
+}
+
+function nullableParentAgentId(record: Readonly<Record<string, unknown>>): string | null {
+  if (record.parentAgentId === null) return null;
+  const value = requiredString(record, "parentAgentId");
+  if (!CAIRN_AGENT_ID_PATTERN.test(value)) {
+    throw new UplinkWireError("Uplink agent.start payload field parentAgentId is not a lowercase UUID v4");
+  }
+  return value;
 }
 
 function requiredResumeSessionId(record: Readonly<Record<string, unknown>>): string {

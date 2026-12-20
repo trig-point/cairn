@@ -25,7 +25,7 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore } from "./sender-identity.ts";
+import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { homedir } from "node:os";
@@ -1338,6 +1338,7 @@ export async function composeSidecar(
     }),
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
+    storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
@@ -2192,6 +2193,7 @@ function composedSpawnHandler(options: Readonly<{
     },
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
+    storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
     conditionalCloseFor: (nodeId) => uplink?.conditionalPaneCloseFor(nodeId) === true,
     openSessionFor: (nodeId, sessionId) => {
       const open = options.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);

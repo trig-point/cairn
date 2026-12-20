@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+
+import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
 
 import {
   resolveSpawnParent,
   SpawnHandler,
   type DaemonSpawnPort,
+  type SpawnHandlerOptions,
   type SpawnParentRecord,
 } from "../src/spawn/index.ts";
 
@@ -46,6 +52,69 @@ void test("a lane parent flattens to the nearest director", () => {
     parentAgentId: "terminal-orch",
     parentNode: "machine-a",
   });
+});
+
+const ORCHESTRATOR_CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+const RESUMED_SESSION = "11111111-1111-4111-8111-111111111111";
+
+async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ parentAgentId: string | null; resumeSessionId?: string }>,
+  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"]) {
+  const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null }>> = [];
+  const handler = new SpawnHandler({
+    machines: { isConnected: () => true },
+    port: {
+      createPane: () => Promise.resolve({ paneId: "pane-child", terminalId: "term_child", workspaceId: "workspace-child", ownership: "ownership-child" }),
+      isPaneReady: () => Promise.resolve({ kind: "ready" }),
+      getPaneOccupancy: () => Promise.resolve({ status: "occupied" }),
+      startAgent: (_nodeId, _pane, options) => {
+        started.push({
+          ...(options.agentRole === undefined ? {} : { agentRole: options.agentRole }),
+          ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
+        });
+        return Promise.resolve({ agentId: "term_child", startedState: "interactive_ready", sessionId: null,
+          paneId: "pane-child", occurrenceId: "occurrence-child", groupingStatus: "grouped" });
+      },
+      closePane: () => Promise.resolve(),
+    },
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    startTimeoutMs: 1_000,
+    readinessTimeoutMs: 500,
+    daemonCallTimeoutMs: 500,
+    parentRoster: () => [parent],
+    resumeFor: () => true,
+    ...(storedRoleFor === undefined ? {} : { storedRoleFor }),
+  });
+  const response = await handler.handleClientMessage({
+    type: "agent.spawn", requestId: "placement", nodeId: "machine-a", name: "boss", kind: "claude", workingDirectory: "/repo", ...spawn,
+  });
+  assert.equal(response.type, "agent.spawned", JSON.stringify(response));
+  return started;
+}
+
+void test("a spawn's role and parent on the wire follow the evidence: found, null only for a known absence, nothing otherwise", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-spawn-role-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bound = { ...orchestrator, cairnAgentId: ORCHESTRATOR_CAIRN_ID, cairnAgentIdStatus: "bound" };
+  const unproven = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "unproven" };
+  const unbound = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "none" };
+  const unreadable = { ...orchestrator, cairnAgentId: null, cairnAgentIdStatus: "store-unreadable" };
+  const grouped = { parentAgentId: "terminal-orch" };
+  const resume = { parentAgentId: null, resumeSessionId: RESUMED_SESSION };
+  for (const [label, parent, spawn, sessionRole, closed, expected] of [
+    ["new conversation under a bound leader", bound, grouped, undefined, false, { agentRole: null, parentAgentId: ORCHESTRATOR_CAIRN_ID }],
+    ["leader with no Cairn ID", unbound, grouped, undefined, false, { agentRole: null, parentAgentId: null }],
+    ["leader whose Cairn ID is unproven", unproven, grouped, undefined, false, { agentRole: null }],
+    ["resume under a leader whose identity store is unreadable", unreadable, { ...resume, parentAgentId: "terminal-orch" }, undefined, false, {}],
+    ["standalone resume, role found under the session ref", bound, resume, "director", false, { agentRole: "director", parentAgentId: null }],
+    ["resume, no role under the session ref", bound, resume, undefined, false, { parentAgentId: null }],
+    ["resume, role store cannot be read", bound, resume, "director", true, { parentAgentId: null }],
+  ] as const) {
+    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`) });
+    if (sessionRole !== undefined) store.setRole({ kind: "session", node: "machine-a", value: JSON.stringify(["claude", RESUMED_SESSION]) }, sessionRole);
+    if (closed) store.close();
+    assert.deepEqual(await startedPlacement(parent, spawn, storedRoleLookup(store, () => undefined)), [expected], label);
+    store.close();
+  }
 });
 
 void test("an unknown or cross-machine parent is refused before dispatch", () => {

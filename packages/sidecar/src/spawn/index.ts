@@ -44,6 +44,7 @@ import type {
 } from "@cairn/contract/fleet";
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
 import { roleForAgentName } from "@cairn/connector";
+import { startParentOnWire, startRoleOnWire, type ParentEvidence, type RoleEvidence, type RoleLookupIdentity } from "../start-placement.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -110,6 +111,10 @@ export type StartAgentOptions = Readonly<{
   cairnAgentId?: string;
   /** The past conversation to continue; absent starts a new one. */
   resumeSessionId?: string;
+  /** The stored role; null means none, absent means the lookup could not tell. */
+  agentRole?: AgentRole | null;
+  /** The grouping parent's Cairn agent ID; null means standalone or a parent with none, absent means unknown. */
+  parentAgentId?: string | null;
   /**
    * The absolute post-create deadline in the handler's clock domain. The adapter has no timeout
    * of its own, so its feed wait races this value through the same clock and timer seams.
@@ -436,6 +441,8 @@ export type SpawnHandlerOptions = Readonly<{
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
   resumeFor?: (nodeId: string) => boolean;
+  /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: RoleLookupIdentity) => RoleEvidence;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
   /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
@@ -452,6 +459,8 @@ export type SpawnParentRecord = Readonly<{
   nodeId: string;
   agentId: string;
   name: string;
+  cairnAgentId?: string | null | undefined;
+  cairnAgentIdStatus?: string | undefined;
   parentAgentId: string | null;
   parentRef?: FleetParentRef;
   role?: AgentRole;
@@ -463,6 +472,8 @@ export type SpawnParentResolution =
       parentName: string;
       parentAgentId: string;
       parentNode: string;
+      parentCairnAgentId?: string;
+      parentCairnAgentIdStatus?: string;
     }>
   | Readonly<{ kind: "standalone" }>
   | Readonly<{ kind: "refused"; message: string }>;
@@ -623,6 +634,7 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
+  readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
   readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
   readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
   readonly #mintCairnAgentId: () => string;
@@ -668,6 +680,7 @@ export class SpawnHandler {
     this.#launchRouteFor = options.launchRouteFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
+    this.#storedRoleFor = options.storedRoleFor;
     this.#conditionalCloseFor = options.conditionalCloseFor;
     this.#openSessionFor = options.openSessionFor;
     this.#mintCairnAgentId = options.mintCairnAgentId ?? (() => randomUUID());
@@ -1477,12 +1490,8 @@ export class SpawnHandler {
       ...(message.model === undefined ? {} : { model: message.model }),
       ...(message.effort === undefined ? {} : { effort: message.effort }),
       permissionMode: message.permissionMode ?? "default",
-      ...(parentResolution.kind === "grouped"
-        ? {
-            parentName: parentResolution.parentName,
-            parentNode: parentResolution.parentNode,
-          }
-        : {}),
+      ...(parentResolution.kind === "grouped" ? { parentName: parentResolution.parentName, parentNode: parentResolution.parentNode } : {}),
+      ...this.startPlacement(message, parentResolution),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
       cairnAgentId: this.#mintCairnAgentId(),
@@ -1967,6 +1976,17 @@ export class SpawnHandler {
     };
   }
 
+  /** A resume's Cairn ID is unknown here, so its role lookup can only check the session ref. */
+  private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>):
+    Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
+    const roleEvidence: RoleEvidence | undefined = message.resumeSessionId === undefined ? { kind: "new-conversation" }
+      : this.#storedRoleFor?.(message.nodeId, message.kind, message.resumeSessionId, {});
+    const parentEvidence: ParentEvidence = parent.kind === "standalone" ? { kind: "standalone-requested" } : spawnParentEvidence(parent);
+    const agentRole = roleEvidence === undefined ? undefined : startRoleOnWire(roleEvidence);
+    const parentAgentId = startParentOnWire(parentEvidence);
+    return { ...(agentRole === undefined ? {} : { agentRole }), ...(parentAgentId === undefined ? {} : { parentAgentId }) };
+  }
+
   private spawnReplyFields(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>): SpawnReplyFields {
     const { agentName, harness, model, effort } = this.launchFor(message);
     return {
@@ -2089,6 +2109,12 @@ function ungroupedConnectorRefusal(targetNodeId: string): SpawnParentResolution 
   };
 }
 
+function spawnParentEvidence(parent: Extract<SpawnParentResolution, { kind: "grouped" }>): ParentEvidence {
+  if (parent.parentCairnAgentId !== undefined) return { kind: "found", parentAgentId: parent.parentCairnAgentId };
+  if (parent.parentCairnAgentIdStatus === "none") return { kind: "spawn-parent-without-id" };
+  return parent.parentCairnAgentIdStatus === "store-unreadable" ? { kind: "spawn-parent-identity-unreadable" } : { kind: "spawn-parent-id-unproven" };
+}
+
 export function resolveSpawnParent(
   roster: readonly SpawnParentRecord[],
   parentNodeId: string,
@@ -2102,6 +2128,9 @@ export function resolveSpawnParent(
         parentName: walk.orchestrator.name,
         parentAgentId: walk.orchestrator.agentId,
         parentNode: walk.orchestrator.nodeId,
+        ...(walk.orchestrator.cairnAgentIdStatus === undefined ? {} : { parentCairnAgentIdStatus: walk.orchestrator.cairnAgentIdStatus }),
+        ...(walk.orchestrator.cairnAgentIdStatus === "bound" && typeof walk.orchestrator.cairnAgentId === "string"
+          ? { parentCairnAgentId: walk.orchestrator.cairnAgentId } : {}),
       };
     case "absent":
       return {
