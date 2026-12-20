@@ -11,6 +11,8 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
+import { isGroupLeader, type AgentRole } from "@cairn/contract";
+import { roleForAgentName } from "./dispatch-roster.ts";
 import { GIT_RELAY_PATH, githubRepositoryOwner } from "./github-git-relay.ts";
 import { installWindowsGitHubLauncher, windowsGitHubLauncherDirectory, writeWindowsLauncherManifest } from "./windows-gh-launcher.ts";
 
@@ -394,6 +396,50 @@ export function githubLaneSetup(directory: string): string {
   ].join("; ");
 }
 
+/** What a start exports into its pane; undefined means the pane must not carry that name. */
+export type AgentStartEnvironment = Readonly<{
+  CAIRN_AGENT_KIND: AgentRole;
+  CAIRN_PARENT_AGENT_ID: string;
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: string | undefined;
+}>;
+
+/** Claude Code compaction windows, in tokens: a director or orchestrator compacts sooner than a lane. */
+const LEADER_COMPACT_WINDOW = "520000";
+const LANE_COMPACT_WINDOW = "650000";
+
+export function agentStartEnvironment(start: Readonly<{
+  kind: string; name: string; agentRole?: AgentRole | undefined; parentAgentId?: string | undefined;
+}>): AgentStartEnvironment {
+  const role = start.agentRole ?? roleForAgentName(start.name);
+  return {
+    CAIRN_AGENT_KIND: role,
+    CAIRN_PARENT_AGENT_ID: start.parentAgentId ?? "",
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: start.kind !== "claude" ? undefined : isGroupLeader(role) ? LEADER_COMPACT_WINDOW : LANE_COMPACT_WINDOW,
+  };
+}
+
+function startEnvironmentEntries(environment: AgentStartEnvironment): [string, string | undefined][] {
+  return Object.entries(environment).map(([name, value]) => {
+    // Values are a role, a UUID or digits, so no shell needs to escape them.
+    if (value !== undefined && !/^[\w-]*$/u.test(value)) throw new Error(`Unsafe ${name} value`);
+    return [name, value];
+  });
+}
+
+export function posixAgentStartEnvironment(environment: AgentStartEnvironment): string {
+  return startEnvironmentEntries(environment)
+    .map(([name, value]) => value === undefined ? `unset ${name}` : `export ${name}=${quoteForPosixShell(value)}`).join("; ");
+}
+
+function powerShellStartEnvironment(environment: AgentStartEnvironment | undefined): string[] {
+  return environment === undefined ? [] : startEnvironmentEntries(environment)
+    .map(([name, value]) => `$env:${name} = ${value === undefined || value === "" ? "$null" : quote(value)}`);
+}
+
+function cmdStartEnvironment(environment: AgentStartEnvironment | undefined): string[] {
+  return environment === undefined ? [] : startEnvironmentEntries(environment).map(([name, value]) => `@set "${name}=${value ?? ""}"`);
+}
+
 export function githubLaneLaunchSetup(directory: string, repo: string, claude: boolean, announce: boolean): string {
   const hook = claude ? `; export CLAUDE_ENV_FILE=${quoteForPosixShell(join(directory, "claude-env"))}` : "";
   const notice = announce ? `; printf '%s\\n' ${quoteForPosixShell(`GitHub relay on for ${repo}`)}` : "";
@@ -423,7 +469,7 @@ const windowsGhConfigDirectoryCmd = '@if defined XDG_CONFIG_HOME if not defined 
   'if not exist "%XDG_CONFIG_HOME%\\gh" if exist "%APPDATA%\\GitHub CLI" set "GH_CONFIG_DIR=%APPDATA%\\GitHub CLI"';
 
 export async function prepareWindowsGitHubShell(directory: string, ready: string, shell: "ps" | "cmd",
-  repo: string | undefined, claude: boolean, announce = false): Promise<string> {
+  repo: string | undefined, claude: boolean, announce = false, environment?: AgentStartEnvironment): Promise<string> {
   if (directory.includes(";")) throw new Error("GitHub command directory unusable");
   const notice = repo === undefined ? "GitHub lane setup skipped" : announce ? `GitHub relay on for ${repo}` : undefined;
   const hook = join(directory, "claude-env");
@@ -431,6 +477,7 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
   // Herdr's Windows agent.start inherits the pane environment.
   if (shell === "ps") return [
     ...(notice === undefined ? [] : [`Write-Host ${quote(notice)}`]),
+    ...powerShellStartEnvironment(environment),
     useHook ? `$env:CLAUDE_ENV_FILE = ${quote(hook)}`
       : `if ($env:CLAUDE_ENV_FILE -ieq ${quote(hook)}) {Remove-Item Env:CLAUDE_ENV_FILE}`,
     ...(repo === undefined ? [windowsGhConfigDirectoryPowerShell, `[IO.File]::WriteAllText(${quote(ready)}, '')`] : [
@@ -449,6 +496,7 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
   if (/["%!\r\n]/u.test(script)) throw new Error("GitHub command directory unusable in cmd");
   await writeFile(script, [
     ...(notice === undefined ? [] : [`@echo ${notice}`]),
+    ...cmdStartEnvironment(environment),
     ...(useHook ? [`@for %%D in ("%~dp0..\\claude-env") do @set "CLAUDE_ENV_FILE=%%~fD"`] : [
       `@setlocal EnableDelayedExpansion`,
       `@for %%D in ("%~dp0..\\claude-env") do @if /i "!CLAUDE_ENV_FILE!"=="%%~fD" (endlocal & set "CLAUDE_ENV_FILE=") else endlocal`,

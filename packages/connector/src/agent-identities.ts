@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { createReplacingCommit, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -26,6 +26,9 @@ export type SavedLaunchSettings = Readonly<{
   model?: string;
   effort?: AgentEffortLevel;
   permissionMode: "default" | "bypass";
+  /** Absent when the start resolved no role or parent, or the record predates them; a restore then uses the name rule and no parent. */
+  agentRole?: AgentRole;
+  parentAgentId?: string;
 }>;
 
 /**
@@ -488,10 +491,15 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   const { model, effort } = value;
   if (model !== undefined && !isText(model)) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
+  const { agentRole, parentAgentId } = value;
+  if (agentRole !== undefined && !isAgentRole(agentRole)) return undefined;
+  if (parentAgentId !== undefined && (typeof parentAgentId !== "string" || !CAIRN_AGENT_ID_PATTERN.test(parentAgentId))) return undefined;
   return {
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
+    ...(agentRole === undefined ? {} : { agentRole }),
+    ...(parentAgentId === undefined ? {} : { parentAgentId }),
   };
 }
 

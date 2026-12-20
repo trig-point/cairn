@@ -334,6 +334,8 @@ export type ResumeIdentityRequest = Readonly<{
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
   priorLaunch?: AgentIdentityRecord;
+  /** The resume's model and effort and its resolved role and parent (placedStart); the record takes them as they are. */
+  resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -365,6 +367,16 @@ function assertPriorLaunch(prior: AgentIdentityRecord | undefined, held: AgentId
 
 async function readResumeStore(identities: ResumeIdentityStore, storeUnreadable: boolean | undefined): Promise<AgentIdentityStoreRead> {
   return storeUnreadable ? { kind: "unreadable", reason: "identity store unreadable at launch admission" } : await identities.read();
+}
+
+function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMode"> | undefined, bypass: boolean): SavedLaunchSettings {
+  return {
+    ...(settings?.model === undefined ? {} : { model: settings.model }),
+    ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
+    ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
+    ...(settings?.parentAgentId === undefined ? {} : { parentAgentId: settings.parentAgentId }),
+    permissionMode: bypass ? "bypass" : "default",
+  };
 }
 
 /**
@@ -426,12 +438,17 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     throw request.refuse("id-already-recorded", `Cairn agent ID ${cairnAgentId} is already recorded`);
   }
   const launchTerminalId = await resumeTerminal(request);
+  // A relaunch replaces every launch field, so a resume carries the saved settings forward or a later restore loses them.
+  const savedSettings = priorLaunch?.launchSettings ?? held?.launchSettings;
+  const resumeSettings = request.resumeSettings ?? savedSettings;
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
     launchTerminalId,
     launchId: randomUUID(),
-    ...(priorLaunch?.launchSettings === undefined ? {} : { launchSettings: { ...priorLaunch.launchSettings, permissionMode: request.bypass ? "bypass" : "default" } }),
+    ...(savedSettings === undefined ? {} : {
+      launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
+    }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();

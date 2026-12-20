@@ -12,7 +12,8 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
-import { configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { agentStartEnvironment, configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { quoteForPosixShell } from "../src/environment-probe.ts";
 import { runGitHubCli } from "../src/github-lane-command.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { startSpawnRelayListener } from "../src/spawn-relay.ts";
@@ -62,6 +63,78 @@ void test("Windows shell setup sets the Claude env file only for Claude launches
   const hook = join(directory, "claude-env");
   const expected = [hook, "missing", hook, "missing"];
   assert.deepEqual(outcomes, [expected, expected]);
+});
+
+const START_PARENT = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+const printStartEnvironment = "console.log([process.env.CAIRN_AGENT_KIND, process.env.CAIRN_PARENT_AGENT_ID, "
+  + "process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW].map(value => value || 'unset').join(' '))";
+// One pane shell runs every start in order, so a later start must clear what an earlier one exported.
+const startsInOnePane = [
+  [{ kind: "claude", name: "night-orch", agentRole: "orchestrator", parentAgentId: START_PARENT }, `orchestrator ${START_PARENT} 520000`],
+  [{ kind: "codex", name: "lane-a", agentRole: "lane", parentAgentId: START_PARENT }, `lane ${START_PARENT} unset`],
+  [{ kind: "claude", name: "boss", agentRole: "director" }, "director unset 520000"],
+  [{ kind: "claude", name: "lane-b" }, "lane unset 650000"],
+  [{ kind: "gemini", name: "team-orch" }, "orchestrator unset unset"],
+] as const;
+
+void test("a start's role, parent and Claude compaction window reach the agent's environment and replace an earlier start's", () => {
+  assert.deepEqual(startsInOnePane.map(([start]) => agentStartEnvironment(start)), [
+    { CAIRN_AGENT_KIND: "orchestrator", CAIRN_PARENT_AGENT_ID: START_PARENT, CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
+    { CAIRN_AGENT_KIND: "lane", CAIRN_PARENT_AGENT_ID: START_PARENT, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined },
+    { CAIRN_AGENT_KIND: "director", CAIRN_PARENT_AGENT_ID: "", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "520000" },
+    { CAIRN_AGENT_KIND: "lane", CAIRN_PARENT_AGENT_ID: "", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "650000" },
+    { CAIRN_AGENT_KIND: "orchestrator", CAIRN_PARENT_AGENT_ID: "", CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined },
+  ]);
+});
+
+void test("POSIX start environment text sets and clears the start's values in one shell", {
+  skip: process.platform === "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const script = startsInOnePane.flatMap(([start]) => [posixAgentStartEnvironment(agentStartEnvironment(start)),
+    `${quoteForPosixShell(process.execPath)} -e ${quoteForPosixShell(printStartEnvironment)}`]).join("\n");
+  const result = await systemGitRunner({ PATH: "/usr/bin:/bin" }, "/bin/sh")(process.cwd(), ["-c", script], context.signal);
+  assert.ok(result.ok, result.ok ? undefined : result.detail);
+  assert.deepEqual(result.stdout.toString().trim().split("\n"), startsInOnePane.map(([, expected]) => expected));
+});
+
+void test("Windows start environment reaches PowerShell and cmd through lane setup with and without a repository", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await mkdtemp(join(process.cwd(), "cai-start-env-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "launcher");
+  await mkdir(directory);
+  await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
+  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), PATHEXT: process.env.PATHEXT,
+    CAIRN_AGENT_KIND: "stale", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1" };
+  const readyMarkers: string[] = [];
+  const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
+    const cmd = shell === "cmd";
+    const child = cmd ? `@"${process.execPath}" -e "${printStartEnvironment}"` : `& ${quote(process.execPath)} -e ${quote(printStartEnvironment)}`;
+    const lines = [cmd ? "@echo off" : "$ErrorActionPreference = 'Stop'"];
+    for (const [index, [start]] of startsInOnePane.entries()) {
+      const setup = join(directory, `${shell}-${index}`);
+      await mkdir(setup);
+      const ready = join(setup, "ready");
+      readyMarkers.push(ready);
+      const environment = agentStartEnvironment(start);
+      const repo = index % 2 === 0 ? undefined : "owner/repo";
+      const text = await prepareWindowsGitHubShell(directory, ready, shell, repo, start.kind === "claude", false, environment);
+      lines.push(cmd ? `call ${text} || exit /b 1` : text, child);
+    }
+    const driver = `${shell}-driver.${cmd ? "cmd" : "ps1"}`;
+    await writeFile(join(root, driver), [...lines, ""].join("\r\n"));
+    const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
+    const args = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
+    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, args, context.signal);
+    assert.ok(result.ok, result.ok ? undefined : result.detail);
+    return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
+  }));
+  const expected = startsInOnePane.map(([, line]) => line);
+  assert.deepEqual(outcomes, [expected, expected]);
+  for (const ready of readyMarkers) assert.equal(await readFile(ready, "utf8"), "", ready);
 });
 
 void test("Windows shell setup for a lane with no repository keeps gh on the user's login despite XDG_CONFIG_HOME", {

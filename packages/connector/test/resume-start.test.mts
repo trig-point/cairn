@@ -642,10 +642,13 @@ void test("an unreadable identity store keeps lane GitHub setup on resume", posi
   }, { relayed: true, leaked: false });
 });
 
+const SAVED_PARENT = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+
 void test("member upgrade resume requests replay the matched Cairn launch settings", async (context) => {
   for (const [kind, settings] of [
-    ["claude", { model: "opus", effort: "high", permissionMode: "bypass" }],
-    ["codex", { model: "gpt-6.2-sol", effort: "high", permissionMode: "bypass" }],
+    ["claude", { model: "opus", effort: "high", permissionMode: "bypass", agentRole: "director" }],
+    ["codex", { model: "gpt-6.2-sol", effort: "high", permissionMode: "bypass", agentRole: "lane", parentAgentId: SAVED_PARENT }],
+    ["claude", { model: "sonnet", effort: "low", permissionMode: "default", agentRole: "orchestrator", parentAgentId: SAVED_PARENT }],
     ["claude", { model: "sonnet", effort: "low", permissionMode: "default" }],
     ["codex", undefined],
   ] as const) {
@@ -680,11 +683,59 @@ void test("member upgrade resume requests replay the matched Cairn launch settin
     });
     await assert.rejects(harness.resume(target, 0), /not-authorized/u);
     assert.equal(requests.length, 1);
-    const { model, effort, permissionMode } = requests[0] as Record<string, unknown>;
-    assert.deepEqual({ model, effort, permissionMode }, {
+    const { model, effort, permissionMode, agentRole, parentAgentId } = requests[0] as Record<string, unknown>;
+    const saved: Readonly<Record<string, unknown>> | undefined = settings;
+    assert.deepEqual({ model, effort, permissionMode, agentRole, parentAgentId }, {
       model: settings?.model, effort: settings?.effort, permissionMode: settings === undefined ? undefined : "default",
+      agentRole: saved?.agentRole, parentAgentId: saved?.parentAgentId,
     });
     if (settings === undefined) assert.ok(harness.diagnostics.some(message => message.includes("Launch settings unavailable")));
+  }
+});
+
+void test("a resume records its model and effort, and a role or parent value replaces the saved one, null clears it and absent keeps it", async (context) => {
+  const sameModel = { model: "opus", effort: "high" } as const;
+  for (const [savedParent, placement, expected] of [
+    [{}, sameModel, { ...sameModel, agentRole: "director" }],
+    [{}, { ...sameModel, agentRole: "orchestrator", parentAgentId: SAVED_PARENT },
+      { ...sameModel, agentRole: "orchestrator", parentAgentId: SAVED_PARENT }],
+    [{ parentAgentId: SAVED_PARENT }, { ...sameModel, parentAgentId: null }, { ...sameModel, agentRole: "director" }],
+    [{ parentAgentId: SAVED_PARENT }, sameModel, { ...sameModel, agentRole: "director", parentAgentId: SAVED_PARENT }],
+    [{}, { ...sameModel, agentRole: null }, sameModel],
+    [{}, { model: "sonnet", effort: "low" }, { model: "sonnet", effort: "low", agentRole: "director" }],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured" });
+    const saved = { model: "opus", effort: "high", permissionMode: "default", agentRole: "director", ...savedParent } as const;
+    assert.equal((await recordAgentIdentity(harness.path, keptIdentity("claude", {
+      launchPaneId: "w1:p1", launchId: KEPT_ID, launchTerminalId: "term-before", launchSettings: saved,
+    }), [])).kind, "recorded");
+    harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, ...placement }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+    const [record] = await harness.records();
+    assert.deepEqual(record?.launchSettings, { permissionMode: "default", ...expected });
+  }
+});
+
+void test("a resume's roster entry takes the placed parent ID, not only the one on the wire", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", recordRoster: true });
+  assert.equal((await recordAgentIdentity(harness.path, keptIdentity("claude", { launchPaneId: "w1:p1", launchId: KEPT_ID,
+    launchTerminalId: "term-before", launchSettings: { permissionMode: "default", parentAgentId: SAVED_PARENT } }), [])).kind, "recorded");
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, parentName: "claude-cairn-orch" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal((await readWritableDispatchRoster(harness.rosterPath)).agents["resume-claude"]?.parentAgentId, SAVED_PARENT);
+});
+
+void test("a resume logs a missing saved role only when its start carries no role", async (context) => {
+  for (const [placement, logged] of [[{ agentRole: "lane" }, false], [{ agentRole: null }, false], [{}, true]] as const) {
+    const harness = await world(context, { gatewayMember: "configured" });
+    assert.equal((await recordAgentIdentity(harness.path, keptIdentity("claude", {
+      launchPaneId: "w1:p1", launchId: KEPT_ID, launchTerminalId: "term-before", launchSettings: { permissionMode: "default" },
+    }), [])).kind, "recorded");
+    harness.receive(startPayload("claude", { workingDirectory: harness.directory, resumeSessionId: SESSION, ...placement }));
+    await harness.replied();
+    assert.equal(harness.diagnostics.some(message => message.startsWith("Saved role unavailable")), logged, JSON.stringify(placement));
   }
 });
 
