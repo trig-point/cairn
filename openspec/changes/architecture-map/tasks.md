@@ -25,10 +25,10 @@ Estimates include hand-written tests. Each checkbox maps to one implementation P
 {
   "version": 1,
   "tasks": [
-    { "task": "1.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
-    { "task": "1.2", "ticket": null, "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
-    { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "mutation" },
-    { "task": "3.1", "ticket": null, "noPr": null, "dependsOn": ["1.2"], "complexity": "mechanical", "gate": "none" }
+    { "task": "1.1", "ticket": "CAI-6321", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "1.2", "ticket": "CAI-6322", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6323", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.1", "ticket": "CAI-6324", "noPr": null, "dependsOn": ["1.2"], "complexity": "mechanical", "gate": "none" }
   ]
 }
 ```
