@@ -38,6 +38,16 @@ import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath,
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 
+// DIAGNOSTIC (CAI-6325, dropped before merge): name the test in flight when the file stalls.
+const diagnosticTimer = globalThis.setTimeout;
+const diagnosticStart = Date.now();
+let diagnosticCurrent = "(module load)";
+test.beforeEach((context) => { diagnosticCurrent = context.name; process.stderr.write(`DIAG_START ${Date.now() - diagnosticStart}ms ${context.name}\n`); });
+test.afterEach((context) => { process.stderr.write(`DIAG_END ${Date.now() - diagnosticStart}ms ${context.name}\n`); });
+diagnosticTimer(() => {
+  process.stderr.write(`DIAG_STALL at ${Date.now() - diagnosticStart}ms in: ${diagnosticCurrent}\nDIAG_RESOURCES ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
+}, 120_000).unref();
+
 const fakeReview = { status: "reviewed", review: "VERDICT: SHIP", exitCode: 0, usage: null, providerFinishReason: "stop" } as const;
 
 async function checkIdleRetry(context: TestContext, secondStall: boolean) {
