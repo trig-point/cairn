@@ -721,6 +721,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Defender scans every process start and file write the suites make; a failure here only warns.
+      - name: Exclude build paths from Defender
+        continue-on-error: true
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA) -ErrorAction Stop
+            Add-MpPreference -ExclusionProcess @('node.exe', 'powershell.exe', 'git.exe') -ErrorAction Stop
+          } catch {
+            "::warning title=Defender::Exclusions not applied: $($_.Exception.Message)"
+          }
+          $status = Get-MpComputerStatus
+          "Defender real-time: $($status.RealTimeProtectionEnabled); exclusions: $((Get-MpPreference).ExclusionPath -join '; ')"
+
       - name: Add Git gzip to PATH
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
@@ -808,7 +821,7 @@ jobs:
           SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
         run: |
           $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
-          node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 7 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
+          node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 11 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
 
       - name: Test touched nightly-only files
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]' }}
