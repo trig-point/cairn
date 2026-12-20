@@ -21,15 +21,16 @@ function launchKey(nodeId: string, paneId: string): string {
   return `${nodeId}\u0000${paneId}`;
 }
 
-/**
- * In memory only, so a restart loses every record and its agents report "unknown" (CAI-1879).
- * The values are what the spawn asked for, never read back from the pane.
- */
 export class LaunchRecordStore {
   readonly #records = new Map<string, AgentLaunchRecord>();
+  readonly #durableLookup: ((nodeId: string, ...agent: Parameters<LaunchRecordLookup>) => AgentLaunchRecord | undefined) | undefined;
+
+  public constructor(durableLookup?: (nodeId: string, ...agent: Parameters<LaunchRecordLookup>) => AgentLaunchRecord | undefined) {
+    this.#durableLookup = durableLookup;
+  }
 
   public record(nodeId: string, paneId: string, launch: AgentLaunchRecord): void {
-    this.#records.set(launchKey(nodeId, paneId), launch);
+    if (this.#durableLookup === undefined) this.#records.set(launchKey(nodeId, paneId), launch);
   }
 
   public forget(nodeId: string, paneId: string): void {
@@ -50,7 +51,9 @@ export class LaunchRecordStore {
    * The name has to match: a pane outlives its occupant, so a later agent in the same pane would
    * otherwise inherit a launch it was never started with.
    */
-  public lookup(nodeId: string, paneId: string, agentName: string): AgentLaunchRecord | undefined {
+  public lookup(nodeId: string, paneId: string, agentName: string, terminalId?: string,
+    agentIdentity?: string | null): AgentLaunchRecord | undefined {
+    if (this.#durableLookup !== undefined) return this.#durableLookup(nodeId, paneId, agentName, terminalId, agentIdentity);
     const record = this.#records.get(launchKey(nodeId, paneId));
     return record?.agentName === agentName ? record : undefined;
   }
@@ -63,6 +66,8 @@ export class LaunchRecordStore {
 export type LaunchRecordLookup = (
   paneId: string,
   agentName: string,
+  terminalId?: string,
+  agentIdentity?: string | null,
 ) => AgentLaunchRecord | undefined;
 
 /**

@@ -164,9 +164,10 @@ export class RemoteRestartPort implements RestartPort {
     return await this.#write(nodeId, caller, "pane.input", { paneId, text }, this.#options.callDeadlineMs, effect);
   }
 
-  public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep> {
+  public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep> {
     const budgetMs = Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS);
-    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect);
+    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch);
   }
 
   async #write<TAction extends RestartWriteAction>(
@@ -176,6 +177,7 @@ export class RemoteRestartPort implements RestartPort {
     payload: RestartWritePayload<TAction>,
     budgetMs: number,
     effect: RestartEffect | undefined,
+    beforeDispatch?: () => void,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
@@ -187,6 +189,7 @@ export class RemoteRestartPort implements RestartPort {
       runReady: () => caller.operatorCurrent?.() === false ? RESTART_OPERATOR_REQUIRED
         : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
           ...(effect === undefined ? {} : { restartEffect: effect }),
+          ...(beforeDispatch === undefined ? {} : { beforeDispatch }),
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
         }),

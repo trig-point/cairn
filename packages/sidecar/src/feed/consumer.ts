@@ -40,7 +40,7 @@ import {
   usableSessionId,
   type SnapshotMappingContext,
 } from "./mapping.ts";
-import type { LaunchRecordStore } from "./launch-records.ts";
+import type { LaunchRecordLookup, LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
 import { agentKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
@@ -1335,8 +1335,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(launchRecords === undefined
         ? {}
         : {
-            launchRecordFor: (paneId: string, agentName: string) =>
-              launchRecords.lookup(machine.source.nodeId, paneId, agentName),
+            launchRecordFor: (...agent: Parameters<LaunchRecordLookup>) =>
+              launchRecords.lookup(machine.source.nodeId, ...agent),
           }),
       nameForTerminalId: (terminalId) => {
         const incomingSnapshot = incoming?.get(terminalId);

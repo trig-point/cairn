@@ -1,6 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, codexVersionRefusalLine, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
-import { ReservationRefused, rowMatchesReadySettlement, type RecoveredAttempt } from "./reservations.ts";
+import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
+import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Deadline } from "@cairn/herdr-client";
@@ -62,6 +63,7 @@ export const READY_SETTLEMENT_RETRY_MS = 250;
 type RemoteLifecycle = "created" | "starting" | "started" | "settled" | "orphaned";
 
 type RemoteEntry = {
+  readonly launch?: (LaunchKey & { management: boolean }) | undefined;
   readonly nodeId: string;
   readonly paneId: string;
   readonly terminalId: string;
@@ -127,6 +129,7 @@ export function remoteSpawnOwnershipLifetimeMs(
 
 export type RemoteSpawnPortOptions = Readonly<{
   authority: MachineAuthorityRegistry;
+  launchTracking?: { reservations: LaneReservations | undefined; target(nodeId: string): LaunchTarget | null | undefined };
   records: RawRecordSource;
   managedRouteFor?: (nodeId: string, kind: string) => ManagedRoute | undefined;
   capabilitiesFor(nodeId: string): readonly UplinkActionName[];
@@ -147,6 +150,7 @@ export type RemoteSpawnPortOptions = Readonly<{
 
 export class RemoteSpawnPort implements DaemonSpawnPort {
   readonly #authority: MachineAuthorityRegistry;
+  readonly #launchTracking: RemoteSpawnPortOptions["launchTracking"];
   readonly #records: RawRecordSource;
   readonly #managedRouteFor: RemoteSpawnPortOptions["managedRouteFor"];
   readonly #capabilitiesFor: RemoteSpawnPortOptions["capabilitiesFor"];
@@ -174,6 +178,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       throw new RangeError("createdEntryLifetimeMs must be a positive finite number");
     }
     this.#authority = options.authority;
+    this.#launchTracking = options.launchTracking;
     this.#records = options.records;
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#offeredCapabilitiesFor = options.offeredCapabilitiesFor ?? options.capabilitiesFor;
@@ -198,6 +203,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     requester: SpawnRequester,
   ): Promise<CreatedPane> {
     this.reserveTrackingSlot();
+    const store = this.#launchTracking?.reservations;
+    let launch: RemoteEntry["launch"];
     try {
       if (requester.recheckWorkspace !== undefined) await recheckSpawnWorkspace(requester.recheckWorkspace);
       return await this.withCreateTurn(async () => {
@@ -257,7 +264,17 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                 beforeDispatch: () => {
                   requester.checkPlacement?.();
                   this.requireManagedRoute(nodeId, requester.expectedRoute);
-                  reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.keepOpen);
+                  const record = requester.launchRecord;
+                  const target = this.#launchTracking?.target(nodeId);
+                  if (target === null || (target?.management && (store === undefined || record === undefined))) {
+                    throw new ReservationRefused("Launch storage unavailable");
+                  }
+                  reservation?.beforeCreate(requester.replyFields, workingDirectory, requester.keepOpen,
+                    target === undefined || record === undefined ? undefined : { target, record });
+                  if (target !== undefined && record !== undefined && store !== undefined) {
+                    const key = reservation === undefined ? store.beginLaunch(target, record) : { id: reservation.id, ...target };
+                    if (key !== undefined) launch = { ...key, management: target.management };
+                  }
                 },
               },
             );
@@ -297,7 +314,12 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           );
         }
         const created = result.settlement.result;
-        persistAcknowledgement(() => requester.reservation?.bind(created), "workspace.create binding", dispatch);
+        persistAcknowledgement(() => {
+          requester.reservation?.bind(created);
+          const key = launch;
+          if (key !== undefined && requester.reservation === undefined && !store?.withLaunchStore(key.management,
+            launches => launches.bind(key, created.paneId, created.terminalId)) && key.management) throw new ReservationRefused("Launch changed");
+        }, "workspace.create binding", dispatch);
         if (this.#feedGenerationFor(nodeId) !== feedGeneration) {
           this.retainOrphan(nodeId, marker, created.paneId, "feed generation moved during create");
           throw new SpawnAdapterFailure(
@@ -316,6 +338,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           );
         }
         const entry: RemoteEntry = {
+          launch,
           nodeId,
           paneId: created.paneId,
           terminalId: created.terminalId,
@@ -332,8 +355,16 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           lifecycle: "created",
         };
         this.setEntry(entry);
-        return paneFrom(entry);
+        return launch === undefined || requester.reservation !== undefined ? paneFrom(entry) : { ...paneFrom(entry),
+          finishLaunch: () => this.trackStart(entry, true)?.finish() };
       });
+    } catch (error) {
+      const key = launch;
+      if (key !== undefined && requester.reservation === undefined) store?.withLaunchStore(false, launches => {
+        const saved = launches.read(key.id);
+        if (saved !== undefined) launches.end(key, saved.paneId, true);
+      });
+      throw error;
     } finally {
       this.#reservedCreates -= 1;
     }
@@ -438,6 +469,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     subscribing = false;
     const handlerDeadline = Deadline.at(options.deadlineMs, this.#clock);
     const needsSessionProof = startNeedsSessionProof(requester, options);
+    const launch = this.trackStart(entry, requester.reservation === undefined);
     try {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
       const result = await this.dispatch(
@@ -457,6 +489,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           requester.checkPlacement?.();
           this.requireManagedRoute(nodeId, requester.expectedRoute);
           requester.reservation?.beforeStart(options);
+          launch?.arm(options.cairnAgentId);
         },
         options.onSent,
       );
@@ -478,6 +511,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         );
       }
       if (acknowledged !== undefined) {
+        launch?.keepIdentity(acknowledged);
         persistAcknowledgement(() => requester.reservation?.delivered(acknowledged), "agent.start receipt", result.dispatch);
       }
       options.onDelivered?.();
@@ -524,6 +558,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         reservationId: this.readsReadySettlement(nodeId, entry, requester, acknowledged) ? requester.reservation?.id : undefined };
       const started = await this.awaitStarted(watch, accept, candidates, () => this.nextCandidate(deliverCandidateSetter, options.deadlineMs));
       if (started !== undefined) {
+        launch?.live();
         entry.lifecycle = "settled";
         return started;
       }
@@ -552,6 +587,30 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     ): void {
       deliverCandidate = resolve;
     }
+  }
+
+  private trackStart(entry: RemoteEntry, unreserved: boolean) {
+    const store = this.#launchTracking?.reservations;
+    const launch = entry.launch;
+    if (store === undefined || launch === undefined) return undefined;
+    return {
+      arm: (agentId: string | undefined) => {
+        if (!unreserved) return;
+        if (this.#launchTracking?.target(entry.nodeId)?.generation !== launch.generation) {
+          if (launch.management) throw new ReservationRefused("Launch changed");
+          return;
+        }
+        const armed = store.withLaunchStore(launch.management, launches => launches.arm(launch, entry.paneId, agentId));
+        if (launch.management && !armed) throw new ReservationRefused("Launch changed");
+      },
+      keepIdentity: ({ identity, cairnAgentId }: AgentStartActionResult) => {
+        if (identity === "kept" && cairnAgentId !== undefined) {
+          store.withLaunchStore(false, launches => launches.keepIdentity(launch, entry.paneId, cairnAgentId));
+        }
+      },
+      live: () => store.withLaunchStore(false, launches => launches.live(launch, entry.paneId, entry.terminalId)),
+      finish: () => { if (unreserved) store.withLaunchStore(false, launches => launches.finish(launch)); },
+    };
   }
 
   private async readFencedStart(

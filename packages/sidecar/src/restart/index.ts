@@ -66,7 +66,8 @@ export interface RestartPort {
   submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
   sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
   sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
-  start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep>;
+  start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -100,6 +101,8 @@ export type RestartHandlerOptions = Readonly<{
   geminiRouteFor?: (nodeId: string) => LaunchRoutes["gemini"];
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
   launchRecordFor?: (nodeId: string, paneId: string, agentName: string) => AgentLaunchRecord | undefined;
+  requireLaunchSlot?: (nodeId: string) => void;
+  trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) => ((live: boolean) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
   stopWaitMs: number;
@@ -376,6 +379,7 @@ export class AgentRestartHandler {
     let releaseHold: (() => void) | undefined;
     let prior: RestartProcess | undefined;
     try {
+      this.#options.requireLaunchSlot?.(message.nodeId);
       if (target.kind === "gemini") {
         const beforeRead = this.#geminiRouteRefusal(message.nodeId, target.kind);
         if (beforeRead !== undefined) return this.#unavailable(message, beforeRead);
@@ -699,11 +703,16 @@ export class AgentRestartHandler {
       && usableSessionId(snapshot) === sessionId
       && (target.kind === "gemini" || (snapshot.permission_mode === "bypass") === bypass);
     const watch = new AgentWatch(this.#options.feed, message.nodeId, back);
+    let finishLaunch: ((live: boolean) => void) | undefined;
+    let launchLive = false;
     try {
       watch.arm(this.#schedule, this.#options.startWaitMs);
       const effect = admission?.effect("relaunch");
       if (admission !== undefined && effect === undefined) return this.#unavailable(message);
-      const started = await this.#options.port.start(message.nodeId, target.caller, this.#startPayload(target), effect);
+      const payload = this.#startPayload(target);
+      const started = await this.#options.port.start(message.nodeId, target.caller, payload, effect, () => {
+        finishLaunch = this.#options.trackLaunch?.(message.nodeId, payload, message.agentId, message.occurrenceId);
+      });
       const stopped = { sessionId };
       if (started.kind === "refused") {
         return this.#result(message, "start-failed", { ...stopped, startCode: started.code });
@@ -712,11 +721,13 @@ export class AgentRestartHandler {
         started.replacement?.agentId !== message.agentId || started.replacement.paneId !== record.paneId
         || (started.replacement.sessionId !== null && started.replacement.sessionId !== sessionId)))) return this.#result(message, "start-unconfirmed", stopped);
       if (await this.#confirmRelaunch(target, watch, back, admission, effect, prior)) {
+        launchLive = true;
         return this.#result(message, "restarted", { ...stopped, ...this.#droppedFlags(target) });
       }
       return this.#result(message, "start-unconfirmed", stopped);
     } finally {
       watch.close();
+      finishLaunch?.(launchLive);
     }
   }
 

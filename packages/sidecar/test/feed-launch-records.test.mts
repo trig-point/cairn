@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 import { LaunchRecordStore } from "../src/feed/launch-records.ts";
 import { mapRawAgentSnapshot } from "../src/feed/mapping.ts";
 import type { RawAgentSnapshot } from "../src/feed/types.ts";
+import { Launches } from "../src/spawn/launches.ts";
 
 const NODE_ID = "jetliner";
 const PANE_ID = "w1:p2";
@@ -66,6 +71,29 @@ void test("two machines can hold the same pane id without colliding", () => {
 
   assert.equal(store.lookup("mac", PANE_ID, AGENT_NAME)?.model, "claude-opus-5");
   assert.equal(store.lookup("jetliner", PANE_ID, AGENT_NAME)?.model, "gpt-6-sol");
+});
+
+void test("a reopened launch record store reads the saved model and effort", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-launch-records-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "attempts.sqlite");
+  const writer = new DatabaseSync(databasePath);
+  context.after(() => { if (writer.isOpen) writer.close(); });
+  const records = new Launches(writer);
+  const target = { nodeId: NODE_ID, generation: 3, management: true };
+  const launch = records.transaction(() => records.insert("launch-id", target,
+    { agentName: AGENT_NAME, harness: "codex", model: "saved-model", effort: "high" }));
+  assert.equal(records.bind(launch, PANE_ID, "term_lane"), true);
+  assert.equal(records.arm(launch, PANE_ID), true);
+  records.live(launch, PANE_ID, "term_lane");
+  writer.close();
+  const reader = new DatabaseSync(databasePath);
+  try {
+    const persisted = new Launches(reader);
+    const reopened = new LaunchRecordStore((nodeId, ...agent) => persisted.lookup(nodeId, target.generation, ...agent));
+    const state = mapRawAgentSnapshot(snapshot(), "occurrence-1", undefined, undefined, undefined, contextWith(reopened));
+    assert.partialDeepStrictEqual(state, { model: "saved-model", effort: "high", launchSource: "requested" });
+  } finally { reader.close(); }
 });
 
 void test("a spawn record without model or effort falls back to observed launch values", () => {
