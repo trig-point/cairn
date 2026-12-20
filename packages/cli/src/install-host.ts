@@ -3,6 +3,8 @@ import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } fr
 import type { RunLock } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { isNotificationService } from "./notification-service.ts";
+import { loadSpawnRelayKey, requestSpawnReadiness, type SpawnReadiness } from "@cairn/connector";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { CorpusHomePolicyError, preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { randomBytes } from "node:crypto";
 import { access, chmod, mkdir, realpath, stat, unlink } from "node:fs/promises";
@@ -11,7 +13,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
-import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
@@ -842,8 +844,21 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   const agentKinds = record.agentKinds;
   if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
   const clock = context.clock ?? admissionClock;
-  const ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
+  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
     relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+  if (ready.ready && context.readiness === undefined) {
+    ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
+      const connector = config.connector;
+      if (connector === undefined) return { ready: false, reason: "Spawn relay unavailable" };
+      try {
+        const stateRoot = connector.paths.stateRoot;
+        const key = await loadSpawnRelayKey(connector.uplink.credentialPath, stateRoot);
+        return await requestSpawnReadiness(resolveSpawnRelaySocketPath(stateRoot), key, AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS));
+      } catch (error) {
+        return { ready: false, reason: `Spawn relay unavailable (${error instanceof Error ? error.message : "check failed"})` };
+      }
+    }, (result) => result.ready);
+  }
   const notificationName = context.platform === "win32" ? `${context.servicePrefix}notify`.toLowerCase() : `${context.servicePrefix}notify`;
   if (ready.ready) {
     await verifyPlannedAntigravity(manager, plans, record, { clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line) });

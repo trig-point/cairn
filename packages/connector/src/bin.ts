@@ -1064,6 +1064,7 @@ async function runConnector(
       stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
       reviewRuntimeRepository: listenerConfig.scheduledReviewRepository,
       secret: credential.secret, connector, onDiagnostic: writeDiagnostic,
+      checkSpawnReadiness: () => connector.checkSpawnReadiness(),
       onWindowsGitHubFailure: () => { windowsGitHubReady = false; },
     });
     if (!stopAnnounced) {
