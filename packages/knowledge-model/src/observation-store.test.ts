@@ -1,0 +1,488 @@
+import assert from "node:assert/strict";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+
+import {
+  ContractValidationError,
+  foldIdentityEvents,
+  foldObservationEvents,
+  JsonLinesIdentityStore,
+  JsonLinesObservationStore,
+  MAX_OBSERVATION_EVENT_BYTES,
+  mintSourceId,
+  mintTermId,
+  mintTopicId,
+  ObservationDerivedFieldError,
+  ObservationEmptyBatchError,
+  ObservationEventTooLargeError,
+  ObservationStoreAppendError,
+  ObservationStoreCorruptionError,
+  ObservationStoreReadError,
+  parseObservationEvent,
+  SOURCE_RELIABILITY_WEIGHTS,
+  UnsupportedObservationCombinationError,
+  type IdentityState,
+  type Observation,
+  type ObservationClaim,
+  type ObservationEvent,
+  type SourceId,
+  type TermId,
+  type TopicId,
+} from "./index.ts";
+
+const temporaryDirectories: string[] = [];
+
+void test.after(async () => {
+  for (const temporaryDirectory of temporaryDirectories) {
+    await rm(temporaryDirectory, {recursive: true, force: true});
+  }
+});
+
+interface IdentityFixture {
+  readonly state: IdentityState;
+  readonly topicId: TopicId;
+  readonly termId: TermId;
+}
+
+function createIdentityFixture(activeMembership = true): IdentityFixture {
+  const topicId = mintTopicId();
+  const termId = mintTermId();
+  const events = [
+    {
+      type: "topic-created" as const,
+      topicId,
+      displayName: "Distributed systems",
+      surfaceForms: [],
+      corpusSlug: null,
+    },
+    {
+      type: "term-created" as const,
+      termId,
+      writtenForm: "quorum",
+      topicIds: [topicId],
+    },
+  ];
+  const membershipEvents = activeMembership
+    ? [{type: "term-in-topic-asserted" as const, termId, topicId}]
+    : [];
+  return {state: foldIdentityEvents([...events, ...membershipEvents]), topicId, termId};
+}
+
+function topicClaim(topicId: TopicId, overrides: Partial<Record<string, unknown>> = {}): ObservationClaim {
+  return {
+    subject: {kind: "topic", topicId},
+    axis: "follow",
+    observedLevel: "encountered",
+    event: "answered-question",
+    evidence: "Answered the question and explained the tradeoff.",
+    sourceKind: "live",
+    date: "2026-08-25",
+    ...overrides,
+  };
+}
+
+function termFamiliarityClaim(fixture: IdentityFixture): ObservationClaim {
+  return {
+    subject: {kind: "term-in-topic", termId: fixture.termId, topicId: fixture.topicId},
+    axis: "follow",
+    observedLevel: "unknown",
+    event: "asked-term-meaning",
+    evidence: "Asked what quorum meant in this topic.",
+    sourceKind: "live",
+    date: "2026-08-25",
+  };
+}
+
+async function createStore(sourceIdFactory?: () => SourceId): Promise<{
+  readonly filePath: string;
+  readonly store: JsonLinesObservationStore;
+}> {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-observation-store-"));
+  temporaryDirectories.push(temporaryDirectory);
+  const filePath = join(temporaryDirectory, "observations.jsonl");
+  return {
+    filePath,
+    store: sourceIdFactory === undefined
+      ? new JsonLinesObservationStore(filePath)
+      : new JsonLinesObservationStore(filePath, sourceIdFactory),
+  };
+}
+
+function assertValidationCode(action: () => unknown, expectedCode: string): void {
+  assert.throws(action, (error: unknown) => {
+    return error instanceof ContractValidationError
+      && error.issues.some((issue) => issue.code === expectedCode);
+  });
+}
+
+async function assertRejectsValidationCode(
+  action: () => Promise<unknown>,
+  expectedCode: string,
+): Promise<void> {
+  await assert.rejects(action, (error: unknown) => {
+    return error instanceof ContractValidationError
+      && error.issues.some((issue) => issue.code === expectedCode);
+  });
+}
+
+void test("stamps one source id, reliability rank, and calibration flag across a batch", async () => {
+  const fixture = createIdentityFixture();
+  const fixedSourceId = mintSourceId();
+  let mintCount = 0;
+  const {filePath, store} = await createStore(() => {
+    mintCount += 1;
+    return fixedSourceId;
+  });
+
+  const returnedSourceId = await store.append(
+    [topicClaim(fixture.topicId), termFamiliarityClaim(fixture)],
+    fixture.state,
+  );
+  const state = await store.load();
+  const contents = await readFile(filePath, "utf8");
+
+  assert.equal(returnedSourceId, fixedSourceId);
+  assert.equal(mintCount, 1);
+  assert.equal(state.observations.length, 2);
+  assert.equal(Object.isFrozen(state.observations), true);
+  assert.equal(Object.isFrozen(state.observations[0]), true);
+  assert.equal(Object.isFrozen(state.observations[0]?.subject), true);
+  assert.deepEqual(state.observations.map((observation) => observation.sourceId), [
+    fixedSourceId,
+    fixedSourceId,
+  ]);
+  assert.deepEqual(state.observations.map((observation) => observation.reliabilityWeight), [4, 4]);
+  assert.deepEqual(state.observations.map((observation) => observation.calibrationEra), [true, true]);
+  assert.equal(contents.split("\n").filter(Boolean).length, 2);
+});
+
+void test("handles a single claim through the same batch operation", async () => {
+  const fixture = createIdentityFixture();
+  const {store} = await createStore();
+
+  const sourceId = await store.append([topicClaim(fixture.topicId)], fixture.state);
+  const state = await store.load();
+
+  assert.equal(state.observations.length, 1);
+  assert.equal(state.observations[0]?.sourceId, sourceId);
+});
+
+void test("rejects direct mutation of a loaded observation", async () => {
+  const fixture = createIdentityFixture();
+  const {store} = await createStore();
+  await store.append([topicClaim(fixture.topicId)], fixture.state);
+  const state = await store.load();
+  const observation = state.observations[0];
+
+  assert.ok(observation);
+  assert.equal(Reflect.set(observation, "evidence", "Rewritten evidence."), false);
+  assert.equal(observation.evidence, "Answered the question and explained the tradeoff.");
+});
+
+void test("rejects an empty batch before minting a source id", async () => {
+  const fixture = createIdentityFixture();
+  let mintCount = 0;
+  const {filePath, store} = await createStore(() => {
+    mintCount += 1;
+    return mintSourceId();
+  });
+
+  await assert.rejects(() => store.append([], fixture.state), ObservationEmptyBatchError);
+  assert.equal(mintCount, 0);
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+for (const derivedField of ["sourceId", "reliabilityWeight", "calibrationEra"] as const) {
+  void test(`append rejects caller-supplied ${derivedField} before writing`, async () => {
+    const fixture = createIdentityFixture();
+    const {filePath, store} = await createStore();
+    const claim = topicClaim(fixture.topicId, {[derivedField]: "caller-value"});
+    await assert.rejects(
+      () => store.append([claim], fixture.state),
+      (error: unknown) => error instanceof ObservationDerivedFieldError
+        && error.field === derivedField,
+    );
+    await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+  });
+}
+
+void test("append rejects assistant judgment at runtime", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+
+  await assertRejectsValidationCode(
+    () => store.append([topicClaim(fixture.topicId, {event: "assistant-judgment"})], fixture.state),
+    "assistant-judgment-not-observable",
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("append rejects unknown observable events at runtime", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+
+  await assertRejectsValidationCode(
+    () => store.append([topicClaim(fixture.topicId, {event: "watched-explanation"})], fixture.state),
+    "unknown-observable-event",
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("append rejects unsupported source and event pairs", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+
+  await assert.rejects(
+    () => store.append([
+      topicClaim(fixture.topicId, {sourceKind: "authored-artifact"}),
+    ], fixture.state),
+    UnsupportedObservationCombinationError,
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("rejects an unknown topic subject against the supplied identity state", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+
+  await assertRejectsValidationCode(
+    () => store.append([topicClaim(mintTopicId())], fixture.state),
+    "unknown-topic",
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("rejects an inactive term subject against the supplied identity state", async () => {
+  const inactiveFixture = createIdentityFixture(false);
+  const {filePath, store} = await createStore();
+
+  await assertRejectsValidationCode(
+    () => store.append([termFamiliarityClaim(inactiveFixture)], inactiveFixture.state),
+    "inactive-term-in-topic",
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("accepts an active term subject from the supplied identity state", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+
+  await store.append([termFamiliarityClaim(fixture)], fixture.state);
+  assert.equal((await readFile(filePath, "utf8")).split("\n").filter(Boolean).length, 1);
+});
+
+void test("rejects oversized events before writing and accepts the byte-cap boundary", async () => {
+  const fixture = createIdentityFixture();
+  const fixedSourceId = mintSourceId();
+  const baseClaim = topicClaim(fixture.topicId, {evidence: ""});
+  const baseEvent: ObservationEvent = {
+    type: "observation-appended",
+    observation: {
+      ...baseClaim,
+      sourceId: fixedSourceId,
+      reliabilityWeight: SOURCE_RELIABILITY_WEIGHTS.live,
+      calibrationEra: true,
+    } as Observation,
+  };
+  const fixedBytes = Buffer.byteLength(JSON.stringify(baseEvent), "utf8") + 1;
+  const exactEvidence = "a".repeat(MAX_OBSERVATION_EVENT_BYTES - fixedBytes);
+  const exactStore = await createStore(() => fixedSourceId);
+
+  await exactStore.store.append(
+    [topicClaim(fixture.topicId, {evidence: exactEvidence})],
+    fixture.state,
+  );
+  assert.equal((await readFile(exactStore.filePath)).byteLength, MAX_OBSERVATION_EVENT_BYTES);
+
+  const oversizedStore = await createStore(() => fixedSourceId);
+  await assert.rejects(
+    () => oversizedStore.store.append(
+      [topicClaim(fixture.topicId, {evidence: `${exactEvidence}a`})],
+      fixture.state,
+    ),
+    ObservationEventTooLargeError,
+  );
+  await assert.rejects(() => readFile(oversizedStore.filePath), {code: "ENOENT"});
+});
+
+void test("tombstones a whole existing source while retaining its observations", async () => {
+  const fixture = createIdentityFixture();
+  const {store} = await createStore();
+  const sourceId = await store.append(
+    [topicClaim(fixture.topicId), termFamiliarityClaim(fixture)],
+    fixture.state,
+  );
+
+  await store.tombstoneSource(sourceId, "The source artifact was attributed incorrectly.");
+  const state = await store.load();
+
+  assert.equal(state.observations.length, 2);
+  assert.deepEqual(state.tombstones, [{
+    type: "source-tombstoned",
+    sourceId,
+    reason: "The source artifact was attributed incorrectly.",
+  }]);
+});
+
+for (const forbiddenField of ["subject", "observedLevel", "observationIds"]) {
+  void test(`rejects tombstones carrying selective field ${forbiddenField}`, () => {
+    const sourceId = mintSourceId();
+    assertValidationCode(
+      () => parseObservationEvent({
+        type: "source-tombstoned",
+        sourceId,
+        reason: "Retracted.",
+        [forbiddenField]: [],
+      }),
+      "unknown-event-field",
+    );
+  });
+}
+
+void test("rejects tombstones for absent sources", async () => {
+  const sourceId = mintSourceId();
+  const {filePath, store} = await createStore();
+  await assertRejectsValidationCode(
+    () => store.tombstoneSource(sourceId, "No matching source."),
+    "unknown-source-id",
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+void test("rejects mutation event kinds with an append-only error", () => {
+  assert.throws(
+    () => parseObservationEvent({type: "observation-updated"}),
+    (error: unknown) => error instanceof ContractValidationError
+      && error.message.includes("append-only")
+      && error.issues.some((issue) => issue.code === "unknown-event-type"),
+  );
+  assertValidationCode(
+    () => parseObservationEvent({type: "observation-deleted"}),
+    "unknown-event-type",
+  );
+});
+
+void test("folds later contradictory observations without rewriting earlier records", () => {
+  const fixture = createIdentityFixture();
+  const firstSourceId = mintSourceId();
+  const secondSourceId = mintSourceId();
+  const firstObservation = {
+    ...topicClaim(fixture.topicId),
+    sourceId: firstSourceId,
+    reliabilityWeight: SOURCE_RELIABILITY_WEIGHTS.live,
+    calibrationEra: true,
+  } as Observation;
+  const secondObservation = {
+    ...topicClaim(fixture.topicId, {observedLevel: "new", date: "2026-08-26"}),
+    sourceId: secondSourceId,
+    reliabilityWeight: SOURCE_RELIABILITY_WEIGHTS.live,
+    calibrationEra: true,
+  } as Observation;
+  const state = foldObservationEvents([
+    {type: "observation-appended", observation: firstObservation},
+    {type: "observation-appended", observation: secondObservation},
+  ]);
+
+  assert.deepEqual(state.observations, [firstObservation, secondObservation]);
+  assert.equal(state.observations[0]?.observedLevel, "encountered");
+  assert.equal(state.observations[1]?.observedLevel, "new");
+});
+
+void test("loads historical observations after identity tombstones their term subject", async () => {
+  const fixture = createIdentityFixture();
+  const {store} = await createStore();
+  await store.append([termFamiliarityClaim(fixture)], fixture.state);
+  const tombstonedIdentityState = foldIdentityEvents([
+    {
+      type: "topic-created",
+      topicId: fixture.topicId,
+      displayName: "Distributed systems",
+      surfaceForms: [],
+      corpusSlug: null,
+    },
+    {
+      type: "term-created",
+      termId: fixture.termId,
+      writtenForm: "quorum",
+      topicIds: [fixture.topicId],
+    },
+    {
+      type: "term-in-topic-tombstoned",
+      termId: fixture.termId,
+      topicId: fixture.topicId,
+    },
+  ]);
+
+  assert.equal(tombstonedIdentityState.memberships.size, 1);
+  assert.equal((await store.load()).observations.length, 1);
+  await assertRejectsValidationCode(
+    () => store.append([termFamiliarityClaim(fixture)], tombstonedIdentityState),
+    "inactive-term-in-topic",
+  );
+});
+
+void test("applies record domain validation while loading", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+  const invalidEvent = {
+    type: "observation-appended",
+    observation: {
+      ...topicClaim(fixture.topicId, {event: "assistant-judgment"}),
+      sourceId: mintSourceId(),
+      reliabilityWeight: SOURCE_RELIABILITY_WEIGHTS.live,
+      calibrationEra: true,
+    },
+  };
+  await writeFile(filePath, `${JSON.stringify(invalidEvent)}\n`, "utf8");
+
+  await assert.rejects(() => store.load(), (error: unknown) => {
+    if (!(error instanceof ObservationStoreCorruptionError)) return false;
+    if (!(error.cause instanceof ContractValidationError)) return false;
+    return error.cause.issues.some((issue) => issue.code === "assistant-judgment-not-observable");
+  });
+});
+
+void test("observation corruption does not block a separate identity store", async () => {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-separate-stores-"));
+  temporaryDirectories.push(temporaryDirectory);
+  const identityPath = join(temporaryDirectory, "identity.jsonl");
+  const observationPath = join(temporaryDirectory, "observations.jsonl");
+  const identityStore = new JsonLinesIdentityStore(identityPath);
+  const observationStore = new JsonLinesObservationStore(observationPath);
+  const topicId = mintTopicId();
+  await identityStore.append({
+    type: "topic-created",
+    topicId,
+    displayName: "Databases",
+    surfaceForms: [],
+    corpusSlug: null,
+  });
+  await writeFile(observationPath, "{malformed}\n", "utf8");
+
+  await assert.rejects(() => observationStore.load(), ObservationStoreCorruptionError);
+  assert.equal((await identityStore.load()).topics.has(topicId), true);
+});
+
+void test("types read, corruption, and append failures without silent success", async () => {
+  const first = await createStore();
+  const directoryStore = new JsonLinesObservationStore(join(first.filePath, "child.jsonl"));
+  await writeFile(first.filePath, "not a directory\n", "utf8");
+  await assert.rejects(() => directoryStore.load(), ObservationStoreReadError);
+
+  const second = await createStore();
+  await writeFile(second.filePath, "{\"type\":\"observation-appended\"}", "utf8");
+  await assert.rejects(() => second.store.load(), ObservationStoreCorruptionError);
+
+  const fixture = createIdentityFixture();
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-observation-store-"));
+  temporaryDirectories.push(temporaryDirectory);
+  const missingPath = join(temporaryDirectory, "missing", "observations.jsonl");
+  const missingStore = new JsonLinesObservationStore(missingPath);
+  await assert.rejects(
+    () => missingStore.append([topicClaim(fixture.topicId)], fixture.state),
+    ObservationStoreAppendError,
+  );
+  await assert.rejects(() => readFile(missingPath), {code: "ENOENT"});
+});
