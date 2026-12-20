@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -58,6 +58,10 @@ function nodeCoverageReport(directory: string | undefined, name: string): string
 
 function runBatch(options: string[], files: string[], coverageName: string): number {
   if (files.length === 0) return 0;
+  // DIAGNOSTIC ONLY (CAI-6255): spawn timings while this package's tests load the runner.
+  if (process.env.GITHUB_ACTIONS === "true" && process.platform === "win32") {
+    spawn(process.execPath, [resolve(repositoryRoot, "scripts/diag-6255.mts"), "bench-after", "60", `loaded-${process.cwd().split(/[\\/]/u).pop() ?? "package"}`], { stdio: "inherit", windowsHide: true });
+  }
   const report = nodeCoverageReport(process.env.CAIRN_COVERAGE_DIR, coverageName);
   const coverage = report === undefined ? [] : ["--experimental-test-coverage", "--test-coverage-include=src/**", "--test-coverage-exclude=**/*.test.*", "--test-reporter=lcov", `--test-reporter-destination=${report}`];
   const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...files.map((file) => resolve(repositoryRoot, file))], { stdio: "inherit", windowsHide: true });
