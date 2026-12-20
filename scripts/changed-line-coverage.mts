@@ -107,7 +107,7 @@ function hasRuntimeCode(path: string, source: string): boolean {
     if (!/\.[cm]?jsx?$/u.test(path)) code = stripTypeScriptTypes(source, { mode: "strip" });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") return true;
-    throw new Error(`${path}: cannot determine whether source has runtime code: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${path}: cannot determine whether source has runtime code: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false);
   return file.statements.some((statement) => !isEmptyModuleMarker(statement));

@@ -17,7 +17,7 @@ export function readStandaloneNotificationConfig(path: string | undefined): Noti
   let text: string;
   try { text = readFileSync(path, "utf8"); }
   catch (error) {
-    throw new Error((error as NodeJS.ErrnoException).code === "ENOENT" ? "standalone-config-missing" : "standalone-config-unreadable");
+    throw new Error((error as NodeJS.ErrnoException).code === "ENOENT" ? "standalone-config-missing" : "standalone-config-unreadable", { cause: error });
   }
   if (text.trim() === "") throw new Error("standalone-config-empty");
   let input: unknown;
@@ -47,8 +47,8 @@ export async function startStandaloneNotificationWorker(settings: NotificationSe
   try { return await startNotificationWorker(settings, options); }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EADDRINUSE") throw new Error("notification-port-in-use");
-    if (code === "EADDRNOTAVAIL") throw new Error("notification-bind-address-unavailable");
+    if (code === "EADDRINUSE") throw new Error("notification-port-in-use", { cause: error });
+    if (code === "EADDRNOTAVAIL") throw new Error("notification-bind-address-unavailable", { cause: error });
     throw error;
   }
 }

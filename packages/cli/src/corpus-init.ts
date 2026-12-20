@@ -60,7 +60,7 @@ async function requireUnrecordedRootAbsent(inputs: LocalCorpusInputs): Promise<v
   try { await requireAbsent(inputs.root); }
   catch (error) {
     if (!(error instanceof Error) || !error.message.startsWith("CORPUS_PATH_EXISTS")) throw error;
-    throw new Error(`CORPUS_PATH_EXISTS: ${inputs.root} was not created by this install`);
+    throw new Error(`CORPUS_PATH_EXISTS: ${inputs.root} was not created by this install`, { cause: error });
   }
 }
 

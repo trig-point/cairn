@@ -229,6 +229,7 @@ export async function recordConnectorProcess(
       throw new AggregateError(
         [error, releaseError],
         `cannot record connector process ${String(pid)} and could not release its node lock`,
+        { cause: releaseError },
       );
     }
     throw error;

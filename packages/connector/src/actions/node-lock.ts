@@ -123,6 +123,7 @@ export async function acquireNodeLock(options: AcquireNodeLockOptions): Promise<
       throw new AggregateError(
         [error, cleanupError],
         `node lock acquisition failed and its SQLite handle could not be released at ${lockFilePath}`,
+        { cause: error },
       );
     }
     if (isSqliteBusy(error)) {
@@ -183,6 +184,7 @@ export async function acquireNodeLock(options: AcquireNodeLockOptions): Promise<
       throw new AggregateError(
         [error, cleanupError],
         `node lock monitoring failed and its SQLite handle could not be released at ${lockFilePath}`,
+        { cause: error },
       );
     }
     throw error;

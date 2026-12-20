@@ -41,7 +41,7 @@ export async function preflightCorpusBootstrapInputs(context: CorpusInitContext)
   try { parsed = parseExistingConfig(configText, configPath); }
   catch (error) {
     if (!(error instanceof ConfigResolutionError)) throw error;
-    throw new Error(`CORPUS_CONFIG_INVALID: ${error.issues.map((issue) => issue.path === "<root>" ? "" : issue.path).join(", ")}`);
+    throw new Error(`CORPUS_CONFIG_INVALID: ${error.issues.map((issue) => issue.path === "<root>" ? "" : issue.path).join(", ")}`, { cause: error });
   }
   const config = raw as CairnConfigInput;
   const nodeId = parsed.daemon.nodeId;

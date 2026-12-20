@@ -91,7 +91,7 @@ export async function listenOwnerOnly(
     try {
       await closeServer(server);
     } catch (closeError: unknown) {
-      throw new AggregateError([error, closeError], "local socket cleanup failed");
+      throw new AggregateError([error, closeError], "local socket cleanup failed", { cause: closeError });
     }
     throw error;
   }

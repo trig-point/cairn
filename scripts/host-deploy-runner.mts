@@ -1171,7 +1171,7 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   } catch (error) {
     const problem = await restart("restart-tasks");
     if (problem === undefined) throw new Refused(message(error));
-    throw new Error(`${message(error)}; ${problem}`);
+    throw new Error(`${message(error)}; ${problem}`, { cause: error });
   }
 }
 

@@ -193,7 +193,7 @@ async function withCodexInstallLock<TResult>(home: string, operation: () => Prom
   try {
     try { lock.exec("BEGIN IMMEDIATE"); }
     catch (error) {
-      if (isRecord(error) && error.errcode === 5) throw new Error("Another Codex profile install is running. Retry when it finishes.");
+      if (isRecord(error) && error.errcode === 5) throw new Error("Another Codex profile install is running. Retry when it finishes.", { cause: error });
       throw error;
     }
     return await operation();

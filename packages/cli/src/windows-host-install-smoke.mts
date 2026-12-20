@@ -345,7 +345,7 @@ async function sha256OrAbsent(path: string): Promise<string> {
     return createHash("sha256").update(await readFile(path)).digest("hex");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-    throw new Error(`baseline file is unreadable: ${path}`);
+    throw new Error(`baseline file is unreadable: ${path}`, { cause: error });
   }
 }
 

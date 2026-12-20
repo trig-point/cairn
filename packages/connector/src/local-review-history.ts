@@ -277,7 +277,7 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     await listenOwnerOnly(server, path, chmodSocket, signal);
     if (startupError !== undefined) {
       try { await close(); }
-      catch (error) { throw new AggregateError([startupError, error], "Review listener cleanup failed"); }
+      catch (error) { throw new AggregateError([startupError, error], "Review listener cleanup failed", { cause: error }); }
       throw startupError;
     }
     ready = true;
