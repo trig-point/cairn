@@ -41,6 +41,8 @@ export function createJoinAdmitter(
           nodeId: request.nodeId,
           reviewResearchHost,
           secret,
+          role: request.role,
+          crew: request.crew,
           runBudgetMilliseconds: JOIN_ADMIT_RUN_BUDGET_MILLISECONDS,
         }),
       }, JOIN_ADMIT_KILL_CEILING_MILLISECONDS);
