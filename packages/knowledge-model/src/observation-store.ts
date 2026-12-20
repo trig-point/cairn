@@ -145,7 +145,7 @@ interface MutableObservationState {
   readonly tombstones: SourceTombstonedEvent[];
 }
 
-const SUBJECT_LEVEL_ORDER = Object.freeze({
+export const SUBJECT_LEVEL_ORDER = Object.freeze({
   new: 0,
   encountered: 1,
   follows: 2,

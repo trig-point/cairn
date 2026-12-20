@@ -31,6 +31,7 @@ import {
   type TermId,
   type TopicId,
 } from "../src/index.ts";
+import {SUBJECT_LEVEL_ORDER} from "../src/observation-store.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -126,6 +127,13 @@ async function assertRejectsValidationCode(
       && error.issues.some((issue) => issue.code === expectedCode);
   });
 }
+
+void test("the subject level order table holds exactly the hand-listed levels and ranks", () => {
+  const expectedOrder = {new: 0, encountered: 1, follows: 2, fluent: 3};
+
+  assert.deepEqual(Object.keys(SUBJECT_LEVEL_ORDER).sort(), Object.keys(expectedOrder).sort());
+  assert.deepEqual(SUBJECT_LEVEL_ORDER, expectedOrder);
+});
 
 void test("stamps one source id, reliability rank, and calibration flag across a batch", async () => {
   const fixture = createIdentityFixture();
