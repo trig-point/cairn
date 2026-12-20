@@ -108,8 +108,9 @@ void test("CAI-5910: a transition parses with both state names, with null names,
   }
 });
 
-void test("CAI-5369: each evidence role has its own snapshot schema in both maps, and no other role's fixture parses under it", () => {
+void test("CAI-5369: both snapshot maps cover every role, with shared source links and distinct stored shapes", () => {
   const prRef = ref("7", "github");
+  const prStatus = { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "pending", headOid: "a".repeat(40) };
   const fixtures = {
     project: [{ name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }, { name: "Tracked work board", url: "https://linear.app/cairn/project/tracked" }],
     membership: [{ members: [present] }, { members: [{ ...present, completion }] }],
@@ -117,14 +118,17 @@ void test("CAI-5369: each evidence role has its own snapshot schema in both maps
     merge: [{ repositoryRef: ref("cairn", "github"), state: "open" }, { repositoryRef: ref("cairn", "github"), state: "open" }],
     deploy: [{ targetKey: "host", coverage: [] }, { targetKey: "host", coverage: [] }],
     keel: [{ sections: [], tasks: [] }, { sections: [], tasks: [] }],
+    "open-links": [{ links: [{ prRef }] }, { links: [{ prRef }] }],
+    "pr-status": [prStatus, prStatus],
   } as const;
-  const roles = ["project", "membership", "links", "merge", "deploy", "keel"] as const;
+  const roles = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"] as const;
   for (const [column, schemas] of [sourceSnapshotSchemas, storedSnapshotSchemas].entries()) {
     assert.deepEqual(Object.keys(schemas).sort(), [...roles].sort());
     for (const role of roles) {
       for (const fixtureRole of roles) {
         const parsed = schemas[role].safeParse(fixtures[fixtureRole][column]).success;
-        assert.equal(parsed, role === fixtureRole, `${column === 0 ? "source" : "stored"} ${role} schema, ${fixtureRole} fixture`);
+        const sharedSourceLinks = column === 0 && [role, fixtureRole].includes("links") && [role, fixtureRole].includes("open-links");
+        assert.equal(parsed, role === fixtureRole || sharedSourceLinks, `${column === 0 ? "source" : "stored"} ${role} schema, ${fixtureRole} fixture`);
       }
     }
   }
