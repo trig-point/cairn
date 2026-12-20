@@ -1425,7 +1425,7 @@ export class FeedLeaseRouterController {
     }).catch(this.diagnostics);
   }
 
-  // Not awaited, like the transcript read: a model call takes seconds and must not hold this connection's input.
+  // Not awaited, like the transcript read: a model call takes seconds and must not block this connection's input.
   private defineGlossaryTerm(message: GlossaryDefineMessage, context: RouterHandlerContext): void {
     const glossary = this.glossary;
     if (glossary === undefined || !this.requireCurrent(message.requestId, context, isLiveOperator(context))) return;

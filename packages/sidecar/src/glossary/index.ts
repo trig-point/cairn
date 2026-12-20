@@ -7,12 +7,12 @@ import { retryWindowsFileReplace } from "@cairn/contract/config-writer";
 export type GlossaryModelRequest = Readonly<{ instructions: string; userText: string }>;
 export type GlossaryModelReply = Readonly<{ text: string; model?: string }>;
 
-/** The handler's only way to a model. Aborting the signal must settle the call. */
+/** The handler's only way to reach a model. Aborting the signal must settle the call. */
 export interface GlossaryModel {
   complete(request: GlossaryModelRequest, signal: AbortSignal): Promise<GlossaryModelReply>;
 }
 
-/** A model call that gave no answer, with the short reason the diagnostics report. */
+/** A model call that returned no answer, with the short reason reported in diagnostics. */
 export class GlossaryModelUnavailable extends Error {
   public readonly reason: string;
 
@@ -87,7 +87,7 @@ export function createGlossary(options: GlossaryOptions): GlossaryDefiner {
 async function withDeadline(model: GlossaryModel, request: GlossaryModelRequest, remainingMs: number): Promise<GlossaryModelReply> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
-  // Raced as well as aborted, so a model that ignores the signal still cannot hold the reply.
+  // Raced as well as aborted, so a model that ignores the signal still cannot block the reply.
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       controller.abort();

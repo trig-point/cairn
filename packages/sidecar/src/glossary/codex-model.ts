@@ -6,7 +6,7 @@ const CODEX_RESPONSES_PATH = "/backend-api/codex/responses";
 const GLOSSARY_CODEX_MODEL = "gpt-6-luna";
 export const GLOSSARY_RESPONSE_MAX_BYTES = 64 * 1024;
 
-/** Calls the connector's key-free Codex ingress, whose port the connector writes to `portPath`. */
+/** Calls the connector's key-free Codex ingress at the port the connector writes to `portPath`. */
 export function codexGlossaryModel(portPath: string): GlossaryModel {
   return {
     async complete(request, signal) {

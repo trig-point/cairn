@@ -11,7 +11,7 @@ import { codexGlossaryModel, GLOSSARY_RESPONSE_MAX_BYTES } from "../src/glossary
 const ANSWER = "EBUSY is an error code meaning a resource is busy or in use.";
 const request = { instructions: "fixed instructions", userText: "{\"term\":\"EBUSY\",\"context\":\"\"}" };
 
-/** The event sequence a live Codex ingress streamed for a definition, cut to the fields the adapter reads. */
+/** The event sequence a live Codex ingress streamed for a definition, trimmed to the fields the adapter reads. */
 const CODEX_STREAM = [
   ["codex.keepalive", { type: "codex.keepalive" }],
   ["response.created", { type: "response.created", sequence_number: 0, response: { status: "in_progress", model: "gpt-6-luna", output: [] } }],
