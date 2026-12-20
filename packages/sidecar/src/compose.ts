@@ -19,7 +19,7 @@ import { GeminiGatewayCapabilities } from "./connector-uplink/gemini-gateway-cap
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -122,6 +122,8 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
+import { createGlossary } from "./glossary/index.ts";
+import { codexGlossaryModel } from "./glossary/codex-model.ts";
 import { authoringFolderFor, createConfiguredCorpusReader, type CorpusReaderPort } from "./corpus/index.ts";
 import { CorpusPublicationStore } from "./corpus-publication/store.ts";
 import {
@@ -1480,6 +1482,10 @@ export async function composeSidecar(
     paneRecentReader,
     sessionListReader,
     transcriptReader: transcripts.reader,
+    ...(config.connector === undefined ? {} : { glossary: createGlossary({
+      model: codexGlossaryModel(join(config.connector.paths.stateRoot, "codex-ingress-port")),
+      cachePath: join(cairnStateDirectory, "glossary-cache.json"), diagnostics,
+    }) }),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;

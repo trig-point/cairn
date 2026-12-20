@@ -35,6 +35,7 @@ import type {
   AgentRenameMessage,
   AgentParentSetMessage,
   AgentRestartMessage,
+  GlossaryDefineMessage,
 } from "@cairn/contract";
 import {
   leaseRejectedSchema,
@@ -108,6 +109,7 @@ import type {
   CorpusPublicationMessage,
 } from "@cairn/contract";
 import type { SessionKillHandler } from "../kill/index.ts";
+import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
 import type {
@@ -155,6 +157,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   paneRecentReader?: Pick<PaneRecentReader, "read">;
   sessionListReader?: Pick<SessionListReader, "list">;
   transcriptReader?: TranscriptReaderPort;
+  glossary?: GlossaryDefiner;
 }>;
 
 type SetupRoute = Readonly<{
@@ -256,6 +259,7 @@ export class FeedLeaseRouterController {
   private readonly paneRecentReader: Pick<PaneRecentReader, "read"> | undefined;
   private readonly sessionListReader: Pick<SessionListReader, "list"> | undefined;
   private readonly transcriptReader: TranscriptReaderPort | undefined;
+  private readonly glossary: GlossaryDefiner | undefined;
   private readonly corpusTraversalOwners = new Map<RouterHandlerContext, CorpusTraversalOwner>();
   private readonly corpusReadControllers = new Map<RouterHandlerContext, Map<string, AbortController>>();
   private readonly cancelledCorpusReads = new Map<RouterHandlerContext, Set<string>>();
@@ -306,6 +310,7 @@ export class FeedLeaseRouterController {
     this.paneRecentReader = options.paneRecentReader;
     this.sessionListReader = options.sessionListReader;
     this.transcriptReader = options.transcriptReader;
+    this.glossary = options.glossary;
     this.ownerIdentities = new OwnerIdentityRegistry({
       resumeWindowMs: options.leaseResumeWindowMs ?? DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS,
       onResumeWindowClosed: (ownerId) => {
@@ -359,7 +364,9 @@ export class FeedLeaseRouterController {
       "fleet.health.get": { kind: "unsupported" },
       "tracked-work.page.get": { kind: "unsupported" },
       "tracked-work.summary.get": { kind: "unsupported" },
-      "glossary.define": { kind: "unsupported" },
+      "glossary.define": this.glossary === undefined
+        ? { kind: "unsupported" }
+        : { kind: "handler", handle: (message, context) => this.defineGlossaryTerm(message, context) },
       "tracked-work.slice.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
@@ -1415,6 +1422,15 @@ export class FeedLeaseRouterController {
     }
     void this.transcriptReader.read(message, context).then((response) => {
       if (this.requireCurrent(message.requestId, context, current())) context.send(response);
+    }).catch(this.diagnostics);
+  }
+
+  // Not awaited, like the transcript read: a model call takes seconds and must not hold this connection's input.
+  private defineGlossaryTerm(message: GlossaryDefineMessage, context: RouterHandlerContext): void {
+    const glossary = this.glossary;
+    if (glossary === undefined || !this.requireCurrent(message.requestId, context, isLiveOperator(context))) return;
+    void glossary.define(message).then((reply) => {
+      if (this.requireCurrent(message.requestId, context, isLiveOperator(context))) context.send(reply);
     }).catch(this.diagnostics);
   }
 
