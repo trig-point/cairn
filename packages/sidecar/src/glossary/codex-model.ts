@@ -24,6 +24,7 @@ export function codexGlossaryModel(portPath: string): GlossaryModel {
             store: false,
           }),
           signal,
+          redirect: "error",
         });
       } catch {
         throw new GlossaryModelUnavailable(signal.aborted ? "timeout" : "refused");

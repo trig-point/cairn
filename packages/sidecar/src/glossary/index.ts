@@ -23,12 +23,19 @@ export class GlossaryModelUnavailable extends Error {
 }
 
 export type GlossaryDefiner = Readonly<{ define(message: GlossaryDefineMessage): Promise<GlossaryDefinitionMessage> }>;
+/** `written` resolves once every queued cache write has finished or failed. */
+export type Glossary = GlossaryDefiner & Readonly<{ written(): Promise<void> }>;
+/** Runs `callback` after `delayMs` and returns a cancel function. */
+export type GlossarySchedule = (delayMs: number, callback: () => void) => () => void;
+type ReplaceFile = (temporaryPath: string, targetPath: string) => Promise<void>;
 
 export type GlossaryOptions = Readonly<{
   model: GlossaryModel;
   cachePath: string;
   diagnostics: (message: string) => void;
   deadlineMs?: number;
+  schedule?: GlossarySchedule;
+  replaceFile?: ReplaceFile;
 }>;
 
 export const GLOSSARY_DEADLINE_MS = 8_000;
@@ -43,9 +50,16 @@ const INSTRUCTIONS = [
 
 type Entry = Readonly<{ definition: string; learnMoreUrl: string; learnMoreLabel: string }>;
 
-export function createGlossary(options: GlossaryOptions): GlossaryDefiner {
-  const cache = new GlossaryCache(options.cachePath, options.diagnostics);
+const systemSchedule: GlossarySchedule = (delayMs, callback) => {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+};
+
+export function createGlossary(options: GlossaryOptions): Glossary {
+  const cache = new GlossaryCache(options.cachePath, options.diagnostics,
+    options.replaceFile ?? ((temporaryPath, targetPath) => retryWindowsFileReplace(() => rename(temporaryPath, targetPath))));
   const deadlineMs = options.deadlineMs ?? GLOSSARY_DEADLINE_MS;
+  const schedule = options.schedule ?? systemSchedule;
   let lastReason: string | undefined;
   const report = (reason: string, line: string): void => {
     if (reason === lastReason) return;
@@ -53,6 +67,7 @@ export function createGlossary(options: GlossaryOptions): GlossaryDefiner {
     options.diagnostics(line);
   };
   return {
+    written: () => cache.written(),
     async define(message) {
       const startedAt = performance.now();
       const fallback: GlossaryDefinitionMessage = { type: "glossary.definition", requestId: message.requestId, ...searchLink(message.term) };
@@ -64,7 +79,7 @@ export function createGlossary(options: GlossaryOptions): GlossaryDefiner {
         reply = await withDeadline(options.model, {
           instructions: INSTRUCTIONS,
           userText: JSON.stringify({ term: message.term, context: message.context }),
-        }, deadlineMs - (performance.now() - startedAt));
+        }, deadlineMs - (performance.now() - startedAt), schedule);
       } catch (error: unknown) {
         const reason = error instanceof GlossaryModelUnavailable ? error.reason : "failed";
         report(reason, `Glossary model unavailable: ${reason}`);
@@ -78,26 +93,27 @@ export function createGlossary(options: GlossaryOptions): GlossaryDefiner {
       }
       const servedModel = reply.model !== undefined && MODEL_NAME.test(reply.model) ? ` (${reply.model})` : "";
       report("answered", `Glossary model answered${servedModel}`);
-      await cache.set(key, entry);
+      // Not awaited: a slow rename retry must not block a reply the deadline already let through.
+      void cache.set(key, entry);
       return frame ?? fallback;
     },
   };
 }
 
-async function withDeadline(model: GlossaryModel, request: GlossaryModelRequest, remainingMs: number): Promise<GlossaryModelReply> {
+async function withDeadline(model: GlossaryModel, request: GlossaryModelRequest, remainingMs: number, schedule: GlossarySchedule): Promise<GlossaryModelReply> {
   const controller = new AbortController();
-  let timer: NodeJS.Timeout | undefined;
+  let cancel: (() => void) | undefined;
   // Raced as well as aborted, so a model that ignores the signal still cannot block the reply.
   const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
+    cancel = schedule(Math.max(0, remainingMs), () => {
       controller.abort();
       reject(new GlossaryModelUnavailable("timeout"));
-    }, Math.max(0, remainingMs));
+    });
   });
   try {
     return await Promise.race([model.complete(request, controller.signal), deadline]);
   } finally {
-    clearTimeout(timer);
+    cancel?.();
   }
 }
 
@@ -132,12 +148,18 @@ function searchLink(term: string): Pick<Entry, "learnMoreUrl" | "learnMoreLabel"
 class GlossaryCache {
   readonly #path: string;
   readonly #diagnostics: (message: string) => void;
+  readonly #replaceFile: ReplaceFile;
   #loaded: Promise<Map<string, Entry>> | undefined;
   #writing: Promise<void> = Promise.resolve();
 
-  public constructor(path: string, diagnostics: (message: string) => void) {
+  public constructor(path: string, diagnostics: (message: string) => void, replaceFile: ReplaceFile) {
     this.#path = path;
     this.#diagnostics = diagnostics;
+    this.#replaceFile = replaceFile;
+  }
+
+  public written(): Promise<void> {
+    return this.#writing;
   }
 
   public entries(): Promise<Map<string, Entry>> {
@@ -145,13 +167,13 @@ class GlossaryCache {
     return this.#loaded;
   }
 
-  public async set(key: string, entry: Entry): Promise<void> {
-    const entries = await this.entries();
-    entries.set(key, entry);
-    this.#writing = this.#writing.then(() => this.#write(entries)).catch(() => {
+  /** Queues the write before returning, so `written` covers it; the returned promise never rejects. */
+  public set(key: string, entry: Entry): Promise<void> {
+    const updated = this.entries().then((entries) => entries.set(key, entry));
+    this.#writing = Promise.all([updated, this.#writing]).then(([entries]) => this.#write(entries)).catch(() => {
       this.#diagnostics("Glossary cache write failed");
     });
-    await this.#writing;
+    return this.#writing;
   }
 
   async #write(entries: Map<string, Entry>): Promise<void> {
@@ -159,7 +181,7 @@ class GlossaryCache {
     await mkdir(dirname(this.#path), { recursive: true });
     try {
       await writeFile(temporaryPath, JSON.stringify(Object.fromEntries(entries)));
-      await retryWindowsFileReplace(() => rename(temporaryPath, this.#path));
+      await this.#replaceFile(temporaryPath, this.#path);
     } catch (error: unknown) {
       await rm(temporaryPath, { force: true });
       throw error;

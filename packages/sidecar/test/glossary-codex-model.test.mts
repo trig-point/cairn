@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { codexGlossaryModel, GLOSSARY_RESPONSE_MAX_BYTES } from "../src/glossary/codex-model.ts";
+import { createGlossary, type GlossarySchedule } from "../src/glossary/index.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const ANSWER = "EBUSY is an error code meaning a resource is busy or in use.";
 const request = { instructions: "fixed instructions", userText: "{\"term\":\"EBUSY\",\"context\":\"\"}" };
@@ -112,4 +114,51 @@ void test("each way the ingress fails maps to its own reason", async (context) =
       await stub.close();
     }
   });
+});
+
+void test("a redirect from the ingress is a failure and is not followed", async () => {
+  const stub = await startStub((incoming, response) => {
+    if (incoming.url === "/elsewhere") response.writeHead(200, { "content-type": "text/event-stream" }).end(CODEX_STREAM);
+    else response.writeHead(302, { location: "/elsewhere" }).end();
+  });
+  try {
+    await assert.rejects(codexGlossaryModel(stub.portPath).complete(request, new AbortController().signal), reasonOf("refused"));
+    assert.deepEqual(stub.bodies.map((body) => (body as { url: string }).url), ["/backend-api/codex/responses"]);
+  } finally {
+    await stub.close();
+  }
+});
+
+void test("a body that stalls after the headers is aborted when the deadline fires, and the reply is the fallback", {
+  timeout: TEST_HANG_CEILING_MILLISECONDS,
+}, async () => {
+  let bodyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { bodyStarted = resolve; });
+  let closed!: Promise<unknown>;
+  const stub = await startStub((_incoming, response) => {
+    closed = once(response, "close");
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write("event: codex.keepalive\ndata: {\"type\":\"codex.keepalive\"}\n\n", () => bodyStarted());
+  });
+  const folder = await mkdtemp(join(tmpdir(), "cairn-glossary-codex-"));
+  let fireDeadline: (() => void) | undefined;
+  const schedule: GlossarySchedule = (_delayMs, callback) => {
+    fireDeadline = callback;
+    return () => undefined;
+  };
+  try {
+    const lines: string[] = [];
+    const glossary = createGlossary({ model: codexGlossaryModel(stub.portPath), cachePath: join(folder, "glossary-cache.json"),
+      diagnostics: (line) => lines.push(line), schedule });
+    const pending = glossary.define({ type: "glossary.define", requestId: "stalled", version: "1", term: "EBUSY", context: "" });
+    await started;
+    fireDeadline?.();
+    assert.deepEqual(await pending, { type: "glossary.definition", requestId: "stalled",
+      learnMoreUrl: "https://www.google.com/search?q=EBUSY", learnMoreLabel: "Search the web" });
+    assert.deepEqual(lines, ["Glossary model unavailable: timeout"]);
+    await closed;
+  } finally {
+    await stub.close();
+    await rm(folder, { recursive: true, force: true });
+  }
 });
