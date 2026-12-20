@@ -58,6 +58,7 @@
         "scripts/check-eslint-rule-fixtures.mts",
         "scripts/check-powershell-choke-point.mts",
         "scripts/check-web-boundary-fixtures.mts",
+        "scripts/ci-runner.mts",
         "scripts/configure-git-hooks.mts",
         "scripts/hide-windows-ci-runner.mts",
         "scripts/run-script-tests.mts",
