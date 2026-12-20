@@ -27,7 +27,8 @@ import type { TicketAsk } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
-import { createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
+import { createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
+import { deriveTrackedWork } from "../src/tracked-work-state.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { agent } from "./tracked-work-fleet-fixture.mts";
 
@@ -338,7 +339,7 @@ void test("CAI-5279: a project read back after it was gone, with its membership 
 const MAX_REQUEST_ID = "r".repeat(64);
 const at = (minute: number) => new Date(Date.parse("2026-12-01T00:00:00.000Z") + minute * 60_000).toISOString();
 const bytes = (text: string) => Buffer.byteLength(text);
-type SeedMember = Readonly<{ id: string; title: string; open: boolean; minute: number; teamId?: string; blockedBy?: readonly string[]; classHistory?: object }>;
+type SeedMember = Readonly<{ id: string; title: string; open: boolean; minute: number; started?: boolean; teamId?: string; blockedBy?: readonly string[]; classHistory?: object }>;
 
 /** Commits one read per scope through the store, as the refresh loop would, and returns each completed member's PR links. */
 function seed(store: TrackedWorkStore, members: readonly SeedMember[], links: ReadonlyMap<string, readonly string[]> = new Map(), merges: ReadonlyMap<string, "open" | "merged" | "absent"> = new Map(),
@@ -353,7 +354,7 @@ function seed(store: TrackedWorkStore, members: readonly SeedMember[], links: Re
   const snapshot: SourceSnapshot<"membership"> = { members: members.map((member) => ({
     issueRef: issueRef(member.id), presence: "present", identifier: member.id, title: member.title, url: `https://linear.app/cai/issue/${member.id}`,
     teamId: member.teamId ?? "team-web", workflowStateId: member.open ? "todo" : "done", workflowStateName: member.open ? "Todo" : "Done",
-    category: member.open ? "unstarted" : "completed", priorityRank: null, transitions: [],
+    category: member.started ? "started" : member.open ? "unstarted" : "completed", priorityRank: null, transitions: [],
     blockedBy: (member.blockedBy ?? []).map((id) => ({ issueRef: issueRef(id), identifier: id, category: "unstarted", stateName: "Todo" })),
     sourceChangedAt: at(member.minute), completedAt: member.open ? null : at(member.minute), ...member.classHistory,
   })) };
@@ -382,6 +383,92 @@ function summaryOf(reply: Reply): TrackedWorkSummary {
   const decoded = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummary(reply.summary) : assert.fail();
   return decoded.ok ? decoded.value : assert.fail(decoded.detail);
 }
+
+function writeStartedPrs(store: TrackedWorkStore, issueRef: ExternalRef, repo: string, statuses: readonly (SourceSnapshot<"pr-status">["checks"] | "no-access")[], aging = false) {
+  const readAt = aging ? "2026-12-06T09:49:59.000Z" : "2026-12-06T09:59:00.000Z";
+  const links = statuses.map((_checks, index) => ({ prRef: { connectionId: "github", externalId: `${repo}#${index + 1}` } }));
+  const linked = store.beginRefresh(issueRef, { role: "open-links" }, readAt);
+  assert.equal(linked.kind, "begun");
+  assert.equal(store.commitRefresh(linked.ticket, { outcome: "read", snapshot: { links }, readAt, sourceChangedAt: null }).kind, "accepted");
+  links.forEach(({ prRef }, index) => {
+    const begun = store.beginRefresh(prRef, { role: "pr-status" }, readAt);
+    assert.equal(begun.kind, "begun");
+    const checks = statuses[index]!;
+    assert.equal(store.commitRefresh(begun.ticket, checks === "no-access" ? { outcome: "failed", failure: checks, readAt }
+      : { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: repo }, headOid: "a".repeat(40),
+        state: "open", draft: index === 2, checks }, readAt, sourceChangedAt: null }).kind, "accepted");
+  });
+}
+
+void test("started PR rows carry current checks and age out while completed delivery and the reducer stay the same", (context) => {
+  const { store, register, read, call } = harness(context, SEEDED);
+  const registered = register(registration());
+  assert.equal(registered.type, "tracked-work.registered");
+  const active = { id: "CAI-1", title: "In review", open: true, started: true, minute: 1 };
+  const done = { id: "CAI-2", title: "Delivered", open: false, minute: 2 };
+  seed(store, [active, done], new Map([[done.id, ["trig-point/cairn#19"]]]));
+  const item = store.item(registered.itemId)!;
+  const reduced = () => deriveTrackedWork({ item, evidence: loadItemEvidence(store, item), evaluatedAt: Date.parse("2026-12-06T10:00:00.000Z"), policy: policy.derive });
+  const page = () => {
+    const reply = read();
+    assert.equal(reply.type, "tracked-work.page.snapshot");
+    const decoded = decodeTrackedWorkPage(reply.page);
+    assert.ok(decoded.ok && decoded.value.selection.kind === "project");
+    return decoded.value.selection.detail;
+  };
+  const baseline = { delivery: page().pullRequests, result: reduced() };
+  const open = { connectionId: "linear", externalId: active.id };
+  writeStartedPrs(store, open, "trig-point/cairn", ["pending", "failed", "none", "no-access"]);
+  const detail = page();
+  assert.deepEqual({ delivery: detail.pullRequests, result: reduced() }, baseline);
+  assert.deepEqual(detail.members?.map(({ stage }) => stage), ["not-done", "merged"]);
+  assert.deepEqual(detail.members?.[0]?.pullRequests?.map(({ checks, draft }) => [checks, draft]), [["failed", false], ["pending", false], ["none", true]]);
+  assert.equal(detail.members?.[1]?.pullRequests, undefined);
+  assert.deepEqual(detail.noAccess, ["trig-point"]);
+  assert.equal(detail.failedReads, undefined);
+  const request = JSON.stringify({ directors: { scope: "all" }, project: registered.itemId });
+  assert.equal(summaryOf(call("tracked-work.summary.get", request)).sources.github.state, "partial");
+  seed(store, [{ ...active, started: false }, done], new Map([[done.id, ["trig-point/cairn#19"]]]));
+  assert.equal(page().members?.[0]?.pullRequests, undefined);
+  seed(store, [active, done], new Map([[done.id, ["trig-point/cairn#19"]]]));
+  writeStartedPrs(store, open, "trig-point/cairn", ["pending", "failed"], true);
+  assert.deepEqual(page().members?.[0]?.pullRequests?.map(({ checks }) => checks), ["unknown", "unknown"]);
+  writeStartedPrs(store, open, "trig-point/cairn", []);
+  assert.equal(page().members?.[0]?.pullRequests, undefined);
+});
+
+void test("both summary byte limits trim started PR rows before dropping a project", (context) => {
+  for (const frameLimit of [false, true]) {
+    const { store, register, call, read } = harness(context, SEEDED);
+    const registered = register(registration());
+    assert.equal(registered.type, "tracked-work.registered");
+    const members = Array.from({ length: frameLimit ? 160 : 450 }, (_, index) =>
+      ({ id: `CAI-${index + 1}`, title: frameLimit ? '"'.repeat(550) : "A".repeat(400), open: true, started: true, minute: 1 }));
+    seed(store, members);
+    const request = JSON.stringify({ directors: { scope: "all" }, project: registered.itemId });
+    const getSummary = () => call("tracked-work.summary.get", request, operator, MAX_REQUEST_ID);
+    const baseline = summaryOf(getSummary());
+    assert.equal(baseline.selection.kind, "project");
+    for (const { id } of members) writeStartedPrs(store, { connectionId: "linear", externalId: id }, frameLimit ? "trig-point/cairn" : `trig-point/${"r".repeat(100)}`, ["pending", "failed", "none"]);
+    const full = read();
+    assert.equal(full.type, "tracked-work.page.snapshot");
+    const decoded = decodeTrackedWorkPage(full.page);
+    assert.ok(decoded.ok && decoded.value.selection.kind === "project");
+    const candidate = JSON.stringify({ ...baseline, selection: { kind: "project", detail: { ...baseline.selection.detail, members: decoded.value.selection.detail.members } } });
+    assert.equal(bytes(candidate) > TRACKED_WORK_SUMMARY_MAX_BYTES, !frameLimit, `untrimmed payload: ${bytes(candidate)}`);
+    if (frameLimit) assert.ok(bytes(JSON.stringify({ ...getSummary(), summary: candidate })) > TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES);
+    const reply = getSummary();
+    const summary = summaryOf(reply);
+    assert.equal(summary.selection.kind, "project");
+    assert.equal(summary.selection.detail.members?.length, members.length);
+    assert.ok(innerOf(reply) <= TRACKED_WORK_SUMMARY_MAX_BYTES && bytes(JSON.stringify(reply)) <= TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES);
+    context.diagnostic(`${frameLimit ? "frame" : "payload"} control: ${bytes(candidate)} untrimmed payload bytes, ${innerOf(reply)} payload and ${bytes(JSON.stringify(reply))} frame bytes after trimming`);
+    const kept = summary.selection.detail.members?.flatMap(({ pullRequests }) => pullRequests ? [pullRequests] : []) ?? [];
+    assert.ok(kept.length > 0 && kept.some((rows) => rows.length < 3));
+    assert.ok(kept.every((rows) => rows[0]?.checks === "failed"));
+  }
+});
+
 function sliceOf(reply: Reply): TrackedWorkSlice["result"] {
   assert.equal(reply.type, "tracked-work.slice.snapshot", JSON.stringify(reply).slice(0, 300));
   const decoded = reply.type === "tracked-work.slice.snapshot" ? decodeTrackedWorkSlice(reply.slice) : assert.fail();

@@ -12,17 +12,18 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import type { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
-import { LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
+import { dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, SWEEP_TICKS_PER_INTERVAL } from "./tracked-work-limits.ts";
+import { GITHUB_NO_ACCESS, LINK_SWEEP_MS, PULL_REQUEST_REF, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { KeelNotices, type KeelNoticeOptions, type KeelNoticePass } from "./tracked-work-keel-notices.ts";
 import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { confirmFailure, confirmedPrStatus, openLinksFor, startedMembers } from "./tracked-work-pr-status.ts";
 import { deriveTrackedWork, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readKeelFile" | "accessDecision">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -50,6 +51,8 @@ type FollowUp = Readonly<{ request: RefreshRequest; key: string; dueAt: number }
 type InFlight = Readonly<{ targeted: boolean; done: Promise<void> }>;
 
 const LINK_BATCH = 10;
+type StartedSchedule = { cancel: () => void; pending?: number; running?: boolean };
+const OPEN_LINKS_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "hourly-request-budget", "hourly-points-budget", "rate-limited"]);
 /** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
 const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
 // An item on a connection no longer configured is never read again, so its last reads are never called stale.
@@ -63,6 +66,10 @@ const addCost = (left: ReadCost, right: ReadCost): ReadCost =>
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
 const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+
+function statusSlotAt(scheduledAt: number, observedAt: number): number {
+  return scheduledAt + Math.floor(Math.max(0, observedAt - scheduledAt) / PR_STATUS_INTERVAL_MS) * PR_STATUS_INTERVAL_MS;
+}
 
 function scheduleUnref(delayMs: number, callback: () => void): () => void {
   const handle = setTimeout(callback, delayMs);
@@ -109,6 +116,9 @@ export class TrackedWorkRefresher {
   readonly #background = new Set<Promise<void>>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
+  readonly #startedSchedules = new Map<string, StartedSchedule>();
+  readonly #linkTicks = new Map<string, number>();
+  readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
@@ -167,6 +177,7 @@ export class TrackedWorkRefresher {
     this.#sweepCancel?.();
     this.#sweepCancel = undefined;
     this.#armSweep();
+    this.#armStarted();
     for (const connectionId of new Set([...added.map(([connectionId]) => connectionId), ...replaced])) void this.#queuePass(connectionId);
     if (waited) this.#spawn(this.#pass(() => this.#store.listItems().filter((item) => !known.has(item.projectRef.connectionId) && !next.has(item.projectRef.connectionId)), []));
   }
@@ -177,6 +188,7 @@ export class TrackedWorkRefresher {
    */
   async hold(connectionId: string): Promise<void> {
     this.#held.add(connectionId);
+    this.#armStarted();
     const reads = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).flatMap((item) => {
       this.#cancels.get(item.itemId)?.abort();
       const running = this.#inFlight.get(item.itemId);
@@ -187,6 +199,7 @@ export class TrackedWorkRefresher {
 
   release(connectionId: string): void {
     this.#held.delete(connectionId);
+    this.#armStarted();
   }
 
   /** One pass over the connection's items, after its earlier queued pass; a removed connection's pass sends nothing and records its items as unknown. */
@@ -238,9 +251,11 @@ export class TrackedWorkRefresher {
     return this.#track(itemId, false, (signal) => this.#read(item, signal, notices));
   }
 
-  /** Stops the item's read in flight, if any, before its next send or write. */
+  /** Stops the item's timer and aborts its read before the next send or write. */
   cancelItem(itemId: string): void {
     this.#cancels.get(itemId)?.abort();
+    this.#startedSchedules.get(itemId)?.cancel();
+    this.#startedSchedules.delete(itemId);
   }
 
   /** Resolves once every read and follow-up in flight has ended. */
@@ -254,7 +269,9 @@ export class TrackedWorkRefresher {
   async stop(): Promise<void> {
     this.#shutdown.abort();
     for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel]) cancel?.();
+    for (const { cancel } of this.#startedSchedules.values()) cancel();
     this.#timers.clear();
+    this.#startedSchedules.clear();
     await this.idle();
   }
 
@@ -442,6 +459,7 @@ export class TrackedWorkRefresher {
 
   /** One timer for the earliest wait that has not ended, reset after every read so a finishing read cannot block it. */
   #rearm(): void {
+    this.#armStarted();
     this.#wakeCancel?.();
     this.#wakeCancel = undefined;
     if (this.#shutdown.signal.aborted || this.#passing.size > 0) return;
@@ -468,6 +486,7 @@ export class TrackedWorkRefresher {
       await step(named("project", "membership"), async () => {
         const read = await this.#readMembership(item, signal, this.#quota?.headroom() ?? undefined);
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
+        if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
       });
       // One batch is one budgeted read; only its keys are charged, so members past ten wait for the next follow-up.
       const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LINK_BATCH);
@@ -480,6 +499,7 @@ export class TrackedWorkRefresher {
   }
 
   async #read(item: TrackedItem, signal: AbortSignal, notices?: KeelNoticePass): Promise<void> {
+    const passAt = this.#now().getTime();
     this.#ledger.poll(item.itemId);
     this.#suppressed.delete(item.itemId);
     const ref = item.projectRef;
@@ -491,7 +511,13 @@ export class TrackedWorkRefresher {
       this.#log(ref, membership.outcome, spent);
       // A connection that is gone sends nothing, not even to GitHub.
       if (driver !== undefined) await this.#readKeel(item, signal);
-      if (driver !== undefined && stored) await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
+      if (driver !== undefined && stored) {
+        await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
+        if (this.#merges !== undefined) {
+          await this.#readOpenLinks(item, driver, signal);
+          await this.#readStatuses(item, signal, passAt, true);
+        }
+      }
     }
     this.#evaluate(item.itemId, notices);
   }
@@ -758,6 +784,117 @@ export class TrackedWorkRefresher {
       }
     }
     return completed;
+  }
+
+  #started(item: TrackedItem): ExternalRef[] {
+    return startedMembers(this.#store.readObservation(item.projectRef, { role: "membership" }));
+  }
+
+  #startedPrs(item: TrackedItem): ExternalRef[] {
+    return [...new Map(this.#started(item).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), prRef] as const))).values()];
+  }
+
+  #armStarted(): void {
+    if (this.#shutdown.signal.aborted || this.#merges === undefined) return;
+    const active = new Set<string>();
+    for (const item of this.#store.listItems()) {
+      const { itemId, projectRef: { connectionId } } = item;
+      if (this.#held.has(connectionId) || this.#driverOf(connectionId) === undefined || this.#started(item).length === 0) continue;
+      active.add(itemId);
+      if (this.#startedSchedules.has(itemId)) continue;
+      const schedule = { cancel: () => {} };
+      this.#startedSchedules.set(itemId, schedule);
+      this.#armStartedTick(item, schedule, this.#now().getTime() + PR_STATUS_INTERVAL_MS);
+    }
+    for (const [itemId, schedule] of this.#startedSchedules) if (!active.has(itemId)) {
+      schedule.cancel();
+      this.#startedSchedules.delete(itemId);
+    }
+  }
+
+  #armStartedTick(item: TrackedItem, schedule: StartedSchedule, scheduledAt: number): void {
+    schedule.cancel = this.#schedule(scheduledAt - this.#now().getTime(), () => {
+      if (this.#startedSchedules.get(item.itemId) !== schedule) return;
+      const tickAt = statusSlotAt(scheduledAt, this.#now().getTime());
+      this.#armStartedTick(item, schedule, tickAt + PR_STATUS_INTERVAL_MS);
+      schedule.pending = tickAt;
+      if (!schedule.running) this.#spawn(this.#readStarted(item, schedule));
+    });
+  }
+
+  async #readStarted(item: TrackedItem, schedule: StartedSchedule): Promise<void> {
+    const { itemId, projectRef: { connectionId } } = item;
+    schedule.running = true;
+    try {
+      while (schedule.pending !== undefined && this.#startedSchedules.get(itemId) === schedule) {
+        const running = this.#inFlight.get(itemId);
+        if (running !== undefined) {
+          await running.done;
+          continue;
+        }
+        const driver = this.#driverOf(connectionId);
+        if (driver === undefined || this.#store.item(itemId) === undefined) return;
+        const tickAt = schedule.pending;
+        delete schedule.pending;
+        await this.#track(itemId, true, async (signal) => {
+          await this.#readOpenLinks(item, driver, signal, tickAt);
+          await this.#readStatuses(item, signal, tickAt);
+        });
+      }
+    } finally {
+      delete schedule.running;
+    }
+  }
+
+  async #readOpenLinks(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal, scheduledAt?: number): Promise<void> {
+    if (this.#quota === undefined || this.#linksBlocked(item)) return;
+    const tickAt = scheduledAt ?? this.#now().getTime();
+    const due = this.#started(item).filter((issue) => dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), OPEN_LINKS_INTERVAL_MS)
+      && (scheduledAt !== undefined || !("latest" in this.#store.readObservation(issue, { role: "open-links" }))));
+    for (let index = 0; index < due.length; index += LINK_BATCH) {
+      if (signal.aborted || this.#quota.headroom() !== null) return;
+      const batch = due.slice(index, index + LINK_BATCH);
+      const startedAt = this.#now().toISOString();
+      const reads = await driver.readLinks(batch.map(({ externalId }) => externalId), signal, true);
+      if (signal.aborted) return;
+      if (reads.cost.requests === 0) continue;
+      for (const issue of batch) {
+        const result = reads.get(issue.externalId);
+        if (result === undefined || (result.outcome === "failed" && OPEN_LINKS_REFUSALS.has(result.failure))) continue;
+        this.#linkTicks.set(refKey(issue), tickAt);
+        const begun = this.#begin(issue, { role: "open-links" }, startedAt, item.itemId);
+        if (begun.kind === "begun") this.#commit(begun.ticket, result);
+      }
+    }
+  }
+
+  async #readStatuses(item: TrackedItem, signal: AbortSignal, scheduledAt: number, closed = false): Promise<void> {
+    if (this.#merges === undefined || signal.aborted) return;
+    const startedAt = this.#now().toISOString();
+    const rows = this.#startedPrs(item).map((ref) => ({ ref, key: refKey(ref), row: this.#store.readObservation(ref, { role: "pr-status" }) }));
+    const due = rows.filter(({ key, row }) => {
+      const state = confirmedPrStatus(row)?.snapshot.state;
+      if (state === "merged" || (state === "closed") !== closed) return false;
+      const last = this.#statusTicks.get(key);
+      const interval = Math.min(PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_INTERVAL_MS * 2 ** (last?.failures ?? 0));
+      return (closed && !last?.failures) || dueOnTick(scheduledAt, last?.scheduledAt, interval);
+    });
+    if (due.length === 0) return;
+    const { reads } = await this.#merges.readPrStatuses(due.map(({ ref }) => ref), signal);
+    if (signal.aborted) return;
+    const confirmationTick = closed ? undefined : scheduledAt;
+    for (const { ref, key, row } of due) {
+      const read = reads.get(key);
+      if (read === undefined) continue;
+      const { result, sent } = read;
+      if (!sent && (result.outcome !== "failed" || result.failure !== GITHUB_NO_ACCESS
+        || ("latest" in row && row.latest.failure === GITHUB_NO_ACCESS))) continue;
+      const failures = result.outcome === "failed" ? Math.min(PR_STATUS_MAX_FAILURES, (this.#statusTicks.get(key)?.failures ?? 0) + 1) : 0;
+      if (sent) this.#statusTicks.set(key, { scheduledAt, failures });
+      if (result.outcome === "failed") this.#diagnostics(`Tracked work: PR status ${ref.externalId}: ${result.failure}.`);
+      const begun = this.#begin(ref, { role: "pr-status" }, startedAt, item.itemId);
+      if (begun.kind === "begun") this.#commit(begun.ticket, confirmFailure(result, row, confirmationTick));
+    }
   }
 
   /** What the store did with the result; a busy store answers `dropped`, and a schema-rejected snapshot lands as failed and answers `snapshot-rejected`. */

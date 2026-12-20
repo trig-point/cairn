@@ -376,6 +376,31 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
     [["1.1", "done", undefined], ["1.3", "waiting", undefined], ["1.4", "waiting", undefined]]);
 });
 
+void test("open PRs rank ahead of closed PRs at the started member's row cap", () => {
+  const active = member("CAI-1", "doing");
+  const repositoryRef = ref("trig-point/cairn", "github");
+  const reads = [1, 2, 3, 4].map((number) => ({
+    prRef: ref(`trig-point/cairn#${number}`, "github"),
+    row: row<"pr-status">({ role: "pr-status" }, { repositoryRef, state: number === 4 ? "open" : "closed",
+      draft: number === 4, checks: "none", headOid: "a".repeat(40) }),
+  }));
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence([active]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), reads]]) });
+  assert.deepEqual(detail(built).members?.[0]?.pullRequests?.map(({ state }) => state), ["open", "closed", "closed"]);
+});
+
+void test("a confirmed draft PR counts as work for the keel warning", () => {
+  const members = [member("CAI-1", "done"), member("CAI-2", "doing")];
+  const prRef = ref("trig-point/cairn#1", "github");
+  const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"),
+    state: "open", draft: true, checks: "none", headOid: "a".repeat(40) });
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true,
+    startedPrReads: new Map([[JSON.stringify(["linear", "CAI-2"]), [{ prRef, row: status }]]]) });
+  const task = detail(built).keel?.tasks.find(({ task }) => task === "1.2");
+  assert.deepEqual([task?.state, task?.warning], ["in-flight", undefined]);
+});
+
 void test("CAI-6173: with lane data unknown, a started task keeps the open-prerequisite warning and drops no-lane-or-pr", () => {
   assert.deepEqual(warningOf([member("CAI-1", "todo"), member("CAI-2", "doing")], [], false), ["in-flight", { reason: "open-prerequisite", tasks: ["1.1"] }]);
   assert.deepEqual(warningOf([member("CAI-1", "done"), member("CAI-2", "doing")], [], false), ["in-flight", undefined]);

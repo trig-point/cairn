@@ -13,6 +13,7 @@ import {
   KEEL_TASK_TEXT_MAX,
   KEEL_TASK_TITLE_MAX,
   mergeSnapshotSchema,
+  prStatusFields,
   registrationSchema,
   scopeKey,
   workflowCategorySchema,
@@ -182,6 +183,13 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+export const MAX_MEMBER_PULL_REQUESTS = 3;
+const memberPullRequestSchema = prStatusFields.extend({
+  prRef: externalRefSchema,
+  name: label(200),
+  url: webLink.nullable(),
+}).strict();
+
 const memberSchema = zod.object({
   issueRef: externalRefSchema,
   identifier: label(200),
@@ -193,6 +201,7 @@ const memberSchema = zod.object({
   /** Pending: a read the stage needs has not confirmed yet. Unknown: a confirmed read left it unreadable. */
   stage: zod.enum(["not-done", "completed-not-merged", "merged", "done-without-pr", "pending", "unknown"]),
   completedAt: timestamp.nullable(),
+  pullRequests: zod.array(memberPullRequestSchema).min(1).max(MAX_MEMBER_PULL_REQUESTS).optional(),
   /** Open blockers in input order. A blocker in another project may lack its title, project and link. */
   blockedBy: zod.array(zod.object({
     issueRef: externalRefSchema,
@@ -424,9 +433,9 @@ type CurrentRead = Readonly<{ role: PageRole; observation: Observation<PageRole>
  * PR those links confirm. Rows under any other scope, such as a removed member's, are never counted. An item whose
  * project read confirmed it gone counts only that read.
  */
-export function deriveSourceStatuses(evidence: SourceEvidence, freshness: SourceFreshness): SourceStatuses {
+export function deriveSourceStatuses(evidence: SourceEvidence, freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[] = []): SourceStatuses {
   const reads = currentReads(evidence);
-  const statusFor = (source: PageSource) => statusOf(reads.filter((read) => sourceOf(read.role) === source), freshness);
+  const statusFor = (source: PageSource) => statusOf(reads.filter((read) => sourceOf(read.role) === source), freshness, source === "github" ? prStatuses : []);
   return { linear: statusFor("linear"), github: statusFor("github") };
 }
 
@@ -489,28 +498,34 @@ function isFailedRead({ role, observation }: CurrentRead): boolean {
   return role !== "keel" || observation.latest.failure !== KEEL_NOT_FOUND || observation.lastGood !== null;
 }
 
-function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness): SourceStatus {
+function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[]): SourceStatus {
   let failedOrUnread = 0;
   let failed = 0;
   let oldestAgingAt: string | null = null;
   let oldestConfirmedAt: string | null = null;
   let stale = false;
   const older = (candidate: string, current: string | null) => (current === null || Date.parse(candidate) < Date.parse(current) ? candidate : current);
-  for (const read of reads) {
-    const { observation } = read;
+  const pageReads = reads.map((read) => ({
+    observation: read.observation,
+    failed: isFailedRead(read), final: isFinalMerge(read),
+    staleAfterMs: read.staleAfterMs === undefined ? freshness.staleAfterMs[read.role] : read.staleAfterMs,
+  }));
+  const statusReads = prStatuses.flatMap((observation) => "latest" in observation
+    ? [{ observation, failed: observation.latest.outcome === "failed", final: observation.confirmed?.snapshot?.state === "merged", staleAfterMs: null }]
+    : []);
+  for (const { observation, failed: readFailed, final, staleAfterMs } of [...pageReads, ...statusReads]) {
     if (!("latest" in observation)) {
       failedOrUnread += 1;
       continue;
     }
-    if (isFailedRead(read)) {
+    if (readFailed) {
       failedOrUnread += 1;
       failed += 1;
     }
     const confirmedAt = observation.confirmed?.readAt;
     if (confirmedAt === undefined) continue;
     oldestConfirmedAt = older(confirmedAt, oldestConfirmedAt);
-    const staleAfterMs = read.staleAfterMs === undefined ? freshness.staleAfterMs[read.role] : read.staleAfterMs;
-    if (isFinalMerge(read)) continue;
+    if (final) continue;
     oldestAgingAt = older(confirmedAt, oldestAgingAt);
     if (staleAfterMs !== null && freshness.now - Date.parse(confirmedAt) > staleAfterMs) stale = true;
   }

@@ -12,13 +12,16 @@ import {
   TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type FreeLanes,
   type PageCodecResult,
+  type TrackedWorkPage,
   type TrackedWorkPageRequest,
+  type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type SliceDraft } from "./tracked-work-page.ts";
+import { loadStartedPrReads } from "./tracked-work-pr-status.ts";
 import { claimsFromRoster, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -71,6 +74,39 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
 }
 
 type Reply = Parameters<RouterHandlerContext["send"]>[0];
+
+function fitSummaryPrRows(page: TrackedWorkPage | TrackedWorkSummary, encode: (value: unknown) => PageCodecResult<Reply>): PageCodecResult<Reply> | undefined {
+  if (page.selection.kind !== "project") return undefined;
+  const { detail } = page.selection;
+  const members = detail.members;
+  if (members === null) return undefined;
+  const candidates = members.flatMap(({ pullRequests }, index) => (pullRequests ?? []).map((_row, rank) => ({ index, rank })));
+  if (candidates.length === 0) return undefined;
+  candidates.sort((left, right) => left.rank - right.rank || left.index - right.index);
+  const trim = (count: number) => {
+    const byMember = new Map<number, number>();
+    for (const { index } of candidates.slice(0, count)) byMember.set(index, (byMember.get(index) ?? 0) + 1);
+    const trimmed = members.map(({ pullRequests, ...member }, index) => {
+      const keep = byMember.get(index);
+      return keep === undefined ? member : { ...member, pullRequests: pullRequests!.slice(0, keep) };
+    });
+    return encode({ ...page, selection: { kind: "project", detail: { ...detail, members: trimmed } } });
+  };
+  let encoded = trim(0);
+  if (!encoded.ok) return encoded;
+  let low = 0;
+  let high = candidates.length;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    const attempt = trim(middle);
+    if (attempt.ok) {
+      low = middle;
+      encoded = attempt;
+    } else high = middle;
+  }
+  return encoded;
+}
+
 const refuse = (requestId: string, code: ErrorMessage["code"], message: string, fieldPath?: string): Reply =>
   ({ type: "error", requestId, code, message, ...(fieldPath === undefined ? {} : { fieldPath }) });
 
@@ -265,6 +301,7 @@ export function createTrackedWorkDispositions(
         request, evaluatedAt: now(), items, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
         claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
         lostAttempts: store.lostAttempts(),
+        startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
         ...asks === undefined ? {} : { asks },
       };
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
@@ -280,6 +317,9 @@ export function createTrackedWorkDispositions(
           : { ok: true, value: reply };
       };
       let encoded = encode(page);
+      if (summary && !encoded.ok && encoded.failure === "too-large") {
+        encoded = fitSummaryPrRows(page, encode) ?? encoded;
+      }
       if (!encoded.ok && encoded.failure === "too-large" && page.selection.kind === "project") {
         const { itemId } = page.selection.detail;
         diagnostics(`Tracked work ${summary ? "summary" : "page"} for item ${itemId} was too large (${encoded.detail}); trying it without its body.`);

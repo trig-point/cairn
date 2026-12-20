@@ -28,7 +28,7 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
-type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null };
+type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; keepReserve?: boolean };
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
 type CommentRead = Readonly<{ outcome: "read"; comments: readonly Fields[] }> | Readonly<{ outcome: "not-read" | "truncated" }>;
@@ -665,7 +665,7 @@ export class LinearDriver implements TrackerDriver {
   static #admit(quota: LinearQuota, session: Session): Spend {
     if (session.refusal === null && ++session.requests > (session.uncounted ? Math.min(session.budget, UNCOUNTED_REQUEST_CEILING) : session.budget)) session.refusal = "request-budget";
     if (session.refusal !== null) throw new ReadFailure(session.refusal);
-    const admission = quota.admit();
+    const admission = quota.admit(session.keepReserve);
     if ("refusal" in admission) {
       session.refusal = admission.refusal;
       throw new ReadFailure(admission.refusal);
@@ -744,7 +744,7 @@ export class LinearDriver implements TrackerDriver {
    * Reads each issue's PR links from every attachment page, generic attachments included. Linear keeps no change
    * time for an issue's attachment set (a removal leaves no row), so the source time is the store's null.
    */
-  async readLinks(issueIds: readonly string[], signal: AbortSignal): Promise<LinkReads> {
+  async readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve = false): Promise<LinkReads> {
     const results = new Map<string, RefreshResult<"links">>();
     const failed = (error: unknown): RefreshResult<"links"> => ({
       outcome: "failed",
@@ -753,7 +753,7 @@ export class LinearDriver implements TrackerDriver {
     });
     let session: Session;
     try {
-      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null };
+      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve };
     } catch (error) {
       for (const id of issueIds) results.set(id, failed(error));
       return Object.assign(results, { cost: costOf(undefined) });
