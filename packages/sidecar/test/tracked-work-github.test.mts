@@ -75,6 +75,45 @@ const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>,
   return { terminal, result };
 };
 
+void test("the PR status query separates rollup errors and unusable heads from malformed pulls", async () => {
+  const oid = "a".repeat(40);
+  const cases: readonly [unknown, string | null, unknown, unknown, unknown, string][] = [
+    [{ state: "PENDING" }, null, oid, "OPEN", false, "pending"],
+    [{ state: "EXPECTED" }, null, oid, "OPEN", false, "pending"],
+    [{ state: "FAILURE" }, null, oid, "OPEN", false, "failed"],
+    [{ state: "ERROR" }, null, oid, "OPEN", false, "failed"],
+    [{ state: "SUCCESS" }, null, oid, "OPEN", false, "passed"],
+    [null, null, oid, "OPEN", true, "none"],
+    [null, "statusCheckRollup", oid, "OPEN", false, "unknown"],
+    [{ state: "NEW_VALUE" }, null, oid, "OPEN", false, "unknown"],
+    [{ state: "SUCCESS" }, null, "b".repeat(40), "OPEN", false, "unknown"],
+    [null, null, null, "OPEN", false, "malformed-response"],
+    [null, null, oid, "DRAFT", false, "malformed-response"],
+    [null, null, oid, "OPEN", "yes", "malformed-response"],
+    [null, null, null, "CLOSED", false, "unknown"],
+    [null, null, null, "MERGED", false, "unknown"],
+  ];
+  for (const [rollup, fieldError, head, state, draft, expected] of cases) {
+    const { reader, calls, clock } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(pull(body), { state, isDraft: draft, headRefOid: oid, commits: {
+        nodes: head === null ? [] : [{ commit: { oid: head, statusCheckRollup: rollup } }],
+      } });
+      if (fieldError !== null) body.errors = [{ type: "FORBIDDEN", message: "No access to checks", path: ["pr0", "pullRequest", "commits", "nodes", "0", "commit", fieldError] }];
+      return body;
+    })) });
+    clock.now += 59 * 60_000;
+    const target = cairn(2710);
+    const { reads } = await reader.readPrStatuses([target], new AbortController().signal);
+    assert.match(calls[0]!.query, /statusCheckRollup/);
+    assert.doesNotMatch(calls[0]!.query, /mergeCommit/);
+    const { result } = reads.get(refKey(target))!;
+    assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome === "failed" ? result.failure : result.outcome, expected);
+    if (result.outcome === "read") assert.equal(result.snapshot.draft, draft);
+    clock.now += 60_000;
+    assert.equal((await reader.readPrStatuses([target], new AbortController().signal)).sends.length, 1, "a learned window permits a fresh probe at reset");
+  }
+});
+
 void test("one aliased call reads a merged, an open, a closed and a missing PR, with the delivered revision and GitHub's own times", async () => {
   const { read, calls } = setup();
   const result = await read([cairn(2708), cairn(2710), cairn(2660), cairn(99999999)]);
@@ -226,6 +265,23 @@ void test("the points share of each reply's own limit bounds the sends by measur
   assert.equal(rolled.calls.length, 3);
 });
 
+void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {
+  const { reader, read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+    const head = "a".repeat(40);
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: {
+      nodes: [{ commit: { oid: head, statusCheckRollup: { state: "SUCCESS" } } }],
+    } });
+    return body;
+  }, { cost: 51 })) });
+  const target = cairn(2710);
+  const results = await reader.readPrStatuses([target], new AbortController().signal);
+  assert.equal(results.reads.get(refKey(target))?.result.outcome, "read");
+  const refused = await reader.readPrStatuses([target], new AbortController().signal);
+  assert.equal(refused.sends.length, 0, "status must stay under its 100-point sub-cap");
+  assert.equal(outcomeOf(await read([target]), target).result.outcome, "read");
+  assert.equal(calls.length, 2);
+});
+
 const limits: readonly (readonly [string, () => Response, number])[] = [
   ["a 429 with Retry-After", () => new Response("{}", { status: 429, headers: { "retry-after": "120" } }), 120_000],
   ["a rate-limit error inside a 200 reply", () => Response.json({ data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }), SECONDARY_LIMIT_MINIMUM_MS],
@@ -285,6 +341,20 @@ void test("a reply without the token's limit allows a single probe call per owne
   const unknown = setup({ respond: (call) => Response.json(answer(call, (body) => { delete body.data.rateLimit; return body; })), caps: { aliasesPerCall: 1 } });
   await unknown.read(refs);
   assert.equal(unknown.calls.length, 1);
+});
+
+void test("a status probe may retry after a 503 or a reply with an expired reset", async () => {
+  const calls: number[] = [];
+  for (const reject of [true, false]) {
+    const mock = setup({ respond: (call, count) => count === 1 && reject ? new Response(null, { status: 503 })
+      : Response.json(answer(call, undefined, { resetAt: new Date(START - 1).toISOString() })) });
+    const read = () => mock.reader.readPrStatuses([cairn(2710)], new AbortController().signal);
+    await read();
+    mock.clock.now += 4 * 60_000;
+    await read();
+    calls.push(mock.calls.length);
+  }
+  assert.deepEqual(calls, [2, 2], "503 and expired-window probes both retry");
 });
 
 void test("a known-window read queued behind another sends nothing once its owner's window has reset", async () => {
