@@ -307,6 +307,10 @@ function HarnessVersions({ harness }: { readonly harness: HarnessView }): React.
         <h3 className="m-0 text-step-0 font-semibold" id="fleet-settings-versions-heading">Versions</h3>
         {harness.stale ? <StateLabel text="Stale" /> : null}
       </div>
+      <div className="grid gap-1 text-step--1 text-ink-3">
+        <p className="m-0">Pane readings use the default pane in the spawn root.</p>
+        <p className="m-0">Each lane’s launch check confirms its CLI.</p>
+      </div>
       <ul className="m-0 grid list-none gap-2 p-0" data-harness-versions="">
         {harness.rows.map((row) => (
           <li className="grid gap-1 border-t border-border pt-2" key={row.label}>
@@ -317,6 +321,24 @@ function HarnessVersions({ harness }: { readonly harness: HarnessView }): React.
                 : <StateLabel text={row.stateLabel} />}
             </div>
             <span className="break-all font-mono text-step--1 text-ink">{row.value}</span>
+            {row.cli === undefined ? null : (
+              <div className="grid gap-1 text-step--1 text-ink-3">
+                <span>{row.cli.source}</span>
+                {row.cli.path === undefined ? null : <span className="break-all font-mono">{row.cli.path}</span>}
+                <span>{row.cli.alternatesLabel}</span>
+                {row.cli.alternates.length === 0 ? null : (
+                  <ul className="m-0 grid list-none gap-1 p-0">
+                    {row.cli.alternates.map((copy) => (
+                      <li className="flex flex-wrap gap-x-2" key={copy.path}>
+                        <span className="break-all font-mono">{copy.path}</span>
+                        <span>{copy.version}</span>
+                        <span>{copy.origin}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {row.note === undefined ? null : <span className="text-step--1 text-ink-3">{row.note}</span>}
           </li>
         ))}

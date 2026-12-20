@@ -29,14 +29,8 @@ export function deriveHarnessStatuses(snapshot: HarnessSnapshot): ReadonlyMap<st
   const statuses = new Map<string, HarnessStatusField>();
   for (const [nodeId, { available, reading }] of snapshot.machines) {
     const report = reading?.report;
-    let browserReport: HarnessStatusField["report"] = null;
-    if (report !== undefined) {
-      const { muse, ...publicFields } = report;
-      void muse;
-      browserReport = structuredClone(publicFields);
-    }
     statuses.set(nodeId, {
-      report: browserReport,
+      report: report === undefined ? null : structuredClone(report),
       freshness: available ? reading?.freshness ?? "current" : "stale",
       drift: classifyHarness(reference, report),
     });
