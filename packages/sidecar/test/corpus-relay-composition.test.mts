@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import {
   CONNECTOR_PROTOCOL_VERSION,
@@ -24,6 +24,9 @@ import { openUplinkSocket } from "./connector-uplink-harness.mts";
 import { awaitUplinkOperation } from "./connector-uplink-test-deadline.mts";
 import { closeWebSocket } from "./helpers.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 const LOCAL_NODE_ID = "node-host";
 const CANONICAL_NODE_ID = "node-canonical";

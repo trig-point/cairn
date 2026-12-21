@@ -70,7 +70,7 @@ void test("a run killed while a file hangs leaves that file named in the report"
   writeFileSync(join(directory, "hangs.test.mts"), "import test from 'node:test';\nsetInterval(() => {}, 60_000);\ntest('hangs', () => new Promise(() => {}));\n");
   const child = spawn(process.execPath, [
     "--test", "--test-concurrency=1", ...reporterArguments, "finishes.test.mts", "hangs.test.mts",
-  ], { cwd: directory, env: childEnvironment(directory), detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  ], { cwd: directory, env: childEnvironment(directory), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   context.after(() => {
     if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
       if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });

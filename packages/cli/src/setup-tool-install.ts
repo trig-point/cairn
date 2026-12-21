@@ -3,13 +3,13 @@ import { constants } from "node:fs";
 import { access, chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { ownershipBefore } from "@cairn/contract/install-receipt";
 import { recordInstallWrite } from "./install-receipt-writes.ts";
-import { HERDR_DIRECTORY, HERDR_RELEASE, HERDR_VERSION, herdrAsset, SetupToolConflict, type SetupTool, type SetupToolContext } from "./setup-tool-spec.ts";
+import { CLOUDFLARED_RELEASE, cloudflaredAsset, HERDR_DIRECTORY, HERDR_RELEASE, HERDR_VERSION, herdrAsset, SetupToolConflict, type SetupTool, type SetupToolContext } from "./setup-tool-spec.ts";
 import { exposeToolDirectory, hasCode, quotePowerShell, runToolPowerShell, runToolProgram, setupSite, toolPaths, toolShellProfile } from "./setup-tool-platform.ts";
 import { OutsideCommandFailure, runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 class ToolDownloadRetry extends Error {}
 
-async function downloadBytes(context: SetupToolContext, url: string, sha256?: string): Promise<Buffer> {
+async function downloadBytes(context: SetupToolContext, url: string, sha256: string): Promise<Buffer> {
   const result = await runOutsideCommand(context, { tool: "download", arguments: [url], kind: "network",
     retry: (cause) => cause instanceof ToolDownloadRetry || cause instanceof TypeError,
     ...(context.downloadDelay === undefined ? {} : { wait: context.downloadDelay }),
@@ -33,7 +33,7 @@ async function downloadBytes(context: SetupToolContext, url: string, sha256?: st
       }
       const bytes = Buffer.concat(chunks);
       if (bytes.length === 0) throw new Error("Tool download empty");
-      if (sha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== sha256) throw new SetupToolConflict("Tool checksum differs");
+      if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new SetupToolConflict("Tool checksum differs");
       record({ exitCode: 0, stderr: "" });
       return bytes;
     } catch (cause) {
@@ -47,7 +47,7 @@ async function downloadBytes(context: SetupToolContext, url: string, sha256?: st
   return result.value;
 }
 
-async function download(context: SetupToolContext, url: string, path: string, sha256?: string): Promise<void> {
+async function download(context: SetupToolContext, url: string, path: string, sha256: string): Promise<void> {
   const bytes = await downloadBytes(context, url, sha256);
   await writeFile(path, bytes, { flag: "wx", mode: 0o700 });
 }
@@ -128,13 +128,9 @@ async function installCloudflared(context: SetupToolContext, staging: string): P
   const target = join(tools, "cloudflared");
   const output = join(staging, "cloudflared");
   await mkdir(output, { mode: 0o700 });
-  const asset = context.platform === "win32" ? "cloudflared-windows-amd64.exe" : `cloudflared-darwin-${context.architecture === "arm64" ? "arm64" : "amd64"}.tgz`;
-  const archive = join(staging, asset);
-  const release = JSON.parse((await downloadBytes(context, "https://api.github.com/repos/cloudflare/cloudflared/releases/latest")).toString("utf8")) as { assets?: { name: string; browser_download_url: string; digest?: string }[] };
-  const selected = release.assets?.find((candidate) => candidate.name === asset);
-  if (selected === undefined || !/^sha256:[a-f0-9]{64}$/u.test(selected.digest ?? "")) throw new SetupToolConflict("cloudflared release checksum is missing");
-  if (!selected.browser_download_url.startsWith("https://github.com/cloudflare/cloudflared/releases/download/")) throw new SetupToolConflict("cloudflared download URL differs");
-  await download(context, selected.browser_download_url, archive, selected.digest!.slice(7));
+  const pin = cloudflaredAsset(context);
+  const archive = join(staging, pin.asset);
+  await download(context, `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_RELEASE}/${pin.asset}`, archive, pin.sha256);
   if (context.platform === "win32") await rename(archive, join(output, "cloudflared.exe"));
   else {
     await runToolProgram(context, "/usr/bin/tar", ["-xzf", archive, "-C", output, "cloudflared"]);

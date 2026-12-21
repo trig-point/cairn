@@ -73,6 +73,10 @@ void test("on Windows a directory that grants another account read is refused be
         calls.push("file check");
         return await Promise.resolve(true);
       },
+      writePrivateFile: async () => {
+        calls.push("write");
+        return await Promise.resolve(true);
+      },
     };
     assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: sharedDirectory }), false);
     assert.deepEqual(calls, [`protect ${directory}`], "the directory is judged first and nothing is written after it fails");
@@ -87,9 +91,33 @@ void test("on Windows a key file that reads back as shared is removed with its t
   const root = await scratch();
   try {
     const path = join(root, "gateway-client-key");
-    const sharedFile = { makePrivateDirectory: async () => await Promise.resolve(true), fileIsPrivate: async () => await Promise.resolve(false) };
+    const sharedFile = { makePrivateDirectory: async () => await Promise.resolve(true), fileIsPrivate: async () => await Promise.resolve(false), writePrivateFile: async (target: string, text: string) => { writeFileSync(target, text, { flag: "wx" }); return await Promise.resolve(true); } };
     assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: sharedFile }), false);
     assert.deepEqual(readdirSync(root), [], "neither the key file nor a temp file is left");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("on Windows the key bytes reach the file only through the private file writer", options, async () => {
+  const root = await scratch();
+  try {
+    const path = join(root, "gateway-client-key");
+    const writes: string[] = [];
+    const recording = {
+      makePrivateDirectory: async () => await Promise.resolve(true),
+      fileIsPrivate: async () => await Promise.resolve(true),
+      writePrivateFile: async (target: string, text: string) => {
+        writes.push(text);
+        writeFileSync(target, text, { flag: "wx" });
+        return await Promise.resolve(true);
+      },
+    };
+    assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: recording }), true);
+    assert.deepEqual(writes, [`${KEY}\n`]);
+    const refusing = { ...recording, writePrivateFile: async () => await Promise.resolve(false) };
+    assert.equal(await writeClientKey(path, KEY, { platform: "win32", windowsPrivacy: refusing }), false);
+    assert.deepEqual(readdirSync(root), [], "a refused private write leaves neither the key nor a temp file");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -136,7 +164,7 @@ void test("a store that cannot be written answers with no fingerprint and leaves
   const root = await scratch();
   try {
     const path = join(root, "gateway-client-key");
-    const shared = { makePrivateDirectory: async () => await Promise.resolve(false), fileIsPrivate: async () => await Promise.resolve(true) };
+    const shared = { makePrivateDirectory: async () => await Promise.resolve(false), fileIsPrivate: async () => await Promise.resolve(true), writePrivateFile: async () => await Promise.resolve(false) };
     const keys = machineGatewayKeys({ nodeId: "alpha", clientKeyPath: path, write: { platform: "win32", windowsPrivacy: shared } });
     assert.equal(await keys.store(KEY), undefined);
     assert.deepEqual(readdirSync(root), []);
