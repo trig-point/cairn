@@ -28,6 +28,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
 - [ ] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
 - [ ] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
+- [ ] 2.17 On windows-latest, the corpus-core "sees an external edit" case passes whatever the clock tick
 
 ## 3. Private replica install-ops migration
 
@@ -77,6 +78,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "2.14", "ticket": "CAI-6351", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
     { "task": "2.15", "ticket": "CAI-6352", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
     { "task": "2.16", "ticket": "CAI-6378", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.17", "ticket": "CAI-6440", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6328", "noPr": "OPS", "dependsOn": ["3.9", "3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6341", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6342", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
