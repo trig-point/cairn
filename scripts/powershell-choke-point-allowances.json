@@ -2256,7 +2256,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "agentLister: a parameter reaches runChild"
+      "reason": "agentLister: a parameter reaches herdrListing"
     },
     "scripts/host-deploy-runner.mts#deploy": {
       "value": [
@@ -2280,7 +2280,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "rollBack: a parameter reaches runChild; stores a PowerShell value callers can reach"
+      "reason": "rollBack: a parameter reaches checkHostInstall; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#runGo": {
       "value": [
@@ -2288,7 +2288,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runGo: a parameter reaches unpack"
+      "reason": "runGo: a parameter reaches unpack; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#saveStores": {
       "value": [
@@ -3034,7 +3034,7 @@
     },
     "packages/host-service/src/windows-private-publication.ts": {
       "count": 90,
-      "reason": "a PowerShell string in commit (2); a PowerShell string in createPrivateDirectory; a PowerShell string in createWindowsConfigWriteOperations (3: its default runner, and the standalone wrapper and the shared path that both name that runner); a PowerShell string in defaultRunner (7); windowsScriptExecutable in defaultRunner, which resolves its program to the System32 path; a PowerShell string in inspect; a PowerShell string in inspectPublishedFile; a PowerShell string in lookupHolders; a PowerShell string in privateFileCommand (8); a PowerShell string in publicationFailure; a PowerShell string in publish; a PowerShell string in readPublicationFile; a PowerShell string in readSnapshot (2); a PowerShell string in removeFile; a PowerShell string in removeStaleStage; a PowerShell string in run (2); a PowerShell string in runNamedPrivateScript (13); a PowerShell string in runPrivateScript (2); a PowerShell string in secureWindowsDirectories (7); a PowerShell string in secureWindowsPrivateDirectories (2); a PowerShell string in snapshot; a PowerShell string in writeNewFile; commit in commitReplacing; commit in commitWithoutReplacing; durableReplaceFile in publish; inspect in inspectPublishedFile; inspect in verify; lookupHolders in publicationFailure; privateFileCommand in lookupHolders; privateFileCommand in readPublicationFile; privateFileCommand in removeFile; privateFileCommand in removeStaleStage; privateFileCommand in writeNewFile; publicationFailure in inspectPublishedFile; publicationFailure in publish; publicationFailure in readSnapshot; publish in commit (2); readPublicationFile in inspect; readPublicationFile in readSnapshot; readPublicationFile in snapshot; removeStaleStage in sweepPublicationTarget; runInSharedPowerShell in runNamedPrivateScript (2); securePrivateDirectory in takePrivateRunLock; secureWindowsDirectories in createPrivateDirectory; secureWindowsDirectories in securePrivateDirectory; secureWindowsDirectories in secureWindowsPrivateDirectories; sweepPublicationTarget in sweepWindowsPublicationTemps; withPowerShellScript in runNamedPrivateScript; withSharedPowerShell in commit; withSharedPowerShell in runNamedPrivateScript"
+      "reason": "a PowerShell string in commit (2); a PowerShell string in createPrivateDirectory; a PowerShell string in createWindowsConfigWriteOperations (3); a PowerShell string in defaultRunner (7); a PowerShell string in inspect; a PowerShell string in inspectPublishedFile; a PowerShell string in lookupHolders; a PowerShell string in privateFileCommand (8); a PowerShell string in publicationFailure; a PowerShell string in publish; a PowerShell string in readPublicationFile; a PowerShell string in readSnapshot (2); a PowerShell string in removeFile; a PowerShell string in removeStaleStage; a PowerShell string in run (2); a PowerShell string in runNamedPrivateScript (13); a PowerShell string in runPrivateScript (2); a PowerShell string in secureWindowsDirectories (7); a PowerShell string in secureWindowsPrivateDirectories (2); a PowerShell string in snapshot; a PowerShell string in writeNewFile; commit in commitReplacing; commit in commitWithoutReplacing; durableReplaceFile in publish; inspect in inspectPublishedFile; inspect in verify; lookupHolders in publicationFailure; privateFileCommand in lookupHolders; privateFileCommand in readPublicationFile; privateFileCommand in removeFile; privateFileCommand in removeStaleStage; privateFileCommand in writeNewFile; publicationFailure in inspectPublishedFile; publicationFailure in publish; publicationFailure in readSnapshot; publish in commit (2); readPublicationFile in inspect; readPublicationFile in readSnapshot; readPublicationFile in snapshot; removeStaleStage in sweepPublicationTarget; runInSharedPowerShell in runNamedPrivateScript (2); securePrivateDirectory in takePrivateRunLock; secureWindowsDirectories in createPrivateDirectory; secureWindowsDirectories in securePrivateDirectory; secureWindowsDirectories in secureWindowsPrivateDirectories; sweepPublicationTarget in sweepWindowsPublicationTemps; windowsScriptExecutable in defaultRunner; withPowerShellScript in runNamedPrivateScript; withSharedPowerShell in commit; withSharedPowerShell in runNamedPrivateScript"
     },
     "packages/host-service/src/windows-run-job.ts": {
       "count": 2,
@@ -3149,8 +3149,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in main (3); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 59,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); agentLister in trackReads; check in checkReleaseInstalls (2); checkReleaseInstalls in unpack; deploy in module scope; deploy in runGo; herdrReader in trackReads; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; powershell in trackReads; preflight in module scope; preflight in runGo; register in module scope; releaseRefusedTarget in deploy; rollBack in module scope; rollBack in runGo; runChild in agentLister; runChild in check; runChild in deploy; runChild in module scope; runChild in powershell; runChild in rollBack; runChild in trackedWork; runChild in trackReads; runChild in unpack (5); runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in rollBack; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 93,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (6); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; rollBack in module scope; rollBack in runGo; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope; runChild in powershell; runChild in rollBack (2); runChild in trackedWork; runChild in unpack (5); runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in rollBack; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 4,
