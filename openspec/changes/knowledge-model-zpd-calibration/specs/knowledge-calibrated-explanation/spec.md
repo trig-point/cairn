@@ -92,7 +92,7 @@ readings and confidence, and both are distinct from `NO_DATA`.
 - **WHEN** the estimate reports conflict on a subject with strong evidence on both sides, at or above
   the floor
 - **THEN** the explanation is written at the register of the highest competing reading
-- **AND** the estimate still returns every reading and no level on the next read
+- **AND** the next read still returns every competing reading, without a level
 
 #### Scenario: Below the floor
 - **WHEN** the subject-level read's confidence is below the floor

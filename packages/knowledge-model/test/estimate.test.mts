@@ -20,6 +20,7 @@ import {
   recordKnowledgeStatement,
   RELIABILITY_CONFIDENCE,
   SOURCE_RELIABILITY_WEIGHTS,
+  type CalibrationExit,
   type KnowledgeLogs,
   type KnowledgeStatement,
   type Observation,
@@ -83,11 +84,12 @@ function logsOf(
   observations: readonly Observation[],
   tombstonedIndexes: readonly number[] = [],
   calibratedTopics: readonly TopicId[] = [topicId],
+  exit: CalibrationExit = "attested",
 ): KnowledgeLogs {
   return {
     identityState: foldIdentityEvents(identityEvents),
     calibrationState: new Map(calibratedTopics.map((calibrated) =>
-      [calibrated, {exit: "attested", at: "2026-12-01T09:00:00.000Z"}])),
+      [calibrated, {exit, at: "2026-12-01T09:00:00.000Z"}])),
     observationState: {
       observations,
       tombstones: tombstonedIndexes.map((index) =>
@@ -116,11 +118,12 @@ type FoldCase = readonly [
   observations: readonly Observation[],
   expected: Reading | string,
   tombstonedIndexes?: readonly number[],
+  exit?: CalibrationExit,
 ];
 
 function assertReadings(cases: readonly FoldCase[]): void {
-  for (const [name, subject, observations, expected, tombstonedIndexes] of cases) {
-    const estimate = deriveSubjectEstimate(logsOf(observations, tombstonedIndexes), subject, "follow", now);
+  for (const [name, subject, observations, expected, tombstonedIndexes, exit] of cases) {
+    const estimate = deriveSubjectEstimate(logsOf(observations, tombstonedIndexes, [topicId], exit), subject, "follow", now);
     assert.deepEqual(readingOf(estimate, observations), expected, name);
   }
 }
@@ -164,6 +167,9 @@ void test("a term inherits its topic's level unless its own evidence matches or 
     ["a tie", termSubject, [topic("attested", "follows"), ownFollows], ["follows", "own", 1, [1]]],
     ["own familiarity", termSubject, [fluentTopic, term("asked-term-meaning", "unknown")], ["fluent", "inherited", 0.5, [0]]],
     ["another term's floor", termSubject, [exitAtNew, observe(otherTermSubject, "corrected-model", "follows")], ["new", "inherited", 0.5, [0]]],
+    ["another term's lowering and reasoning", termSubject,
+      [fluentTopic, observe(otherTermSubject, "level-lowered", "follows"), reasoned(otherTermSubject, "session-1"), reasoned(otherTermSubject, "session-2")],
+      ["fluent", "inherited", 0.5, [0]]],
     ["a term's floor leaves the topic alone", topicSubject, [exitAtNew, ownFollows], ["new", "own", 0.5, [0]]],
   ]);
 });
@@ -186,10 +192,18 @@ void test("a term lowering acts on the level in force and holds until the topic 
     ["a topic fall below a term's lowered own floor", termSubject,
       [fluentTopic, term("attested", "fluent"), lowered, topic("level-lowered", "encountered")], ["follows", "own", 0.5, [2]]],
     ["a lowering at the inherited level", termSubject, [topic("attested", "follows"), lowered, fluentAgain], ["fluent", "inherited", 0.5, [2]]],
+    ["a second lowering above the level in force", termSubject, [fluentTopic, term("level-lowered", "encountered"), lowered],
+      ["encountered", "own", 0.5, [1]]],
     ["later evidence still below the topic", termSubject, [fluentTopic, term("level-lowered", "encountered"), term("corrected-model", "follows")],
       ["follows", "own", 1, [2]]],
     ["later evidence reaching the topic, then a topic move", termSubject,
       [fluentTopic, lowered, term("attested", "fluent"), topicFalls, fluentAgain], ["fluent", "own", 0.5, [2]]],
+    ["later evidence meeting the topic, then a topic rise", termSubject,
+      [topic("attested", "follows"), term("level-lowered", "encountered"), term("corrected-model", "follows"), fluentAgain],
+      ["fluent", "inherited", 0.5, [3]]],
+    ["a lowering that stays above the topic, then a topic rise", termSubject,
+      [exitAtNew, term("corrected-model", "follows"), term("level-lowered", "encountered"), fluentAgain], ["fluent", "inherited", 0.5, [3]]],
+    ["a lowering before the topic has a level", termSubject, [term("attested", "fluent"), lowered, fluentTopic], ["fluent", "inherited", 0.5, [2]]],
     ["a weaker agreeing record", termSubject, [fluentTopic, lowered, term("corrected-model", "follows", mined)], ["follows", "own", 0.5, [1, 2]]],
     ["nothing in force", termSubject, [lowered, fluentTopic], ["fluent", "inherited", 0.5, [1]]],
     ["a tombstoned term lowering", termSubject, [fluentTopic, lowered], ["fluent", "inherited", 0.5, [0]], [1]],
@@ -217,6 +231,9 @@ void test("unprompted reasoning reaches fluent only from two distinct contexts a
     ["topic and term contexts do not pool", termSubject, [exitAtNew, first, reasoned(termSubject, "session-2")], ["follows", "own", 1, [2]]],
     ["a term's contexts while it inherits", termSubject,
       [fluentTopic, reasoned(termSubject, "session-1"), reasoned(termSubject, "session-2")], ["fluent", "own", 1, [1, 2]]],
+    ["a term's contexts split by its own lowering", termSubject,
+      [exitAtNew, reasoned(termSubject, "session-1"), term("level-lowered", "encountered"), reasoned(termSubject, "session-2")],
+      ["follows", "own", 1, [3]]],
     ["the weaker side of a pair", topicSubject, [exitAtNew, first, reasoned(topicSubject, "session-2", mined)], ["fluent", "own", 0.25, [1, 2]]],
     ["the strongest pair of three", topicSubject,
       [exitAtNew, first, reasoned(topicSubject, "session-2", mined), reasoned(topicSubject, "session-3")], ["fluent", "own", 1, [1, 2, 3]]],
@@ -271,8 +288,8 @@ void test("the read gate opens only on a surviving exit observation of the topic
     ["a tombstoned exit", topicSubject, [fluentTopic, topic("corrected-model", "follows")], "exit-observation-missing", [0]],
     ["a new attestation after it", topicSubject, [fluentTopic, topic("attested", "follows")], ["follows", "own", 0.5, [1]], [0]],
     ["a later attestation after a lost placement answer", topicSubject, [placementAnswer, topic("corrected-model", "follows"), exitAtNew],
-      ["follows", "own", 1, [1]], [0]],
-    ["a placement answer", topicSubject, [placementAnswer], ["encountered", "own", 1, [0]]],
+      ["follows", "own", 1, [1]], [0], "placement-floor"],
+    ["a placement answer", topicSubject, [placementAnswer], ["encountered", "own", 1, [0]], [], "placement-floor"],
     ["an ordinary answer first", topicSubject, [topic("answered-question", "encountered"), exitAtNew], ["encountered", "own", 1, [0]]],
     ["only an ordinary answer", topicSubject, [topic("answered-question", "encountered")], "exit-observation-missing"],
     ["calibration-era evidence", topicSubject, [eraRecord, exitAtNew], ["new", "own", 0.5, [1]]],

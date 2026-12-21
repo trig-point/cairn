@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: Levels come from one defined ordinal scale
-The estimate SHALL use the `SubjectLevel` scale defined by the observation-recording contract on the
-`follow` axis. Its order and plain meanings are `new` (never encountered), `encountered` (met it, has
-not landed), `follows` (can follow an explanation using the field's normal vocabulary), and `fluent`
-(works in it; skip the basics). The observation-recording contract is the single definition source;
+The estimate SHALL use the one `SubjectLevel` scale on the `follow` axis. Its order and plain meanings
+are `new` (never encountered), `encountered` (met it, has not landed), `follows` (can follow an
+explanation using the field's normal vocabulary), and `fluent` (works in it; skip the basics). The scale
+module, `packages/knowledge-model/src/subject-level.ts`, is the single definition source;
 this derivation MUST NOT create another scale. `TermFamiliarity` is a separate closed type with
 `unknown` and `known`, not another subject level.
 
@@ -299,9 +299,10 @@ including a level inherited from its topic. While the resulting level is below t
 the read uses the term's level and evidence. Eligible term evidence later in log order can raise
 that level. Inheritance resumes under the higher-of rule when the term reaches or exceeds
 the topic's level, or the topic falls to or below the term's level. A lowering at or above the level in
-force changes no level and does not hold the term below a later topic rise. A lowering supplies no
-floor, so when the topic falls below a lowered term that has no own floor, the term follows its topic
-down. If a tombstone retracts the
+force changes no level and does not hold the term below a later topic rise. A lowering that leaves the
+term at or above its topic, or that is recorded before the topic has a level, holds nothing back either,
+so a later topic rise carries the term. A lowering supplies no floor, so when the topic falls below a
+lowered term that has no own floor, the term follows its topic down. If a tombstone retracts the
 lowering, recompute from the remaining events and apply the higher-of rule unless another eligible
 lowering still keeps the term below its topic.
 
@@ -319,6 +320,11 @@ lowering still keeps the term below its topic.
 - **WHEN** a term with no own floor is lowered from an inherited `fluent` to `follows` and its topic then
   falls to `encountered`
 - **THEN** the term reads `encountered`, marked inherited
+
+#### Scenario: A lowering that leaves the term above its topic holds nothing back
+- **WHEN** a topic reads `new`, its term's own `follows` floor is lowered to `encountered`, and the topic
+  later rises to `fluent`
+- **THEN** the term reads `fluent`, marked inherited
 
 #### Scenario: A tombstone retracts a term lowering
 - **WHEN** the only lowering keeping a term below its topic is tombstoned
