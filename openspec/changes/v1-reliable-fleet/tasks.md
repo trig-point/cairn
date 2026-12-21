@@ -14,6 +14,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 2.2 CAI-6026: route scheduled Install runs to home Tart and Hyper-V guests with a fast runner-online check
 - [ ] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml after home guests pass three nights
 - [x] 2.4 CAI-6045: repair the remaining Nightly failures
+- [x] 2.5 CAI-6432: the backup-init cases pass on an elevated windows-latest runner (#114, dc49eeca8)
+- [ ] 2.6 CAI-6437: the sidecar compose-local-connector file finishes inside the 150 s limit in the Windows nightly
 
 ## 3. Clean upgrades and restarts
 
@@ -70,13 +72,15 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "2.2", "ticket": "CAI-6026", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "2.3", "ticket": "CAI-6029", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": null },
     { "task": "2.4", "ticket": "CAI-6045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "2.5", "ticket": "CAI-6432", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "2.6", "ticket": "CAI-6437", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.1", "ticket": "CAI-6019", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.2", "ticket": "CAI-5998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "3.3", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "3.4", "ticket": "CAI-6033", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.1", "ticket": "CAI-6002", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.2", "ticket": "CAI-6027", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2"], "complexity": null, "gate": null },
+    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "2.5", "2.6", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2"], "complexity": null, "gate": null },
     { "task": "5.1", "ticket": "CAI-6256", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.2", "ticket": "CAI-6260", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.3", "ticket": "CAI-6261", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
