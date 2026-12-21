@@ -10,6 +10,8 @@ import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedSt
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
+import type { AgentLaunchRecord } from "../feed/launch-records.ts";
+import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
 
 export type ClosedLaneCandidate = Readonly<{
   name: string; machine: string; kind: string; phase: string; order: number;
@@ -176,7 +178,8 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 export type LaneReservation = Readonly<{
   id: string;
   dispatched(): boolean;
-  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, keepOpen?: boolean): void;
+  beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, keepOpen?: boolean,
+    launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
   createNotSent(): void;
   bind(pane: WorkspaceCreateActionResult): void;
   beforeStart(options: StartIdentity): void;
@@ -199,6 +202,8 @@ const MAX_ATTEMPTS = 100_000;
 
 export class LaneReservations {
   public readonly bulkMoves: BulkMoveStore;
+  public readonly launches: Launches;
+  #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
   readonly #active = new Map<string, Pick<Row, "principal" | "digest">>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
@@ -217,6 +222,7 @@ export class LaneReservations {
   #recoveryRequested = false;
   #closed = false;
   #writeFailed = false;
+  #launchFailed = false;
   #policyUnavailable = false;
 
   private constructor(
@@ -229,6 +235,7 @@ export class LaneReservations {
     this.occupancy = occupancy;
     configureDurability(database, process.platform);
     this.bulkMoves = new BulkMoveStore(database);
+    this.launches = new Launches(database);
     database.exec("CREATE TABLE IF NOT EXISTS lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
     const records = database.prepare("SELECT request_id, state FROM lane_attempts ORDER BY rowid ASC").all();
     for (const record of records) {
@@ -282,6 +289,33 @@ export class LaneReservations {
 
   public useLiveFleet(read: (nodeId: string) => LiveFleetInventory): void {
     this.#liveFleet = read;
+  }
+
+  public useLaunchGeneration(read: (nodeId: string) => number | undefined): void { this.#launchGeneration = read; }
+
+  public withLaunchStore<Result>(required: boolean, operation: (launches: Launches) => Result): Result | undefined {
+    try {
+      this.requireStorage();
+      if (!this.#launchFailed) return operation(this.launches);
+    } catch (error) {
+      if (required && error instanceof LaunchSlotOccupied) throw new ReservationRefused(error.message);
+      if (error instanceof ReservationRefused) {
+        if (required) throw error;
+        return undefined;
+      }
+      this.#launchFailed = true;
+      if (required) throw new ReservationRefused("Launch storage unavailable", { cause: error });
+    }
+    if (required) throw new ReservationRefused("Launch storage unavailable");
+    return undefined;
+  }
+
+  public beginLaunch(target: LaunchTarget, record: AgentLaunchRecord): LaunchKey | undefined {
+    return this.withLaunchStore(target.management, launches => launches.transaction(() => launches.insert(randomUUID(), target, record)));
+  }
+
+  public requireLaunchSlot(target: LaunchTarget): void {
+    this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }
 
   public readManaged(request: Omit<Request, "nodeId">, requester: AdmissionCaller): Replay | undefined {
@@ -346,11 +380,16 @@ export class LaneReservations {
       if (row === undefined) throw new ReservationRefused("Reservation unavailable");
       return row.request.nodeId;
     };
-    const transition = (update: Partial<Row>): void => {
+    let launchRequired = false;
+    const transition = (update: Partial<Row>, saveLaunch?: () => void): void => {
       if (row === undefined) throw new ReservationRefused("Reservation unavailable");
       const current = this.#rows.get(key);
       if (current?.id !== row.id || current.operatorRelease !== undefined) throw new ReservationRefused("Reservation changed");
-      this.store({ ...current, ...update });
+      this.store({ ...current, ...update }, saveLaunch, launchRequired);
+    };
+    const updateLaunch = (operation: (launch: NonNullable<ReturnType<Launches["read"]>>) => void) => {
+      const launch = this.readLaunch(reservation.id, launchRequired);
+      return launch === undefined ? undefined : () => { operation(launch); };
     };
     const observeLatest = (): void => {
       const nodeId = selectedNode();
@@ -360,7 +399,8 @@ export class LaneReservations {
     const reservation: LaneReservation = {
       id: randomUUID(),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
-      beforeCreate: (replyFields, workingDirectory, keepOpen) => {
+      beforeCreate: (replyFields, workingDirectory, keepOpen, launch) => {
+        launchRequired = launch?.target.management === true;
         if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
         this.checkCapacity(selectedNode(), 0);
         transition({
@@ -368,10 +408,12 @@ export class LaneReservations {
           ...(replyFields === undefined ? {} : { replyFields }),
           ...(workingDirectory === undefined || workingDirectory.trim().length === 0 ? {} : { workingDirectory }),
           ...(keepOpen === true ? { keepOpen } : {}),
-        });
+        }, launch === undefined ? undefined : () => { this.launches.insert(reservation.id, launch.target, launch.record); });
       },
-      createNotSent: () => transition({ phase: "held" }),
-      bind: (binding) => transition({ binding }),
+      createNotSent: () => transition({ phase: "held" }, updateLaunch(launch => { this.launches.end(launch, null); })),
+      bind: (binding) => transition({ binding }, updateLaunch(launch => {
+        if (!this.launches.bind(launch, binding.paneId, binding.terminalId)) throw new ReservationRefused("Launch changed");
+      })),
       beforeStart: (options) => {
         this.checkCapacity(selectedNode(), 0);
         const current = this.#rows.get(key);
@@ -387,7 +429,10 @@ export class LaneReservations {
             ...(options.cairnAgentId === undefined ? {} : { cairnAgentId: options.cairnAgentId }),
             ...(options.resumeSessionId === undefined ? {} : { resumeSessionId: options.resumeSessionId }),
           },
-        });
+        }, updateLaunch(launch => {
+          if (launch.generation !== this.#launchGeneration?.(launch.nodeId)
+            || !this.launches.arm(launch, binding.paneId, options.cairnAgentId, predecessor)) throw new ReservationRefused("Launch changed");
+        }));
       },
       delivered: (result) => {
         const start = this.#rows.get(key)?.start;
@@ -427,6 +472,7 @@ export class LaneReservations {
           }
         } finally {
           this.#active.delete(key);
+          this.withLaunchStore(false, () => updateLaunch(launch => this.launches.finish(launch))?.());
           if (this.#pendingRecovery.has(key)) {
             if (this.#recovering) this.#recoveryRequested = true;
             else this.#refreshRecovery?.();
@@ -605,9 +651,12 @@ export class LaneReservations {
     return attemptIds;
   }
 
-  private store(row: Row): void {
-    this.write(() => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
-      .run(row.request.requestId, JSON.stringify(row)));
+  private store(row: Row, saveLaunch?: () => void, required = false): void {
+    const save = () => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
+      .run(row.request.requestId, JSON.stringify(row));
+    if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
+      saveLaunch(); save(); return true;
+    })) !== true) this.write(save);
     this.index(row);
   }
 
@@ -678,6 +727,10 @@ export class LaneReservations {
 
   public observe(nodeId: string, observation: Observation): void {
     if (this.#writeFailed) return;
+    const generation = this.#launchGeneration?.(nodeId);
+    if (generation !== undefined) {
+      this.withLaunchStore(false, launches => { for (const agent of observation.agents) launches.observe(nodeId, generation, agent); });
+    }
     const changed = this.#observations.get(nodeId) !== observation;
     this.#observations.set(nodeId, observation);
     for (const requestId of this.#charged.get(nodeId) ?? []) {
@@ -742,7 +795,10 @@ export class LaneReservations {
       ...(live.cairnAgentId === undefined ? {} : { cairnAgentId: live.cairnAgentId }),
     } };
     delete next.endedAt;
-    this.store(next);
+    const launch = this.readLaunch(row.id);
+    const identity = live.cairnAgentIdStatus === "bound" ? live.cairnAgentId : reply?.cairnAgentId;
+    this.store(next, launch?.generation !== this.#launchGeneration?.(row.request.nodeId) || launch === undefined
+      ? undefined : () => this.launches.live(launch, live.paneId, live.agentId, identity ?? null));
   }
 
   private decideOccurrence(row: Row, updated: Row, live: AgentStateMessage | undefined,
@@ -951,6 +1007,10 @@ export class LaneReservations {
     this.store({ ...row, phase: "done", operatorRelease: { by: operator, at: new Date().toISOString(), ...(legacyCleanup === true ? { legacyCleanup } : {}) },
       refusal: row.refusal ?? row.failure?.reason ?? START_RELEASED_REASON });
     this.#restarting.delete(row.id);
+  }
+
+  private readLaunch(id: string, required = false) {
+    return this.withLaunchStore(required, launches => launches.read(id));
   }
 
   public holdRestart(nodeId: string, occurrenceId: string): (() => void) | undefined {

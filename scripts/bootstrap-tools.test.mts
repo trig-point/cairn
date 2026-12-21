@@ -15,6 +15,7 @@ import { confirmedInstallCommit } from "../packages/journeys/support/install-run
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
 import { bootstrapOutput, bootstrapSelection, GH_HELPER_KEYS, helperRecordPath, nativeRun, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
+import { windowsChildVariables } from "../packages/host-service/src/windows-child-environment.ts";
 
 function runPowerShell(command: string, argumentsList: string[], options: SpawnSyncOptionsWithStringEncoding) {
   return spawnSync(command, argumentsList, { ...options, windowsHide: true });
@@ -286,7 +287,7 @@ void test("missing Windows prerequisites are reported together without installer
   const { runtime, calls, respond, root } = fixture(context, "win32");
   respond(call => call.command === "powershell.exe" ? { code: 0, output: call.args.includes("-File") ? 'cairn-task-result:{"status":"resolved","source":null}' : "registry-path" } : { code: 127, output: "", missing: true });
   const selection = { role: "host" as const, nodeId: "fixture", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
-  await saveSetupSelection(selection, { ...runtime.environment, SystemRoot: process.env.SystemRoot }, process.platform);
+  await saveSetupSelection(selection, { ...runtime.environment, ...windowsChildVariables(process.env) }, process.platform);
   await assert.rejects(provisionTools({ ...runtime, selection: { role: "member", nodeId: "n1", agents: ["claude"], modelGatewayMachine: null } }), error => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /Git: missing.*git-scm[\s\S]*Claude Code:/u);

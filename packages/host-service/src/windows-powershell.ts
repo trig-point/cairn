@@ -132,7 +132,7 @@ export function readWindowsBootIdentity(): string {
 function probeWindowsBootIdentity(): string {
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
-    const output = execFileSync(POWERSHELL, [...prepared.argumentList], {
+    const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
@@ -816,7 +816,7 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
-    const child = execFile(POWERSHELL, [...args], {
+    const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
       encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();

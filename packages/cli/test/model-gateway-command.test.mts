@@ -11,6 +11,7 @@ import type { LockAttempt } from "../src/backup/run-lock.ts";
 import { memberGatewayRerunCommand } from "../src/install-command.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { refusePublication } from "./support/publication-refusal.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 let attempt: LockAttempt = { kind: "held", lock: { release: () => undefined } };
 let installerCalls = 0;
@@ -58,7 +59,7 @@ void test("Gateway usage refuses wildcard Node tracing in the real CLI", async (
   const directory = await mkdtemp(join(tmpdir(), "gateway-debug-"));
   try {
     const environment = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config"),
-      XDG_STATE_HOME: join(directory, "state"), SystemRoot: process.env.SystemRoot };
+      XDG_STATE_HOME: join(directory, "state"), ...windowsChildVariables(process.env) };
     const { recordPath } = resolveHostInstallPaths(environment, "");
     await mkdir(dirname(recordPath), { recursive: true });
     await writeFile(recordPath, "synthetic invalid install record");
