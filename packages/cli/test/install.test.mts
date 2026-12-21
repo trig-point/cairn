@@ -20,6 +20,7 @@ import { runInstall, type InstallContext, type InstallRequest } from "./support/
 import { prepareHostFixture, fixtureInstallPlatform, fixtureCliResolver, treeBytes } from "./host-install-fixture.mts";
 import { windowsMember } from "./support/windows-member-fixture.mts";
 import { windowsHostConfig } from "../src/windows-host-config.ts";
+import { checkWindowsInstallerToken } from "../src/windows-host-principal.ts";
 
 const PINNED_NODE = "22.23.4";
 // Assembled from parts so the config guard reads no deployment hostname in this file.
@@ -417,6 +418,10 @@ void test("an input the schema cannot carry is refused before anything is writte
 });
 
 void test("the cairn entry point reports platform-specific first-run member refusals without writes", async () => {
+  // An elevated Windows runner refuses at the installer token check before the flags are read (CAI-6407).
+  const elevated = process.platform === "win32" && await checkWindowsInstallerToken() !== undefined;
+  const refusalLines = (stderr: string) => stderr.split(/\r?\n/u).filter((line) => line.startsWith("cairn: herdr-principal-refused"));
+  const elevatedRefusal = ["cairn: herdr-principal-refused: elevated administrator installer cannot verify Limited task pipe access; rerun from a non-elevated shell"];
   await withSandbox((sandbox) => {
     const binPath = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
     const environment = { ...process.env, HOME: sandbox.home, XDG_CONFIG_HOME: sandbox.configHome, XDG_STATE_HOME: sandbox.stateHome,
@@ -432,8 +437,9 @@ void test("the cairn entry point reports platform-specific first-run member refu
     });
     const platformRefusal = `${process.platform} member installation is unqualified; refused before writing`;
     const qualified = process.platform === "darwin" || process.platform === "win32" || process.platform === "linux";
-    assert.equal(install.status, qualified ? 2 : 1, install.stderr);
-    if (qualified) assert.match(install.stderr, /--review-research-host/u);
+    assert.equal(install.status, qualified && !elevated ? 2 : 1, install.stderr);
+    if (elevated) assert.deepEqual(refusalLines(install.stderr), elevatedRefusal, install.stderr);
+    else if (qualified) assert.match(install.stderr, /--review-research-host/u);
     else assert.deepEqual(install.stderr.split(/\r?\n/u).filter((line) => line.startsWith("cairn:")), [`cairn: ${platformRefusal}`]);
     assert.equal(existsSync(sandbox.configHome), false);
     assert.equal(existsSync(sandbox.stateHome), false);
@@ -443,7 +449,8 @@ void test("the cairn entry point reports platform-specific first-run member refu
       windowsHide: true,
     });
     assert.equal(preflight.status, 1, preflight.stderr);
-    if (qualified) assert.match(preflight.stderr, /member-herdr-program-invalid/u);
+    if (elevated) assert.deepEqual(refusalLines(preflight.stderr), elevatedRefusal, preflight.stderr);
+    else if (qualified) assert.match(preflight.stderr, /member-herdr-program-invalid/u);
     else assert.deepEqual(preflight.stderr.split(/\r?\n/u).filter((line) => line.startsWith("cairn:")), [`cairn: ${platformRefusal}`]);
     assert.equal(existsSync(sandbox.configHome), false);
     assert.equal(existsSync(sandbox.stateHome), false);
