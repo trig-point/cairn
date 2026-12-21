@@ -7,6 +7,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { createWindowsConfigWriteOperations, secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock } from "../src/windows-private-publication.ts";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
+import { quote } from "../src/windows-powershell.ts";
+
+const ELEVATION_LINE = "$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))";
 
 async function withRoot(body: (root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "cairn-private-directory-"));
@@ -109,4 +112,27 @@ void test("a read of the current file before a write passes this process's eleva
   assert.ok(snapshot!.includes("$reading = Read-PublicationFile $path $true $elevated\n"), "the pre-write read passes this process's elevation");
   assert.ok(readback!.includes("$reading = Read-PublicationFile $path $false\n"), "the readback of a published file takes no elevation");
   assert.ok(!readback!.includes("IsInRole"));
+}));
+
+void test("replacing a published file passes this process's elevation to its reads of the existing file, never to its read of the staged file", { skip: process.platform === "win32" ? false : "the Windows replace path runs only on Windows" }, async () => withRoot(async (root) => {
+  const scripts: string[] = [];
+  const existing = Buffer.from("old", "utf8");
+  const reading = { status: "secured", identity: "4:5:6", links: 1, strict: true, digest: createHash("sha256").update(existing).digest("hex") };
+  const runner = (argumentsList: readonly string[]) => {
+    const script = readFileSync(argumentsList.at(-1)!, "utf8").replace(/^\uFEFF/u, "");
+    scripts.push(script);
+    const answer = script.includes("[IO.FileMode]::CreateNew") ? { status: "secured", identity: "1:2:3" } : reading;
+    return Promise.resolve({ exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify(answer)}\n`, stderr: "" });
+  };
+  const operations = createWindowsConfigWriteOperations(runner);
+  const staged = join(root, "config.json.tmp");
+  const target = join(root, "config.json");
+  await operations.writeNewFile(staged, "new");
+  await operations.commitReplacing(staged, target).catch(() => undefined);
+  const snapshot = scripts.find((script) => script.includes("$reading = Read-PublicationFile"));
+  const guard = scripts.find((script) => script.includes("$step = 'check baseline'"));
+  assert.ok(snapshot?.includes("$reading = Read-PublicationFile $path $false $elevated\n"), "the baseline snapshot passes this process's elevation");
+  assert.ok(guard !== undefined, "the replace ran its guard");
+  assert.ok(guard.includes(`$step = 'check baseline'\n${ELEVATION_LINE}\n$current = Read-PublicationFile ${quote(target)} $false $elevated\n`), "the guard's read of the existing file passes this process's elevation");
+  assert.ok(guard.includes(`$staged = Read-PublicationFile ${quote(staged)}\n`), "the guard's read of the staged file takes no elevation");
 }));

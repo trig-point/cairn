@@ -39,6 +39,9 @@ function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $
   if ($describe) { return $exact }
 }`;
 
+/** Reads whether this process's token has Administrators enabled (CheckTokenMembership), for the pre-write owner checks. */
+const READ_ELEVATION = `$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))`;
+
 const RESULT_MARKER = "cairn-private-publication:";
 /** The folder under Cairn's state where each narrowing call records the existing folders it changed. */
 const NARROWED_FOLDERS = "narrowed-folders";
@@ -119,7 +122,7 @@ async function runNamedPrivateScript(operation: string, script: string, runner: 
 function scriptFor(directories: readonly string[]): string {
   return `${WINDOWS_ADD_TYPE_PRELUDE}$ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
+${READ_ELEVATION}
 $directories = @(${directories.map(quote).join(", ")})
 $narrowed = [Collections.Generic.List[string]]::new()
 try {
@@ -351,7 +354,7 @@ function identityFrom(answer: FileAnswer): string {
 
 /** A `baseline` read comes before a write, so it accepts an Administrators owner when this process is elevated (CAI-6340). */
 async function readPublicationFile(path: string, runner: WindowsPrivatePublicationProcess, capture = false, baseline = false): Promise<(FileReading & { bytes?: Buffer }) | null> {
-  const elevation = baseline ? `$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
+  const elevation = baseline ? `${READ_ELEVATION}
 ` : "";
   const answer = await privateFileCommand(`${READ_TYPES}
 ${elevation}$path = ${quote(path)}
@@ -382,7 +385,8 @@ $staged = Read-PublicationFile ${quote(source)}
 if ($null -eq $staged -or $staged.identity -ne ${quote(staged.identity)} -or $staged.digest -ne ${quote(staged.digest)} -or !$staged.strict -or $staged.links -ne 1) { throw 'staging identity, bytes or ACL changed' }
 ${baseline === null ? "" : `
 $step = 'check baseline'
-$current = Read-PublicationFile ${quote(target)}
+${READ_ELEVATION}
+$current = Read-PublicationFile ${quote(target)} $false $elevated
 if ($null -eq $current -or $current.identity -ne ${quote(baseline.identity)} -or $current.digest -ne ${quote(baseline.digest)}) { throw 'destination identity or bytes changed' }`}
 `;
 }
