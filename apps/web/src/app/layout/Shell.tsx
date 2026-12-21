@@ -249,6 +249,9 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
             {hasRouter ? <Link to="/tracked-work" search={{}}>Tracked work</Link> : <a href="/tracked-work">Tracked work</a>}
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
+            {hasRouter ? <Link to="/architecture" search={{}}>Architecture</Link> : <a href="/architecture">Architecture</a>}
+          </DropdownMenu.Item>
+          <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to={OPERATOR_ASKS_PATH}>{asksLabel}</Link> : <a href={OPERATOR_ASKS_PATH}>{asksLabel}</a>}
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">

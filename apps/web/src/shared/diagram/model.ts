@@ -30,6 +30,18 @@ export const columnsPreset: DiagramPreset = {
   focusZoom: 0.9,
 };
 
+/** ELK layered without columns, for diagrams whose nodes have no fixed order. */
+export const layeredPreset: DiagramPreset = {
+  ...columnsPreset,
+  elkOptions: {
+    "elk.algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "80",
+    "elk.spacing.nodeNode": "28",
+  },
+  needsColumns: false,
+};
+
 type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
 
 export type DiagramNode = {

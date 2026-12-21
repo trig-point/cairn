@@ -1,4 +1,6 @@
 import {
+  createWindowsConfigWriteOperations,
+  ownerIsThisAccount,
   quote,
   readWindowsFileDescriptor,
   runScript,
@@ -16,8 +18,10 @@ const DIRECTORY_OPERATION = "gateway-route-directory";
 
 /** The Windows half of the gateway's owner-only rule, where POSIX modes do not exist. */
 export type WindowsPrivacy = Readonly<{
-  /** Whether the file is owned by this user and its DACL allows no other account but SYSTEM and Administrators. */
+  /** Whether the file's owner counts as this account (`ownerIsThisAccount`) and its DACL allows no other account but SYSTEM and Administrators. */
   fileIsPrivate(path: string): Promise<boolean>;
+  /** Creates a new file owned by this user with a protected DACL naming this user alone, read back before `text` is written. */
+  writePrivateFile(path: string, text: string): Promise<boolean>;
   /** Creates the directory if needed and gives it a protected DACL naming this user alone, read back to verify. */
   makePrivateDirectory(path: string): Promise<boolean>;
 }>;
@@ -29,7 +33,7 @@ export type WindowsPrivacy = Readonly<{
 export function judgePrivateFile(reading: KeyDescriptorReading): boolean {
   if (reading.kind !== "read") return false;
   const descriptor = reading.descriptor;
-  if (descriptor.owner !== descriptor.user || !descriptor.daclPresent || descriptor.daclNull || !descriptor.readable) return false;
+  if (!ownerIsThisAccount(descriptor) || !descriptor.daclPresent || descriptor.daclNull || !descriptor.readable) return false;
   return descriptor.entries.every((entry) => entry.type === ACCESS_DENIED_ACE
     || (entry.type === ACCESS_ALLOWED_ACE && (entry.sid === descriptor.user || TRUSTED_SIDS.includes(entry.sid))));
 }
@@ -93,6 +97,14 @@ export function powershellPrivacy(runTool?: ToolRunner): WindowsPrivacy {
     makePrivateDirectory: async (path) => {
       const outcome = await check(() => runScript(runTool, DIRECTORY_OPERATION, privateDirectoryScript(path), undefined, [], undefined, true));
       return "answer" in outcome && !("failure" in outcome) && outcome.answer.status === "private" && outcome.answer.private === true;
+    },
+    writePrivateFile: async (path, text) => {
+      try {
+        await check(() => createWindowsConfigWriteOperations(undefined, {}, true).writeNewFile(path, text));
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

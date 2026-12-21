@@ -1,5 +1,6 @@
 import { resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
 import { budgetDifference, priceJudgeUsage, unitsToDollars, type JudgeUsage } from "./judge-pricing.ts";
+import { googleThinkingTokens, servedModelIdentity } from "./core/usage.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
 import { InvalidScorerOutputError, type JudgeIdentity, type JudgeModelScorer } from "./validity-judge.ts";
 import type { SeatProcessGate } from "./seat-cli-process.ts";
@@ -47,8 +48,9 @@ export class JudgeTransportError extends Error {
 }
 
 type ProviderEnvelope = {
+  model?: unknown;
   choices?: { message?: { content?: unknown }; finish_reason?: unknown }[];
-  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; prompt_tokens_details?: unknown };
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; prompt_tokens_details?: unknown };
 };
 
 function checkCancelled(signal: AbortSignal): void {
@@ -62,9 +64,14 @@ function usageCount(value: unknown, field: string): number {
   return value;
 }
 
-function readUsage(raw: ProviderEnvelope["usage"], personal: boolean): JudgeUsage {
+function readUsage(raw: ProviderEnvelope["usage"], personal: boolean, google: boolean): JudgeUsage {
   const inputTokens = usageCount(raw?.prompt_tokens, "prompt_tokens");
-  const outputTokens = usageCount(raw?.completion_tokens, "completion_tokens");
+  const completionTokens = usageCount(raw?.completion_tokens, "completion_tokens");
+  const thinkingTokens = google ? googleThinkingTokens(raw ?? {}) : 0;
+  if (thinkingTokens === undefined) {
+    throw new InvalidScorerOutputError("Google judge usage total_tokens must cover prompt_tokens and completion_tokens");
+  }
+  const outputTokens = completionTokens + thinkingTokens;
   const details = raw?.prompt_tokens_details;
   if (details !== undefined && (typeof details !== "object" || details === null || Array.isArray(details))) {
     throw new InvalidScorerOutputError("Judge usage prompt_tokens_details must be an object");
@@ -84,6 +91,17 @@ async function readEnvelope(response: Response): Promise<ProviderEnvelope> {
     throw new InvalidScorerOutputError("Judge response must be a JSON object");
   }
   return value;
+}
+
+function servedModelMismatch(envelope: ProviderEnvelope, requiredModel: string | undefined): string | undefined {
+  const served = servedModelIdentity(envelope.model);
+  if (requiredModel === undefined || served === requiredModel) return undefined;
+  const named = served !== undefined && /^[\w.:/-]{1,128}$/u.test(served) ? served : "an unnamed model";
+  return `Judge reply came from ${named}, not ${requiredModel}`;
+}
+
+function refuseServedModel(mismatch: string | undefined): void {
+  if (mismatch !== undefined) throw new InvalidScorerOutputError(mismatch);
 }
 
 function requestBody(prompt: string, model: string, effort: string): string {
@@ -131,6 +149,8 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
   const route = resolveJudgeRoute(options.environment ?? process.env, tier);
   const request = openJudgeTransport(options, route);
   const personal = identity.pool === "dollars";
+  const google = route.kind === "direct";
+  const requiredModel = google ? requestModel : undefined;
   const remaining = budgetDifference(budgetUsd);
   let ratedUnits = 0n;
   let costUnavailable: string | null = null;
@@ -146,6 +166,14 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
       if (remaining(ratedUnits) < 0n) throw new JudgeBudgetExhaustedError("Judge cost exceeded the round budget");
     }
     return price;
+  }
+
+  // Google names the model that answered. A reply from another model leaves the round's dollar cost unknown before
+  // its usage is counted, so a budget refusal on that same reply still reports the cost as unknown.
+  function noteServedModel(envelope: ProviderEnvelope): string | undefined {
+    const mismatch = servedModelMismatch(envelope, requiredModel);
+    if (mismatch !== undefined) costUnavailable ??= mismatch;
+    return mismatch;
   }
 
   async function score(prompt: string, selected: JudgeIdentity): Promise<JudgeProviderScore> {
@@ -170,7 +198,7 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
           checkCancelled(signal);
           envelope = await readEnvelope(response);
           checkCancelled(signal);
-          usage = readUsage(envelope.usage, personal);
+          usage = readUsage(envelope.usage, personal, google);
           const payload = envelope.choices?.[0]?.message?.content;
           content = typeof payload === "string" && payload.trim() ? payload : undefined;
           if (content !== undefined || personal || attempt === 2) break;
@@ -183,7 +211,9 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
         checkCancelled(signal);
         throw error;
       }
+      const mismatch = noteServedModel(envelope);
       const price = recordUsageCost(usage);
+      refuseServedModel(mismatch);
       if (content === undefined) {
         const reason = envelope.choices?.[0]?.finish_reason;
         const finishReason = typeof reason === "string" && /^[a-z0-9_-]{1,64}$/iu.test(reason) ? reason : "unknown";
