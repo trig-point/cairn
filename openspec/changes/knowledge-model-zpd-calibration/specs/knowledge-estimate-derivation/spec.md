@@ -180,8 +180,8 @@ returns the topic's.
 
 Retrievability is computed from the newest date among those observations, and a lowering that the level
 rests on counts. Age is a whole number of UTC calendar days, and a date in the future has age 0. The
-score halves every 30 days, and retrievability is low at an age of 30 days or more. Both values are named
-constants to be re-checked on the first real observations.
+score halves every 30 days, and retrievability is low from an age of one half-life, 30 days. The half-life
+is a named constant to be re-checked on the first real observations.
 
 #### Scenario: Retrievability turns low at thirty days
 - **WHEN** the newest supporting observation is 29 days old on one read and 30 days old on the next

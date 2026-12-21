@@ -137,7 +137,7 @@ export {
   CONFLICT_PENALTY,
   deriveSubjectEstimate,
   ESTIMATE_FOLD_VERSION,
-  LOW_RETRIEVABILITY_AGE_DAYS,
+  isLowRetrievability,
   readTermFamiliarity,
   RELIABILITY_CONFIDENCE,
   RETRIEVABILITY_HALF_LIFE_DAYS,

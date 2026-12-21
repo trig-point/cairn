@@ -32,8 +32,10 @@ export const RELIABILITY_CONFIDENCE = Object.freeze({
 
 export const RETRIEVABILITY_HALF_LIFE_DAYS = 30;
 
-/** Retrievability is low from this age on, in whole UTC calendar days. */
-export const LOW_RETRIEVABILITY_AGE_DAYS = RETRIEVABILITY_HALF_LIFE_DAYS;
+/** The one definition of low retrievability, by age in whole UTC calendar days. */
+export function isLowRetrievability(ageDays: number): boolean {
+  return ageDays >= RETRIEVABILITY_HALF_LIFE_DAYS;
+}
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
@@ -282,7 +284,7 @@ function retrievabilityOf(evidence: readonly Observation[], now: Date): Estimate
   const ageDays = Math.max(0, (today - Date.parse(lastEvidenceDate)) / MILLISECONDS_PER_DAY);
   return {
     score: 0.5 ** (ageDays / RETRIEVABILITY_HALF_LIFE_DAYS),
-    isLow: ageDays >= LOW_RETRIEVABILITY_AGE_DAYS,
+    isLow: isLowRetrievability(ageDays),
     ageDays,
     lastEvidenceDate,
   };
