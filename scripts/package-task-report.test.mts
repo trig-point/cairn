@@ -160,10 +160,11 @@ void test("a package whose shard held none of its files passes, while an exit 0 
   const runs = new Map<string, RunOutput>([
     ["@cairn/empty", { exitCode: 0, timedOut: false, output: "CAIRN_TEST_SHARD_EMPTY 2/6\n" }],
     ["@cairn/quoted", { exitCode: 0, timedOut: false, output: "note: CAIRN_TEST_SHARD_EMPTY 2/6\n" }],
+    ["@cairn/mixed", { exitCode: 0, timedOut: false, output: "CAIRN_TEST_SHARD_EMPTY 2/6\n Tests  3 passed (3)\n" }],
   ]);
   const results = await runPackages([...runs.keys()], (packageName) => Promise.resolve(runs.get(packageName)), { requireTests: true });
-  assert.deepEqual(results.map((result) => result.outcome), ["empty shard", "no tests"]);
-  assert.equal(renderClosing(results), "\n1 of 2 passed.\n");
+  assert.deepEqual(results.map((result) => result.outcome), ["empty shard", "no tests", "passed"]);
+  assert.equal(renderClosing(results), "\n2 of 3 passed.\n");
 });
 
 void test("a failing touched file fails the step", async () => {

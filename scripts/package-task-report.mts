@@ -96,7 +96,8 @@ export function parseTestCounts(output: string): TestCounts | undefined {
 function outcomeOf(run: RunOutput, counts: TestCounts | undefined, requireTests: boolean): PackageOutcome {
   if (run.timedOut) return "timed out";
   if (run.exitCode !== 0) return "failed";
-  if (reportsEmptyShard(run.output)) return "empty shard";
+  // A package whose other runner counted tests (vitest beside an empty node share) keeps its normal outcome.
+  if (reportsEmptyShard(run.output) && (counts === undefined || counts.tests === 0)) return "empty shard";
   // An exit 0 that ran nothing (a glob that matched no files, a script that skipped its runner) is not a pass.
   if (requireTests && (counts === undefined || counts.tests === 0)) return "no tests";
   return "passed";

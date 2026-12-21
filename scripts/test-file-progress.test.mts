@@ -140,10 +140,6 @@ void test("a shard that held none of a package's files passes the report, unlike
     assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), {
       exitCode: 1, text: `Test file progress is incomplete:\n@cairn/fixture ran the progress reporter but started no test files (${record!})\n`,
     });
-    writeFileSync(join(records, record!), JSON.stringify({ package: "@cairn/fixture", complete: true, started: 1, unfinishedOrFailed: [], emptyShard: "2/6" }));
-    const malformed = summarizeTestFileProgress(directory, ["@cairn/fixture"]);
-    assert.equal(malformed.exitCode, 1);
-    assert.match(malformed.text, new RegExp(`malformed progress record ${record!}`, "u"));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

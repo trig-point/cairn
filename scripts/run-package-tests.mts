@@ -69,30 +69,30 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   return result.status ?? 1;
 }
 
-function main(): void {
-  const arguments_ = process.argv.slice(2);
+/** Runs this package's selected test files, or its shard of them; returns the exit code. */
+export function main(arguments_: readonly string[] = process.argv.slice(2), environment: NodeJS.ProcessEnv = process.env): number {
   const firstFile = arguments_.findIndex((argument) => !argument.startsWith("--") && argument.endsWith(".test.mts"));
   if (firstFile < 0) throw new Error("Package test runner requires test file patterns");
-  const options = arguments_.slice(0, firstFile);
+  const options = [...arguments_.slice(0, firstFile)];
   const files = globSync(arguments_.slice(firstFile)).sort();
   if (files.length === 0) throw new Error("Package test patterns matched no files");
   const paths = files.map((file) => relative(repositoryRoot, resolve(file)).replaceAll("\\", "/"));
-  const selected = selectTestFiles(paths, readNightlyEntries(), process.env.CAIRN_TEST_SELECTION, process.platform, []);
+  const selected = selectTestFiles(paths, readNightlyEntries(), environment.CAIRN_TEST_SELECTION, process.platform, []);
   if (selected.length === 0) {
     process.stdout.write("All package test files are reserved for nightly.\n");
-    return;
+    return 0;
   }
-  const shard = readTestShard();
+  const shard = readTestShard(environment);
   const sharded = shard === undefined ? selected : selectShardFiles(selected, shard);
   if (shard !== undefined && sharded.length === 0) {
     process.stdout.write(`${emptyShardLine(shard)}\n`);
-    process.stdout.write(recordEmptyShard(process.env.RUNNER_TEMP, process.env.npm_package_name ?? basename(process.cwd()), formatTestShard(shard)) ?? "");
-    return;
+    process.stdout.write(recordEmptyShard(environment.RUNNER_TEMP, environment.npm_package_name ?? basename(process.cwd()), formatTestShard(shard)) ?? "");
+    return 0;
   }
-  process.exitCode = runBatch(options, sharded, "node-test.lcov");
+  return runBatch(options, sharded, "node-test.lcov");
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();
-  try { main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
+  try { process.exitCode = main(); } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("run-package-tests.mts", started, Number(process.exitCode ?? 0), process.env);
 }

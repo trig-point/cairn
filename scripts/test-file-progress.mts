@@ -203,7 +203,7 @@ function readRecord(path: string): TestFileProgress | string {
     || typeof candidate.started !== "number"
     || !Array.isArray(candidate.unfinishedOrFailed)
     || !candidate.unfinishedOrFailed.every((entry) => typeof entry === "string")
-    || (candidate.emptyShard !== undefined && (typeof candidate.emptyShard !== "string" || candidate.started !== 0))) {
+    || (candidate.emptyShard !== undefined && typeof candidate.emptyShard !== "string")) {
     return `malformed progress record ${basename(path)}`;
   }
   return candidate as TestFileProgress;
