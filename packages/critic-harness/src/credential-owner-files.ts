@@ -68,9 +68,10 @@ export function ownerFailure(step: string, error: unknown, tokens: readonly stri
     chain.push(describeError(link));
     if (!(link instanceof Error) || link.cause === undefined) break;
   }
-  // Replace before capping: a credential cut by the cap would no longer match and its prefix would print.
+  // Replace before capping, or a credential cut by the cap prints its prefix; longest first, or a token inside a longer one leaves its tail.
   const line = `Review credential owner failed at ${step}: ${chain.join(" <- ")}`;
-  return tokens.reduce((text, token) => text.replaceAll(token, "[credential]"), line).slice(0, 400);
+  const longestFirst = [...new Set(tokens)].toSorted((left, right) => right.length - left.length);
+  return longestFirst.reduce((text, token) => text.replaceAll(token, "[credential]"), line).slice(0, 400);
 }
 
 export function prepareOwnerCredential(

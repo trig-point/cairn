@@ -255,7 +255,9 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
       const reference = stateRoot === undefined ? undefined : basename(directory);
       Object.assign(handoffEnv, handoffVariables(kind, route, directory, reference));
       if (fleet) {
+        ownerStep = "check fleet launch data";
         verifyLaunchData([route.endpoint.href, ...argv, ...Object.values(handoffEnv)], tokens);
+        ownerStep = "verify fleet publication";
         verifyFleetPublication(directory, stamp);
       }
       ownerStep = "prepare credential";
@@ -281,6 +283,7 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
     const childEnv = windows ? handoffEnv : { ...credentialFreeValues(consumerEnvironment(environment), tokens), ...handoffEnv };
     verifyLaunchData([...argv, ...Object.keys(childEnv), ...Object.values(childEnv)], tokens);
     await setImmediate();
+    ownerStep = "wait for launch";
     if (signals.stopping()) throw new Error("Credential owner stopped before launch");
     ownerStep = "publish credentials";
     publishOwnerCredentials(pending, fleet, () => {

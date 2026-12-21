@@ -2697,4 +2697,6 @@ void test("the owner failure line names the step and the error, one line, with e
   const capped = ownerFailure("start", new Error("y".repeat(340) + straddling), [straddling]);
   assert.equal(capped.includes("straddl"), false);
   assert.ok(capped.endsWith("[credential]") && capped.length <= 400);
+  assert.equal(ownerFailure("start", new Error("rejected secret-longer-tail twice"), ["secret", "secret-longer-tail", "secret"]),
+    "Review credential owner failed at start: Error: rejected [credential] twice");
 });
