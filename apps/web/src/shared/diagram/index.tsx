@@ -3,7 +3,7 @@ import { lazy, Suspense } from "react";
 import type { DiagramProps } from "./model.ts";
 import { DiagramStatus } from "./status.tsx";
 
-export { columnsPreset } from "./model.ts";
+export { columnsPreset, layeredPreset } from "./model.ts";
 export type { DiagramEdge, DiagramNode } from "./model.ts";
 
 const DiagramCanvas = lazy(() => import("./DiagramCanvas.tsx"));

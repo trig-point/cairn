@@ -18,6 +18,8 @@ import { FleetHealthPage } from "./pages/FleetHealthPage.tsx";
 import { UsagePage } from "./pages/UsagePage.tsx";
 import { TrackedWorkRoute } from "./pages/TrackedWorkPage.tsx";
 import { validateTrackedWorkSearch } from "../features/tracked-work/search.ts";
+import { ArchitecturePage } from "./pages/ArchitecturePage.tsx";
+import { validateArchitectureSearch } from "../features/architecture/levels.ts";
 import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
 import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
@@ -155,6 +157,13 @@ const trackedWorkRoute = createRoute({
   component: TrackedWorkRoute,
 });
 
+const architectureRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: "/architecture",
+  validateSearch: validateArchitectureSearch,
+  component: ArchitecturePage,
+});
+
 const fleetHealthRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/fleet/health",
@@ -190,7 +199,7 @@ const operatorAnswerDetailRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   loginRoute,
-  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, fleetHealthRoute, settingsRoute,
+  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute,
     operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
 ]);
 
