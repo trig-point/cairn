@@ -16,8 +16,14 @@ export { privateTempDirectory };
  */
 export async function useTemporaryStateHome(context: TestContext): Promise<string> {
   const stateHome = await privateTempDirectory(join(tmpdir(), "cairn-state-home-"));
-  context.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: stateHome });
-  context.after(() => rm(stateHome, { recursive: true, force: true }));
+  // Set the one key in place: a plain copy of process.env loses Windows' case-insensitive lookup (SYSTEMROOT vs SystemRoot).
+  const previous = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = stateHome;
+  context.after(() => {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+    return rm(stateHome, { recursive: true, force: true });
+  });
   return stateHome;
 }
 
