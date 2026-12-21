@@ -16,12 +16,12 @@ import {
 import { SecretValue } from "@cairn/contract/config";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWTVerifyGetKey, KeyObject } from "jose";
-import WebSocket, { WebSocketServer } from "ws";
+import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { PendingJoinStore } from "../src/connector-uplink/pending-joins.ts";
 import { StaticMachineRegistry, RevocableMachineRegistry, machineSecretHash } from "../src/connector-uplink/registry.ts";
 import { createJoinAdmitter } from "../src/connector-uplink/join-admission.ts";
-import { JOIN_PROGRESS_SUBPROTOCOL } from "@cairn/contract/fleet";
+import { JOIN_PROGRESS_SUBPROTOCOL, MEMBER_QUALIFICATION_PATH, decodeSocketText, machineSubprotocols, parseMemberQualification } from "@cairn/contract/fleet";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { JoinTestClock, joinExchange } from "./connector-uplink-harness.mts";
 import {
@@ -282,27 +282,36 @@ void test("pending joins reach only authenticated browser recipients after hello
   }
 });
 
-for (const stage of ["reload effects failed", "completion record failed", "final proof failed", "full success"] as const) void test(`join answers gate CLI stdin and report the result when ${stage}`, async (context) => {
+for (const stage of ["reload effects failed", "completion record failed", "final proof failed", "full success", "assignment conflict", "a protected file changes after admission"] as const) void test(`join answers gate CLI stdin and report the result when ${stage}`, async (context) => {
   const keys = await buildAssertionKeys();
   let launches = 0;
   const secret = "pending member private input";
   const registry = new RevocableMachineRegistry();
   const clock = new JoinTestClock();
+  const diagnostics: string[] = [];
+  let stdin: { role?: string; crew?: string } | undefined;
   const proof = Promise.withResolvers<void>();
   const phase = stage === "reload effects failed" ? "reloading" : "proving";
-  const store = new PendingJoinStore(registry, clock.clock, () => undefined, createJoinAdmitter("research", async (command) => {
+  const store = new PendingJoinStore(registry, clock.clock, (line) => diagnostics.push(line), createJoinAdmitter("research", async (command) => {
     launches += 1;
     assert.equal(JSON.stringify([command.args, command.environment]).includes(secret), false, "argv and environment contain no machine secret");
     assert.equal((JSON.parse(command.input) as { secret: string }).secret === secret, true, "stdin carries the matching credential");
+    stdin = JSON.parse(command.input) as typeof stdin;
     assert.deepEqual(command.args.slice(1), ["admit", "--stdin"]);
     command.onPhase?.(phase);
     await proof.promise;
-    registry.applySnapshot({ generation: 1, admitted: [{ nodeId: "new-node", secretHash: machineSecretHash(secret), credentialGeneration: 1 }], revokedHashes: [] });
+    registry.applySnapshot({ generation: 1, admitted: [{ nodeId: "new-node", secretHash: machineSecretHash(secret), credentialGeneration: 1,
+      ...(stage === "assignment conflict" ? { role: "director" as const, crew: "ops" } : {}) }], revokedHashes: [] });
     await store.reconcile();
+    if (stage === "final proof failed") await clock.advance(61_000);
     if (stage === "full success") return { exitCode: 0, stdout: '{"status":"admitted"}' };
-    return { exitCode: 1, stdout: JSON.stringify({ status: "failed", completionRecorded: stage === "final proof failed" || undefined }) };
+    const refusal = stage === "assignment conflict" ? "Member credential conflict"
+      : stage === "a protected file changes after admission" ? "Protected file changed" : undefined;
+    return { exitCode: 1, stdout: JSON.stringify({ status: "failed", completionRecorded: stage === "final proof failed" || undefined, refusal }) };
   }));
-  const uplink = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, verifier: registry, pendingJoins: store, helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS });
+  const incarnation = "12345678-1234-4234-8234-123456789abc";
+  const uplink = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, verifier: registry, pendingJoins: store,
+    localNodeId: NODE_ID, incarnation, helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS });
   const harness = createQuestionHarness();
   const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined });
   const controller = new FeedLeaseRouterController(harness.consumer, leases, () => undefined);
@@ -324,10 +333,33 @@ for (const stage of ["reload effects failed", "completion record failed", "final
     await clock.advance(590_000);
     const operator = await connect(handle, { assertion }, PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY, "fleet.join.answer"]);
     clients.push(operator);
+    let approver = operator;
+    if (stage === "full success") {
+      const answer = { type: "fleet.join.answer", joinRequestId, decision: "approve" };
+      const legacyReply = await operator.request({ ...answer, requestId: "legacy-with-role", role: "member" });
+      assert.equal(legacyReply.message, "Join roles are unavailable");
+      assert.equal(store.snapshot().requests.length, 1);
+      approver = await connect(handle, { assertion }, PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role"]);
+      clients.push(approver);
+      const capabilities = approver.helloCapabilities();
+      assert.ok(Array.isArray(capabilities) && capabilities.includes("fleet.join.answer.role"));
+      for (const [assignment, reason] of [
+        [{ role: "director", crew: "ops" }, "Only members can join"],
+        [{ role: "orchestrator", crew: "ops" }, "Only members can join"],
+        [{ role: "host" }, "Invalid join answer"],
+        [{ crew: "ops" }, "Members cannot have a crew"],
+      ] as const) {
+        const result = await approver.request({ ...answer, ...assignment, requestId: `refuse-${JSON.stringify(assignment)}` });
+        assert.equal(result.reason ?? result.message, reason);
+        assert.equal(store.snapshot().requests.length, 1);
+        assert.equal(launches, 0);
+      }
+    }
     const unsubscribe = store.subscribe(({ requests }) => {
       if (requests.length === 0) context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3_601_000 });
     });
-    assert.equal((await operator.request({ type: "fleet.join.answer", requestId: "approved", joinRequestId, decision: "approve" })).status, "approved");
+    assert.equal((await approver.request({ type: "fleet.join.answer", requestId: "approved", joinRequestId, decision: "approve",
+      ...(stage === "full success" ? { role: "member" } : {}) })).status, "approved");
     unsubscribe();
     context.mock.timers.reset();
     await joinExchange(uplink.address().port, secret);
@@ -339,12 +371,27 @@ for (const stage of ["reload effects failed", "completion record failed", "final
     await clock.advance(2_001);
     const progress = await joinExchange(uplink.address().port, secret, undefined, [JOIN_PROGRESS_SUBPROTOCOL]);
     assert.equal((progress.messages[0] as { phase: string }).phase, phase);
-    assert.equal(operator.framesOfType("fleet.join.result").length, 1);
+    assert.equal(approver.framesOfType("fleet.join.result").filter((frame) => frame.status === "approved").length, 1);
     proof.resolve();
-    const result = stage === "final proof failed" || stage === "full success" ? { status: "admitted" } : { status: "incomplete", reason: "Host setup unconfirmed" };
-    assert.deepEqual(await operator.replyTo(undefined, "fleet.join.result"), { type: "fleet.join.result", joinRequestId, ...result });
+    const result = stage === "assignment conflict" ? { status: "failed", reason: "Admission failed", refusal: "Member credential conflict" }
+      : stage === "final proof failed" || stage === "full success" ? { status: "admitted" }
+        : { status: "incomplete", reason: "Host setup unconfirmed" };
+    assert.deepEqual(await approver.replyTo(undefined, "fleet.join.result"), { type: "fleet.join.result", joinRequestId, ...result });
+    assert.equal(diagnostics.at(-1), `${new Date(clock.clock.now()).toISOString()} join ${result.status} requestId=${joinRequestId}`);
+    assert.deepEqual([stdin?.role, stdin?.crew], ["member", undefined]);
     assert.equal((await joinExchange(uplink.address().port, secret)).reason, "already-admitted");
     assert.equal(launches, 1);
+    if (stage === "full success") {
+      const socket = new WebSocket(`ws://127.0.0.1:${uplink.address().port}${MEMBER_QUALIFICATION_PATH}`, machineSubprotocols(secret));
+      try {
+        const [reply] = await withTestDeadline(once(socket, "message") as Promise<[RawData]>, "member qualification reply");
+        const qualification = parseMemberQualification(decodeSocketText(reply));
+        assert.equal(qualification.nodeId, "new-node");
+        assert.equal(qualification.hostNodeId, NODE_ID);
+        assert.equal(qualification.incarnation, incarnation);
+        assert.equal(qualification.controlLegId, null);
+      } finally { await closeWebSocket(socket); }
+    }
   } finally {
     proof.resolve();
     await Promise.all(clients.map((client) => closeWebSocket(client.socket)));

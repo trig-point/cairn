@@ -148,7 +148,7 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
-import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS } from "./shutdown.ts";
+import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
@@ -216,6 +216,8 @@ export type ComposeSidecarOptions = Readonly<{
   readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
+  /** Ends the shutdown drain window; absent uses the real SIDECAR_DRAIN_MS timer. */
+  drainTimer?: ShutdownTimer;
 }>;
 
 /**
@@ -1756,7 +1758,7 @@ export async function composeSidecar(
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
         laneAutoClose?.close();
-        const drained = await drainWithin(drainRouterThenReports(router, reportPrompts));
+        const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.

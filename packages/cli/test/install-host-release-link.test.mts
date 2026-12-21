@@ -137,6 +137,38 @@ void test("a staged host check plans through the canonical link without writing 
   assert.deepEqual(renderedRoots, [current]);
 }));
 
+void test("a refused Herdr replacement leaves a missing Windows release link untouched", windowsOnly, () => linked(async fixture => {
+  await installed(request, await fixture.from("a"));
+  const candidate = await fixture.from("b");
+  await unlink(join(fixture.releases, "current"));
+  const herdr = join(fixture.root, "new-herdr.exe");
+  await writeFile(herdr, "");
+  const scheduler = fixture.scheduler!;
+  const before = [...scheduler.operations];
+  const outcome = await runHostInstall({ ...rerun, restartHerdr: true, herdr }, candidate);
+  assert.equal(target(fixture), "missing");
+  assert.equal(outcome.status, "refused");
+  assert.equal(outcome.reasonCode?.code, "herdr-restore-unavailable");
+  assert.deepEqual(scheduler.operations, before);
+}));
+
+void test("a connector planning refusal still repairs the recorded Windows release link", windowsOnly, () => linked(async fixture => {
+  await installed(request, await fixture.from("a"));
+  const connector = serviceNamed(await fixture.record(), ".connector");
+  const scheduler = fixture.scheduler!;
+  const operations = [...scheduler.operations];
+  const manager = { ...scheduler.manager, inspect: (target: Parameters<typeof scheduler.manager.inspect>[0]) =>
+    target.kind === "windows-task" && target.taskName === connector
+      ? Promise.resolve({ status: "unreadable" as const, name: connector, message: "Fixture connector inspection failure" })
+      : scheduler.manager.inspect(target) };
+  await unlink(join(fixture.releases, "current"));
+  const outcome = await runHostInstall(rerun, await fixture.from("a", { manager }));
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason, /Fixture connector inspection failure/u);
+  assert.equal(target(fixture), fixture.release("a"));
+  assert.deepEqual(scheduler.operations, operations);
+}));
+
 void test("the host check returns the install's coded refusal for live Windows Herdr priority drift", windowsOnly, () => linked(async (fixture) => {
   await installed(request, await fixture.from("a"));
   const saved = await fixture.record();

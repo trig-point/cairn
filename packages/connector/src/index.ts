@@ -154,6 +154,7 @@ export { collectPublication, systemCollectorDependencies } from "./corpus/public
 export { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
 export {
   ActionExecutor,
+  realActionTimer,
   type ActionControlLink,
   type ActionDaemonRequestClient,
 } from "./actions/executor.ts";
@@ -228,7 +229,7 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
-export { requestLaneAttemptPage } from "./spawn-relay-client.ts";
+export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
 export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
 
 export { probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";

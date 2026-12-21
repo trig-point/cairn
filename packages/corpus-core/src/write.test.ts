@@ -40,6 +40,15 @@ async function code(fn: () => Promise<unknown>): Promise<string | undefined> {
 }
 
 describe("aidbWrite", () => {
+	it("refuses writes to the reserved knowledge folder in any case", async () => {
+		for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+			await expect(aidbWrite({relativePath: `${directory}/record.md`, content: "# Record\n",
+				source: "mcp:test", aidbRoot: root, now: NOW})).rejects.toMatchObject({
+				code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
+			});
+		}
+	});
+
 	it("is create-only: a second write to the same path fails", async () => {
 		const rel = "_global/foo.md";
 		await aidbWrite({relativePath: rel, content: "one", source: "mcp:x", aidbRoot: root, now: NOW});

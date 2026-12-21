@@ -20,6 +20,7 @@ import {lstat, readFile, realpath, stat} from "node:fs/promises";
 import {hostname} from "node:os";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 import {SNAPSHOT_MARKER_FILENAME} from "./corpus-freshness.ts";
 import {type CorpusWriteRefusalCode, CorpusWriteRefusedError} from "./errors.ts";
 
@@ -308,8 +309,12 @@ export async function assertDestinationAuthorized(destination: string, env: Node
 	}
 
 	const authoringRoot = await requireRealPath(config.canonical.authoringRoot, "AUTHORING_ROOT_UNRESOLVABLE");
-	if (isAgentProfilePath(relative(authoringRoot, resolve(destination)))
-		|| isAgentProfilePath(relative(authoringRoot, realDestination))) {
+	const requestedPath = relative(authoringRoot, resolve(destination));
+	const resolvedPath = relative(authoringRoot, realDestination);
+	if (isKnowledgePath(requestedPath) || isKnowledgePath(resolvedPath)) {
+		throw new CorpusWriteRefusedError("DESTINATION_ESCAPES_AUTHORING_ROOT", KNOWLEDGE_PATH_REFUSAL);
+	}
+	if (isAgentProfilePath(requestedPath) || isAgentProfilePath(resolvedPath)) {
 		throw new CorpusWriteRefusedError("DESTINATION_ESCAPES_AUTHORING_ROOT", "agent profile storage is private");
 	}
 	if (!isInside(authoringRoot, realDestination)) {

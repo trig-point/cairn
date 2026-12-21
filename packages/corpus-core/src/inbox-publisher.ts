@@ -14,6 +14,7 @@ import {mkdir, open, readdir, readFile, rename, stat, unlink} from "node:fs/prom
 import nodePath from "node:path";
 import {dirname, join, relative} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
+import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {
 	addDocPath,
 	canonicalCorpusResource,
@@ -268,18 +269,21 @@ export async function listInbox(root: string): Promise<InboxListing[]> {
 	}
 	const listings: InboxListing[] = [];
 	for (const stagedPath of await walkStaged(inboxDir)) {
+		const relativePath = promotesToPath(stagedPath, realRoot);
+		if (relativePath === null) continue;
 		const staged = await readTextOrNull(stagedPath);
 		if (staged === null) continue;
 		const {mtimeMs} = await stat(stagedPath);
-		const relativePath = promotesToPath(stagedPath, realRoot);
-		if (relativePath === null) continue;
 		const entry = parseInboxEntry(stagedPath, staged, mtimeMs, realRoot, relativePath);
 		if (entry === null) continue;
 		const resolvedLive = await resolveCorpusDestination(join(realRoot, entry.promotesTo)).catch((error: unknown) => {
 			if (error instanceof CorpusWriteRefusedError && error.reason === "DESTINATION_DANGLING_SYMLINK") return null;
 			throw error;
 		});
-		if (resolvedLive !== null && isAgentProfilePath(relative(realRoot, resolvedLive))) continue;
+		if (resolvedLive !== null) {
+			const livePath = relative(realRoot, resolvedLive);
+			if (isAgentProfilePath(livePath) || isKnowledgePath(livePath)) continue;
+		}
 		const live = entry.op === "update" && resolvedLive !== null ? await readTextOrNull(resolvedLive) : null;
 		listings.push({entry, staged, live, diff: live === null ? null : inboxDiffRows(live, staged)});
 	}

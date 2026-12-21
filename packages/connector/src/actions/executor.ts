@@ -864,7 +864,7 @@ export class ActionExecutor {
     const resolution = START_TIME_RESOLUTION_MS.posix;
     this.readLaunchProcessClockMs = options.readLaunchProcessClockMs
       ?? (() => Promise.resolve(Math.floor(this.wallClock().getTime() / resolution) * resolution));
-    this.timer = options.timer ?? timerForMilliseconds;
+    this.timer = options.timer ?? realActionTimer;
     this.onDiagnostic = neverThrows(options.onDiagnostic ?? (() => undefined));
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
@@ -6599,7 +6599,8 @@ function abortedOrSettled(first: AbortSignal, second: AbortSignal): Promise<void
   });
 }
 
-function timerForMilliseconds(callback: () => void, delayMs: number): () => void {
+/** The timer every action runs on unless a test passes its own. */
+export function realActionTimer(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   return () => clearTimeout(timer);
 }

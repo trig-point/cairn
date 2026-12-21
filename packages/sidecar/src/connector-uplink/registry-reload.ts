@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { validateMachineRegistry, type MachineRegistryCredentialRow, type ValidatedMachineRegistryRow } from "./registry-validation.ts";
 import { INDETERMINATE_COMMIT_MARKER } from "./revocation-store.ts";
-import { parseMachineCredential, type FleetNodeRole, type MachineCredential } from "@cairn/contract/fleet";
+import { parseMachineCredential, sameFleetAssignment, type FleetNodeRole, type MachineCredential } from "@cairn/contract/fleet";
 import {
   type AdmittedCredential,
   type RegistrySnapshot,
@@ -349,13 +349,13 @@ function describeCredentialFailure(error: unknown, credentialPath: string): stri
   return `could not use the credential file at ${credentialPath}`;
 }
 
-/** A role or crew is bound to the secret it was admitted with, so changing either takes a new secret. */
+/** Rotating a live credential must preserve its role and crew until that node is revoked. */
 function bindingRefusal(rows: readonly ValidatedMachineRegistryRow[], previous: RegistrySnapshot): string | undefined {
-  const previousByHash = new Map(previous.admitted.map((credential) => [credential.secretHash, credential]));
+  const previousByNode = new Map(previous.admitted.map((credential) => [credential.nodeId, credential]));
   for (const row of rows) {
-    const admitted = previousByHash.get(row.secretHash);
-    if (admitted !== undefined && ((admitted.role ?? "member") !== (row.role ?? "member") || admitted.crew !== row.crew)) {
-      return `fleet row ${row.nodeId} changes role or crew without a new secret`;
+    const admitted = previousByNode.get(row.nodeId);
+    if (admitted !== undefined && !sameFleetAssignment(admitted, row)) {
+      return `fleet row ${row.nodeId} must be revoked before changing role or crew`;
     }
   }
   return undefined;
