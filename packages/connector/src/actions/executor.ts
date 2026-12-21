@@ -23,6 +23,7 @@ import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, 
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
+import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -864,7 +865,7 @@ export class ActionExecutor {
     const resolution = START_TIME_RESOLUTION_MS.posix;
     this.readLaunchProcessClockMs = options.readLaunchProcessClockMs
       ?? (() => Promise.resolve(Math.floor(this.wallClock().getTime() / resolution) * resolution));
-    this.timer = options.timer ?? timerForMilliseconds;
+    this.timer = options.timer ?? realActionTimer;
     this.onDiagnostic = neverThrows(options.onDiagnostic ?? (() => undefined));
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
@@ -3767,8 +3768,29 @@ export class ActionExecutor {
     }
     const sessionId = startResult.sessionId
       ?? await this.reportLaunchedSession(entry, paneId, agent, request.payload.kind, identity.reportSession, launch.stillForeground);
+    if (isCanaryStart(request.payload, restoring)) {
+      await this.observeCanaryStart(entry, request, startResult);
+      return { ...startResult, sessionId };
+    }
     const grouping = await this.updateDispatchRoster(request, paneId, verifiedCairnAgentId(request.payload, identity), restoring);
     return { ...startResult, sessionId, ...grouping };
+  }
+
+  private async observeCanaryStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    result: AgentStartActionResult): Promise<void> {
+    const deadline = Deadline.at(entry.deadline.atMs - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
+    while (!deadline.expired()) {
+      const agent = (await this.listStartAgents(entry)).find(row => row.pane_id === result.paneId
+        && row.terminal_id === result.agentId && row.name === request.payload.name);
+      if (agent?.agent_status === "blocked") throw new ActionRefusalError("daemon-refused", "Canary startup blocked");
+      if (agent?.interactive_ready === true) {
+        // The sidecar's local feed is independent of the connector's launch journal.
+        this.observeManagedStarts(request.daemonGeneration, [agent]);
+        if (this.startAttempts?.canRetireLauncher(request.requestId) !== false) return;
+      }
+      await this.waitForLaunchPoll(deadline);
+    }
+    throw new ActionRefusalError("budget-expired", "Canary readiness unconfirmed");
   }
 
   private async writeAgentStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -6145,6 +6167,11 @@ function githubRepoForLaunch(decision: GitHubLaneDecision): string | undefined {
   return decision.kind === "unreadable" ? "" : undefined;
 }
 
+function isCanaryStart(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"], restoring: boolean): boolean {
+  return !restoring && payload.name === LANE_CANARY_NAME && payload.cairnAgentId === undefined
+    && payload.attempt === undefined && payload.resumeSessionId === undefined;
+}
+
 type ResumeTarget = Readonly<{ kind: "claude" | "codex" | "muse" | "gemini"; sessionId: string }>;
 type CheckedCodexLaunch = Readonly<{
   launch: CodexProfileLaunch;
@@ -6599,7 +6626,8 @@ function abortedOrSettled(first: AbortSignal, second: AbortSignal): Promise<void
   });
 }
 
-function timerForMilliseconds(callback: () => void, delayMs: number): () => void {
+/** The timer every action runs on unless a test passes its own. */
+export function realActionTimer(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   return () => clearTimeout(timer);
 }

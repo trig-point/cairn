@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep, win32 } from "node:path";
+import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
 export type Answer = Readonly<Record<string, unknown>>;
@@ -130,7 +132,7 @@ export function readWindowsBootIdentity(): string {
 function probeWindowsBootIdentity(): string {
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
-    const output = execFileSync(POWERSHELL, [...prepared.argumentList], {
+    const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
@@ -266,14 +268,18 @@ export function readableError(stderr: string): string {
 }
 
 export function runToolProcess(executable: string, argumentList: readonly string[], environment?: NodeJS.ProcessEnv): Promise<ToolRun> {
+  let program: string;
+  try { program = executable === POWERSHELL ? systemPowerShell() : executable; }
+  catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+  // A service policy starts the program it is handed, so it must get the System32 path, not the bare name.
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture(executable, argumentList, environment);
+  if (policy !== undefined) return policy.capture(program, argumentList, environment);
   return new Promise((settle) => {
     const signal = currentWindowsScriptSignal();
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+    const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
       if (signal === undefined) settle(result);
@@ -324,11 +330,18 @@ export type ScriptSession = Readonly<{
   close(): Promise<void>;
 }>;
 
-function windowsScriptExecutable(executable: string): string {
-  if (process.platform !== "win32") return executable;
+/** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
+export function windowsScriptExecutable(executable: string): string {
+  // The path module is the host's own, so a POSIX test that sets process.platform gets the name unchanged.
+  if (process.platform !== "win32" || sep !== win32.sep) return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
+}
+
+/** The System32 Windows PowerShell; throws when the Windows system directory is unknown, never falls back to PATH. */
+export function systemPowerShell(): string {
+  return windowsScriptExecutable(POWERSHELL);
 }
 
 function startScriptProcess(executable: string, argumentList: readonly string[]): ScriptProcess {
@@ -339,6 +352,73 @@ export function startWindowsScriptProcess(script: string) {
   const program = windowsScriptExecutable(POWERSHELL);
   return startPowerShellScript(script, arguments_ =>
     spawn(program, [...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
+}
+
+type WindowsCliVersionOptions = Readonly<{ cwd?: string; path: string; shell?: string; executionPolicy?: string; budgetMs: number; signal: AbortSignal }>;
+
+/** Runs the selected copy under the policy that selected it, with bounded tree cleanup. */
+export async function readWindowsCliVersion(path: string, options: WindowsCliVersionOptions,
+  environment: NodeJS.ProcessEnv, parseVersion: (text: string) => string | undefined): Promise<HarnessReading<HarnessVersion>> {
+  if (options.signal.aborted) return { status: "unknown", reason: "timed-out" };
+  const failed = { status: "unknown", reason: "command-failed" } as const;
+  if (!win32.isAbsolute(path) || !/^(?:claude|codex|muse)\.(?:exe|ps1|bat|cmd)$/iu.test(win32.basename(path)) || /\p{Cc}/u.test(path)) return failed;
+  const file = await stat(path).then(info => info.isFile() ? "file" : "not-a-file", (error: NodeJS.ErrnoException) =>
+    error.code === "ENOENT" ? "not-installed" : "command-failed");
+  if (file !== "file") return { status: "unknown", reason: file };
+  const policy = options.executionPolicy;
+  if (policy !== undefined && !/^(?:AllSigned|Bypass|Default|RemoteSigned|Restricted|Undefined|Unrestricted)$/iu.test(policy)) return failed;
+  const shell = options.shell;
+  const env = Object.fromEntries(Object.entries(environment).filter(([name]) =>
+    name.toUpperCase() !== "PATH" && (policy !== undefined || name.toUpperCase() !== "PSEXECUTIONPOLICYPREFERENCE")));
+  const isNative = /\.exe$/iu.test(path);
+  const executable = isNative ? path : shell !== undefined && win32.isAbsolute(shell)
+    && /^(?:powershell|pwsh)\.exe$/iu.test(win32.basename(shell)) ? shell : windowsScriptExecutable(POWERSHELL);
+  const source = `$ErrorActionPreference = 'Stop'; $global:LASTEXITCODE = 0; & ${quote(path)} --version; exit $global:LASTEXITCODE`;
+  const args = isNative ? ["--version"] : ["-NoProfile", "-NonInteractive",
+    ...(policy === undefined ? [] : ["-ExecutionPolicy", policy]), "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")];
+  const taskkill = win32.join(environment.SystemRoot ?? process.env.SystemRoot ?? "", "System32", "taskkill.exe");
+  if (!win32.isAbsolute(taskkill)) return failed;
+  return await new Promise(resolve => {
+    const child = spawn(executable, args, { cwd: options.cwd, env: { ...env, PATH: options.path },
+      stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const output: Buffer[] = [];
+    let bytes = 0;
+    let stopping = false;
+    const finish = (reading: HarnessReading<HarnessVersion>) => {
+      clearTimeout(deadline);
+      options.signal.removeEventListener("abort", abort);
+      resolve(reading);
+    };
+    const stop = (reason: "timed-out" | "unparsed") => {
+      if (stopping) return;
+      stopping = true;
+      if (child.pid === undefined) { finish({ status: "unknown", reason }); return; }
+      execFile(taskkill, ["/PID", String(child.pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }, error => {
+        child.stdout.destroy();
+        const reading = error === null ? { status: "unknown", reason } as const : failed;
+        if (child.exitCode !== null || child.signalCode !== null) { finish(reading); return; }
+        const ceiling = setTimeout(() => { child.kill(); finish(failed); }, 2_000);
+        child.once("exit", () => { clearTimeout(ceiling); finish(reading); });
+        if (error !== null) child.kill();
+      });
+    };
+    const abort = () => stop("timed-out");
+    const deadline = setTimeout(abort, options.budgetMs);
+    options.signal.addEventListener("abort", abort, { once: true });
+    child.on("error", () => { if (!stopping) finish(failed); });
+    child.on("close", code => {
+      if (stopping) return;
+      const version = code === 0 ? parseVersion(Buffer.concat(output).toString("utf8")) : undefined;
+      finish(version !== undefined ? { status: "read", value: { version } } : code === 0 ? { status: "unknown", reason: "unparsed" } : failed);
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopping) return;
+      bytes += chunk.length;
+      if (bytes > 64 * 1024) stop("unparsed");
+      else output.push(chunk);
+    });
+    if (options.signal.aborted) abort();
+  });
 }
 
 function realCeiling(milliseconds: number, expire: () => void): () => void {
@@ -744,7 +824,7 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
-    const child = execFile(POWERSHELL, [...args], {
+    const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
       encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();

@@ -128,6 +128,15 @@ function readDesignation(db: DatabaseSync): DirectorDesignation | null {
   return row === undefined ? null : designationSchema.parse(JSON.parse(String(row.record)));
 }
 
+export function readStoredDirectorDesignation(path: string): DirectorDesignation | null {
+  const db = openAsks(path);
+  try {
+    return readDesignation(db);
+  } finally {
+    db.close();
+  }
+}
+
 function writeDesignation(db: DatabaseSync, selected: Omit<DirectorDesignation, "updatedAt">, expected: string | null): DirectorDesignation | undefined {
   const designation = { ...selected, updatedAt: expected === null ? new Date().toISOString() : nextAskUpdate(expected) };
   const record = JSON.stringify(designation);

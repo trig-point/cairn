@@ -4,7 +4,7 @@ import { singleUseObservationBase, singleUseObservationId } from "@cairn/contrac
 import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
 import { directLoopbackRequest } from "../lane-count-http.ts";
-import { gatewayHealthBinding } from "@cairn/connector";
+import { gatewayHealthBinding, startOnlyFailure } from "@cairn/connector";
 import { isReviewHistoryControl, isReviewHistoryPart, ReviewHistorySender } from "@cairn/contract/fleet";
 import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageEnvelope } from "@cairn/contract/fleet";
@@ -1668,6 +1668,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       geminiRelay: true,
       claudeResumeRelay: true,
       resumeParentMachine: true,
+      startOnlyRelay: true,
       ...(this.readLaneAttempts === undefined ? {} : { laneAttemptsRead: true as const }),
       ...(leg.geminiKind === true ? { geminiKind: true as const } : {}),
       ...(leg.directorRole === true ? { directorRole: true as const } : {}),
@@ -2018,23 +2019,31 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private relaySpawn(leg: AdmittedLeg, frame: ConnectorAgentSpawnFrame): void {
-    if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) { this.refuse(leg, "spawn requires the current control leg"); return; }
     const answer = (result: SpawnRelayReply): void => { if (!leg.closed) this.sendOn(leg, {
       type: "connector.agent.spawn.reply",
       requestId: frame.requestId, result: spawnReplyForPeer(result, leg) }); };
+    const current = leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
+    if (frame.startOnly === true) {
+      if (!current || this.localNodeId === undefined || leg.nodeId !== this.localNodeId || frame.nodeId !== leg.nodeId) {
+        answer(startOnlyFailure("admission", "start-only-local-control-required")); return;
+      }
+    } else if (!current) { this.refuse(leg, "spawn requires the current control leg"); return; }
+    const refuse = (code: string): void => answer(frame.startOnly === true ? startOnlyFailure("admission", code) : { relay: 1, outcome: "refused", code });
     if ("placement" in frame && leg.managedPlacement !== 1) {
       answer({ relay: 1, outcome: "refused", code: "managed-placement-unsupported" });
       return;
     }
-    if (leg.spawnRelays.has(frame.requestId)) { answer({ relay: 1, outcome: "refused", code: "duplicate-request" }); return; }
-    if (leg.spawnRelays.size >= 4) { answer({ relay: 1, outcome: "refused", code: "input-overloaded" }); return; }
+    if (leg.spawnRelays.has(frame.requestId)) { refuse("duplicate-request"); return; }
+    if (leg.spawnRelays.size >= 4) { refuse("input-overloaded"); return; }
     const port = this.spawnRelay;
-    if (port === undefined) { answer({ relay: 1, outcome: "refused", code: "spawn-unavailable" }); return; }
-    this.onDiagnostic(JSON.stringify({ action: "spawn-relay", source: leg.nodeId, target: "placement" in frame ? undefined : frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default",
+    if (port === undefined) { refuse("spawn-unavailable"); return; }
+    this.onDiagnostic(JSON.stringify({ action: "spawn-relay", source: leg.nodeId, target: "placement" in frame ? undefined : frame.nodeId, kind: frame.kind,
+      permissionMode: frame.startOnly === true ? "default" : frame.permissionMode ?? "default",
       ...(isUnmanagedRelayStart(frame) ? { profile: "unmanaged" } : {}) }));
     const controller = new AbortController();
     leg.spawnRelays.set(frame.requestId, controller);
-    void port.relay(leg.nodeId, frame, controller.signal).catch((): SpawnRelayReply => ({ relay: 1, outcome: "delivery-unconfirmed" }))
+    void port.relay(leg.nodeId, frame, controller.signal).catch((): SpawnRelayReply => frame.startOnly === true
+      ? startOnlyFailure("relay", "relay-unconfirmed", "dispatch unconfirmed") : { relay: 1, outcome: "delivery-unconfirmed" })
       .then(answer).finally(() => leg.spawnRelays.delete(frame.requestId));
   }
 

@@ -8,6 +8,7 @@ import test from "node:test";
 import { heldOpenControl, postMoveReadbackControl, type HeldOpenHolder } from "../src/windows-host-install-smoke.mts";
 import { WindowsPrivatePublicationError } from "../src/windows-private-publication.ts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 
 /** A holder that signals readiness and then exits with `code` while the first file operation is still pending. */
 async function runWithHolderExiting(code: number, closeStdin: boolean): Promise<void> {
@@ -46,5 +47,20 @@ void test("a holder that exits non-zero before its release fails the control wit
 void test("the Windows smoke leaves staged bytes and identity after real move and readback failure", { skip: process.platform !== "win32" }, async context => {
   const root = await privateTempDirectory(join(tmpdir(), "cairn-smoke-readback-"));
   context.after(() => rm(root, { recursive: true, force: true }));
+  await assert.doesNotReject(postMoveReadbackControl(root));
+});
+
+void test("the held-open holder and the readback control start the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async context => {
+  const root = await privateTempDirectory(join(tmpdir(), "cairn-smoke-empty-path-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const published = join(root, "published.json");
+  await writeFile(published, "original\n");
+  const operation = {
+    writeNewFile: (path: string, text: string) => writeFile(path, text),
+    commitReplacing: () => Promise.reject(new WindowsPrivatePublicationError("move: Win32 error 32, holder unknown")),
+    removeFile: (path: string) => rm(path),
+  };
+  await withEmptyPath(context);
+  await assert.doesNotReject(heldOpenControl(operation, published, join(root, "temporary.json")));
   await assert.doesNotReject(postMoveReadbackControl(root));
 });

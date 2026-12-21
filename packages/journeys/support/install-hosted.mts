@@ -4,12 +4,12 @@ import { spawn } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { GITHUB_HOST, resolveConfigFilePath } from "@cairn/contract/config";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import { SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
 import { readReceipt, receiptPath, type ReceiptRun } from "@cairn/contract/install-receipt";
-import { REPOSITORY } from "../../../scripts/archive-names.mts";
+import { RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
 import { fetchDownload } from "../../../scripts/bootstrap-checkout.mts";
 import { isEntry } from "./driver-entry.mts";
 import { FIXTURE_EMAIL } from "./install-fixture-identity.mts";
@@ -18,7 +18,6 @@ import { oneLine, type HostedOutcome, type HostedStage } from "./install-hosted-
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, existingPaths, keychainLabels, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type CheckStage, type Planted } from "./install-inventory.mts";
 import { isInstallMachine, writeInstallJson, writeReceiptFile, type InstallMachine, type InstallPlatform } from "./install-stage-receipts.mts";
 
-export const DOWNLOADS = `https://${GITHUB_HOST}/${REPOSITORY}/releases/download`;
 export const ELEVATED_REFUSAL = "Open a normal PowerShell window and rerun.";
 export const DRIVER_STAGES = ["fetch", "installer-refusal", "install", "setup", "health-local", "product-uninstall", "checks"] as const;
 export type DriverStage = typeof DRIVER_STAGES[number];
@@ -256,7 +255,7 @@ async function main(platform: InstallPlatform, stages: string[]): Promise<void> 
         state.guiDomain = (await run("/bin/launchctl", ["print", `gui/${process.getuid?.() ?? -1}`], { timeout: STAGE_MINUTES["gui-probe"] * 60_000 })).code === 0;
         console.log(`gui domain: ${state.guiDomain ? "present" : "absent"}`);
       } else if (DRIVER_STAGES.some(name => name === stage)) {
-        await runStage(platform, stage as DriverStage, { state, selected: { build: state.machine.build, downloads: DOWNLOADS }, work, home, launcher: join(home, ".local/bin/cairn"), record }, save);
+        await runStage(platform, stage as DriverStage, { state, selected: { build: state.machine.build, downloads: RELEASE_DOWNLOADS }, work, home, launcher: join(home, ".local/bin/cairn"), record }, save);
       } else throw new Error(`Unknown stage: ${stage}`);
     } finally { await save(); }
   }

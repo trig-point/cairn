@@ -13,7 +13,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { inspectReviewProcess, reviewProcessCensus, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
+import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
+import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
@@ -47,6 +48,53 @@ function steppedDrainClock(): SeatDrainClock {
       elapsed += delayMs;
       const pending = setImmediate(callback);
       return () => clearImmediate(pending);
+    },
+  };
+}
+
+/**
+ * Real process rows limited to init, this test's ancestors and its own descendants. A shared runner's other jobs start
+ * daemons that init adopts, and the drain census cannot tell those from an escaped seat descendant (CAI-6358).
+ */
+function ownProcessTree(): ReviewProcessRows {
+  return () => {
+    const rows = reviewProcessRows();
+    const byPid = new Map(rows.flatMap(row => row ? [[row.pid, row] as const] : []));
+    const ancestors = new Set<number>([1]);
+    for (let row = byPid.get(process.pid); row && !ancestors.has(row.pid); row = byPid.get(row.parentPid ?? 0)) ancestors.add(row.pid);
+    const self = byPid.get(process.pid);
+    const descendants = new Set(self ? [self.birth] : []);
+    learnProcessDescendants(rows.filter(row => row !== undefined), descendants);
+    return rows.filter(row => !row || ancestors.has(row.pid) || descendants.has(row.birth));
+  };
+}
+
+/** Starts a daemon that this test does not parent: its detached launcher exits first, so init adopts it in a new group. */
+async function startUnrelatedDaemon(directory: string, context: TestContext): Promise<void> {
+  const receipt = join(directory, "daemon-pid");
+  const daemon = '"$1" -e "setInterval(() => {}, 2 ** 30)" </dev/null >/dev/null 2>&1 & echo $! > "$2"';
+  await runReviewPreparation({ command: "/bin/sh", args: ["-c", daemon, "sh", process.execPath, receipt], cwd: directory, limit: 1024 },
+    new AbortController().signal, start => Promise.resolve(start(() => {})));
+  const row = inspectReviewProcess(Number(readFileSync(receipt, "utf8")));
+  if (row) context.after(() => signalCalibrationProcess(row));
+  assert.equal(row?.live, true, "the unrelated daemon must outlive its launcher");
+  assert.notEqual(row.parentPid, process.pid, "the unrelated daemon must not be this test's child");
+}
+
+/** Starts the unrelated daemon once and marks the start in a file the fixture CLI waits on; a failed start surfaces in settled(). */
+function unrelatedDaemonDuringSeat(directory: string, ready: string, context: TestContext) {
+  let started: Promise<void> | undefined;
+  let failure: { error: unknown } | undefined;
+  return {
+    start(): void {
+      started ??= startUnrelatedDaemon(directory, context).then(() => writeFileSync(ready, ""), (error: unknown) => {
+        failure = { error };
+        writeFileSync(ready + ".failed", "");
+      });
+    },
+    async settled(): Promise<void> {
+      await started;
+      if (failure) throw failure.error;
     },
   };
 }
@@ -484,7 +532,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", () => {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text, toolCalls } = result.outcome as { text: string; toolCalls: unknown };
   assert.match(text, /^export const beacon = 12;$/mu);
@@ -542,7 +590,7 @@ else if (args[0] === "exec") {
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    operatorRules: "Never duplicate a constant.\n", expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
   assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
   const { text } = result.outcome as { text: string };
   assert.match(text, /^Rules file: Never duplicate a constant\.$/mu);
@@ -1231,6 +1279,15 @@ void test("signed-in Codex kills the leader at the deadline when the census thro
   await checkSignedInIdle(context, "census-error");
 });
 
+/** The census-error case fails every drain read; the others read their own process tree. */
+function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows {
+  if (!launchRows) return ownProcessTree();
+  return phase => {
+    if (phase === "drain") throw new Error("Fixture census unavailable");
+    return launchRows;
+  };
+}
+
 async function checkSignedInIdle(context: TestContext, mode: "silent" | "stdout" | "stderr" | "descendant" | "zombie" | "census-error") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-idle-")));
   const server = createSocketServer();
@@ -1342,10 +1399,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", async () => {
       }
       finally { launching = false; }
     },
-  }, launchRows && (phase => {
-    if (phase === "drain") throw new Error("Fixture census unavailable");
-    return launchRows;
-  }));
+  }, idleSeatProcessRows(launchRows));
   try {
     const [socket] = await bounded(Promise.race([connected, result.then(value => assert.fail(JSON.stringify(value)))]), "the CLI connection");
     context.after(() => socket.destroy());
@@ -1429,6 +1483,7 @@ for (const [name, mode, expectedStatus, attempts] of [
   const repo = join(root, "repo");
   const head = checkout(repo);
   const receipt = join(root, "attempts");
+  const daemonReady = join(root, "daemon-ready");
   const authority = join(root, "authority");
   mkdirSync(authority);
   writeFileSync(join(authority, "auth.json"), "fixture", { mode: 0o600 });
@@ -1447,8 +1502,22 @@ else if (args[0] === "exec") {
   const first = !fs.existsSync(receipt);
   if (!first) require("node:assert/strict").equal(fs.existsSync(outputFile), false);
   fs.closeSync(fs.openSync(outputFile, "a"));
-  process.stdin.resume().on("end", () => {
-    const mode = ${JSON.stringify(mode)};
+  const mode = ${JSON.stringify(mode)};
+  const daemonReady = ${JSON.stringify(daemonReady)};
+  const afterDaemon = answer => {
+    if (mode !== "reset" || !first) return answer();
+    const settled = () => fs.existsSync(daemonReady) || fs.existsSync(daemonReady + ".failed");
+    let waiting = true;
+    const release = () => {
+      if (!waiting || !settled()) return;
+      waiting = false;
+      watcher.close();
+      answer();
+    };
+    const watcher = fs.watch(require("node:path").dirname(daemonReady), release);
+    release();
+  };
+  process.stdin.resume().on("end", () => afterDaemon(() => {
     fs.appendFileSync(receipt, "exec\\n");
     if (first || mode === "twice") {
       if (mode === "whitespace") fs.writeFileSync(outputFile, "   ");
@@ -1467,20 +1536,27 @@ else if (args[0] === "exec") {
     }
     fs.writeFileSync(outputFile, JSON.stringify({ review: ${JSON.stringify(answer)} }));
     console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, output_tokens: 4, cached_input_tokens: 5 } }));
-  });
+  }));
 }
 `);
   const bin = dirname(executable);
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const controller = new AbortController();
-  const processGate: SeatProcessGate = start => Promise.resolve(start(() => {})).then(result => {
-    if (mode === "abort") controller.abort();
-    return result;
-  });
+  const daemon = unrelatedDaemonDuringSeat(root, daemonReady, context);
+  const processGate: SeatProcessGate = start => {
+    const seat = Promise.resolve(start(() => {}));
+    // The daemon starts after the first attempt's launch census, as another job's would, and is still running at its drain.
+    if (mode === "reset") daemon.start();
+    return seat.then(result => {
+      if (mode === "abort") controller.abort();
+      return result;
+    });
+  };
   const { outcome } = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
     signal: controller.signal, processGate,
-    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
+  await daemon.settled();
   assert.equal(outcome.status, expectedStatus, JSON.stringify(outcome));
   assert.equal(readFileSync(receipt, "utf8"), "exec\n".repeat(attempts));
   if (outcome.status === "reviewed") {
@@ -1530,7 +1606,7 @@ else if (args[0] === "exec") {
   Object.assign(process.env, { PATH: launcher === "review seat" ? bin : environment.PATH, CODEX_HOME: authority });
   if (launcher === "review seat") {
     const result = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
-      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } });
+      expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
     assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
     assert.equal(result.outcome.text, answer);
   } else {
@@ -1551,7 +1627,7 @@ else if (args[0] === "exec") {
     const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
     const result = await launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain") });
+      unverifiedDrain: () => assert.fail("fixture did not drain"), readProcessRows: ownProcessTree() });
     assert.equal(result.exitCode, 0, result.reason);
     assert.equal(result.text, answer);
   }

@@ -32,6 +32,7 @@ import { observeLaneCalibration, type LaneCalibrationLaunch } from "./lane-bench
 import { AgentProfileRequester, type AgentProfileExchange } from "./agent-profile.ts";
 import { UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
+import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
 import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
@@ -47,7 +48,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { HerdrDaemonResponseError, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -69,6 +70,7 @@ import {
   type ActionDaemonRequestClient,
   type ActionRosterMutation,
   type ActionExecutorOptions,
+  type ActionTimer,
 } from "./actions/executor.ts";
 import { BoundedFrameQueue, type SessionFrame, type SessionFrameSink } from "./session/queue.ts";
 import { ReobserveBudget } from "./session/reobserve-budget.ts";
@@ -312,6 +314,8 @@ export type FleetConnectorOptions = Readonly<{
   resizeDebounceMs?: number;
   resizeTimer?: PaneResizeTimer;
   actionClock?: MonotonicClock;
+  /** Paired with actionClock so a test steps readiness waits; absent uses real timers. */
+  actionTimer?: ActionTimer;
   dispatchRoster?: DispatchRosterReader;
   parentLinks?: AgentParentLinks;
   /** When absent, every agent is forwarded without a model or effort read from its pane. */
@@ -545,6 +549,7 @@ export class FleetConnector {
   private usageHeartbeat: ProviderUsageHeartbeat | undefined;
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
+  private readonly startAttempts: StartAttempts | undefined;
   private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
   private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
   private readonly corpusRelay: CorpusRelayRequester | undefined;
@@ -685,6 +690,7 @@ export class FleetConnector {
     });
     const { daemonClient } = options;
     const starts = startAttemptOptions(options);
+    this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
@@ -731,6 +737,7 @@ export class FleetConnector {
             : { directoryListing: options.directoryListing, directoryResolver: options.directoryListing }),
           ...corpusActionOptions(options),
           ...(options.actionClock === undefined ? {} : { clock: options.actionClock }),
+          ...(options.actionTimer === undefined ? {} : { timer: options.actionTimer }),
           ...this.parentActionOptions(),
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),
@@ -965,6 +972,7 @@ export class FleetConnector {
   private claudeResumeRelayLink: OwnedSocket | undefined;
   private resumeParentMachineLink: OwnedSocket | undefined;
   private laneAttemptsReadLink: OwnedSocket | undefined;
+  private startOnlyRelayLink: OwnedSocket | undefined;
   private geminiKindLink: OwnedSocket | undefined;
   private directorRoleLink: OwnedSocket | undefined;
   private launchProofLink: OwnedSocket | undefined;
@@ -979,6 +987,31 @@ export class FleetConnector {
       && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
   }
 
+  public async checkSpawnReadiness(): Promise<SpawnReadiness> {
+    const client = this.options.daemonClient;
+    if (this.stopped || client === undefined) return { ready: false, reason: "Spawn executor unavailable" };
+    let reason = "Herdr socket identity unavailable";
+    try {
+      // A Windows named pipe has no filesystem identity. The protocol read still has to pass.
+      const namedPipe = /^[\\/]{2}[.?][\\/]pipe[\\/]/iu.test(this.options.daemon.clientSocketPath);
+      if (client.readSocketIdentity === undefined || (!client.readSocketIdentity() && !namedPipe)) return { ready: false, reason };
+      reason = "Herdr daemon check failed";
+      const listing = await client.request(this.options.credential.nodeId, "agent.list", {}, "agent_list",
+        { deadline: Deadline.after(5_000, this.options.actionClock ?? monotonicNowMs) });
+      if (!Array.isArray(listing.agents)) return { ready: false, reason };
+      reason = "Start attempts unavailable";
+      if (this.startAttempts === undefined) return { ready: false, reason };
+      if (this.startAttempts.sourceHold() !== null) return { ready: false, reason: "Starts are held" };
+      reason = "Agent identities unavailable";
+      if ((await this.options.agentIdentities?.port.read())?.kind !== "ok") return { ready: false, reason };
+      if (this.stopped) return { ready: false, reason: "Spawn executor unavailable" };
+      return { ready: true };
+    } catch (error) {
+      this.onDiagnostic(reason, error);
+      return { ready: false, reason };
+    }
+  }
+
   public async resumeInPane(target: LocalResume): Promise<void | LocalResumeNotice> {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
@@ -990,7 +1023,18 @@ export class FleetConnector {
     return await launch;
   }
 
+  public startOnlyReady(): "ready" | "start-only-unsupported" | "machine-not-connected" {
+    const link = this.controlLink;
+    if (this.stopped || link === undefined || this.receiptAdmittedLink !== link) return "machine-not-connected";
+    if (this.startOnlyRelayLink !== link) return "start-only-unsupported";
+    return this.feedServingLink === link ? "ready" : "machine-not-connected";
+  }
+
   public relaySpawn(request: SpawnRelayRequest): Promise<SpawnRelayReply> {
+    if (request.startOnly === true) {
+      const readiness = this.startOnlyReady();
+      return readiness === "ready" ? this.spawnRelay.relay(request) : Promise.resolve(startOnlyFailure("relay", readiness));
+    }
     const link = this.controlLink;
     if (request.parentNode !== undefined && link !== undefined && this.receiptAdmittedLink === link && this.resumeParentMachineLink !== link) {
       return Promise.resolve({ relay: 1, outcome: "refused", code: "resume-parent-machine-unsupported",
@@ -2160,6 +2204,7 @@ export class FleetConnector {
     this.claudeResumeRelayLink = frame.claudeResumeRelay === true ? link : undefined;
     this.resumeParentMachineLink = frame.resumeParentMachine === true ? link : undefined;
     this.laneAttemptsReadLink = frame.laneAttemptsRead === true ? link : undefined;
+    this.startOnlyRelayLink = frame.startOnlyRelay === true ? link : undefined;
     this.launchProofLink = frame.startLaunchProof === true && this.offeredLaunchProofLink === link ? link : undefined;
     this.directWriteReceiptLink = frame.directWriteReceipts === true ? link : undefined;
     this.bindGeminiKind(link, frame.geminiKind);

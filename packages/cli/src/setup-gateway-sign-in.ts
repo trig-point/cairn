@@ -1,4 +1,5 @@
 import type { InstallOutcome } from "./install-types.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
@@ -25,6 +26,7 @@ export function createSetupGatewaySignIn<Answers>(options: {
       }, handoffs);
       // The install asks the person to start and finish each sign-in.
       const result = await (options.interactive && handoffs?.waitOnPerson !== undefined ? handoffs.waitOnPerson(install) : install());
+      herdrResumeLines(result.herdrResume).forEach(options.print);
       signal.throwIfAborted();
       completed = observed && result.status === "written";
       return result;

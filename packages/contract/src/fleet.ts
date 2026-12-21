@@ -23,7 +23,7 @@ export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPee
 export { LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
 export { isAgentRole } from "./agent-role.ts";
-export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, type FleetNodeRole } from "./fleet/registry-role.ts";
+export { effectiveFleetRole, fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, memberAdmissionRefusal, sameFleetAssignment, type FleetNodeRole } from "./fleet/registry-role.ts";
 export { isLaneTicketKey } from "./fleet/lane-ticket.ts";
 export { readCompletionReport, type CompletionReport } from "./fleet/completion-report.ts";
 export type { MachineSlashCommands } from "./slash-commands.ts";

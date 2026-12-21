@@ -1,9 +1,12 @@
 import { isWindowsDrivePath, type ServiceDefinition, type ServiceTarget } from "@cairn/host-service";
+import { fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew, type FleetNodeRole } from "@cairn/contract/fleet";
 
 export type AdmissionAttempt = {
   attemptId: string;
   nodeId: string;
   secretHash: string;
+  role?: FleetNodeRole;
+  crew?: string;
   credentialPath: string;
   createdCredential: boolean;
   configPath: string;
@@ -36,6 +39,9 @@ function validAttempt(value: unknown): boolean {
   if (!objectRecord(value) || typeof value.attemptId !== "string" || !/^[a-f0-9-]{36}$/u.test(value.attemptId)) return false;
   if (typeof value.nodeId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value.nodeId)) return false;
   if (![value.secretHash, value.originalDigest, value.candidateDigest].every(validHash)) return false;
+  const role = fleetNodeRoleSchema.default("member").safeParse(value.role);
+  const crew = fleetCrewIdSchema.optional().safeParse(value.crew);
+  if (!role.success || !crew.success || !fleetRoleMatchesCrew({ role: role.data, crew: crew.data })) return false;
   if (![value.credentialPath, value.configPath, value.repairPath, value.candidatePath].every(absolutePath)) return false;
   if (typeof value.createdCredential !== "boolean" || typeof value.blocking !== "boolean" || !["intent", "credential", "published", "applied"].includes(String(value.phase))) return false;
   if (value.executionId !== undefined && (typeof value.executionId !== "string" || !/^[a-f0-9-]{36}$/u.test(value.executionId))) return false;

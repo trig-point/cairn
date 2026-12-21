@@ -1,5 +1,6 @@
 /** GitHub's web origin, for links the browser opens. */
 export const GITHUB_WEB_ORIGIN = "https://github.com";
+export const GITHUB_API_ORIGIN = "https://api.github.com";
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";

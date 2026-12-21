@@ -14,6 +14,7 @@ import { REPOSITORY, TAG_PREFIX, archiveName, isRepositoryName, bootstrapName, b
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
+import { COMPARISONS, isWorkflowBuild, pageStep, type BuildRelease, type Comparison, type PageStep } from "./build-release-rules.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
@@ -27,11 +28,6 @@ export const REQUIRED_FILES = [
 ] as const;
 /** One archive carries every platform's native modules; pnpm installs only the host's unless told otherwise. */
 const PLATFORMS = ["--os", "darwin", "--os", "win32", "--os", "linux", "--cpu", "x64", "--cpu", "arm64"];
-/** Only releases this workflow publishes: a full-SHA build tag created with the workflow's GITHUB_TOKEN. */
-const WORKFLOW_AUTHOR = "github-actions[bot]";
-export function isWorkflowBuild(release: BuildRelease): boolean {
-  return /^build-[0-9a-f]{40}$/u.test(release.tag) && release.author === WORKFLOW_AUTHOR;
-}
 export const KEEP_NEWEST = 20;
 const NIGHTLY_DAYS = 7;
 
@@ -51,7 +47,6 @@ export function checksumMatches(bytes: Uint8Array, name: string, line: string): 
   return line === checksumLine(bytes, name);
 }
 
-export type BuildRelease = Readonly<{ tag: string; createdAt: string; author: string }>;
 export type Build = Readonly<{ commit: string; createdAt: string }>;
 
 /** Commits to delete: everything except the newest `keep` builds and commits used by recent install runs. */
@@ -94,17 +89,6 @@ export function publishStep(archive: boolean, checksum: boolean, archiveMatchesL
   if (!archive) return checksum ? "incomplete" : "upload both";
   if (checksum) return "verify";
   return archiveMatchesLocal ? "upload checksum" : "archive differs";
-}
-
-const COMPARISONS = ["ahead", "behind", "identical", "diverged"] as const;
-type Comparison = typeof COMPARISONS[number];
-export type PageStep = "deploy" | "not on main" | "already current" | "not newer than the page";
-
-/** `onMain` compares main to the build, `againstPage` compares the page's build to this one (absent before the first deploy). */
-export function pageStep(onMain: Comparison, againstPage: Comparison | undefined): PageStep {
-  if (onMain !== "behind" && onMain !== "identical") return "not on main";
-  if (againstPage === undefined || againstPage === "ahead") return "deploy";
-  return againstPage === "identical" ? "already current" : "not newer than the page";
 }
 
 /** Public builds to delete under the shared rule; no build the page shows or records is ever one of them. */

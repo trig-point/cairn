@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { installWorkflowDirectory } from "./install-repository.mts";
+import { configuredWorkflowDirectory, installRoutesFile, installWorkflowDirectory } from "./install-repository.mts";
 import { evaluateExpression, evaluateJob } from "./install-workflow-expressions.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 
@@ -113,14 +113,52 @@ export function checkRoute(name: string, route: Route, read: (file: string) => s
   return `${name} (run ${route.run ?? "none"}): ${actual.join(", ")}`;
 }
 
+const LINTED_WORKFLOWS = ["build-archive", "install-runs", "install-stage-result", "install-windows", "install-windows-member", "installed-product", "install-route-guard"];
+
+/** The `.yml` and `.yaml` workflow files in a directory, refused when the directory is missing or holds none. */
+export function installWorkflowFiles(directory: string): string[] {
+  let names: string[];
+  try { names = readdirSync(directory).filter(name => /\.ya?ml$/u.test(name)).sort(); }
+  catch (error) { throw new Error(`Install workflow directory ${directory} cannot be read`, { cause: error }); }
+  if (!names.length) throw new Error(`Install workflow directory ${directory} holds no .yml or .yaml file`);
+  return names;
+}
+
+/** What --lint checks: this checkout's Install workflows, or every workflow in the configured directory and its actionlint config. */
+export function lintTargets(environment: NodeJS.ProcessEnv = process.env): { paths: string[]; config: string; repository?: string } {
+  const configured = configuredWorkflowDirectory(environment);
+  if (!configured) return { paths: LINTED_WORKFLOWS.map(name => `.github/workflows/${name}.yml`), config: ".github/actionlint.yaml" };
+  const names = installWorkflowFiles(resolve(configured));
+  // git reports real paths, so a directory reached through a link must be compared by its real path.
+  const directory = realpathSync(resolve(configured));
+  return { paths: names.map(name => join(directory, name)), config: resolve(directory, "..", "actionlint.yaml"), repository: directory };
+}
+
+/** Changed files as git names them from its top level, resolved to absolute paths to compare with the targets. */
+export function changedTargets(listed: string, top: string): string[] {
+  return listed.split("\n").filter(Boolean).map(file => resolve(top, file));
+}
+
+/** The actionlint arguments; a configured directory brings its own config, which actionlint would not find from this checkout. */
+export function actionlintArgs(selected: string[], config: string, repository?: string): string[] {
+  return ["-shellcheck=", "-pyflakes=", ...repository ? ["-config-file", config] : [], ...selected];
+}
+
+/** The targets a pull request changed, or all of them when the lint config changed or nothing names a diff. */
+export function lintSelection(paths: string[], config: string, changed: string[] | null): string[] {
+  return !changed || changed.includes(config) ? paths : paths.filter(path => changed.includes(path));
+}
+
+function changedFiles(paths: string[], config: string, repository?: string): string[] {
+  const git = (args: string[]) => execFileSync("git", repository ? ["-C", repository, ...args] : args, { encoding: "utf8", windowsHide: true }).trim();
+  const listed = git(["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...paths, config]);
+  return repository ? changedTargets(listed, realpathSync(git(["rev-parse", "--show-toplevel"]))) : listed.split("\n");
+}
+
 async function lintWorkflows() {
-  const files = ["build-archive", "install-runs", "install-stage-result", "install-windows", "install-windows-member", "installed-product", "install-route-guard"];
-  const paths = files.map(name => `.github/workflows/${name}.yml`);
-  const config = ".github/actionlint.yaml";
-  const changed = process.env.GITHUB_EVENT_NAME === "pull_request"
-    ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...paths, config], { encoding: "utf8", windowsHide: true }).trim().split("\n")
-    : null;
-  const selected = !changed || changed.includes(config) ? paths : paths.filter(path => changed.includes(path));
+  const { paths, config, repository } = lintTargets();
+  const changed = process.env.GITHUB_EVENT_NAME === "pull_request" ? changedFiles(paths, config, repository) : null;
+  const selected = lintSelection(paths, config, changed);
   if (!selected.length) return;
   const assets = {
     x64: ["amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"],
@@ -134,7 +172,7 @@ async function lintWorkflows() {
   const bundle = Buffer.from(await response.arrayBuffer());
   if (createHash("sha256").update(bundle).digest("hex") !== checksum) throw new Error("actionlint checksum mismatch");
   execFileSync("tar", ["-xzf", "-", "-C", process.env.RUNNER_TEMP, "actionlint"], { input: bundle, windowsHide: true });
-  execFileSync(join(process.env.RUNNER_TEMP, "actionlint"), ["-shellcheck=", "-pyflakes=", ...selected], { stdio: "inherit", windowsHide: true });
+  execFileSync(join(process.env.RUNNER_TEMP, "actionlint"), actionlintArgs(selected, config, repository), { stdio: "inherit", windowsHide: true });
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
@@ -142,7 +180,12 @@ if (isMainModule(process.argv[1], import.meta.url)) {
   try {
     const selected = process.argv[2];
     if (selected === "--lint") await lintWorkflows();
-    else verifyRoutes(selected);
+    else {
+      const { passed, failed } = verifyRoutes(selected);
+      for (const line of passed) console.log(line);
+      for (const line of failed) console.error(line);
+      if (failed.length) process.exitCode = 1;
+    }
   } catch (error) {
     console.error((error as Error).message);
     process.exitCode = 1;
@@ -151,17 +194,25 @@ if (isMainModule(process.argv[1], import.meta.url)) {
   }
 }
 
-/** Reads an Install workflow file; CI_RUNNER_WORKFLOW_DIR still points a test run at another directory. */
-export function readInstallWorkflow(file: string, environment: NodeJS.ProcessEnv = process.env): string {
-  return readFileSync(join(environment.CI_RUNNER_WORKFLOW_DIR ?? installWorkflowDirectory(environment), file), "utf8");
+function workflowDirectory(environment: NodeJS.ProcessEnv): string {
+  return environment.CI_RUNNER_WORKFLOW_DIR ?? installWorkflowDirectory(environment);
 }
 
-function verifyRoutes(selected?: string) {
-  const routes = parse(readFileSync(new URL("./install-route-jobs.yml", import.meta.url), "utf8")) as Record<string, Route>;
+/** Reads an Install workflow file; CI_RUNNER_WORKFLOW_DIR still points a test run at another directory. */
+export function readInstallWorkflow(file: string, environment: NodeJS.ProcessEnv = process.env): string {
+  return readFileSync(join(workflowDirectory(environment), file), "utf8");
+}
+
+/** Checks the selected routes, or every current one, against the workflows; a missing or empty workflow directory fails first. */
+export function verifyRoutes(selected?: string, environment: NodeJS.ProcessEnv = process.env): { passed: string[]; failed: string[] } {
+  installWorkflowFiles(workflowDirectory(environment));
+  const routes = parse(readFileSync(installRoutesFile(environment), "utf8")) as Record<string, Route>;
   const entries = Object.entries(routes).filter(([name, route]) => selected ? name === selected : !route.revision);
   if (!entries.length) throw new Error("No install routes selected");
+  const passed: string[] = [], failed: string[] = [];
   for (const [name, route] of entries) {
-    try { console.log(checkRoute(name, route, file => readInstallWorkflow(file))); }
-    catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+    try { passed.push(checkRoute(name, route, file => readInstallWorkflow(file, environment))); }
+    catch (error) { failed.push((error as Error).message); }
   }
+  return { passed, failed };
 }

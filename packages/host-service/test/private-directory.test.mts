@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
-import { inspectNativeFile, type NativeAccessEntry, type NativeFileReading } from "../src/native-file.ts";
+import { inspectNativeFile, WINDOWS_NATIVE_FILE_API, type NativeAccessEntry, type NativeFileReading } from "../src/native-file.ts";
 import {
   childControlRefusal, inheritsForeignWriteAccess, planPrivateDirectory, protectedAccessEntries, protectPrivateDirectory, PrivateDirectoryRefusal,
 } from "../src/private-directory.ts";
@@ -127,6 +127,48 @@ for (const refusal of refusals) {
   });
 }
 
+const ADMINISTRATORS = "S-1-5-32-544";
+const elevationRows: ReadonlyArray<Readonly<{ name: string; owner: string; elevated: unknown; refusal: RegExp | undefined }>> = [
+  { name: "an Administrators owner in an elevated process", owner: ADMINISTRATORS, elevated: true, refusal: undefined },
+  { name: "an Administrators owner in a process that is not elevated", owner: ADMINISTRATORS, elevated: false, refusal: /owned by S-1-5-32-544, not this account/u },
+  { name: "an Administrators owner from an inspection that reports no elevation", owner: ADMINISTRATORS, elevated: undefined, refusal: /owned by S-1-5-32-544, not this account/u },
+  { name: "an Administrators owner with elevation reported as the string true", owner: ADMINISTRATORS, elevated: "true", refusal: /WINDOWS_NATIVE_FILE_MALFORMED/u },
+  { name: "an Administrators owner with elevation reported as 1", owner: ADMINISTRATORS, elevated: 1, refusal: /WINDOWS_NATIVE_FILE_MALFORMED/u },
+  { name: "a SYSTEM owner in an elevated process", owner: "S-1-5-18", elevated: true, refusal: /owned by S-1-5-18, not this account/u },
+  { name: "another user's owner in an elevated process", owner: OTHER_USER, elevated: true, refusal: new RegExp(`owned by ${OTHER_USER}, not this account`, "u") },
+];
+
+for (const row of elevationRows) {
+  void test(`the protect plan and the scratch folder check judge ${row.name}`, async () => {
+    const before = await reading(inheritedTrusted, { owner: row.owner, elevated: row.elevated });
+    const plan = planPrivateDirectory(before);
+    if (row.refusal === undefined) {
+      assert.deepEqual(plan, { kind: "protect" });
+      assert.equal(childControlRefusal(before), undefined);
+    } else {
+      assert.match(plan.kind === "refuse" ? plan.reason : "", row.refusal);
+      assert.match(childControlRefusal(before) ?? "", row.refusal);
+    }
+  });
+}
+
+void test("a user-only folder owned by Administrators is refused even in an elevated process", async () => {
+  const plan = planPrivateDirectory(await reading([fullControl(USER, 0x03)], { owner: ADMINISTRATORS, elevated: true, daclProtected: true }), true);
+  assert.match(plan.kind === "refuse" ? plan.reason : "", /owned by S-1-5-32-544, not this account/u);
+  assert.equal(planPrivateDirectory(await reading([fullControl(USER, 0x03)], { owner: USER, elevated: true, daclProtected: true }), true).kind, "unchanged");
+});
+
+void test("protecting an Administrators-owned folder in an elevated process checks that the owner it read is unchanged", async () => {
+  const before = await reading(inheritedTrusted, { owner: ADMINISTRATORS, elevated: true });
+  const after = await reading(protectedAccessEntries(USER), { owner: ADMINISTRATORS, elevated: true, daclProtected: true });
+  const readings = [before, after];
+  const scripts: string[] = [];
+  const outcome = await protectPrivateDirectory(PATH, { platform: "win32", inspect: () => Promise.resolve(readings.shift()!),
+    runTool: (_executable, argumentList) => { scripts.push(scriptText(argumentList)); return Promise.resolve(toolRun({ status: "protected" })); } });
+  assert.equal(outcome, "protected");
+  assert.ok(scripts[0]!.includes(`if ([string]$raw.Owner.Value -ne '${ADMINISTRATORS}') { throw 'OWNER_CHANGED' }`));
+});
+
 void test("protect writes once with a compare-and-set key and proves the result by reading it back", async () => {
   const readings = [await reading([...sandboxGrants, ...inheritedTrusted]), await reading(protectedAccessEntries(USER), { daclProtected: true })];
   const scripts: string[] = [];
@@ -160,4 +202,14 @@ void test("a script that reports success without a protected read-back is refuse
     runTool: () => Promise.resolve(toolRun({ status: "protected" })) }).catch((error: unknown) => error);
   assert.ok(failure instanceof PrivateDirectoryRefusal);
   assert.match(failure.message, /did not read back protected and private/u);
+});
+
+void test("the protect step reads the access list with the same security information as the inspection its plan came from", async () => {
+  const readings = [await reading(inheritedTrusted), await reading(protectedAccessEntries(USER), { daclProtected: true })];
+  const scripts: string[] = [];
+  await protectPrivateDirectory(PATH, { platform: "win32", inspect: () => Promise.resolve(readings.shift()!),
+    runTool: (_executable, argumentList) => { scripts.push(scriptText(argumentList)); return Promise.resolve(toolRun({ status: "protected" })); } });
+  const read = /GetSecurityInfo\(handle, 1, (0x[0-9a-f]+), out owner/u;
+  assert.equal(read.exec(scripts[0]!)?.[1], read.exec(WINDOWS_NATIVE_FILE_API)?.[1]);
+  assert.equal(read.exec(WINDOWS_NATIVE_FILE_API)?.[1], "0x15");
 });

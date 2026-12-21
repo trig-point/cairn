@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   cardStatus,
   dashboardLines,
+  fleetScopeText,
   type CardStatus,
   type DashboardBox,
   type DashboardCard,
@@ -173,4 +174,23 @@ void test("the cards mark exactly the agents the Needs you strip lists", () => {
   const waitingNames = cards.filter((card) => card.needsYou !== null).map((card) => card.row.name).sort();
   assert.deepEqual(stripNames, ["cairn-web-cai-2565", "cairn-web-cai-2567"]);
   assert.deepEqual(waitingNames, stripNames);
+});
+
+void test("the dashboard nests lanes under the director's orchestrator", () => {
+  const lines = dashboardLines([
+    agent("cairn-director", { role: "director" }),
+    agent("v1-fleet-orch", { role: "orchestrator", parentRef: { kind: "name", node: "mac", name: "cairn-director" } }),
+    agent("build-lane", { role: "lane", parentRef: { kind: "name", node: "mac", name: "v1-fleet-orch" } }),
+  ], feeds, null);
+  const boxes = lines.flat();
+  assert.deepEqual(boxes.map(boxName), ["cairn-director"]);
+  const director = boxes[0];
+  assert.ok(director?.kind === "orchestrator");
+  assert.deepEqual(director.cards, []);
+  assert.deepEqual(
+    [director.descendantLanes?.map((lane) => lane.row.name), fleetScopeText(lines)],
+    [["build-lane"], "1 director · 1 orchestrator"],
+  );
+  assert.deepEqual(director.childGroups?.map((group) => [group.head.row.name, cardNames(group)]),
+    [["v1-fleet-orch", ["build-lane"]]]);
 });

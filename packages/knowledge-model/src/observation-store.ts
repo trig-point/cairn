@@ -1,21 +1,25 @@
-import {appendFile, readFile} from "node:fs/promises";
+import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
+import type {CalibrationState} from "./calibration-store.ts";
 
 import {
   isTermId,
   isTopicId,
   termInTopicMapKey,
   type IdentityState,
+  type TopicId,
 } from "./identity.ts";
 import {
   isSourceId,
   mintSourceId,
   SOURCE_EVENT_RELIABILITY,
+  type ContextKind,
   type ObservableEvent,
   type Observation,
   type ObservationAxis,
   type ObservationClaim,
+  type ObservationContext,
   type ObservationSubject,
   type ReliabilityWeight,
   type SourceId,
@@ -24,6 +28,7 @@ import {
   type TermFamiliarity,
   type TermObservationSubject,
 } from "./observation.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 import {
   assertExactFields,
   ContractValidationError,
@@ -54,10 +59,24 @@ export interface ObservationState {
 export interface ObservationStore {
   load(): Promise<ObservationState>;
 
-  /** Live callers must show the proposed observation to the operator and receive his confirmation first. */
-  append(claims: readonly ObservationClaim[], identityState: IdentityState): Promise<SourceId>;
+  /**
+   * Live callers must show the proposed observation to the operator and receive his confirmation first.
+   * Each claim's context reference must name something with an identity of its own (a session, pull
+   * request, issue, meeting, document or calibration run), never a value minted for the observation.
+   * A reference carries its issuer, such as a repository with a pull request number, because it is
+   * unique only within that issuer. The store checks only the context's shape. Each claim's era comes
+   * from the loaded calibration control for its topic.
+   */
+  append(
+    claims: readonly ObservationClaim[],
+    identityState: IdentityState,
+    calibrationState: CalibrationState,
+  ): Promise<SourceId>;
 
   tombstoneSource(sourceId: SourceId, reason: string): Promise<void>;
+
+  /** Flushes the log, so an observation read back from it is durable before its source id is returned. */
+  sync(): Promise<void>;
 }
 
 export class ObservationStoreReadError extends Error {
@@ -71,6 +90,7 @@ export class ObservationStoreReadError extends Error {
 }
 
 export class ObservationStoreCorruptionError extends Error {
+  readonly code = "knowledge-log-corrupt";
   readonly lineNumber: number;
   override readonly cause: unknown;
 
@@ -121,6 +141,21 @@ export class ObservationEmptyBatchError extends Error {
   }
 }
 
+export class TopicUncalibratedError extends Error {
+  readonly code: "attestation-topic-uncalibrated" | "lowering-topic-uncalibrated";
+  readonly claimIndex: number;
+  readonly topicId: TopicId;
+
+  constructor(event: "attested" | "level-lowered", claimIndex: number, topicId: TopicId) {
+    const code = event === "attested" ? "attestation-topic-uncalibrated" : "lowering-topic-uncalibrated";
+    super(`observation claim ${claimIndex} is ${event} on topic ${topicId}, which is uncalibrated`);
+    this.name = "TopicUncalibratedError";
+    this.code = code;
+    this.claimIndex = claimIndex;
+    this.topicId = topicId;
+  }
+}
+
 export class UnsupportedObservationCombinationError extends Error {
   readonly sourceKind: SourceKind;
   readonly event: ObservableEvent;
@@ -140,6 +175,10 @@ interface ParsedClaim {
   readonly reliabilityWeight: ReliabilityWeight;
 }
 
+interface PlannedClaim extends ParsedClaim {
+  readonly calibrationEra: boolean;
+}
+
 interface MutableObservationState {
   readonly observations: Observation[];
   readonly tombstones: SourceTombstonedEvent[];
@@ -155,12 +194,24 @@ export const SUBJECT_LEVEL_ORDER = Object.freeze({
 const SUBJECT_LEVELS = new Set<SubjectLevel>(["new", "encountered", "follows", "fluent"]);
 const TERM_FAMILIARITIES = new Set<TermFamiliarity>(["unknown", "known"]);
 const SOURCE_KINDS = new Set<SourceKind>(["live", "authored-artifact", "self-report", "mined"]);
-const OBSERVABLE_EVENTS = new Set<ObservableEvent>([
-  "answered-question",
-  "corrected-model",
-  "asked-term-meaning",
-  "authored-artifact",
-]);
+const OBSERVABLE_EVENTS: Readonly<Record<ObservableEvent, true>> = Object.freeze({
+  "answered-question": true,
+  "corrected-model": true,
+  "asked-term-meaning": true,
+  "authored-artifact": true,
+  attested: true,
+  "unprompted-reasoning": true,
+  "prompted-elaboration": true,
+  "level-lowered": true,
+});
+const CONTEXT_KINDS: Readonly<Record<ContextKind, true>> = Object.freeze({
+  "conversation-session": true,
+  "pull-request": true,
+  "tracker-issue": true,
+  meeting: true,
+  document: true,
+  "calibration-run": true,
+});
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 function requireString(value: unknown, field: string): string {
@@ -230,7 +281,7 @@ function parseObservableEvent(value: unknown): ObservableEvent {
       ),
     ]);
   }
-  if (typeof value === "string" && OBSERVABLE_EVENTS.has(value as ObservableEvent)) {
+  if (typeof value === "string" && Object.hasOwn(OBSERVABLE_EVENTS, value)) {
     return value as ObservableEvent;
   }
   throw new ContractValidationError("invalid observation", [
@@ -240,6 +291,31 @@ function parseObservableEvent(value: unknown): ObservableEvent {
       "event",
     ),
   ]);
+}
+
+function parseContext(value: unknown): ObservationContext {
+  if (!isRecord(value)) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue("invalid-context", "context must be an object", "context"),
+    ]);
+  }
+  assertExactFields(value, ["kind", "reference"], "observation context");
+  if (typeof value.kind !== "string" || !Object.hasOwn(CONTEXT_KINDS, value.kind)) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue("invalid-context-kind", `context kind ${String(value.kind)} is not allowed`, "kind"),
+    ]);
+  }
+  const reference = requireNonEmptyString(value.reference, "reference");
+  if (reference !== reference.trim()) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue(
+        "untrimmed-context-reference",
+        "context reference must not start or end with whitespace",
+        "reference",
+      ),
+    ]);
+  }
+  return Object.freeze({kind: value.kind as ContextKind, reference});
 }
 
 function parseSourceId(value: unknown): SourceId {
@@ -309,21 +385,42 @@ function parseTermFamiliarity(value: unknown): TermFamiliarity {
   ]);
 }
 
+type SubjectLevelEvent = Exclude<ObservableEvent, "asked-term-meaning">;
+
+interface SubjectLevelCap {
+  readonly maximumLevel: SubjectLevel;
+  readonly loweredByCalibration: boolean;
+}
+
+function subjectLevelCap(event: SubjectLevelEvent, calibrationEra: boolean): SubjectLevelCap {
+  switch (event) {
+    case "answered-question":
+      return {maximumLevel: "encountered", loweredByCalibration: false};
+    case "corrected-model":
+    case "prompted-elaboration":
+    case "unprompted-reasoning":
+    case "level-lowered":
+      return {maximumLevel: "follows", loweredByCalibration: false};
+    case "attested":
+    case "authored-artifact":
+      return calibrationEra
+        ? {maximumLevel: "follows", loweredByCalibration: true}
+        : {maximumLevel: "fluent", loweredByCalibration: false};
+  }
+}
+
 function assertSubjectLevelCap(
-  event: Exclude<ObservableEvent, "asked-term-meaning">,
+  event: SubjectLevelEvent,
   level: SubjectLevel,
   calibrationEra: boolean,
 ): void {
-  const maximumLevel: SubjectLevel = event === "answered-question"
-    ? "encountered"
-    : event === "corrected-model" || calibrationEra
-      ? "follows"
-      : "fluent";
-  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[maximumLevel]) return;
+  const cap = subjectLevelCap(event, calibrationEra);
+  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[cap.maximumLevel]) return;
+  const capScope = cap.loweredByCalibration ? " in a calibration-era observation" : "";
   throw new ContractValidationError("invalid observation", [
     validationIssue(
       "observed-level-exceeds-event-cap",
-      `${event} cannot demonstrate ${level} in this calibration era`,
+      `${event} can demonstrate at most ${cap.maximumLevel}${capScope}, not ${level}`,
       "observedLevel",
     ),
   ]);
@@ -366,10 +463,7 @@ function reliabilityFor(sourceKind: SourceKind, event: ObservableEvent): Reliabi
   throw new UnsupportedObservationCombinationError(sourceKind, event, tableEntry.reason);
 }
 
-function parseClaimableFields(
-  value: Record<string, unknown>,
-  calibrationEra: boolean,
-): ParsedClaim {
+function parseClaimableFields(value: Record<string, unknown>, calibrationEra: boolean): ParsedClaim {
   const subject = parseSubject(value.subject);
   const axis = parseAxis(value.axis);
   const event = parseObservableEvent(value.event);
@@ -383,6 +477,7 @@ function parseClaimableFields(
     evidence: requireNonEmptyString(value.evidence, "evidence"),
     sourceKind,
     date: parseObservationDate(value.date),
+    context: parseContext(value.context),
   };
   const claim: ObservationClaim = observedLevel === "unknown" || observedLevel === "known"
     ? Object.freeze({...sharedFields, subject: subject as TermObservationSubject, observedLevel})
@@ -390,7 +485,19 @@ function parseClaimableFields(
   return {claim, reliabilityWeight};
 }
 
-export function parseObservationClaim(value: unknown): ObservationClaim {
+const CLAIM_FIELDS = [
+  "subject",
+  "axis",
+  "observedLevel",
+  "event",
+  "evidence",
+  "sourceKind",
+  "date",
+  "context",
+] as const;
+
+// Checks only the era-free ceilings; append applies the calibration-era cap once it knows the era.
+function parseClaimInput(value: unknown): ParsedClaim {
   if (!isRecord(value)) {
     throw new ContractValidationError("invalid observation claim", [
       validationIssue("invalid-observation-claim", "observation claim must be an object"),
@@ -399,12 +506,12 @@ export function parseObservationClaim(value: unknown): ObservationClaim {
   for (const derivedField of ["sourceId", "reliabilityWeight", "calibrationEra"] as const) {
     if (Object.hasOwn(value, derivedField)) throw new ObservationDerivedFieldError(derivedField);
   }
-  assertExactFields(
-    value,
-    ["subject", "axis", "observedLevel", "event", "evidence", "sourceKind", "date"],
-    "observation claim",
-  );
-  return parseClaimableFields(value, true).claim;
+  assertExactFields(value, CLAIM_FIELDS, "observation claim");
+  return parseClaimableFields(value, false);
+}
+
+export function parseObservationClaim(value: unknown): ObservationClaim {
+  return parseClaimInput(value).claim;
 }
 
 export function parseObservation(value: unknown): Observation {
@@ -415,18 +522,7 @@ export function parseObservation(value: unknown): Observation {
   }
   assertExactFields(
     value,
-    [
-      "subject",
-      "axis",
-      "observedLevel",
-      "event",
-      "evidence",
-      "sourceKind",
-      "date",
-      "sourceId",
-      "reliabilityWeight",
-      "calibrationEra",
-    ],
+    [...CLAIM_FIELDS, "sourceId", "reliabilityWeight", "calibrationEra"],
     "observation",
   );
   if (typeof value.calibrationEra !== "boolean") {
@@ -542,6 +638,64 @@ function assertSubjectExists(subject: ObservationSubject, identityState: Identit
   ]);
 }
 
+function planClaims(
+  claims: readonly ObservationClaim[],
+  identityState: IdentityState,
+  calibrationState: CalibrationState,
+): PlannedClaim[] {
+  if (!Array.isArray(claims)) {
+    throw new ContractValidationError("invalid observation batch", [
+      validationIssue("invalid-observation-batch", "observation claims must be an array"),
+    ]);
+  }
+  if (claims.length === 0) throw new ObservationEmptyBatchError();
+  const plannedClaims: PlannedClaim[] = [];
+  for (let claimIndex = 0; claimIndex < claims.length; claimIndex += 1) {
+    if (!Object.hasOwn(claims, claimIndex)) {
+      throw new ContractValidationError("invalid observation batch", [
+        validationIssue(
+          "sparse-observation-batch",
+          `observation claim ${claimIndex} is missing`,
+          `claims[${claimIndex}]`,
+        ),
+      ]);
+    }
+    const {claim, reliabilityWeight} = parseClaimInput(claims[claimIndex]);
+    assertSubjectExists(claim.subject, identityState);
+    const calibrationEra = !calibrationState.has(claim.subject.topicId);
+    if (calibrationEra && (claim.event === "attested" || claim.event === "level-lowered")) {
+      throw new TopicUncalibratedError(claim.event, claimIndex, claim.subject.topicId);
+    }
+    if (claim.observedLevel !== "unknown" && claim.observedLevel !== "known") {
+      assertSubjectLevelCap(claim.event as SubjectLevelEvent, claim.observedLevel, calibrationEra);
+    }
+    plannedClaims.push({claim, reliabilityWeight, calibrationEra});
+  }
+  return plannedClaims;
+}
+
+function encodePlannedClaims(plannedClaims: readonly PlannedClaim[], sourceId: SourceId): string {
+  return plannedClaims.map(({claim, reliabilityWeight, calibrationEra}) => encodeEvent({
+    type: "observation-appended",
+    observation: Object.freeze({...claim, sourceId, reliabilityWeight, calibrationEra}),
+  })).join("");
+}
+
+// Minted source ids are fixed-length UUIDs, so this stands in for one when measuring a line.
+const PLANNING_SOURCE_ID = "00000000-0000-4000-8000-000000000000" as SourceId;
+
+/**
+ * Runs append's claim checks without reading the log or writing: batch shape, claim fields,
+ * subject existence, the era from the given control with its refusals and cap, and the line size.
+ */
+export function validateObservationAppend(
+  claims: readonly ObservationClaim[],
+  identityState: IdentityState,
+  calibrationState: CalibrationState,
+): void {
+  encodePlannedClaims(planClaims(claims, identityState, calibrationState), PLANNING_SOURCE_ID);
+}
+
 function encodeEvent(event: ObservationEvent): string {
   const line = `${JSON.stringify(event)}\n`;
   const encodedBytes = Buffer.byteLength(line, "utf8");
@@ -602,50 +756,21 @@ export class JsonLinesObservationStore implements ObservationStore {
     return freezeState(state);
   }
 
+  /**
+   * The store never performs a calibration exit; a caller that has one fires the transition first and
+   * passes the resulting control, so the exit observation is stamped post-calibration.
+   */
   async append(
     claims: readonly ObservationClaim[],
     identityState: IdentityState,
+    calibrationState: CalibrationState,
   ): Promise<SourceId> {
-    if (!Array.isArray(claims)) {
-      throw new ContractValidationError("invalid observation batch", [
-        validationIssue("invalid-observation-batch", "observation claims must be an array"),
-      ]);
-    }
-    if (claims.length === 0) throw new ObservationEmptyBatchError();
-
-    const parsedClaims: ParsedClaim[] = [];
-    for (let claimIndex = 0; claimIndex < claims.length; claimIndex += 1) {
-      if (!Object.hasOwn(claims, claimIndex)) {
-        throw new ContractValidationError("invalid observation batch", [
-          validationIssue(
-            "sparse-observation-batch",
-            `observation claim ${claimIndex} is missing`,
-            `claims[${claimIndex}]`,
-          ),
-        ]);
-      }
-      const claimValue: unknown = claims[claimIndex];
-      const parsedClaim = parseObservationClaim(claimValue);
-      assertSubjectExists(parsedClaim.subject, identityState);
-      parsedClaims.push({
-        claim: parsedClaim,
-        reliabilityWeight: reliabilityFor(parsedClaim.sourceKind, parsedClaim.event),
-      });
-    }
-
+    const plannedClaims = planClaims(claims, identityState, calibrationState);
     await this.load();
     const sourceId = parseSourceId(this.#sourceIdFactory());
-    const lines = parsedClaims.map(({claim, reliabilityWeight}) => encodeEvent({
-      type: "observation-appended",
-      observation: Object.freeze({
-        ...claim,
-        sourceId,
-        reliabilityWeight,
-        calibrationEra: true,
-      }),
-    }));
+    const lines = encodePlannedClaims(plannedClaims, sourceId);
     try {
-      await appendFile(this.#filePath, lines.join(""), "utf8");
+      await appendSynced(this.#filePath, lines);
     } catch (error: unknown) {
       throw new ObservationStoreAppendError(this.#filePath, error);
     }
@@ -665,9 +790,13 @@ export class JsonLinesObservationStore implements ObservationStore {
     applyEvent(mutableState, event);
     const line = encodeEvent(event);
     try {
-      await appendFile(this.#filePath, line, "utf8");
+      await appendSynced(this.#filePath, line);
     } catch (error: unknown) {
       throw new ObservationStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

@@ -1,8 +1,9 @@
 import { parseArgs } from "node:util";
-import { validInstallerNodeId } from "@cairn/contract/fleet";
+import { fleetCrewIdSchema, fleetNodeRoleSchema, validInstallerNodeId, type FleetNodeRole } from "@cairn/contract/fleet";
 export { validInstallerNodeId } from "@cairn/contract/fleet";
 
-export type AdmitRequest = Readonly<{ nodeId: string; secret: string; reviewResearchHost: string; runBudgetMilliseconds?: number }>;
+export type AdmitRequest = Readonly<{ nodeId: string; secret: string; reviewResearchHost: string; runBudgetMilliseconds?: number; role?: FleetNodeRole; crew?: string }>;
+const admitInputKeys = new Set(["nodeId", "secret", "reviewResearchHost", "runBudgetMilliseconds", "role", "crew"]);
 export class AdmitUsageError extends Error {
   public constructor(message: string) { super(message); this.name = "AdmitUsageError"; }
 }
@@ -18,7 +19,7 @@ export async function readAdmitInput(input: AsyncIterable<string | Uint8Array>):
       chunks.push(buffer);
     }
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-    if (typeof value !== "object" || value === null || Object.keys(value).length !== ("runBudgetMilliseconds" in value ? 4 : 3)
+    if (typeof value !== "object" || value === null || Object.keys(value).some((key) => !admitInputKeys.has(key))
       || !("nodeId" in value)
       || !("secret" in value)
       || !("reviewResearchHost" in value)
@@ -30,7 +31,14 @@ export async function readAdmitInput(input: AsyncIterable<string | Uint8Array>):
       throw new AdmitUsageError("Invalid admission request");
     }
     const request = parseAdmitArguments(["--review-research-host", value.reviewResearchHost, "--", value.nodeId, value.secret]);
-    return "runBudgetMilliseconds" in value ? { ...request, runBudgetMilliseconds: value.runBudgetMilliseconds as number } : request;
+    const role = fleetNodeRoleSchema.optional().parse("role" in value ? value.role : undefined);
+    const crew = fleetCrewIdSchema.optional().parse("crew" in value ? value.crew : undefined);
+    return {
+      ...request,
+      ...(role === undefined ? {} : { role }),
+      ...(crew === undefined ? {} : { crew }),
+      ...("runBudgetMilliseconds" in value ? { runBudgetMilliseconds: value.runBudgetMilliseconds as number } : {}),
+    };
   } catch {
     throw new AdmitUsageError("Invalid admission request");
   }

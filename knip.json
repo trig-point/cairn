@@ -47,6 +47,7 @@
         "ci/install-stage-result.mts",
         "ci/install-watcher.mts",
         "ci/installed-product.mts",
+        "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
         "scripts/assert-web-static-build.mts",

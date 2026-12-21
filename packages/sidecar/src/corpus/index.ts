@@ -12,6 +12,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
+import { isKnowledgePath } from "@cairn/corpus-core";
 import { isAgentProfilePath } from "@cairn/corpus-core/aidb-root";
 import { corpusDocumentKind } from "@cairn/corpus-core/read-path";
 import { isInsideRoot } from "../directory/containment.ts";
@@ -539,7 +540,8 @@ export class LocalCorpusReader implements Omit<CorpusReaderPort, "read" | "statu
     | Readonly<{ kind: "empty" }>
     | Readonly<{ kind: "path-outside-root" }>
   > {
-    if (isAgentProfilePath(prefixSegments.join("/"))) return { kind: "empty" };
+    const relativePrefix = prefixSegments.join("/");
+    if (isAgentProfilePath(relativePrefix) || isKnowledgePath(relativePrefix)) return { kind: "empty" };
     const inboxPath = this.#pathImplementation.join(folderPath, "_inbox");
     let resolvedInboxPath: string | undefined;
     try {
@@ -547,11 +549,12 @@ export class LocalCorpusReader implements Omit<CorpusReaderPort, "read" | "statu
     } catch (error: unknown) {
       if (!isMissingPathError(error)) throw error;
     }
-    const isRedacted = (candidatePath: string): boolean =>
-      isAgentProfilePath(this.#pathImplementation.relative(folderPath, candidatePath))
-      || isInsideRoot(inboxPath, candidatePath, this.#platform)
-      || (resolvedInboxPath !== undefined
-        && isInsideRoot(resolvedInboxPath, candidatePath, this.#platform));
+    const isRedacted = (candidatePath: string): boolean => {
+      const relativePath = this.#pathImplementation.relative(folderPath, candidatePath);
+      return isAgentProfilePath(relativePath) || isKnowledgePath(relativePath)
+        || isInsideRoot(inboxPath, candidatePath, this.#platform)
+        || (resolvedInboxPath !== undefined && isInsideRoot(resolvedInboxPath, candidatePath, this.#platform));
+    };
     const requestedRootPath = this.#pathImplementation.join(folderPath, ...prefixSegments);
     let rootPath = requestedRootPath;
     try {
@@ -567,7 +570,8 @@ export class LocalCorpusReader implements Omit<CorpusReaderPort, "read" | "statu
       pathPolicy: {
         join: (...parts) => this.#pathImplementation.join(...parts),
         isValidRelativePath: (relativePath) =>
-          !isAgentProfilePath(relativePath) && parseDirectoryRelativePath(relativePath) !== null,
+          !isAgentProfilePath(relativePath) && !isKnowledgePath(relativePath)
+          && parseDirectoryRelativePath(relativePath) !== null,
         isInsideFolder: (candidatePath) => isInsideRoot(folderPath, candidatePath, this.#platform),
         isRedacted,
       },

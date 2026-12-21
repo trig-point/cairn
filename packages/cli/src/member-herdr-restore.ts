@@ -14,7 +14,7 @@ import { installWait } from "./install-progress.ts";
 import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
 import { checkMemberPathAncestors, type MemberPaths } from "./member-install-materials.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
-import type { MemberHerdrRead } from "./install-shared-types.ts";
+import type { HerdrResumeIssue, MemberHerdrRead } from "./install-shared-types.ts";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 
 type RestoreTarget = NonNullable<ReturnType<typeof parseLocalResume>>;
@@ -64,10 +64,6 @@ function targetFrom(agent: RawAgentSnapshot, platform: NodeJS.Platform): Restore
 
 function agentLabel(agent: RawAgentSnapshot): string {
   return agent.name != null && isValidAgentName(agent.name) ? agent.name : `${agent.agent ?? "agent"} in ${agent.pane_id}`;
-}
-
-function sessionLabel(target: RestoreTarget): string {
-  return `${target.name} (${target.kind} session ${target.sessionId})`;
 }
 
 function restoredTerminal(result: Readonly<Record<string, unknown>>, target: RestoreTarget, platform: NodeJS.Platform): string {
@@ -145,29 +141,30 @@ function sessionTable(document: TomlTable): HerdrSessionTable | undefined {
   return session;
 }
 
-async function holdNativeRestore(paths: RestorePaths, context: RestoreContext, checkCoverage: () => Promise<string[]>): Promise<string | undefined> {
+async function readNativeRestore(paths: RestorePaths) {
   await checkHerdrDirectory(paths);
   const path = join(paths.herdr, "config.toml");
   const backup = join(paths.herdr, HERDR_CONFIG_BACKUP);
+  if (await herdrConfigFile(backup) !== undefined) return { problem: "Rerun the install to recover the Herdr restore backup." };
   const previous = await herdrConfigFile(path);
-  if (previous !== undefined && previous.nlink !== 1) throw new Error("Herdr config is hard-linked");
+  if (previous !== undefined && previous.nlink !== 1) return { problem: "Herdr config is hard-linked." };
   const original = await readHerdrConfig(path);
   const document = parse(original ?? "", TOML_READ);
   const session = sessionTable(document);
-  if (session?.resume_agents_on_restore === false) return;
-  const uncovered = await checkCoverage();
-  if (uncovered.length > 0) return `Cannot safely resume ${uncovered.join(", ")}. Herdr restart refused.`;
+  return { native: { path, backup, original, document, session, mode: previous === undefined ? 0o600 : previous.mode & 0o777 } };
+}
 
+async function holdNativeRestore(native: NonNullable<Awaited<ReturnType<typeof readNativeRestore>>["native"]>, context: RestoreContext): Promise<void> {
+  const { path, backup, original, document, session, mode } = native;
+  if (session?.resume_agents_on_restore === false) return;
   // A replacement can boot the previous definition on failure, so both definitions must read the opt-out.
   const disabled = stringify({ ...document, session: { ...session, resume_agents_on_restore: false } });
-  const mode = previous === undefined ? 0o600 : previous.mode & 0o777;
   const saved = JSON.stringify({ original, disabled, mode });
   // Persist the previous setting before publishing the opt-out so a stopped installer can recover it.
   await writeConfigFileAtomically(backup, saved, { replaceExisting: false }, context.writeOperations);
   if (await readHerdrConfig(backup) !== saved || await readHerdrConfig(path) !== original) throw new Error("Herdr config backup unconfirmed");
   await writeConfigFileAtomically(path, disabled, { replaceExisting: original !== null }, context.writeOperations);
   if (await readHerdrConfig(path) !== disabled) throw new Error("Native Herdr restore opt-out unconfirmed");
-  return undefined;
 }
 
 function restoreEditedConfig(current: string, original: string | null): string {
@@ -226,58 +223,76 @@ async function requestResumeWithRetry(socketPath: string, key: Buffer, target: R
   return outcome.notice;
 }
 
+function runningRestoreProblem(priorText: string | undefined, paths: RestorePaths, config: CairnConfig, context: RestoreContext): string | undefined {
+  const before = priorText === undefined ? undefined : parseExistingConfig(priorText, paths.configPath);
+  if (before?.daemon.stateFeedUrl !== config.daemon.stateFeedUrl) return "Herdr socket would change. Stop Herdr and retry.";
+  const { HERDR_PANE_ID: pane, HERDR_SOCKET_PATH: socket } = context.environment;
+  if (context.platform === "win32" && pane && socket
+    && decodeUnixSocketPath(config.daemon.stateFeedUrl).replaceAll("/", "\\").toLowerCase()
+      === (socket.startsWith("\\\\.\\pipe\\") ? socket : `\\\\.\\pipe\\${socket}`).toLowerCase()) {
+    return "Run the installer outside this Herdr session.";
+  }
+  return undefined;
+}
+
 export function memberHerdrRestore(plan: { priorText?: string | undefined; paths: RestorePaths }, config: CairnConfig, context: RestoreContext) {
   const connector = config.connector;
-  if (connector === undefined) throw new Error("Local connector configuration is missing");
+  if (connector === undefined) return;
   const read = context.herdrRead ?? daemonReader(config, connector);
   let targets: readonly RestoreTarget[] = [];
-  const unconfirmed = (target: RestoreTarget, reason: string, terminalId?: string) => {
-    context.print?.(`Resume unconfirmed for ${sessionLabel(target)} [${reason.replace(/\.$/u, "")}].`);
+  const unconfirmed = (target: RestoreTarget, reason: string, terminalId?: string): HerdrResumeIssue => {
+    const issue: HerdrResumeIssue = { status: "unconfirmed", paneId: target.paneId, name: target.name, reason };
     if (terminalId === undefined) {
       context.print?.("No in-place resume command available.");
-      return;
+      return issue;
     }
     context.print?.("Run from another terminal with the restored pane at a shell prompt.");
     context.print?.(shellCommandLine(context.platform, [
       "cairn", "lane", "resume", target.name, "--kind", target.kind, "--pane", target.paneId, "--terminal", terminalId,
       "--cwd", target.cwd, "--session", target.sessionId,
     ]));
+    return issue;
   };
-  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<void> => {
+  const interrupted = async (reason = UPGRADE_INTERRUPTED): Promise<HerdrResumeIssue[]> => {
     const pending = targets;
     targets = [];
+    const issues: HerdrResumeIssue[] = [];
     for (let offset = 0; offset < pending.length; offset += RESUME_BATCH_SIZE) {
-      await Promise.all(pending.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
+      issues.push(...await Promise.all(pending.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
         const terminalId = await read("pane.get", target.paneId)
           .then(result => restoredTerminal(result, target, context.platform))
           .catch(() => undefined);
-        unconfirmed(target, reason, terminalId);
-      }));
+        return unconfirmed(target, reason, terminalId);
+      })));
     }
+    return issues;
+  };
+  const preflight = async (running: boolean) => {
+    const problem = running ? runningRestoreProblem(plan.priorText, plan.paths, config, context) : undefined;
+    if (problem !== undefined) return { problem };
+    const captured = running ? await planResumes(read, context.platform).catch(() => undefined) : { targets: [], refused: [] };
+    if (captured === undefined) return { problem: "Herdr agent list unreadable." };
+    if (captured.refused.length > 0) return { problem: `Cannot safely resume ${captured.refused.join(", ")}. Herdr restart refused.` };
+    const unverified = context.platform === "win32" ? captured.targets.filter(target => target.kind === "codex") : [];
+    if (unverified.length > 0) return { problem: `Windows Codex hook trust unverified in ${unverified.map(target => `${target.paneId} (${target.name})`).join(", ")}.` };
+    const restoreConfig = await readNativeRestore(plan.paths).catch(() => ({ problem: "Cannot verify Herdr restore config.", native: undefined }));
+    if (restoreConfig.native === undefined) return { problem: restoreConfig.problem };
+    if (captured.targets.length > 0 && restoreConfig.native.session?.resume_agents_on_restore !== false) {
+      const uncovered = await uncoveredSessions(read, captured.targets).catch(() => undefined);
+      if (uncovered === undefined) return { problem: "Herdr pane inventory unreadable." };
+      if (uncovered.length > 0) return { problem: `Cannot safely resume ${uncovered.join(", ")}. Herdr restart refused.` };
+    }
+    return { captured: captured.targets, native: restoreConfig.native };
   };
   return {
-    async prepare(this: void, running: boolean): Promise<string | undefined> {
-      if (!running) {
-        context.print?.("Herdr was stopped. Its restore setting applies.");
+    async prepare(this: void, running: boolean, beforeStop: boolean): Promise<string | undefined> {
+      const planned = await preflight(running);
+      if (planned.problem !== undefined || !beforeStop) return planned.problem;
+      if (planned.captured.length === 0) {
+        context.print?.(running ? "No attached agents captured." : "Herdr was stopped. Its restore setting applies.");
         return;
       }
-      const before = plan.priorText === undefined ? undefined : parseExistingConfig(plan.priorText, plan.paths.configPath);
-      if (before?.daemon.stateFeedUrl !== config.daemon.stateFeedUrl) return "Herdr socket would change. Stop Herdr and retry.";
-      const { HERDR_PANE_ID: pane, HERDR_SOCKET_PATH: socket } = context.environment;
-      if (context.platform === "win32" && pane && socket
-        && decodeUnixSocketPath(config.daemon.stateFeedUrl).replaceAll("/", "\\").toLowerCase()
-          === (socket.startsWith("\\\\.\\pipe\\") ? socket : `\\\\.\\pipe\\${socket}`).toLowerCase()) {
-        return "Run the installer outside this Herdr session.";
-      }
-      const captured = await planResumes(read, context.platform);
-      if (captured.refused.length > 0) return `Cannot safely resume ${captured.refused.join(", ")}. Herdr restart refused.`;
-      const unverified = context.platform === "win32" ? captured.targets.filter(target => target.kind === "codex") : [];
-      if (unverified.length > 0) return `Windows Codex hook trust unverified for ${unverified.map(sessionLabel).join(", ")}: the managed probe cannot resolve the pane's Codex executable, working directory and CODEX_HOME on Windows. Herdr restart refused.`;
-      if (captured.targets.length === 0) {
-        context.print?.("No attached agents captured. Herdr's restore setting applies.");
-        return;
-      }
-      const withSettings = await Promise.all(captured.targets.map(async target => {
+      const withSettings = await Promise.all(planned.captured.map(async target => {
         const process = await read("pane.process_info", target.paneId).catch(() => undefined);
         const info = process?.process_info;
         if (typeof info !== "object" || info === null || !("pane_id" in info) || info.pane_id !== target.paneId) return target;
@@ -290,20 +305,18 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
             maxBufferBytes: connector.uplink.processTableMaxBufferBytes });
         return startedAtMs === undefined ? settings : { ...settings, priorProcess: { pid, startedAtMs } };
       }));
-      const confirmed = await planResumes(read, context.platform);
-      if (!isDeepStrictEqual(confirmed, captured)) return "Attached agents changed. Herdr restart refused.";
-      try {
-        const problem = await holdNativeRestore(plan.paths, context, () => uncoveredSessions(read, captured.targets));
-        if (problem !== undefined) return problem;
-      }
+      const confirmed = await preflight(running);
+      if (confirmed.problem !== undefined) return confirmed.problem;
+      if (!isDeepStrictEqual(confirmed.captured, planned.captured)) return "Attached agents changed. Herdr restart refused.";
+      try { await holdNativeRestore(confirmed.native, context); }
       catch { return "Cannot disable Herdr native restore. Herdr restart refused."; }
       targets = withSettings;
       return undefined;
     },
-    async finish(): Promise<void> {
-      if (targets.length === 0) return;
+    async finish(): Promise<HerdrResumeIssue[]> {
+      if (targets.length === 0) return [];
       const clock = context.clock ?? admissionClock;
-      await installWait({
+      const issues = await installWait({
         phases: context.phases, print: line => context.print?.(line), progress: context.progress, signal: context.signal, heartbeat: true,
       }, "resuming saved sessions", clock, async endLine => {
         const signal = context.signal ?? new AbortController().signal;
@@ -321,8 +334,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         if (key === undefined) { endLine(); return interrupted("Connector credential unavailable"); }
         try {
           const fenceReady = await waitForConnectorFence(socketPath, key, clock, clock.now() + FENCE_CEILING_MILLISECONDS, signal);
+          const issues: HerdrResumeIssue[] = [];
           for (let offset = 0; offset < targets.length; offset += RESUME_BATCH_SIZE) {
-            await Promise.all(targets.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
+            const batch = await Promise.all(targets.slice(offset, offset + RESUME_BATCH_SIZE).map(async target => {
               let terminalId: string | undefined;
               let reason = fenceReady ? "Restored shell unconfirmed" : FENCE_NOT_READY;
               try {
@@ -330,22 +344,23 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
                 if (fenceReady && terminalId !== undefined) {
                   const notice = await requestResumeWithRetry(socketPath, key, { ...target, terminalId, priorTerminalId: target.terminalId }, clock, signal);
                   endLine();
-                  const detail = notice === "launch-settings-unavailable" ? " with defaults (launch settings missing)"
-                    : notice === "permission-defaulted" ? " with default permissions (launch evidence missing)"
-                      : notice === "bypass-denied" ? " with default permissions (bypass disabled)" : "";
-                  context.print?.(`Resume sent to ${target.name}${detail}.`);
+                  if (notice !== undefined) return { status: "defaulted", paneId: target.paneId, name: target.name, reason: notice } satisfies HerdrResumeIssue;
+                  context.print?.(`Resume sent to ${target.name}.`);
                   return;
                 }
               } catch (error: unknown) {
                 if (terminalId !== undefined) reason = error instanceof Error ? error.message : "Session resume failed";
               }
               endLine();
-              unconfirmed(target, signal.aborted ? UPGRADE_INTERRUPTED : reason, terminalId);
+              return unconfirmed(target, signal.aborted ? UPGRADE_INTERRUPTED : reason, terminalId);
             }));
+            for (const issue of batch) if (issue !== undefined) issues.push(issue);
           }
+          return issues;
         } finally { key.fill(0); }
       });
       targets = [];
+      return issues;
     },
     interrupted,
   };
