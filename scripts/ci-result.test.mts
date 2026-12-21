@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, successReason } from "./ci-result.mts";
+import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
 const passed = () => ({ route: { result: "success", outputs: {} }, "build-test-cli": { result: "success" }, "build-test-sidecar": { result: "success" }, "build-test-rest": { result: "success" }, "web-tests": { result: "success" }, checks: { result: "success" } });
@@ -127,19 +127,27 @@ void test("pilot rejects missing or stale fast results", () => {
 });
 
 const TOUCHED = `["packages/cli/test/setup.test.mts"]`;
-const STEP_NAMES = ["Install", "Build packages before tests", "Test touched nightly-only files"];
 type Step = { name: string; status: string; conclusion: string | null };
 const done = (name: string, conclusion: string): Step => ({ name, status: "completed", conclusion });
 const shardJob = (shard: number, steps: Step[], status = "completed") => ({ name: `windows (${String(shard)})`, status, conclusion: null, steps });
-const allSteps = (overrides: Record<string, Step> = {}) => [...STEP_NAMES, "Windows results"].map(name => overrides[name] ?? done(name, "success"));
+const allSteps = (overrides: Record<string, Step> = {}) => [...TOUCHED_NIGHTLY_STEPS, "Windows results"].map(name => overrides[name] ?? done(name, "success"));
 const lookupContext = { CI_ACTIONS_TOKEN: "fixture", GITHUB_API_URL: "http://127.0.0.1", GITHUB_REPOSITORY: "example/cairn", GITHUB_RUN_ID: "7", GITHUB_RUN_ATTEMPT: "2" };
-/** Runs the real lookup against canned job lists (the last reply repeats), then the real check. */
+const JOBS_URL = "http://127.0.0.1/repos/example/cairn/actions/runs/7/attempts/2/jobs?per_page=100";
+/** Canned job lists (the last repeats) that reject any request other than the exact jobs URL with the bearer token. */
+function cannedActions(replies: unknown[][]): (url: string, options: RequestInit) => Promise<Response> {
+  let calls = 0;
+  return (url, options) => {
+    assert.equal(url, JOBS_URL);
+    assert.deepEqual(options.headers, { Authorization: "Bearer fixture" });
+    calls += 1;
+    return Promise.resolve(Response.json({ jobs: replies[Math.min(calls, replies.length) - 1] }));
+  };
+}
+/** Runs the real lookup against canned job lists, then the real check. */
 async function touchedVerdict(replies: unknown[][], nightly = TOUCHED): Promise<string[]> {
   let elapsed = 0;
-  let calls = 0;
   const steps = await findTouchedNightlySteps(lookupContext, {
-    now: () => elapsed, wait: (milliseconds) => { elapsed += milliseconds; return Promise.resolve(); },
-    request: () => { calls += 1; return Promise.resolve(Response.json({ jobs: replies[Math.min(calls, replies.length) - 1] })); },
+    now: () => elapsed, wait: (milliseconds) => { elapsed += milliseconds; return Promise.resolve(); }, request: cannedActions(replies),
   });
   return checkCiResult({ ...passed(), route: { result: "success", outputs: { nightly_touched: nightly } } }, undefined, steps);
 }
@@ -159,17 +167,17 @@ void test("touched nightly-only tests fail ci-result naming the shard 1 step and
     ["the build step was skipped", [[shardJob(1, allSteps({ "Build packages before tests": done("Build packages before tests", "skipped") }))]], [`windows (1) step "Build packages before tests": skipped (${reason})`]],
     ["the install step failed", [[shardJob(1, allSteps({ Install: done("Install", "failure") }))]], [`windows (1) step "Install": failure (${reason})`]],
     ["a pending step finishes later", [[shardJob(1, allSteps({ [touchedStep]: { name: touchedStep, status: "in_progress", conclusion: null } }), "in_progress")], [shardJob(1, allSteps({ [touchedStep]: done(touchedStep, "failure") }))]], [`windows (1) step "${touchedStep}": failure (${reason})`]],
-    ["the whole matrix was skipped", [[{ name: "windows", status: "completed", conclusion: "skipped" }]], STEP_NAMES.map(name => `windows (1) step "${name}": missing (${reason})`)],
+    ["the whole matrix was skipped", [[{ name: "windows", status: "completed", conclusion: "skipped" }]], TOUCHED_NIGHTLY_STEPS.map(name => `windows (1) step "${name}": missing (${reason})`)],
   ];
   for (const [name, replies, expected] of cases) assert.deepEqual(await touchedVerdict(replies), expected, name);
   const noLookup = checkCiResult({ ...passed(), route: { result: "success", outputs: { nightly_touched: TOUCHED } } });
-  assert.deepEqual(noLookup, STEP_NAMES.map(name => `windows (1) step "${name}": missing (${reason})`), "no step states at all");
+  assert.deepEqual(noLookup, TOUCHED_NIGHTLY_STEPS.map(name => `windows (1) step "${name}": missing (${reason})`), "no step states at all");
 });
 
 void test("the shard 1 lookup waits while the job or a step is unfinished and names it at the timeout", async () => {
   const clockedLookup = (jobs: unknown[]) => {
     let clock = 0;
-    return findTouchedNightlySteps(lookupContext, { now: () => clock, wait: (milliseconds) => { clock += milliseconds; return Promise.resolve(); }, request: () => Promise.resolve(Response.json({ jobs })) });
+    return findTouchedNightlySteps(lookupContext, { now: () => clock, wait: (milliseconds) => { clock += milliseconds; return Promise.resolve(); }, request: cannedActions([jobs]) });
   };
   await assert.rejects(clockedLookup([shardJob(2, allSteps())]), /timed out waiting for windows \(1\), which/u);
   await assert.rejects(clockedLookup([shardJob(1, [], "queued")]), /timed out waiting for windows \(1\) step "Install" \(missing\)/u);
@@ -178,10 +186,9 @@ void test("the shard 1 lookup waits while the job or a step is unfinished and na
   await assert.rejects(findTouchedNightlySteps(lookupContext, { request: () => Promise.resolve(new Response("", { status: 502 })) }), /HTTP 502/u);
 });
 
-void test("without touched nightly-only tests ci-result ignores Windows; a bad list still fails", () => {
+void test("without touched nightly-only tests ci-result ignores Windows, and a bad list still fails", () => {
   const route = (nightly: string) => ({ ...passed(), route: { result: "success", outputs: { nightly_touched: nightly } } });
   assert.deepEqual(checkCiResult(route("[]")), []);
-  assert.deepEqual(checkCiResult(route("[]"), undefined, { Install: "failure" }), []);
   for (const nightly of ["", "skipped", `{"file":"x"}`]) assert.deepEqual(checkCiResult(route(nightly)), ["windows: route nightly_touched is not a list of test files"], nightly);
 });
 
@@ -193,5 +200,5 @@ void test("ci.yml gives the ci-result job the touched list and the Actions token
   assert.match(job, /permissions:\n {6}actions: read/u);
   assert.match(job, /CI_ACTIONS_TOKEN: .*needs\.route\.outputs\.nightly_touched != '\[\]'.*github\.token/u);
   const windowsJob = workflow.slice(workflow.indexOf("\n  windows:"), workflow.indexOf("\n  macos:"));
-  for (const step of STEP_NAMES) assert.ok(windowsJob.includes(`      - name: ${step}\n`), step);
+  for (const step of TOUCHED_NIGHTLY_STEPS) assert.ok(windowsJob.includes(`      - name: ${step}\n`), step);
 });

@@ -121,10 +121,10 @@ export async function findFastChecks(
   throw new Error(`fast-ci: timed out waiting for Fast CI on the tested merge commit ${GITHUB_SHA}`);
 }
 
+/** The only shard that runs the touched files; the other shards cannot say anything about them. */
 const SHARD_ONE_JOB = "windows (1)";
 const UNSHARDED_JOB = "windows";
-/** The only shard that runs the touched files; the other shards cannot say anything about them. */
-const TOUCHED_NIGHTLY_STEPS = ["Install", "Build packages before tests", "Test touched nightly-only files"] as const;
+export const TOUCHED_NIGHTLY_STEPS = ["Install", "Build packages before tests", "Test touched nightly-only files"] as const;
 type StepStates = Record<string, string>;
 type JobsReply = { jobs: { name: string; status: string; conclusion: string | null; steps?: { name: string; status: string; conclusion: string | null }[] }[] };
 
