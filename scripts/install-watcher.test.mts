@@ -20,7 +20,7 @@ async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeo
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 void test("pin and deadline outcomes distinguish absence from unavailable evidence", async () => {
-  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "" },
+  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads: RELEASE_DOWNLOADS },
     AbortSignal.abort(), fetch, endpoint => readPublisherListing(args => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
       ? [{ total_count: 0, jobs: [] }] : [{ total_count: 1, workflow_runs: [
         { id: 42, status: "invalid", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 },
@@ -41,6 +41,26 @@ void test("pin and deadline outcomes distinguish absence from unavailable eviden
     const saved = await tick(time, peer());
     assert.equal(saved?.build ?? saved?.results.macos?.cause, time === "07:30:00" ? "SLOT_PIN_MISSING" : build, time);
   });
+});
+void test("the downloads base picks the build-archive job that proves publication", async () => {
+  const host = "https://localhost/downloads", deadline = Date.parse("2026-11-26T07:30:00Z");
+  const onTime = "2026-11-26T07:00:00Z", afterDeadline = "2026-11-26T07:31:00Z";
+  for (const [name, downloads, conclusion, completed, expected] of [
+    ["Releases base", RELEASE_DOWNLOADS, "success", onTime, "verified"],
+    ["Releases base with a trailing slash", `${RELEASE_DOWNLOADS}/`, "success", onTime, "verified"],
+    ["downloads host", host, "success", onTime, "unavailable"],
+    ["failed release", RELEASE_DOWNLOADS, "failure", onTime, "unavailable"],
+    ["late release", RELEASE_DOWNLOADS, "success", afterDeadline, "unavailable"],
+    ["unreadable release time", RELEASE_DOWNLOADS, "success", null, "PUBLISHER_INVALID"],
+  ] as const) {
+    const command = (args: string[]) => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
+      ? [{ total_count: 2, jobs: [{ id: 1, name: "release", status: "completed", conclusion, completed_at: completed },
+        { id: 2, name: "publish", status: "completed", conclusion: "skipped", completed_at: onTime }] }]
+      : [{ total_count: 1, workflow_runs: [{ id: 42, status: "completed", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 }] }]));
+    const state = await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads },
+      AbortSignal.abort(), fetch, endpoint => readPublisherListing(command, endpoint, deadline)).catch((error: unknown) => (error as Error).message);
+    assert.equal(state, expected, name);
+  }
 });
 void test("a slot keeps one dispatch claim after any reply", async () => {
   for (const reply of [undefined, 408, 403, 500, "lost"] as const) await slot(async (tick, path) => {
