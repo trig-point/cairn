@@ -75,7 +75,7 @@ function installGuard(): { directory: string; created: boolean } {
     prependPath(directory);
   }
   process.env[DIRECTORY_VARIABLE] = directory;
-  const variables = isolatedWindowsVariables(process.platform, directory, process.env["LOCALAPPDATA"]);
+  const variables = isolatedWindowsVariables(process.platform, directory, process.env);
   if (variables !== undefined) {
     mkdirSync(variables.LOCALAPPDATA, { recursive: true });
     // Playwright finds its installed browsers under the real LOCALAPPDATA unless told where they are.
@@ -92,15 +92,18 @@ export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: 
 const MODULE_CACHE_FILE = "ModuleAnalysisCache";
 
 /**
- * On Windows, the test run's own LOCALAPPDATA and a PowerShell module cache path: PowerShell's default under the original
- * LOCALAPPDATA, or the run's own folder when there is no original. The path is always set, never left to PowerShell (CAI-6365).
+ * On Windows, the test run's own LOCALAPPDATA and a PowerShell module cache path: the inherited one, else PowerShell's
+ * default under the original LOCALAPPDATA, else the run's own folder. The path is always set, never left to PowerShell.
+ * Windows CI images point the variable at a prebuilt cache. Without it, every PowerShell start that loads a module rescans
+ * all modules (about 12 s each on windows-latest), and a cache PowerShell writes itself does not help (CAI-6365).
  */
-export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, originalLocalAppData: string | undefined): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
+export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, inherited: { LOCALAPPDATA?: string | undefined; PSModuleAnalysisCachePath?: string | undefined }): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
   const localAppData = isolatedLocalAppData(platform, guardDirectory);
   if (localAppData === undefined) return undefined;
-  const moduleCacheFolder = originalLocalAppData === undefined || originalLocalAppData === ""
-    ? localAppData
-    : join(originalLocalAppData, "Microsoft", "Windows", "PowerShell");
+  const inheritedCache = inherited.PSModuleAnalysisCachePath;
+  if (inheritedCache !== undefined && inheritedCache !== "") return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: inheritedCache };
+  const original = inherited.LOCALAPPDATA;
+  const moduleCacheFolder = original === undefined || original === "" ? localAppData : join(original, "Microsoft", "Windows", "PowerShell");
   return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(moduleCacheFolder, MODULE_CACHE_FILE) };
 }
 

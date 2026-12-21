@@ -54,19 +54,23 @@ void test("CAI-6365: a Windows test run keeps its own LOCALAPPDATA but PowerShel
   const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
   const isolated = join(guardDirectory, "AppData", "Local");
   const original = "D:\\Profiles\\runner\\AppData\\Local";
-  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, original), {
-    LOCALAPPDATA: isolated,
-    PSModuleAnalysisCachePath: join(original, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
-  });
-  for (const missing of [undefined, ""]) {
-    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, missing), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, String(missing));
+  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
+  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: imageCache }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: imageCache }, "an inherited cache path is kept exactly");
+  for (const unset of [undefined, ""]) {
+    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: unset }), {
+      LOCALAPPDATA: isolated,
+      PSModuleAnalysisCachePath: join(original, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
+    }, `cache path ${String(unset)} falls back to the per-user default`);
+    for (const missing of [undefined, ""]) {
+      assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: missing, PSModuleAnalysisCachePath: unset }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, `no original ${String(missing)} falls back to the guard folder`);
+    }
   }
-  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", "/tmp/cairn-test-runner"), undefined);
+  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", { LOCALAPPDATA: "/tmp/cairn-test-runner", PSModuleAnalysisCachePath: imageCache }), undefined);
   if (process.platform === "win32") {
     const guardFolder = process.env["CAIRN_TEST_PROCESS_GUARD_DIR"];
     assert.ok(guardFolder !== undefined && guardFolder !== "", "the guard is loaded");
     const cache = process.env["PSModuleAnalysisCachePath"] ?? "";
-    assert.ok(cache.endsWith(join("Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache")) && !cache.startsWith(guardFolder), cache);
+    assert.ok(cache.endsWith("ModuleAnalysisCache") && !cache.startsWith(guardFolder), cache);
   }
 });
 
