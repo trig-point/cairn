@@ -17,8 +17,9 @@ function run(arguments_: string[], capture = false, env: NodeJS.ProcessEnv = pro
 if (process.argv.includes("--run")) {
   const started = Date.now();
   const cpus = availableParallelism();
-  const budget = ciTestBudget(cpus);
-  process.stdout.write(`Test budget: ${budget.packages} package tasks x ${budget.filesPerPackage} test files on ${cpus} CPUs\n`);
+  const tested = selection.packages.filter((name) => name !== "@cairn/web" && name !== "@cairn/journeys").length;
+  const budget = ciTestBudget(cpus, process.env, tested);
+  process.stdout.write(`Test budget: ${budget.packages} package ${budget.packages === 1 ? "task" : "tasks"} x ${budget.filesPerPackage} test files on ${cpus} CPUs\n`);
   run(["test", ...filters, "--filter=!@cairn/web", "--filter=!@cairn/journeys", "--log-order=stream", `--concurrency=${budget.packages}`], false,
     { ...process.env, CAIRN_TEST_CONCURRENCY: String(budget.filesPerPackage) });
   run(["typecheck", ...filters]);

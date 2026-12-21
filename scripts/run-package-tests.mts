@@ -22,11 +22,14 @@ export function defaultTestConcurrency(cap = 4, parallelism = availableParalleli
 /**
  * How many package test tasks CI runs at once and how many files each takes, keeping their product at the CPU count.
  * Otherwise, CPU-bound files near the per-file limit share each core with a dozen others and time out on a slow runner (CAI-6334).
+ * A lone package keeps the per-package default, since no other task shares the runner.
  * When CAIRN_TEST_CONCURRENCY is set, its files-per-package count is kept and the package count adjusts around it.
  */
-export function ciTestBudget(parallelism = availableParallelism(), environment: NodeJS.ProcessEnv = process.env): { packages: number; filesPerPackage: number } {
-  const filesPerPackage = readTestConcurrency(environment, ["CAIRN_TEST_CONCURRENCY"], Math.min(defaultTestConcurrency(4, parallelism), Math.max(1, Math.floor(parallelism / 2))));
-  return { packages: Math.max(1, Math.floor(parallelism / filesPerPackage)), filesPerPackage };
+export function ciTestBudget(parallelism = availableParallelism(), environment: NodeJS.ProcessEnv = process.env, packageCount = Infinity): { packages: number; filesPerPackage: number } {
+  const usual = defaultTestConcurrency(undefined, parallelism);
+  const shared = packageCount <= 1 ? usual : Math.min(usual, Math.max(1, Math.floor(parallelism / 2)));
+  const filesPerPackage = readTestConcurrency(environment, ["CAIRN_TEST_CONCURRENCY"], shared);
+  return { packages: Math.max(1, Math.min(packageCount, Math.floor(parallelism / filesPerPackage))), filesPerPackage };
 }
 
 /** The first set variable wins; a malformed value refuses rather than running uncapped. */

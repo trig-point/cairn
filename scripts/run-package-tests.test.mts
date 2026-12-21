@@ -18,8 +18,14 @@ void test("the default cap never exceeds one less than the CPU count", () => {
 });
 
 void test("the CI test budget keeps package tasks times files at the CPU count", () => {
-  for (const [cpus, packages, filesPerPackage] of [[1, 1, 1], [2, 2, 1], [4, 2, 2], [8, 2, 4], [16, 4, 4], [32, 8, 4]] as const) {
+  for (const [cpus, packages, filesPerPackage] of [[1, 1, 1], [2, 2, 1], [3, 3, 1], [4, 2, 2], [5, 2, 2], [7, 2, 3], [8, 2, 4], [16, 4, 4], [32, 8, 4]] as const) {
     assert.deepEqual(ciTestBudget(cpus, {}), { packages, filesPerPackage }, `${cpus} CPUs`);
+  }
+});
+
+void test("the CI test budget never plans more package tasks than the run tests, and a lone package keeps the usual default", () => {
+  for (const [cpus, packageCount, packages, filesPerPackage] of [[4, 1, 1, 3], [32, 1, 1, 4], [2, 1, 1, 1], [32, 2, 2, 4], [32, 16, 8, 4]] as const) {
+    assert.deepEqual(ciTestBudget(cpus, {}, packageCount), { packages, filesPerPackage }, `${packageCount} packages on ${cpus} CPUs`);
   }
 });
 
