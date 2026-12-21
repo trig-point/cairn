@@ -138,7 +138,7 @@ export async function protectPrivateDirectory(path: string, dependencies: Protec
   const sids = userOnly ? [before.user] : protectedAccessEntries(before.user).map((entry) => entry.sid);
   const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
     protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
-  if ("failure" in outcome) throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message} planned=${before.accessList.protected ? "P" : "U"}|${before.accessList.entries.map((entry) => `${String(entry.type)}:${String(entry.flags)}:${entry.sid}:${String(entry.mask)}`).join(";")} owner=${before.owner} elevated=${String(before.elevated)}`, "unsafe");
+  if ("failure" in outcome) throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
   const after = await inspect(path);
   if (planPrivateDirectory(after, userOnly).kind !== "unchanged" || !isPrivateNativeReading(after, before.realPath, before.identity)) {
     throw new PrivateDirectoryRefusal(path, "its access list did not read back protected and private", "unsafe");
@@ -222,7 +222,7 @@ ${PROTECT_API}
     }
     $protected = if ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) { 'P' } else { 'U' }
     $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($protected + '|' + ($rows -join ';')))).Replace('-', '')
-    if ($key -ne ${quote(expected)}) { throw ('ACCESS_LIST_CHANGED script=' + $protected + '|' + ($rows -join ';')) }
+    if ($key -ne ${quote(expected)}) { throw 'ACCESS_LIST_CHANGED' }
     $step = 'write-protected-access-list'
     $acl = [Security.AccessControl.RawAcl]::new(2, ${String(sids.length)})
     foreach ($sid in @(${sids.map(quote).join(", ")})) {
