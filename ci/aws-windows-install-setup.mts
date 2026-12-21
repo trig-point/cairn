@@ -10,6 +10,7 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { awsError, windowsInstallRunnerDocument as document } from "./aws-windows-install-adapters.mts";
 import { windowsInstallImage } from "./aws-windows-install-lifecycle.mts";
+import { installWorkflowDirectory } from "./install-repository.mts";
 import { checkPrerequisites, files, readGitHubProvider, repo, reviewedTemplateMatches, runnerDocumentMatches, stack } from "./aws-windows-install-prereqs.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, type Read } from "./outside-read.mts";
 
@@ -22,7 +23,6 @@ type Row = Record<string, unknown>;
 type Stack = { status: string; id: unknown; changedAt: unknown; outputs: Row[] | undefined };
 const groupPath = "orgs/trig-point/actions/runner-groups";
 const appPath = "orgs/trig-point/installations";
-const workflow = repo + "/.github/workflows/install-windows.yml@refs/heads/main";
 const stackArgs = ["--stack-name", stack];
 const documentArgs = ["--name", document];
 const awsFlags = ["--region", windowsInstallImage.region, "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"];
@@ -368,6 +368,7 @@ async function setupAppKey(guide: Guide, fetchApp: typeof fetch, appId: string, 
 
 async function setup(guide: Guide, terminal: Terminal, options: Options) {
   const { print, ask, manual, gh, repoEntry, set, orgEntry, running } = guide;
+  const workflow = repo + "/" + installWorkflowDirectory() + "/install-windows.yml@refs/heads/main";
   const expected = need(options.account, "--account", accountId);
   const actual = known(await outside(async () => {
     const reply = await guide.aws(["sts", "get-caller-identity"]);

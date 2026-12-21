@@ -165,3 +165,21 @@ void test("unsafe state stays untouched", { skip: process.platform === "win32" }
     assert.equal(await readFile(path, "utf8"), original);
   });
 });
+
+void test("the watcher reads its slot build from the configured install repository", async () => {
+  const saved = process.env.CAIRN_INSTALL_REPOSITORY;
+  process.env.CAIRN_INSTALL_REPOSITORY = "example-org/install-ops";
+  try {
+    // The repository is read when the module loads, so this case loads its own copy.
+    const url = new URL("../ci/install-watch-evidence.mts", import.meta.url);
+    url.search = "?repository=configured";
+    const configured = await import(url.href) as typeof import("../ci/install-watch-evidence.mts");
+    const paths: string[] = [];
+    const start = Date.parse("2026-11-26T07:00:00Z");
+    const found = await configured.findSlotBuild(args => { paths.push(args[1]!); return Promise.resolve(`${build}\t2026-11-26T06:00:00Z\n`); }, start);
+    assert.deepEqual([found, configured.repository, paths.map(path => path.split("?")[0])], [build, "example-org/install-ops", ["repos/example-org/install-ops/commits"]]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
+    else process.env.CAIRN_INSTALL_REPOSITORY = saved;
+  }
+});

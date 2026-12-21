@@ -19,6 +19,7 @@ import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { isWorkflowBuild, KEEP_NEWEST } from "./build-archive.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
 import { agentProblems, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { installRepository } from "../ci/install-repository.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
@@ -26,7 +27,6 @@ const STAGE_ROOT_WIN = (process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work").rep
 const STAGE_ROOT_POSIX = STAGE_ROOT_WIN.replace(/\\/gu, "/");
 const STAGE_ROOT_SFTP = STAGE_ROOT_POSIX.startsWith("/") ? STAGE_ROOT_POSIX : `/${STAGE_ROOT_POSIX}`;
 const REQUIRED_CHECK = "ci-result";
-const NIGHTLY_ACTIONS = `repos/${REPOSITORY}/actions`;
 const WINDOWS_PIPE_PATH = /^[\\/]{2}[.?][\\/]pipe[\\/]/iu;
 /** The files the watchdog's rollback hashes from the kit folder before it runs them on the host. */
 const KIT_FILES = ["launch-host-rollback.ps1", "go-read-task.ps1"];
@@ -82,7 +82,7 @@ function windowsProblem(target: string, windows: WindowsReading): string | undef
   const status = windows.kind === "job" ? windows.status : windows.runStatus;
   const next = status === "queued" || status === "pending" || status === "in_progress"
     ? `Wait for ${windows.runUrl}`
-    : `gh workflow run nightly.yml --repo ${REPOSITORY} --ref build-${target} -f windows-only=true`;
+    : `gh workflow run nightly.yml --repo ${installRepository()} --ref build-${target} -f windows-only=true`;
   return `windows is not green on ${target}: ${defect}. ${next}`;
 }
 
@@ -322,7 +322,8 @@ const errorMessage = (error: unknown): string => error instanceof Error ? error.
 export function readWindowsResult(target: string, api = gh): WindowsReading {
   let attempt: NightlyAttempt | undefined;
   try {
-    const runs = apiList(api(`${NIGHTLY_ACTIONS}/workflows/nightly.yml/runs?head_sha=${target}&per_page=100`), "workflow_runs", "nightly run list")
+    const actions = `repos/${installRepository()}/actions`;
+    const runs = apiList(api(`${actions}/workflows/nightly.yml/runs?head_sha=${target}&per_page=100`), "workflow_runs", "nightly run list")
       .map(nightlyRun)
       .filter((run) => run.head_sha === target &&
         ((run.event === "schedule" && run.display_title === "Nightly") ||
@@ -331,7 +332,7 @@ export function readWindowsResult(target: string, api = gh): WindowsReading {
     for (const run of runs) {
       const { id: runId, run_attempt: runAttempt, status: runStatus } = run;
       attempt = { runId, attempt: runAttempt, runUrl: run.html_url, runStatus };
-      const reading = windowsJob(api(`${NIGHTLY_ACTIONS}/runs/${String(runId)}/attempts/${String(runAttempt)}/jobs?per_page=100`), attempt);
+      const reading = windowsJob(api(`${actions}/runs/${String(runId)}/attempts/${String(runAttempt)}/jobs?per_page=100`), attempt);
       if (reading.kind !== "job" || reading.status !== "completed" || reading.conclusion !== "skipped") return reading;
     }
     return { kind: "missing", error: "no eligible nightly run" };

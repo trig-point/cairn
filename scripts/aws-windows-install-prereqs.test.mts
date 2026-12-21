@@ -98,3 +98,19 @@ void test("the prerequisite check reports each item without printing an identifi
   assert.match(String(rows.find(([item]) => item === "guest permissions")?.[2]), /^read another parameter, retag after launch$/u);
   assert.doesNotMatch(lines.join("\n"), /\d{12}|(?:subnet|vpc|lt|igw)-[0-9a-f]{8,}|arn:/u);
 });
+
+void test("the driver expects the configured install repository in the stack's trust and tags", async () => {
+  const saved = process.env.CAIRN_INSTALL_REPOSITORY;
+  process.env.CAIRN_INSTALL_REPOSITORY = "example-org/install-ops";
+  try {
+    // The repository is read when the module loads, so this case loads its own copy.
+    const url = new URL("../ci/aws-windows-install-prereqs.mts", import.meta.url);
+    url.search = "?repository=configured";
+    const configured = await import(url.href) as typeof import("../ci/aws-windows-install-prereqs.mts");
+    assert.deepEqual(configured.stackProblems(template.replaceAll("trig-point/cairn", "example-org/install-ops"), runner), []);
+    assert.deepEqual(configured.stackProblems(template, runner), ["main-only trust differs from the driver", "terminate tags differs from the driver"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
+    else process.env.CAIRN_INSTALL_REPOSITORY = saved;
+  }
+});

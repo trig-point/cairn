@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INSTALL_NOT_STARTED, isSafeAccessCode } from "../packages/journeys/support/install-helper-diagnostic.mts";
 import { installStages, isInstallMachine, isReadyCheck, parseReceiptJson, parseStageReceipt, readInstallBundle, readReceiptFile, type InstallPlatform, type InstallStage, type ReadyCheck } from "../packages/journeys/support/install-stage-receipts.mts";
+import { installRepository } from "./install-repository.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, unknownRead, type Command, type Read } from "./outside-read.mts";
 
-export const repository = "trig-point/cairn";
+export const repository = installRepository();
 export const workflow = "install-runs.yml";
 export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);

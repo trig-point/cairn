@@ -35,7 +35,7 @@ function evaluate(args: string[]) {
     return "implicitDeny";
   return "allowed";
 }
-function fixture() {
+function fixture(allowedWorkflow = groupRow.selected_workflows[0]) {
   const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0 };
   const stackOutputs: Record<string, string> = { ...output };
   const vars = new Map<string, string>(), secrets = new Map<string, string>();
@@ -98,7 +98,7 @@ function fixture() {
         case "variables": return source("variables", variableRows);
         case "secrets": return source("secrets", secretRows);
         case "installations": return source("installations", [appRow]);
-        case "runner-groups": return source("runner_groups", [groupRow]);
+        case "runner-groups": return source("runner_groups", [{ ...groupRow, selected_workflows: [allowedWorkflow] }]);
         case "repositories": return source("repositories", [{ id: 31, full_name: fullName }]);
       }
     }
@@ -209,6 +209,23 @@ void test("names unchecked secrets and rewrites stale bindings with consent", as
   fake.answers.push("go", "go", "done", "89", keyFile, "go", "go");
   assert.equal(await fake.run(), 0);
   assert.deepEqual(fake.writes, ["secret set " + role, "variable set " + app, "secret set " + key]);
+});
+void test("the runner group must allow the Install workflow from the configured directory", async () => {
+  const saved = process.env.CAIRN_INSTALL_WORKFLOW_DIR;
+  process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
+  try {
+    const lastLines = [];
+    for (const allowed of [groupRow.selected_workflows[0]!, repo + "/ops/workflows/install-windows.yml@refs/heads/main"]) {
+      const fake = fixture(allowed);
+      fake.seed();
+      assert.equal(await fake.run(), 1);
+      lastLines.push(fake.lines.at(-1));
+    }
+    assert.deepEqual(lastLines, ["Runner group workflow access: change not confirmed.", "Secret values not checkable: " + role + ", " + key + "."]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_WORKFLOW_DIR;
+    else process.env.CAIRN_INSTALL_WORKFLOW_DIR = saved;
+  }
 });
 void test("rejects wrong App scope and asks when scope cannot be read", async () => {
   for (const [scope, answer] of [["wrong", "confirm"], ["denied", "confirm"], ["denied", "no"]]) {

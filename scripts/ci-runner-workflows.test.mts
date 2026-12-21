@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { machineNotTested, machineReady, missingWorkflowInputs, routeMachines } from "../packages/journeys/support/install-preflight.mts";
 import { installStages, reduceInstall, type InstallMachine } from "../packages/journeys/support/install-stage-receipts.mts";
 import { tmpdir } from "node:os";
 import { MAC_HOST_PAIR, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairStepStatus, requirePairDeadline } from "../packages/journeys/support/install-pair.mts";
 import { WINDOWS_MEMBER_FINISH_CEILING_MS } from "../packages/journeys/support/install-windows-member.mts";
-import { checkRoute, type WorkflowJob } from "../ci/install-route-jobs.mts";
+import { checkRoute, readInstallWorkflow, type WorkflowJob } from "../ci/install-route-jobs.mts";
 import { compatibilitySummary } from "../ci/install-compatibility-result.mts";
 import { evaluateCondition, evaluateExpression, evaluateJob } from "../ci/install-workflow-expressions.mts";
 import { inputRows } from "./install-workflow-inputs.mts";
@@ -1389,3 +1389,29 @@ void test("Install route guard runs on scoped pull requests and nightly", async 
   assert.deepEqual(inventory.steps.filter(step => step.run?.startsWith("node ci/install-route-jobs.mts")).map(step => [step.run, step.if]),
     [["node ci/install-route-jobs.mts", undefined], ["node ci/install-route-jobs.mts --lint", undefined]]);
 });
+
+async function inWorkflowDirectory(work: () => void) {
+  const root = await mkdtemp(join(tmpdir(), "install-workflow-dir-")), original = process.cwd();
+  const saved = [process.env.CAIRN_INSTALL_WORKFLOW_DIR, process.env.CI_RUNNER_WORKFLOW_DIR] as const;
+  try {
+    await mkdir(join(root, "ops", "workflows"), { recursive: true });
+    await writeFile(join(root, "ops", "workflows", "install-runs.yml"), "on: {workflow_dispatch: {}}\njobs: {only: {runs-on: '${{ vars.FIXTURE_RUNNER }}', steps: []}}\n");
+    process.chdir(root);
+    process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
+    delete process.env.CI_RUNNER_WORKFLOW_DIR;
+    work();
+  } finally {
+    process.chdir(original);
+    for (const [name, value] of [["CAIRN_INSTALL_WORKFLOW_DIR", saved[0]], ["CI_RUNNER_WORKFLOW_DIR", saved[1]]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}
+void test("Install route inventory reads workflows from the configured directory", () => inWorkflowDirectory(() => {
+  assert.match(readInstallWorkflow("install-runs.yml"), /FIXTURE_RUNNER/u);
+}));
+void test("Install workflow inputs are collected from the configured directory", () => inWorkflowDirectory(() => {
+  assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
+}));

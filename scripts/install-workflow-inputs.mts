@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { truthy } from "@actions/expressions/result";
 import { Lexer, Parser } from "@actions/expressions";
 import { Binary, ContextAccess, type Expr, FunctionCall, Grouping, IndexAccess, Literal, Logical, Unary } from "@actions/expressions/ast";
+import { installWorkflowDirectory } from "../ci/install-repository.mts";
 import { isMainModule } from "./main-module.mts";
 
 type Binding = string | boolean | number;
@@ -81,7 +82,7 @@ function callInputs(job: Job, scope: Scope): Map<string, string | undefined> {
   return supplied;
 }
 
-export function inputRows(directory: string, entry = "install-runs.yml"): string[] {
+export function inputRows(directory = join(process.cwd(), installWorkflowDirectory()), entry = "install-runs.yml"): string[] {
   const required = new Map<string, { missing: string; guards: Set<string> }>();
   function add(name: string, missing: string, guard: string): void {
     const check = required.get(name) ?? { missing, guards: new Set<string>() };
@@ -164,7 +165,7 @@ export function inputRows(directory: string, entry = "install-runs.yml"): string
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
-  const directory = join(process.cwd(), ".github", "workflows"), entry = process.argv[2] ?? "install-runs.yml";
+  const directory = join(process.cwd(), installWorkflowDirectory()), entry = process.argv[2] ?? "install-runs.yml";
   const file = join(directory, entry), yaml = readFileSync(file, "utf8");
   const region = /( {10}# Begin generated input checks\n)[\s\S]*?( {10}# End generated input checks)/u;
   if (!region.test(yaml)) throw new Error(`Missing generated input checks in ${entry}`);
