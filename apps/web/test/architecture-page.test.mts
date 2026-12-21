@@ -97,32 +97,15 @@ const WINDOW = { width: 1440, height: 900 };
 const PROGRAMS_SECTION_BOXES = [12, 11, 7, 10, 9];
 const PROGRAMS_BOXES = 49;
 
-// The space between sections is set from the laid-out cards, so wait until the canvas height holds still.
+// The page marks the canvas once every section is fitted, measured and spaced.
 async function settled(page: Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>((resolve) => {
-    const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
-    let last = -1;
-    let still = 0;
-    const tick = () => {
-      const height = canvas?.scrollHeight ?? 0;
-      still = height === last ? still + 1 : 0;
-      last = height;
-      if (still >= 20) resolve(); else requestAnimationFrame(tick);
-    };
-    tick();
-  }));
+  await page.locator('[role="region"][aria-label="Architecture map"][data-sections-ready="true"]').waitFor();
 }
 
 async function openPrograms(page: Page): Promise<void> {
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
   await mount(page);
-  // A section has laid out once it has cards and its canvas has fitted them into view; how many cards is asserted by the cases.
-  await page.waitForFunction(() => {
-    const sections = [...document.querySelectorAll("section[data-section]")];
-    const fitted = (viewport: Element) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform);
-    return sections.length > 0 && sections.every((section) => section.querySelector(".react-flow__node") !== null && [...section.querySelectorAll(".react-flow__viewport")].every(fitted));
-  });
   await settled(page);
 }
 
@@ -314,7 +297,11 @@ void test("dragging inside a section pans that diagram and moves no section", as
     await page.mouse.move(canvas.x + 208, canvas.y + 78, { steps: 8 });
     await page.mouse.up();
     await page.waitForFunction((previous) => document.querySelectorAll("section[data-section]")[1]?.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== previous, before.view);
-    await settled(page);
+    // The pan is handled once the page has measured with every section's current pan and zoom.
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector<HTMLElement>('[role="region"][aria-label="Architecture map"]');
+      return canvas?.dataset.seenViews === [...document.querySelectorAll<HTMLElement>(".react-flow__viewport")].map((view) => view.style.transform).join("|");
+    });
     assert.deepEqual(await tops(), before.tops);
   } finally {
     await context.close();

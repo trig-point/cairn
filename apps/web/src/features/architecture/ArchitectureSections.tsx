@@ -26,6 +26,15 @@ function fittedSpans(section: HTMLElement, drawn: DrawnSection | undefined): Car
   });
 }
 
+/** What the last measurement settled on, committed in one render with the gaps it set. */
+type Placement = {
+  readonly gaps: readonly number[];
+  /** Every section has been fitted and measured, and its gap is applied. */
+  readonly ready: boolean;
+  /** The pan and zoom of every section when it was last measured. */
+  readonly views: string;
+};
+
 const countText = (section: DrawnSection) => `${boxCount(section)} boxes`;
 
 function SectionCanvas({ model, section, onOpen }: { readonly model: ArchitectureModel; readonly section: DrawnSection; readonly onOpen: (id: string) => void }): React.JSX.Element {
@@ -43,7 +52,7 @@ function SectionCanvas({ model, section, onOpen }: { readonly model: Architectur
 export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(0);
-  const [gaps, setGaps] = useState<readonly number[]>([]);
+  const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false, views: "" });
 
   // The diagram zooms on a wheel turn; here the wheel scrolls the canvas, and a pinch (ctrl) still zooms.
   useEffect(() => {
@@ -63,12 +72,19 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const measured = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]")).map((section, position) => {
+      const elements = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]"));
+      const measured = elements.map((section, position) => {
         fitted[position] ??= fittedSpans(section, sections[position]);
         return { height: section.getBoundingClientRect().height, spans: fitted[position] ?? [] };
       });
-      const next = sectionGaps(measured, window.innerHeight).map(Math.round);
-      setGaps((previous) => (previous.length === next.length && previous.every((gap, position) => gap === next[position]) ? previous : next));
+      const next: Placement = {
+        gaps: sectionGaps(measured, window.innerHeight).map(Math.round),
+        ready: elements.length === sections.length && elements.every((_section, position) => fitted[position] !== undefined),
+        views: Array.from(canvas.querySelectorAll<HTMLElement>(".react-flow__viewport"), (view) => view.style.transform).join("|"),
+      };
+      const unchanged = (previous: Placement) => previous.ready === next.ready && previous.views === next.views
+        && previous.gaps.length === next.gaps.length && previous.gaps.every((gap, position) => gap === next.gaps[position]);
+      setPlaced((previous) => (unchanged(previous) ? previous : next));
     };
     const schedule = () => { if (frame === 0) frame = requestAnimationFrame(measure); };
     const observer = new MutationObserver(schedule);
@@ -108,9 +124,9 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
           ))}
         </ol>
       </nav>
-      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
+      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} data-sections-ready={placed.ready} data-seen-views={placed.views} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
         {sections.map((section, index) => (
-          <section key={section.name} data-section="" aria-labelledby={`section-${String(index)}`} style={{ marginTop: gaps[index] ?? 0 }}>
+          <section key={section.name} data-section="" aria-labelledby={`section-${String(index)}`} style={{ marginTop: placed.gaps[index] ?? 0 }}>
             <h2 id={`section-${String(index)}`} data-section-head="" className="m-0 flex h-8 items-center gap-2 text-step-0 font-semibold">
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
