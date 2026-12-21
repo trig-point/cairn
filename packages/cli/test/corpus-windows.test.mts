@@ -47,7 +47,7 @@ void test("Windows file and pending reads share the DACL policy and preserve ref
     const path = join(root, "private.json");
     const record = { version: 1, completed: false, phase: "preparation", nodeId: "host", remote: "remote", root: join(root, "final"), temporary: join(root, "stage"), device: "1", inode: "9007199254740993", template, commit: null, tree: null };
     await writeFile(path, JSON.stringify(record), { mode: 0o644 });
-    for (const accepted of [windowsDescriptor(), windowsDescriptor({ owner: "S-1-5-32-544", entries: ["S-1-5-18", "S-1-5-32-544", fullControl.sid].map((sid) => ({ ...fullControl, sid, flags: 16 })) }), windowsDescriptor({ entries: [fullControl, { ...fullControl, sid: "foreign", type: 1 }] })]) {
+    for (const accepted of [windowsDescriptor(), windowsDescriptor({ owner: "S-1-5-32-544", elevated: true, entries: ["S-1-5-18", "S-1-5-32-544", fullControl.sid].map((sid) => ({ ...fullControl, sid, flags: 16 })) }), windowsDescriptor({ entries: [fullControl, { ...fullControl, sid: "foreign", type: 1 }] })]) {
       const read = () => Promise.resolve(accepted);
       await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32", read);
       assert.deepEqual(await readCorpusPending(path, template, "win32", read), parseCorpusPending(JSON.stringify(record), template));
