@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, refuseReleaseReplacement } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
@@ -10,6 +10,7 @@ import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, RELEASE_IO_CON
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
 
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
+type DownloadFetch = (url: URL, options: RequestInit) => Promise<Response>;
 type LauncherOptions = Readonly<{ checkout: string; node: string; git: string }>;
 /** `downloads` is the public download base URL; without it the archive comes from the private GitHub release. */
 export type BootstrapOptions = Readonly<{ ref?: string; setupArguments: string[]; launcherOnly?: LauncherOptions; cliOnly?: true; downloads?: string }>;
@@ -18,11 +19,10 @@ type CheckoutRuntime = ReceiptRuntime & Readonly<{
   source: string; home: string; tools: string; node: string; platform: string; gh?: string; git?: string; environment?: ReceiptEnvironment;
   setupRole?: "host" | "member";
   run: Run; say: (text: string) => void; log?: (line: string) => void; now?: () => number; signal?: AbortSignal;
-  print?: (text: string) => void;
+  print?: (text: string) => void; fetch?: DownloadFetch;
 }>;
 type BuildRecord = Readonly<{ owner: "cairn-bootstrap"; mode?: "bootstrap" | "launcher-only"; checkout: string; head: string; lock: string; modules: string; binary: string; artifacts: string }>;
 const OWNER = "cairn-bootstrap";
-const REPOSITORY = "trig-point/cairn";
 const RECEIPT_WRITER = "bootstrap";
 const RELEASE_BUILD_RECORD = ".bootstrap-build.json";
 const CLI_BINARY = join("packages", "cli", "dist", "bin.js");
@@ -256,13 +256,30 @@ async function downloadPrivateRelease(runtime: CheckoutRuntime, head: string, na
 }
 
 /** Fetches the checksum, then the archive, from the publisher's public URLs; neither is trusted until verifyChecksum runs. */
+const MAX_DOWNLOAD_REDIRECTS = 5;
+const DOWNLOAD_REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
+export async function fetchDownload(url: string, signal: AbortSignal, read: DownloadFetch = fetch): Promise<Response> {
+  let current = new URL(url);
+  for (let hops = 0; ; hops += 1) {
+    const response = await read(current, { redirect: "manual", signal });
+    const location = response.headers.get("location");
+    if (!DOWNLOAD_REDIRECT_STATUSES.includes(response.status) || location === null) return response;
+    await response.body?.cancel();
+    const next = new URL(location, current);
+    if (next.protocol !== "https:") throw new Error(`Download redirect requires HTTPS: ${next.href}`);
+    if (hops >= MAX_DOWNLOAD_REDIRECTS) throw new Error(`Download exceeded ${MAX_DOWNLOAD_REDIRECTS} redirects: ${next.href}`);
+    current = next;
+  }
+}
+
 async function downloadPublic(runtime: CheckoutRuntime, base: string, head: string, stage: string): Promise<void> {
   const keys = publicKeys(head);
   for (const key of [keys.checksum, keys.archive]) {
     const url = `${base}/${key}`;
     const signal = AbortSignal.any([AbortSignal.timeout(600_000), ...runtime.signal === undefined ? [] : [runtime.signal]]);
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
-    const response = await fetch(url, { redirect: "error", signal }).catch((error: unknown) => { throw failed(error); });
+    const response = await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); });
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();

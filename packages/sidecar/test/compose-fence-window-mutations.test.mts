@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -129,6 +130,7 @@ async function openProbe(context: TestContext, action: ProbeAction, readinessGat
 }>) {
   // Freeze incidental deadlines so only fence events decide these tests.
   context.mock.timers.enable({ apis: ["setTimeout"] });
+  await useTemporaryStateHome(context);
   const root = await mkdtemp(join(tmpdir(), "cairn-compose-fence-mutations-"));
   const credentialsDirectory = join(root, "credentials");
   await mkdir(credentialsDirectory, { recursive: true });

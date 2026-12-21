@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findInstallRun, readInstallEvidence, readPublisherListing, repository } from "../ci/install-watch-evidence.mts";
+import { findInstallRun, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
 import { runInstallTick, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
@@ -18,7 +18,7 @@ async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeo
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 void test("pin and deadline outcomes distinguish absence from unavailable evidence", async () => {
-  const published = async () => (await publisherState(build, { repository, apiUrl: "http://127.0.0.1", token: "" },
+  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "" },
     AbortSignal.abort(), fetch, endpoint => readPublisherListing(args => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
       ? [{ total_count: 0, jobs: [] }] : [{ total_count: 1, workflow_runs: [
         { id: 42, status: "invalid", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 },
@@ -91,7 +91,7 @@ void test("Install alerts survive delivery failure and recover once per platform
   await night(28, false);
   await night(28, false);
   await night(29, false);
-  const click = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/runs/${run.id}`;
+  const click = `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/runs/${run.id}`;
   const failure = { title: "Windows Install, 2026-11-26", message: "Failed at setup (installer error)", click };
   assert.deepEqual(messages, [failure, failure, failure, { ...failure, title: "Windows Install, 2026-11-27" },
     { title: "Windows Install, 2026-11-28", message: "Install check recovered", click }]);
@@ -106,7 +106,7 @@ void test("Install alerts name missing proof and link to the workflow", async ()
     for (const time of ["07:00", "07:45", "07:46"]) await tick(time, io);
     assert.deepEqual(messages, ["macOS", "Windows"].map(platform => ({
       title: `${platform} Install, 2026-11-26`, message,
-      click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/workflows/install-runs.yml`,
+      click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/workflows/install-runs.yml`,
     })));
   });
 });
@@ -164,4 +164,27 @@ void test("unsafe state stays untouched", { skip: process.platform === "win32" }
     await assert.rejects(tick("07:00", peer()), /SLOT_STATE_INVALID/u);
     assert.equal(await readFile(path, "utf8"), original);
   });
+});
+
+void test("the slot build stays on trig-point/cairn while Install runs come from the configured install repository", async () => {
+  const saved = process.env.CAIRN_INSTALL_REPOSITORY;
+  process.env.CAIRN_INSTALL_REPOSITORY = "example-org/install-ops";
+  try {
+    // The run repository is read when the module loads, so this case loads its own copy.
+    const url = new URL("../ci/install-watch-evidence.mts", import.meta.url);
+    url.search = "?repository=configured";
+    const configured = await import(url.href) as typeof import("../ci/install-watch-evidence.mts");
+    const paths: string[] = [];
+    const command = (args: string[]) => {
+      const path = args.find(arg => arg.startsWith("repos/"))!;
+      paths.push(path.split("?")[0]!);
+      return Promise.resolve(path.includes("/commits?") ? `${build}\t2026-11-26T06:00:00Z\n` : JSON.stringify([{ total_count: 0, workflow_runs: [] }]));
+    };
+    assert.equal(await configured.findSlotBuild(command, Date.parse("2026-11-26T07:00:00Z")), build);
+    await configured.findInstallRun(command, "2026-11-26", Infinity);
+    assert.deepEqual(paths, ["repos/trig-point/cairn/commits", "repos/example-org/install-ops/actions/workflows/install-runs.yml/runs"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
+    else process.env.CAIRN_INSTALL_REPOSITORY = saved;
+  }
 });

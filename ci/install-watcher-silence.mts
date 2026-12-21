@@ -3,7 +3,7 @@ import { emitCommandRun } from "../packages/cli/src/command-telemetry.ts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, notificationConfigSchema } from "../packages/contract/src/config.ts";
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
-import { findInstallRun, repository, workflow } from "./install-watch-evidence.mts";
+import { findInstallRun, runRepository, workflow } from "./install-watch-evidence.mts";
 import { github } from "./install-watcher.mts";
 import { outside, type Command } from "./outside-read.mts";
 
@@ -28,7 +28,7 @@ export async function checkWatcherSilence(command: Command, sendAlert: SendAlert
   const accepted = await sendAlert({
     title: "Install runs",
     message: unreadable ? "Could not read the Install run list" : `No Install run for ${slot}`,
-    click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${repository}/actions/workflows/${workflow}`,
+    click: `${BACKUP_GITHUB_HTTPS_ORIGIN}/${runRepository}/actions/workflows/${workflow}`,
   });
   if (!accepted) throw new Error("INSTALL_WATCH_SILENCE_ALERT_NOT_SENT");
   return unreadable ? "unreadable" : "silent";

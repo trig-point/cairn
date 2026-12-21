@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { resolveAgentIdentitiesPath } from "@cairn/connector";
 import {
   PROTOCOL_VERSION_MAX,
@@ -21,6 +21,9 @@ import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 const ALLOWED_ORIGIN = "https://127.0.0.1";
 const HOST_NODE_ID = "node-host";

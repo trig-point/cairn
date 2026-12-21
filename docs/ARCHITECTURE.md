@@ -2,6 +2,7 @@
 
 A two-page map of who owns what, what works today, and what is waiting to be deleted. For
 diagrams of each flow and the protocol versions, read [the wiki architecture page](wiki/architecture.md).
+For how CI and the nightly run test the code, read [how Cairn tests itself](TESTING.md).
 When this page and the code disagree, the code wins; fix this page in the same PR.
 
 ## Release state
