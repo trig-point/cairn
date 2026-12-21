@@ -8,7 +8,7 @@ Imported the MCP server host and bundle utilities from a standalone knowledge-ba
 
 ## What changed on import
 
-- The host registers only the corpus tools: 17 of the 41 the source application's bundle serves. `@cairn/mcp-review` and `@cairn/mcp-research` stay in the source application (CAI-1895).
+- The host registers 18 corpus tools. `@cairn/mcp-review` and `@cairn/mcp-research` stay in the source application (CAI-1895).
 - `src/forward/` is new, written for cairn. When this machine is not the canonical corpus node, it sends the four write tools to the local sidecar as `corpus.write`.
 
 ## What was left out
