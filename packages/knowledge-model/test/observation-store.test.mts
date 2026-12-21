@@ -282,6 +282,25 @@ for (const batch of attestationBatches) {
   });
 }
 
+void test("append refuses an attestation before reading a corrupt log", async () => {
+  const fixture = createIdentityFixture();
+  let mintCount = 0;
+  const {filePath, store} = await createStore(() => {
+    mintCount += 1;
+    return mintSourceId();
+  });
+  await writeFile(filePath, "not json\n", "utf8");
+
+  await assert.rejects(
+    () => store.append([
+      topicClaim(fixture.topicId, {event: "attested", sourceKind: "self-report", observedLevel: "follows"}),
+    ], fixture.state),
+    (error: unknown) => error instanceof AttestationBeforeCalibrationControlError && error.claimIndex === 0,
+  );
+  assert.equal(mintCount, 0);
+  assert.equal(await readFile(filePath, "utf8"), "not json\n");
+});
+
 for (const event of ["unprompted-reasoning", "prompted-elaboration"]) {
   void test(`append and load round trip ${event} with its context`, async () => {
     const fixture = createIdentityFixture();

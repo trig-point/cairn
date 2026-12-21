@@ -63,8 +63,6 @@ void test("mints opaque source ids that survive serialization", () => {
 });
 
 void test("the source and event reliability table holds exactly the 28 hand-listed cells, 8 supported and 20 unsupported", () => {
-  const selfReportReason = "No V1 writer or event path is defined for this self-report pair.";
-  const minedReason = "mined has no V1 writer or event path.";
   const expectedEventReliability = {
     live: {
       "answered-question": {status: "supported", reliabilityWeight: 4},
@@ -91,22 +89,40 @@ void test("the source and event reliability table holds exactly the 28 hand-list
       },
     },
     "self-report": {
-      "answered-question": {status: "unsupported", reason: selfReportReason},
-      "corrected-model": {status: "unsupported", reason: selfReportReason},
-      "asked-term-meaning": {status: "unsupported", reason: selfReportReason},
-      "authored-artifact": {status: "unsupported", reason: selfReportReason},
+      "answered-question": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
+      "corrected-model": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
+      "asked-term-meaning": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
+      "authored-artifact": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
       attested: {status: "supported", reliabilityWeight: 2},
-      "unprompted-reasoning": {status: "unsupported", reason: selfReportReason},
-      "prompted-elaboration": {status: "unsupported", reason: selfReportReason},
+      "unprompted-reasoning": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
+      "prompted-elaboration": {
+        status: "unsupported",
+        reason: "No V1 writer or event path is defined for this self-report pair.",
+      },
     },
     mined: {
-      "answered-question": {status: "unsupported", reason: minedReason},
-      "corrected-model": {status: "unsupported", reason: minedReason},
-      "asked-term-meaning": {status: "unsupported", reason: minedReason},
-      "authored-artifact": {status: "unsupported", reason: minedReason},
-      attested: {status: "unsupported", reason: minedReason},
-      "unprompted-reasoning": {status: "unsupported", reason: minedReason},
-      "prompted-elaboration": {status: "unsupported", reason: minedReason},
+      "answered-question": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "corrected-model": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "asked-term-meaning": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "authored-artifact": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      attested: {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "unprompted-reasoning": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "prompted-elaboration": {status: "unsupported", reason: "mined has no V1 writer or event path."},
     },
   };
   const tableEntries = Object.values(SOURCE_EVENT_RELIABILITY)
@@ -362,6 +378,10 @@ void test("names calibration in a cap refusal only when calibration lowered the 
 
   assert.equal(
     capMessage({event: "unprompted-reasoning", calibrationEra: false}),
+    "unprompted-reasoning can demonstrate at most follows, not fluent",
+  );
+  assert.equal(
+    capMessage({event: "unprompted-reasoning", calibrationEra: true}),
     "unprompted-reasoning can demonstrate at most follows, not fluent",
   );
   assert.equal(

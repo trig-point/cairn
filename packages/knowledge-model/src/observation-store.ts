@@ -59,8 +59,9 @@ export interface ObservationStore {
   /**
    * Live callers must show the proposed observation to the operator and receive his confirmation first.
    * Each claim's context reference must name something with an identity of its own (a session, pull
-   * request, issue, meeting, document or calibration run), never a value minted for the observation;
-   * the store checks only the context's shape.
+   * request, issue, meeting, document or calibration run), never a value minted for the observation.
+   * A reference carries its issuer, such as a repository with a pull request number, because it is
+   * unique only within that issuer. The store checks only the context's shape.
    */
   append(claims: readonly ObservationClaim[], identityState: IdentityState): Promise<SourceId>;
 
