@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { releaseReviewProcess, reviewProcessCommand, type SeatProcessGate } from "./seat-cli-process.ts";
+import { bindPaidLaunch, paidLaunchBinding, recordNoLaunch, releaseReviewProcess, reviewProcessCommand, type SeatLaunchRecord, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
@@ -86,6 +86,8 @@ export interface CredentialProviderRoute {
   readonly baseUrl: string;
   /** Private per-run file from the credential owner, kept unchanged until the seat settles. */
   readonly credentialHeaderFile: string;
+  /** The verified folder the header lives under when it is not the temp location, such as a judge handoff. */
+  readonly credentialRoot?: string | undefined;
 }
 
 export interface SeatProviderRoute extends CredentialProviderRoute {
@@ -180,11 +182,17 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
   });
 }
 
+/** Binds a paid launch before it starts; a census that cannot bind one means nothing was sent. */
+export function bindSeatLaunch(record: SeatLaunchRecord, signal: AbortSignal) {
+  try { return paidLaunchBinding(record, signal); }
+  catch (cause) { throw new SeatRequestNotSent("Seat launch could not be bound", { cause }); }
+}
+
 function sendSeatRequest(
   endpoint: string, protocol: string, openHeader: () => number, body: string, signal: AbortSignal, ownerCeilingMs: number,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
 ): Promise<Response> {
-  const start = (record: (pid: number | undefined) => void) => new Promise<Response>((resolve, reject) => {
+  const start = (record: SeatLaunchRecord) => new Promise<Response>((resolve, reject) => {
     const idle = new AbortController();
     const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
     const requestSignal = AbortSignal.any([signal, idle.signal]);
@@ -203,6 +211,8 @@ function sendSeatRequest(
     let attempted = false;
     let started = false;
     let guarded = false;
+    let owned: { finish(): void } | undefined;
+    const release = () => { owned?.finish(); owned = undefined; };
     try {
       requestSignal.throwIfAborted();
       const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3"), ownerCeilingMs);
@@ -211,10 +221,12 @@ function sendSeatRequest(
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
       // guard relays curl's request bytes; this process reads only the response.
       const launch = reviewProcessCommand(target.command, target.args, supervised ? 4 : undefined);
+      const bind = bindSeatLaunch(record, requestSignal);
       attempted = true;
+      // A paid birth binds only to a session leader, as a CLI seat is.
       const child = spawn(launch.command, launch.args, { env: {},
         stdio: supervised ? ["pipe", "pipe", "ignore", descriptor, "pipe"] : ["pipe", "pipe", "ignore", descriptor],
-        signal: requestSignal, killSignal: "SIGKILL", windowsHide: true });
+        signal: requestSignal, killSignal: "SIGKILL", detached: bind !== undefined, windowsHide: true });
       started = true;
       closeSync(descriptor);
       descriptor = undefined;
@@ -222,6 +234,7 @@ function sendSeatRequest(
         if (child.pid === undefined) return failed();
         if (drainTimer !== undefined) return;
         drainTimer = setTimeout(() => {
+          release();
           removeSocket();
           unverifiedDrain?.();
           child.stdout?.destroy();
@@ -250,6 +263,7 @@ function sendSeatRequest(
       child.stdin?.end(body);
       activity?.();
       child.once("close", (code) => {
+        release();
         removeSocket();
         clearTimeout(idleTimer);
         clearTimeout(drainTimer);
@@ -268,7 +282,7 @@ function sendSeatRequest(
         }
       });
       try {
-        record(child.pid);
+        owned = bindPaidLaunch(record, bind, child.pid);
         requestSignal.throwIfAborted();
         if (supervised) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
       }
@@ -276,7 +290,7 @@ function sendSeatRequest(
       if (requestSignal.aborted) waitForClose();
     } catch (error) {
       if (!started) removeSocket();
-      if (!attempted) { clearTimeout(idleTimer); record(undefined); }
+      if (!attempted) { clearTimeout(idleTimer); recordNoLaunch(record); }
       if (error instanceof SeatRouteUnavailable) {
         clearTimeout(idleTimer);
         reject(attempted ? error : new SeatRequestNotSent(error.message));
@@ -298,7 +312,7 @@ export function openSeatTransport(
   windows?: WindowsTransport,
   { ownerCeilingMs = OWNER_CEILING_MS }: SeatTransportOptions = {},
 ): (url: string, init: RequestInit) => Promise<Response> {
-  const { credentialHeaderFile, kind } = route;
+  const { credentialHeaderFile, credentialRoot, kind } = route;
   if (process.platform === "win32") {
     if (kind === "gateway") throw new SeatRouteUnavailable(windowsGatewayReason);
     if (kind !== "direct") throw new SeatRouteUnavailable("Windows supports only direct API review seats");
@@ -309,7 +323,7 @@ export function openSeatTransport(
   }
   const endpointUrl = providerEndpoint(route).href;
   if (endpoint.href !== endpointUrl) throw new SeatRouteUnavailable("Seat route endpoint does not match its credential");
-  const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl);
+  const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl, undefined, credentialRoot);
   if (initial.kind === "descriptor") closeSync(initial.descriptor);
   return async (url, init) => {
     if (new URL(url).href !== endpointUrl || init.method !== "POST" || typeof init.body !== "string") {
@@ -319,7 +333,7 @@ export function openSeatTransport(
       throw new Error("Unsupported seat request headers");
     }
     signal.throwIfAborted();
-    const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity);
+    const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity, credentialRoot);
     if (initial.kind === "path") {
       if (!gate || !windows) throw new SeatRouteUnavailable("Windows seat transport requires admission");
       return sendWindowsSeatRequest(endpointUrl, initial.path, () => {

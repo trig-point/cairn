@@ -40,18 +40,26 @@ const localJudgeRequest = zod.union([
   zod.strictObject({ ...localJudgeFields, credentialRef: zod.string().refine(isJudgeCredentialReference).optional(), subscription: zod.never().optional() }),
   zod.strictObject({ ...localJudgeFields, subscription: zod.literal(1), credentialRef: zod.never().optional() }),
 ]);
+/** The judge that scored a round: its model and effort, the pool that paid, and the route the request took. */
+const localJudgeTier = zod.strictObject({
+  model: zod.string().min(1).max(256), effort: zod.string().min(1).max(64),
+  pool: zod.enum(["dollars", "gateway-budget", "claude-cap"]), route: zod.enum(["direct", "openrouter", "gateway", "subscription"]),
+});
 const localJudgeReply = zod.discriminatedUnion("kind", [
   zod.strictObject({ kind: zod.literal("judge"), invocationId: idSchema, result: reviewJudgeRoundResult,
-    receipt: zod.union([subscriptionTerminalReceipt, judgeTerminalReceipt]).optional() }),
+    receipt: zod.union([subscriptionTerminalReceipt, judgeTerminalReceipt]).optional(), tier: localJudgeTier.optional(),
+    /** Set when a paid retry is answered from the run its operation ID already settled, which has no terminal receipt to send. */
+    replayed: zod.literal(true).optional() }),
   zod.strictObject({ kind: zod.literal("judge-unavailable"), invocationId: idSchema, reason: zod.enum([
     "busy", "conflict", "control-unavailable", "deadline", "stopped", "runner-failed", "reply-too-large", "replay-capacity", "in-doubt",
-    "round-too-large",
+    "round-too-large", "not-enrolled", "credential-unavailable",
   ]) }),
 ]);
 export const MAX_LOCAL_JUDGE_REQUEST_BYTES = MAX_REVIEW_HISTORY_FRAME_BYTES + ',"invocationId":""'.length + 36;
 export const MAX_LOCAL_JUDGE_REPLY_BYTES = maxReviewHistoryReplyBytes + 1024;
 export type LocalReviewJudgeRequest = zod.infer<typeof localJudgeRequest>;
 export type LocalReviewJudgeReply = zod.infer<typeof localJudgeReply>;
+export type LocalReviewJudgeTier = zod.infer<typeof localJudgeTier>;
 const roundKeySchema = zod.string().min(1);
 const nodeIdSchema = zod.string().refine(isGatewayKeyNodeId);
 const jsonObject = zod.record(zod.string(), zod.json());

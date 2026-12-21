@@ -326,7 +326,7 @@ export {
   reviewHistoryToolRoute, reviewHistoryOperationId, requiresJudgeWriter, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame,
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_LOCAL_JUDGE_REPLY_BYTES, parseLocalReviewJudgeRequest, parseLocalReviewJudgeReply,
-  type LocalReviewJudgeRequest, type LocalReviewJudgeReply,
+  type LocalReviewJudgeRequest, type LocalReviewJudgeReply, type LocalReviewJudgeTier,
   encodeReviewHistoryFrame, encodeReviewHistoryReply, prepareReviewHistoryRelay, authorizeReviewHistoryServe,
   acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryRequest, type ReviewHistoryServe, type ReviewHistoryReply, type ReviewHistoryServeReply,

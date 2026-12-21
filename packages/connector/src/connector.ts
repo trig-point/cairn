@@ -11,7 +11,8 @@ import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
-import { LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
+import { LocalJudgeRefusal, LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
+import { runPaidJudgeRound, subscriptionJudgeTier } from "./paid-judge.ts";
 import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
   reviewSeatReply, type ReviewSeatRequest, type ReviewSeatReply, type ReviewSeatResult, type ReviewSeatStart } from "@cairn/contract/fleet";
 import { ReviewSeatClient, reviewSeatHubName, type ReviewSeatWorker } from "./uplink/review-seat.ts";
@@ -300,6 +301,7 @@ export type FleetConnectorOptions = Readonly<{
   reviewHistory?: ReviewHistoryRoute | undefined;
   reviewSeatWorker?: ReviewSeatWorker;
   subscriptionJudge?: ReturnType<typeof import("./subscription-judge.ts").createSubscriptionJudge>;
+  paidJudge?: import("./paid-judge.ts").PaidJudge;
   corpusWriteResults?: RoutedWriteResults;
   corpusInbox?: CorpusInboxPort;
   corpusApproval?: CorpusApprovalPort;
@@ -501,6 +503,19 @@ function launchOptions(
     ...(options.claudeResume === undefined ? {} : { claudeResume: options.claudeResume }),
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
   };
+}
+
+/** A paid round claims, checks its lease, and writes its completion or failure; it never skips or uses subscription writes. */
+export function allowsPaidJudgeOperation(operation: ReviewHistoryOperation): boolean {
+  switch (operation.name) {
+    case "judge.runs":
+    case "judge.routing-counts": return true;
+    case "judge.preflight": return !("check" in operation.arguments) && !("subscription" in operation.arguments);
+    case "judge.claim": return operation.arguments.details.skip === false && !("subscription" in operation.arguments.details);
+    case "judge.complete":
+    case "judge.fail": return !("subscription" in operation.arguments.details);
+    default: return false;
+  }
 }
 
 export class FleetConnector {
@@ -742,7 +757,7 @@ export class FleetConnector {
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
     this.localReviewJudge = new LocalReviewJudge(() => this.reviewJudgeLink(), () => this.reviewHistory.busy,
-      (request, link, signal, window) => this.runLocalReviewJudge(request, link, signal, window));
+      (request, link, signal, window) => this.runLocalReviewJudge(request, link, signal, window), undefined, line => this.onDiagnostic(line));
     this.fence = new ConnectorFence({
       outstanding: actionExecutor?.fenceOutstandingSet
         ?? options.outstanding
@@ -1185,7 +1200,6 @@ export class FleetConnector {
   }
 
   public callLocalReviewJudge(request: LocalReviewJudgeRequest, waiter: AbortSignal) {
-    if (!request.arguments.skip && request.subscription !== 1) return Promise.resolve({ kind: "delivery-unconfirmed" as const, invocationId: request.invocationId });
     return this.localReviewJudge.request(request, waiter);
   }
 
@@ -1196,8 +1210,14 @@ export class FleetConnector {
     ]);
     signal.throwIfAborted();
     const skip = request.arguments.skip === true;
+    const paid = window.paid;
     try {
-      const scorer = !skip && link !== null ? this.options.subscriptionJudge : undefined;
+      const scorer = !skip && !paid && link !== null ? this.options.subscriptionJudge : undefined;
+      if (!skip && !paid && !window.tagged) {
+        throw new LocalJudgeRefusal("credential-unavailable", "A judge request needs the owner's credential handoff or the subscription tag");
+      }
+      if (!skip && !paid && scorer === undefined) throw new LocalJudgeRefusal("not-enrolled", "No subscription judge runs on this machine");
+      const route = paid && request.credentialRef !== undefined ? this.verifyPaidJudge(request.credentialRef) : undefined;
       let cancellationFailed = false;
       const callHistory = async (operation: ReviewHistoryOperation, phaseSignal?: AbortSignal) => {
         if (cancellationFailed) return reviewHistoryDeliveryFailure(false);
@@ -1205,15 +1225,15 @@ export class FleetConnector {
           this.localReviewJudge.linkGone(link);
           return Promise.resolve(reviewHistoryDeliveryFailure(false));
         }
-        if (operation.name === "judge.claim" && (link === null || (operation.arguments.details.skip !== true && scorer === undefined))) {
+        if (operation.name === "judge.claim" && !paid && (link === null || (operation.arguments.details.skip !== true && scorer === undefined))) {
           return Promise.resolve(refuseJudgeClaim());
         }
-        if (!this.allowsLocalJudgeOperation(operation, skip, scorer !== undefined)) {
+        if (!(paid ? allowsPaidJudgeOperation(operation) : this.allowsLocalJudgeOperation(operation, skip, scorer !== undefined))) {
           return Promise.resolve({ outcome: "denied" as const, reason: "operation-denied" as const });
         }
         const active = phaseSignal === undefined ? signal : AbortSignal.any([signal, phaseSignal]);
         const result = await this.reviewHistory.call(link ?? undefined, operation, active, window);
-        if (scorer !== undefined && await this.reviewHistory.judgeCancellation === false) cancellationFailed = true;
+        if ((scorer !== undefined || paid) && await this.reviewHistory.judgeCancellation === false) cancellationFailed = true;
         return result;
       };
       const options = {
@@ -1222,10 +1242,16 @@ export class FleetConnector {
         waitForHistoryRetry: (milliseconds: number, retrySignal: AbortSignal | undefined, operation: ReviewHistoryOperation) =>
           window.budget.historyRetry(operation, milliseconds * 4, retrySignal),
       };
-      if (!skip) return await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
-        ...options,
-        ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
-      });
+      if (route !== undefined && this.options.paidJudge !== undefined) {
+        return runPaidJudgeRound(request, callHistory, { ...options, admitExecution: this.options.paidJudge.admit(signal, window.budget, route) });
+      }
+      if (!skip) {
+        const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {
+          ...options,
+          ...(scorer === undefined || !window.tagged ? {} : { admission: scorer(signal, window.budget) }),
+        });
+        return recovered === undefined ? undefined : { ...recovered, tier: subscriptionJudgeTier };
+      }
       let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
       const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,
         skipInvocation: { id: request.invocationId, credentialRef: request.credentialRef },
@@ -1235,6 +1261,11 @@ export class FleetConnector {
     } finally {
       await this.reviewHistory.judgeCancellation;
     }
+  }
+
+  private verifyPaidJudge(reference: string) {
+    if (this.options.paidJudge === undefined) throw new LocalJudgeRefusal("credential-unavailable", "This connector cannot run a paid judge");
+    return this.options.paidJudge.verify(reference);
   }
 
   private allowsLocalJudgeOperation(operation: ReviewHistoryOperation, skip: boolean, scoring: boolean): boolean {
