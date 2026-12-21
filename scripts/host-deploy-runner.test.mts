@@ -629,27 +629,19 @@ void test("agents must be allowed by name, pane and session, and idle or done", 
   assert.equal(agentProblems(allow, [{ name: "darkroom", pane: "w01:p1", sessionId: "s-1", status: "working", terminalId: undefined }]).length, 1);
 });
 
-void test("Cairn's Herdr and socket come from the launcher the product wrote, in either shape, not from any herdr.exe", () => {
+void test("Cairn's Herdr and socket come from the direct launcher", () => {
   const guard = String.raw`$program = 'C:\node\node.exe'` + "\r\n" + String.raw`$programArguments = @('C:\work\x\headless-herdr-start.js', '--repository-root', 'C:\work\x\', '--herdr', 'D:\tools/.local/bin/herdr.exe', '--socket-path', 'D:\tools\.config\herdr\herdr.sock')`;
-  assert.deepEqual(herdrFromLauncher(guard, "herdr"), { herdr: String.raw`D:\tools/.local/bin/herdr.exe`, socket: String.raw`D:\tools\.config\herdr\herdr.sock`, programArguments: undefined });
-  const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\Jane O''Neil Doe\.config\herdr\herdr.sock'`, String.raw`$program = 'D:\Profiles\Jane O''Neil Doe\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe'`, "$programArguments = @('server')"].join("\r\n");
-  assert.deepEqual(herdrFromLauncher(direct, "cairn"), { herdr: String.raw`D:\Profiles\Jane O'Neil Doe\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`, socket: String.raw`D:\Jane O'Neil Doe\.config\herdr\herdr.sock`, programArguments: ["server"] });
+  const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\fixture''s user\.config\herdr\herdr.sock'`, String.raw`$program = 'D:\Profiles\fixture''s user\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe'`, "$programArguments = @('server')"].join("\r\n");
+  assert.deepEqual(herdrFromLauncher(direct), { herdr: String.raw`D:\Profiles\fixture's user\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`, socket: String.raw`D:\fixture's user\.config\herdr\herdr.sock`, programArguments: ["server"] });
   for (const launcher of ["$programArguments = @()", `${guard}\r\n$env:HERDR_SOCKET_PATH = 'D:\\other.sock'`, `${direct}\r\n$program = 'C:\\other\\herdr.exe'`,
     direct.replace(/^\$env:HERDR_SOCKET_PATH.*\r\n/u, "$env:HERDR_SOCKET_PATH = $null\r\n"), direct.replace("herdr-0.9.5\\herdr.exe", "node.exe")]) {
-    assert.throws(() => herdrFromLauncher(launcher, "herdr"), Refused, launcher);
+    assert.throws(() => herdrFromLauncher(launcher), Refused, launcher);
   }
 });
 
-void test("a start-guard cairn.herdr refuses before any change unless the go file is on the herdr track", () => {
-  const guard = String.raw`$programArguments = @('E:\x\headless-herdr-start.js', '--herdr', 'D:\tools\herdr.exe', '--socket-path', 'D:\tools\herdr.sock')`;
-  assert.throws(() => herdrFromLauncher(guard, "cairn"), (error: unknown) => error instanceof Refused && error.message.includes(`"track": "herdr"`));
-  assert.equal(herdrFromLauncher(guard, "herdr").herdr, String.raw`D:\tools\herdr.exe`);
-});
-
-void test("only the herdr track stops, restarts and gates on Herdr, and install gets the product's managed Herdr pin", async () => {
-  const tasks = goFields().expectedTasks;
-  assert.deepEqual(trackPlan({ track: "cairn", expectedTasks: tasks }), { stop: [], installFlags: [], start: tasks.filter((name) => name !== "cairn.herdr"), agentGate: false, driftCheck: true });
-  assert.deepEqual(trackPlan({ track: "herdr", expectedTasks: tasks }), { stop: ["cairn.herdr"], installFlags: ["--restart-herdr"], start: tasks, agentGate: true, driftCheck: false });
+void test("only the herdr track passes restart consent and gates on the agents", async () => {
+  assert.deepEqual(trackPlan({ track: "cairn" }), { installFlags: [], agentGate: false, driftCheck: true });
+  assert.deepEqual(trackPlan({ track: "herdr" }), { installFlags: ["--restart-herdr"], agentGate: true, driftCheck: false });
   assert.equal(parseGo(encode({ ...goFields(), track: "cairn" }), issued).track, "cairn");
   assert.throws(() => parseGo(encode({ ...goFields(), track: "stop" }), issued), /go\.track must be cairn or herdr/u);
   assert.throws(() => parseGo(encode({ ...goFields(), herdr: "keep" }), issued), /"track": "cairn" or "herdr"/u);
@@ -728,7 +720,7 @@ type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcom
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
-void test("on both tracks the runner stops only the non-Herdr tasks and backs up the stores before install; only the herdr track stops Herdr", async (context) => {
+void test("the runner never stops or starts Herdr during deploy", async (context) => {
   const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
   for (const track of ["cairn", "herdr"] as const) {
     const { paths, steps, releaseDir } = harness(context, trackGo(track));
@@ -736,14 +728,13 @@ void test("on both tracks the runner stops only the non-Herdr tasks and backs up
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 0, track);
     const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
-    assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "tracked-work backup", ...(track === "herdr" ? ["herdr-stop"] : []), "install --role",
-      `start ${track === "herdr" ? goFields().expectedTasks.join(",") : cairnTasks}`], track);
+    assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "tracked-work backup", "install --role", `start ${cairnTasks}`], track);
     assert.deepEqual(fake.children[0], ["bin.js", "tracked-work", "backup", backup], track);
     assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
     assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true, "cairn.herdr stays required Running on both tracks");
     const written = stepsIn(paths.receipts.run);
     assert.deepEqual(written.slice(written.indexOf("crossing"), written.indexOf("crossing") + 3), ["crossing", "stop-tasks", "store-backup"], track);
-    assert.equal(written.includes("herdr-stop"), track === "herdr", track);
+    assert.equal(written.includes("herdr-stop"), false, track);
     const receipt = receiptOf(paths);
     assert.equal(receipt.track, track);
     assert.equal(receipt.storeBackup?.path, backup, track);
@@ -776,7 +767,7 @@ void test("a failed stop or backup starts the tasks again, and only a host back 
   }
 });
 
-void test("a failed health check after the switch restores the stores before reinstalling the rollback release, stops Herdr first on the herdr track, and ends ROLLED-BACK", async (context) => {
+void test("the runner never stops or starts Herdr during rollback", async (context) => {
   for (const track of ["cairn", "herdr"] as const) {
     const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(track));
     const fake = fakeIo({ code: 0 }, { unhealthy: target });
@@ -787,7 +778,7 @@ void test("a failed health check after the switch restores the stores before rei
     const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
     const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
     const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
-    assert.deepEqual(afterInstall, [`stop ${cairnTasks}${track === "herdr" ? ",cairn.herdr" : ""}`, "tracked-work restore", "install --role", `start ${track === "herdr" ? goFields().expectedTasks.join(",") : cairnTasks}`], track);
+    assert.deepEqual(afterInstall, [`stop ${cairnTasks}`, "tracked-work restore", "install --role", `start ${cairnTasks}`], track);
     assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup], `${track}: the target's bin restores`);
     const reinstall = fake.children.at(-1)!;
     assert.deepEqual(reinstall, [win32.join(neighbour, "packages", "cli", "dist", "bin.js"), "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
@@ -1230,12 +1221,12 @@ void test("the launcher's arguments are read only from one line exactly as the p
   assert.match(readFileSync(new URL("../packages/host-service/src/recorded-arguments.ts", import.meta.url), "utf8"), /return `\$programArguments = @\(\$\{argumentList\.map\(quote\)\.join\(", "\)\}\)`;/u);
   const base = String.raw`$program = 'C:\h\herdr.exe'` + "\r\n" + String.raw`$env:HERDR_SOCKET_PATH = 'C:\h\herdr.sock'` + "\r\n";
   for (const argumentList of [["server"], [], ["server", "--name", "O'Neil"], ["a, b", "c"]]) {
-    assert.deepEqual(herdrFromLauncher(`${base}${launcherArgumentsLine(argumentList)}`, "cairn").programArguments, argumentList);
+    assert.deepEqual(herdrFromLauncher(`${base}${launcherArgumentsLine(argumentList)}`).programArguments, argumentList);
   }
   for (const line of ["$programArguments = @('server'", "$programArguments = @('server','x')", "$programArguments = @(server)", ""]) {
-    assert.equal(herdrFromLauncher(`${base}${line}`, "cairn").programArguments, undefined, line);
+    assert.throws(() => herdrFromLauncher(`${base}${line}`), /no readable \$programArguments/u, line);
   }
-  assert.equal(herdrFromLauncher(`${base}$programArguments = @('a')\r\n$programArguments = @('b')`, "cairn").programArguments, undefined, "a repeated line");
+  assert.throws(() => herdrFromLauncher(`${base}$programArguments = @('a')\r\n$programArguments = @('b')`), /no readable \$programArguments/u, "a repeated line");
 });
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
