@@ -138,7 +138,6 @@ export async function protectPrivateDirectory(path: string, dependencies: Protec
   const sids = userOnly ? [before.user] : protectedAccessEntries(before.user).map((entry) => entry.sid);
   const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
     protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
-  process.stderr.write(`CAI-6340 diagnostic: ${"failure" in outcome ? outcome.failure.message : String(outcome.answer.diagnostic)}\n`);
   if ("failure" in outcome) throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
   const after = await inspect(path);
   if (planPrivateDirectory(after, userOnly).kind !== "unchanged" || !isPrivateNativeReading(after, before.realPath, before.identity)) {
@@ -189,12 +188,6 @@ public static class CairnProtectDirectoryApi {
       return bytes;
     } finally { LocalFree(descriptor); }
   }
-  public static byte[] SecurityWithoutLabel(SafeFileHandle handle) {
-    IntPtr owner, group, dacl, sacl, descriptor;
-    uint result = GetSecurityInfo(handle, 1, 0x5, out owner, out group, out dacl, out sacl, out descriptor);
-    if (result != 0u) throw new Win32Exception((int)result);
-    try { byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)]; Marshal.Copy(descriptor, bytes, 0, bytes.Length); return bytes; } finally { LocalFree(descriptor); }
-  }
   public static void Protect(SafeFileHandle handle, byte[] dacl) {
     uint result = SetSecurityInfo(handle, 1, 0x80000004u, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
     if (result != 0u) throw new Win32Exception((int)result);
@@ -228,12 +221,9 @@ ${PROTECT_API}
         $rows += ('{0}:{1}:{2}:{3}' -f [int]$binary[0], [int]$binary[1], $sid, $mask)
       }
     }
-    $rows5 = @(); $raw5 = [Security.AccessControl.RawSecurityDescriptor]::new([CairnProtectDirectoryApi]::SecurityWithoutLabel($handle), 0)
-    foreach ($ace in $raw5.DiscretionaryAcl) { $binary = New-Object byte[] $ace.BinaryLength; $ace.GetBinaryForm($binary, 0); $rows5 += ('{0}:{1}' -f [int]$binary[0], [int]$binary[1]) }
-    $diagnostic = 'with-label=' + (($rows | ForEach-Object { ($_ -split ':')[0..1] -join ':' }) -join ';') + ' without-label=' + ($rows5 -join ';') + ' sacl=' + [string]($null -ne $raw.SystemAcl)
     $protected = if ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) { 'P' } else { 'U' }
     $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($protected + '|' + ($rows -join ';')))).Replace('-', '')
-    if ($key -ne ${quote(expected)}) { throw ('ACCESS_LIST_CHANGED ' + $diagnostic) }
+    if ($key -ne ${quote(expected)}) { throw 'ACCESS_LIST_CHANGED' }
     $step = 'write-protected-access-list'
     $acl = [Security.AccessControl.RawAcl]::new(2, ${String(sids.length)})
     foreach ($sid in @(${sids.map(quote).join(", ")})) {
@@ -243,7 +233,7 @@ ${PROTECT_API}
     $bytes = New-Object byte[] $acl.BinaryLength
     $acl.GetBinaryForm($bytes, 0)
     [CairnProtectDirectoryApi]::Protect($handle, $bytes)
-    Emit @{ status = 'protected'; diagnostic = $diagnostic }
+    Emit @{ status = 'protected' }
   } finally { $handle.Dispose() }
 } catch { Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }; exit 1 }
 `;
