@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
-import { parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout } from "./bootstrap-checkout.mts";
+import { fetchDownload, parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout } from "./bootstrap-checkout.mts";
+import { archiveName, checksumLine } from "./archive-names.mts";
 import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
 import { installRecordPath } from "../packages/cli/src/release-link.ts";
+import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
 import { runUninstallCommand } from "../packages/cli/test/support/isolated-install-commands.mts";
 import { ABSENT_DOCKER } from "../packages/cli/test/support/fake-docker.mts";
@@ -627,6 +629,54 @@ void test("CAI-3925: a public download reaches setup without the GitHub CLI, and
     assert.equal(existsSync(join(runtime.tools, "releases", `cairn-${next}`)), false, scenario);
     assert.equal(calls.some(call => call[0] === "tar"), scenario === "wrong commit", scenario);
   }
+});
+
+void test("public downloads follow HTTPS redirects and check the redirected archive before unpacking", async context => {
+  const { runtime, calls } = artifactFixture(context, () => {});
+  const ref = git(runtime.checkout, "rev-parse", "HEAD");
+  const name = archiveName(ref);
+  const downloads = "https://127.0.0.1:8443";
+  const assetBase = "https://127.0.0.1:9443";
+  const requests: string[] = [];
+  const read = (input: URL, options: RequestInit): Promise<Response> => {
+    assert.equal(options.redirect, "manual");
+    requests.push(input.href);
+    if (input.origin === downloads) return Promise.resolve(new Response(null, { status: 302, headers: { location: assetBase + input.pathname } }));
+    assert.equal(input.origin, assetBase);
+    return Promise.resolve(new Response(input.pathname.endsWith(".sha256") ? checksumLine(Buffer.from("expected"), name) : "tampered"));
+  };
+  await assert.rejects(selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads }), /Cairn archive checksum mismatch/u);
+  const path = `/build-${ref}/${name}`;
+  assert.deepEqual(requests, [downloads + path + ".sha256", assetBase + path + ".sha256", downloads + path, assetBase + path]);
+  assert.equal(calls.some(call => call[0] === "tar"), false);
+});
+
+void test("public downloads refuse redirects to non-loopback HTTP", async context => {
+  const target = `http://${GITHUB_HOST}/archive`;
+  const server = createServer((_request, response) => response.writeHead(302, { location: target }).end());
+  await new Promise<void>(resolve => { server.listen(0, "127.0.0.1", resolve); });
+  context.after(() => { server.close(); });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/archive`;
+  const read = (input: URL, options: RequestInit): Promise<Response> =>
+    input.href === url ? fetch(input, options) : Promise.resolve(new Response("unexpected download"));
+  await assert.rejects(fetchDownload(url, new AbortController().signal, read), { message: `Download redirect requires HTTPS: ${target}` });
+});
+
+void test("public downloads follow five HTTPS redirects and refuse the sixth", async () => {
+  const origin = "https://127.0.0.1:8443";
+  const requested: string[] = [];
+  let lastRedirect = 5;
+  const read = (input: URL): Promise<Response> => {
+    requested.push(input.pathname);
+    const hop = Number(input.pathname.slice(1));
+    if (hop > lastRedirect) return Promise.resolve(new Response("archive"));
+    return Promise.resolve(new Response(null, { status: 302, headers: { location: `/${hop + 1}` } }));
+  };
+  const signal = new AbortController().signal;
+  await assert.rejects(fetchDownload(`${origin}/0`, signal, read), { message: `Download exceeded 5 redirects: ${origin}/6` });
+  assert.deepEqual(requested, ["/0", "/1", "/2", "/3", "/4", "/5"]);
+  lastRedirect = 4;
+  assert.equal(await (await fetchDownload(`${origin}/0`, signal, read)).text(), "archive");
 });
 
 void test("bootstrap options reject missing, malformed, duplicated and unknown values", () => {

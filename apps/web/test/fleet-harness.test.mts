@@ -1,11 +1,44 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { createElement, type ComponentType } from "react";
+import test, { before } from "node:test";
 
-import { HARNESS_FIELD_LABELS, HARNESS_REASON_LABELS, HARNESS_STATE_LABELS } from "../src/shared/fleet/harness.ts";
+import { parseFragment, serializeOuter, type DefaultTreeAdapterTypes } from "parse5";
+import { renderToStaticMarkup } from "react-dom/server";
 
-void test("the field label table holds exactly the compared fields", () => {
+import type { AgentFeedStatusMessage } from "@cairn/contract";
+import { type HarnessReport } from "@cairn/contract/fleet";
+import { COPY_ORIGIN, HARNESS_FIELD_LABELS, HARNESS_REASON_LABELS, HARNESS_STATE_LABELS } from "../src/shared/fleet/harness.ts";
+import { fleetSettingsView } from "../src/features/settings/fleet/model.ts";
+import type { FleetSettingsSectionProps } from "../src/features/settings/fleet/FleetSettingsSection.tsx";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+type HarnessStatus = NonNullable<AgentFeedStatusMessage["harness"]>;
+
+let settingsModule!: { FleetSettingsSection: ComponentType<FleetSettingsSectionProps> };
+
+before(async function setupHarnessModules() {
+  [settingsModule] = await loadWebSsrModules([
+    "/src/features/settings/fleet/FleetSettingsSection.tsx",
+  ]) as [{ FleetSettingsSection: ComponentType<FleetSettingsSectionProps> }];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+const report: HarnessReport = {
+  cairn: { status: "read", value: { version: "0.1.0", build: "f00fbd88d4a1c3c7b5d2d6c0e0f1a2b3c4d5e6f7", generation: 1290 } },
+  claudeConfig: { status: "read", value: { commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", generation: 711, dirty: false } },
+  claudeCode: { status: "read", value: { version: "2.1.296" } },
+  codex: { status: "read", value: { version: "0.161.0" } },
+  codexConfig: { status: "read", value: { commit: "f76bfda1fe9fa8327042c405cad1eada39a319b3", generation: 40, dirty: true } },
+  routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } } },
+};
+
+const current = { state: "current" } as const;
+const allCurrent: HarnessStatus = { report, freshness: "current", drift: { cairn: current, claudeConfig: current, claudeCode: current, codex: current } };
+
+void test("the field and copy origin label tables hold exactly the expected entries", () => {
   const expected = { cairn: "Cairn", claudeConfig: "Claude config", claudeCode: "Claude Code", codex: "Codex" };
   assert.deepEqual({ ...HARNESS_FIELD_LABELS }, expected);
+  assert.deepEqual({ ...COPY_ORIGIN }, { pane: "Pane", service: "Service", both: "Pane and service" });
 });
 
 void test("the state label table holds exactly the five states", () => {
@@ -28,4 +61,59 @@ void test("the reason label table holds exactly the eleven reason codes", () => 
     "local-changes": "Local changes",
   };
   assert.deepEqual(Object.fromEntries(HARNESS_REASON_LABELS), expected);
+});
+
+const reportWithSources: HarnessReport = {
+  ...report,
+  codex: {
+    ...report.codex, source: "pane", path: "/opt/member/bin/codex",
+    alternates: [{ path: "/usr/bin/codex", origin: "service", version: { status: "read", value: { version: "0.150.0" } } }],
+    alternatesTruncated: { total: 9 },
+  },
+  muse: { status: "read", value: { version: "1.2.3" }, alternates: [] },
+};
+
+function renderHarness(harness: HarnessStatus): string {
+  const view = fleetSettingsView([{ machine: "member", harness }]);
+  return renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection, { view, initialScope: "member" }));
+}
+
+function harnessRow(markup: string, label: string): string {
+  type Element = DefaultTreeAdapterTypes.Element;
+  function findList(parent: DefaultTreeAdapterTypes.ParentNode): Element | undefined {
+    for (const child of parent.childNodes) {
+      if (!("tagName" in child)) continue;
+      if (child.tagName === "ul" && child.attrs.some((attr) => attr.name === "data-harness-versions")) return child;
+      const list = findList(child);
+      if (list !== undefined) return list;
+    }
+    return undefined;
+  }
+  const list = findList(parseFragment(markup));
+  assert.ok(list, "Versions list");
+  const row = list.childNodes.find((child) => "tagName" in child && child.tagName === "li"
+    && serializeOuter(child).includes(`>${label}</span>`));
+  assert.ok(row, `${label} row`);
+  return serializeOuter(row);
+}
+
+void test("Fleet shows the pane copy before service alternates and gives the total", () => {
+  const markup = renderHarness({ ...allCurrent, report: reportWithSources });
+  const codex = harnessRow(markup, "Codex");
+  assert.match(codex, /0\.161\.0.*>Pane<.*\/opt\/member\/bin\/codex.*Other copies \(9 total\)/u);
+  assert.match(codex, /<li[^>]*><span[^>]*>\/usr\/bin\/codex<\/span><span>0\.150\.0<\/span><span>Service<\/span><\/li>/u);
+});
+
+void test("Fleet distinguishes unchecked copies from none and shows Muse", () => {
+  const markup = renderHarness({ ...allCurrent, report: reportWithSources });
+  assert.match(markup, /Claude Code.*Other copies: Not checked/u);
+  assert.match(markup, />Muse<.*1\.2\.3.*Other copies: None/u);
+});
+
+void test("Fleet shows the service reason beside the compared state", () => {
+  const markup = renderHarness({
+    ...allCurrent,
+    drift: { ...allCurrent.drift, claudeCode: { state: "behind", reason: "service-sourced" } },
+  });
+  assert.match(harnessRow(markup, "Claude Code"), />Behind<.*2\.1\.296.*>Service reading</u);
 });

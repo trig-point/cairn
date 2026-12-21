@@ -208,6 +208,11 @@ if (mode === "defender") {
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "guard-acl") {
+  // Run with --import test-process-guard.mts: times a fresh PowerShell Get-Acl in the guard's own environment.
+  console.log(`DIAG guard env LOCALAPPDATA=${String(process.env.LOCALAPPDATA)} PSModuleAnalysisCachePath=${String(process.env.PSModuleAnalysisCachePath)}`);
+  const scratch = mkdtempSync(join(tmpdir(), "diag-6255-guard-acl-"));
+  for (const round of [1, 2, 3]) await timed(`guard Get-Acl #${String(round)}`, () => powershell(`$null = Get-Acl -LiteralPath '${scratch}'`));
 } else if (mode === "module-cache") {
   await moduleCache();
 } else if (mode === "timing") {

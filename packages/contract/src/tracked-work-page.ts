@@ -393,7 +393,7 @@ export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
 
 const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
 
-type PageRole = Exclude<EvidenceRole, "deploy">;
+type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status">;
 type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 /** One stored scope row and the subject it was read for. */
 export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;
@@ -416,7 +416,7 @@ export type SourceEvidence = Readonly<{
 export type SourceFreshness = Readonly<{ now: number; staleAfterMs: Readonly<Record<PageRole, number | null>> }>;
 
 /** `subject` is set for link and merge reads; an item's own reads are about the item. */
-type CurrentRead = Readonly<{ role: PageRole; observation: Observation<EvidenceRole>; staleAfterMs?: number | null; subject?: ExternalRef }>;
+type CurrentRead = Readonly<{ role: PageRole; observation: Observation<PageRole>; staleAfterMs?: number | null; subject?: ExternalRef }>;
 
 /**
  * Derives each source's status from the current reads only: each item's project and membership, the links read for
