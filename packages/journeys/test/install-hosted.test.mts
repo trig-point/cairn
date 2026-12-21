@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fetchPublished } from "../support/install-download.mts";
-import { ELEVATED_REFUSAL, followRedirects, hostedMachine, refusedElevated, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
+import { ELEVATED_REFUSAL, checkResult, followRedirects, hostAnswers, hostedMachine, refusedElevated, runStage, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
+import type { HostedOutcome, HostedStage } from "../support/install-hosted-result.mts";
 import { isInstallMachine } from "../support/install-stage-receipts.mts";
 
 const build = "b".repeat(40);
@@ -50,6 +51,35 @@ void test("the installer red control passes only on the elevated refusal", () =>
   assert.equal(refusedElevated({ code: 1, output: `install.ps1 : ${ELEVATED_REFUSAL}\r\n` }), true);
   assert.equal(refusedElevated({ code: 0, output: ELEVATED_REFUSAL }), false);
   assert.equal(refusedElevated({ code: 1, output: "Extract the whole Cairn ZIP first." }), false);
+});
+
+void test("the refusal the control expects is the one install.ps1 throws", async () => {
+  assert.ok((await readFile(new URL("../../../install.ps1", import.meta.url), "utf8")).includes(`throw '${ELEVATED_REFUSAL}'`));
+});
+
+// Journeys may not import CLI source, so the document is held to the keys selectAnswers accepts in packages/cli/src/setup-command.ts.
+void test("the answers file is the document setup reads: answers plus confirmation", () => {
+  const document = hostAnswers("hosted");
+  assert.deepEqual(Object.keys(document).sort(), ["answers", "confirmed"]);
+  assert.equal(document.confirmed, true);
+  assert.deepEqual([document.answers.role, document.answers.nodeId, document.answers.destination.hostNodeId], ["host", "hosted", "hosted"]);
+});
+
+void test("a check without its pre-install baseline reads not tested, never passed or failed", () => {
+  assert.deepEqual(checkResult("security exited 51", true, ""), { outcome: "not tested", reason: "baseline unavailable: security exited 51" });
+  assert.deepEqual(checkResult("security exited 51", false, "left"), { outcome: "not tested", reason: "baseline unavailable: security exited 51" });
+  assert.deepEqual(checkResult(undefined, false, "Cairn key left"), { outcome: "failed", reason: "Cairn key left" });
+  assert.deepEqual(checkResult(undefined, true, ""), { outcome: "passed" });
+});
+
+void test("install is marked started and saved before the installer runs, so a killed install still leads to uninstall", async () => {
+  const state = { installStarted: false, outcomes: { fetch: "passed" } } as PlanState & Record<string, unknown>;
+  const saved: boolean[] = [], recorded: [HostedStage, HostedOutcome][] = [];
+  const context = { state, selected: { build, downloads: "https://localhost" }, work: "", home: "", launcher: "", record: (stage: HostedStage, outcome: HostedOutcome) => { recorded.push([stage, outcome]); return Promise.resolve(); } };
+  const killed = () => { throw new Error("killed"); };
+  await assert.rejects(runStage("macos", "install", context as never, () => { saved.push(state.installStarted); return Promise.resolve(); }, { install: killed } as never), /killed/u);
+  assert.deepEqual([saved, recorded], [[true], [["install", "failed"]]]);
+  assert.deepEqual(decisions("macos", state, ["product-uninstall", "checks"]), { "product-uninstall": "run", checks: "run" });
 });
 
 void test("hosted downloads follow a release's https redirect", async context => {

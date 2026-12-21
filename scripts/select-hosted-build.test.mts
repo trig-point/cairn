@@ -24,7 +24,7 @@ function github(releases: ReleaseListing[], offMain: string[] = []) {
   };
 }
 
-void test("the newest complete workflow release on main is picked over wrong tags, other authors, drafts and unfinished uploads", async () => {
+void test("the newest complete workflow release on main is picked over wrong tags, other authors, drafts and unfinished uploads, each skip named", async () => {
   const pickedOlder = sha("1"), notPicked = sha("0");
   const releases = [
     release(notPicked, 1),
@@ -36,15 +36,20 @@ void test("the newest complete workflow release on main is picked over wrong tag
     release(sha("7"), 4),
     release(pickedOlder, 3),
   ];
-  assert.equal(await selectHostedBuild(undefined, github(releases, [sha("7")]), api), pickedOlder);
+  const { build, skipped } = await selectHostedBuild(undefined, github(releases, [sha("7")]), api);
+  assert.equal(build, pickedOlder);
+  assert.deepEqual(skipped.map(line => line.slice(line.indexOf(": ") + 2)), ["not a workflow build", "not a workflow build", "draft",
+    `not uploaded: cairn-${sha("5")}.tar.gz`, `not uploaded: ${assets(sha("6")).map(asset => asset.name).join(", ")}`, "not on main"]);
 });
 
 void test("an explicit build is held to the same rule and never replaced by another", async () => {
   const good = sha("a"), releases = [release(good, 2), release(sha("b"), 3, { author: { login: "someone" } }), release(sha("c"), 4)];
-  assert.equal(await selectHostedBuild(good, github(releases), api), good);
-  for (const [requested, offMain] of [[sha("b"), []], [sha("c"), [sha("c")]], [sha("d"), []], ["abc123", []]] as const) {
-    await assert.rejects(selectHostedBuild(requested, github(releases, [...offMain]), api), new RegExp(`^Error: ${NO_BUILD}`, "u"));
+  assert.deepEqual(await selectHostedBuild(good, github(releases), api), { build: good, skipped: [] });
+  for (const [requested, offMain] of [[sha("b"), []], [sha("c"), [sha("c")]], [sha("d"), []]] as const) {
+    await assert.rejects(selectHostedBuild(requested, github(releases, [...offMain]), api), new RegExp(`^Error: ${NO_BUILD}: build-${requested} \\(`, "u"));
   }
+  const short = good.slice(0, 12);
+  await assert.rejects(selectHostedBuild(short, github([...releases, release(short, 5)]), api), new RegExp(`^Error: ${NO_BUILD}: ${short} is not a full commit SHA$`, "u"));
 });
 
 void test("no qualifying release fails with No published build", async () => {

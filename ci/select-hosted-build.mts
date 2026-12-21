@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Picks the build the hosted install check runs: the newest complete, workflow-published release whose commit is on main.
+// Picks the build the hosted install check runs: the newest complete, workflow-published build on main. A newer release that
+// is still uploading or does not qualify is skipped and named; an explicit build either qualifies or fails.
 import { appendFileSync } from "node:fs";
 import { REPOSITORY, archiveName, bootstrapName } from "../scripts/archive-names.mts";
-import { isWorkflowBuild } from "../scripts/build-archive.mts";
+import { isWorkflowBuild, pageStep } from "../scripts/build-archive.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 
@@ -11,15 +12,17 @@ type Request = (url: string, init: RequestInit) => Promise<Response>;
 
 export const NO_BUILD = "No published build";
 
-/** All four archive files are on the release and finished uploading; a release exists before its uploads end. */
-export function qualifies(release: ReleaseListing): boolean {
-  if (release.draft || !isWorkflowBuild({ tag: release.tag_name, author: release.author?.login ?? "", createdAt: release.created_at })) return false;
+/** Why a release cannot be the hosted build, or undefined when it can; a release exists before its uploads end. */
+export function disqualified(release: ReleaseListing): string | undefined {
+  if (!isWorkflowBuild({ tag: release.tag_name, author: release.author?.login ?? "", createdAt: release.created_at })) return "not a workflow build";
+  if (release.draft) return "draft";
   const build = release.tag_name.slice("build-".length);
   const names = [archiveName(build), bootstrapName(build)].flatMap(name => [name, `${name}.sha256`]);
-  return names.every(name => release.assets.some(asset => asset.name === name && asset.state === "uploaded"));
+  const missing = names.filter(name => !release.assets.some(asset => asset.name === name && asset.state === "uploaded"));
+  return missing.length > 0 ? `not uploaded: ${missing.join(", ")}` : undefined;
 }
 
-export async function selectHostedBuild(requested: string | undefined, request: Request, api = GITHUB_API_ORIGIN, token?: string): Promise<string> {
+export async function selectHostedBuild(requested: string | undefined, request: Request, api = GITHUB_API_ORIGIN, token?: string): Promise<{ build: string; skipped: string[] }> {
   const headers: Record<string, string> = { accept: "application/vnd.github+json", ...(token ? { authorization: `Bearer ${token}` } : {}) };
   const read = async (path: string, missingOk = false): Promise<unknown> => {
     const response = await request(`${api}/repos/${REPOSITORY}/${path}`, { headers, signal: AbortSignal.timeout(30_000) });
@@ -27,27 +30,30 @@ export async function selectHostedBuild(requested: string | undefined, request: 
     if (!response.ok) throw new Error(`GitHub API ${path} answered HTTP ${response.status}`);
     return response.json();
   };
-  const onMain = async (build: string) => {
-    const comparison = await read(`compare/main...${build}`, true) as { status?: string } | undefined;
-    return comparison?.status === "identical" || comparison?.status === "behind";
+  const offMain = async (build: string) => {
+    const comparison = await read(`compare/main...${build}`, true) as { status?: Parameters<typeof pageStep>[0] } | undefined;
+    return comparison?.status !== undefined && pageStep(comparison.status, undefined) !== "not on main" ? undefined : "not on main";
   };
   if (requested) {
     if (!/^[0-9a-f]{40}$/u.test(requested)) throw new Error(`${NO_BUILD}: ${requested} is not a full commit SHA`);
     const release = await read(`releases/tags/build-${requested}`, true) as ReleaseListing | undefined;
-    if (!release || !qualifies(release) || !await onMain(requested)) throw new Error(`${NO_BUILD}: build-${requested} is not a complete workflow release on main`);
-    return requested;
+    const reason = release ? disqualified(release) ?? await offMain(requested) : "no release";
+    if (reason) throw new Error(`${NO_BUILD}: build-${requested} (${reason})`);
+    return { build: requested, skipped: [] };
   }
-  const releases = await read("releases?per_page=30") as ReleaseListing[];
+  const releases = await read("releases?per_page=30") as ReleaseListing[], skipped: string[] = [];
   for (const release of [...releases].sort((left, right) => right.created_at.localeCompare(left.created_at))) {
-    const build = release.tag_name.slice("build-".length);
-    if (qualifies(release) && await onMain(build)) return build;
+    const reason = disqualified(release) ?? await offMain(release.tag_name.slice("build-".length));
+    if (!reason) return { build: release.tag_name.slice("build-".length), skipped };
+    skipped.push(`${release.tag_name}: ${reason}`);
   }
   throw new Error(`${NO_BUILD}: none of the newest ${releases.length} releases is a complete workflow build on main`);
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
-  const build = await selectHostedBuild(process.env.REQUESTED_BUILD || undefined, fetch, process.env.GITHUB_API_URL, process.env.GITHUB_TOKEN);
+  const { build, skipped } = await selectHostedBuild(process.env.REQUESTED_BUILD || undefined, fetch, process.env.GITHUB_API_URL, process.env.GITHUB_TOKEN);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `build=${build}\n`);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Hosted install build: ${build}\n`);
-  console.log(build);
+  const lines = [`Hosted install build: ${build}`, ...skipped.map(line => `Skipped newer release ${line}`)];
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+  console.log(lines.join("\n"));
 }

@@ -29,22 +29,24 @@ export function parseHostedReceipt(value: unknown): HostedReceipt | undefined {
 /** One line, short enough for a receipt and a table cell. */
 export const oneLine = (text: string) => text.replace(/[\r\n|]+/gu, " ").trim().slice(0, 300);
 
-/** Rules in order: a failed stage fails the platform; a missing or foreign receipt is "not tested"; a platform never reads passed while any stage was not tested. */
+/** Every planned stage needs a readable receipt from this attempt: a missing or foreign one fails, a skip the driver recorded reads not tested, and a platform never reads passed. */
 export function reduceHosted(platform: InstallPlatform, expected: InstallMachine | undefined, receipts: Partial<Record<HostedStage, unknown>>): HostedResult {
   const rows = platformStages(platform).map((stage): HostedRow => {
     if (stage === "health") return { stage, outcome: "not tested", reason: TUNNEL_HEALTH };
-    if (expected === undefined) return { stage, outcome: "not tested", reason: "machine identity missing" };
+    if (expected === undefined) return { stage, outcome: "failed", reason: "machine identity missing" };
     const raw = receipts[stage];
-    if (raw === undefined) return { stage, outcome: "not tested", reason: "receipt missing" };
+    if (raw === undefined) return { stage, outcome: "failed", reason: "receipt missing" };
     const receipt = parseHostedReceipt(raw);
-    if (receipt === undefined || receipt.stage !== stage) return { stage, outcome: "not tested", reason: "receipt unreadable" };
-    if (!sameInstallMachine(receipt, expected)) return { stage, outcome: "not tested", reason: "receipt from another machine" };
+    if (receipt === undefined || receipt.stage !== stage) return { stage, outcome: "failed", reason: "receipt unreadable" };
+    if (!sameInstallMachine(receipt, expected)) return { stage, outcome: "failed", reason: "receipt from another machine" };
     return { stage, outcome: receipt.outcome, reason: receipt.reason ?? "" };
   });
   const failed = rows.filter(row => row.outcome === "failed");
   return failed.length > 0 ? { platform, outcome: "failed", stages: failed.map(row => row.stage), rows }
     : { platform, outcome: "not tested", stages: rows.filter(row => row.outcome === "not tested").map(row => row.stage), rows };
 }
+
+export const RERUN_NOTE = "To rerun, rerun all jobs: Re-run failed jobs leaves the other platform's receipts on the earlier attempt, so its stages read failed.";
 
 export function hostedSummary(result: HostedResult): string {
   const name = result.platform === "macos" ? "macOS" : "Windows";
@@ -70,7 +72,7 @@ if (isEntry(import.meta.url, "install-hosted-result")) {
   if (!directory) throw new Error("Usage: install-hosted-result.mts <receipts directory>");
   const results = [await readHostedResult(directory, "macos", process.env.HOSTED_MACOS_MACHINE),
     await readHostedResult(directory, "windows", process.env.HOSTED_WINDOWS_MACHINE)];
-  const summary = results.map(hostedSummary).join("\n");
+  const summary = [...results.map(hostedSummary), RERUN_NOTE, ""].join("\n");
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
   if (results.some(result => result.outcome === "failed")) process.exitCode = 1;
