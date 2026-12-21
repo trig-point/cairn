@@ -13,6 +13,7 @@ import {
   mintTopicId,
   recordKnowledgeStatement,
   type CalibrationStore,
+  type IdentityStore,
   type KnowledgeRecorderDependencies,
   type KnowledgeStatement,
   type ObservationStore,
@@ -193,6 +194,9 @@ void test("a placement floor with the same fields as an earlier ordinary answer 
   const retried = await recordKnowledgeStatement(logs.dependencies, floor);
 
   assert.deepEqual([retried.alreadyRecorded, retried.calibration, retried.sourceId === ordinary.sourceId], [false, "exited", false]);
+  const replay = await recordKnowledgeStatement(logs.dependencies, floor);
+
+  assert.deepEqual([replay.sourceId, replay.alreadyRecorded, replay.calibration], [retried.sourceId, true, "calibrated"]);
   const written = await logs.read();
   assert.deepEqual([lines(written.calibration).length, eras(written.observations)], [1, [true, false]]);
 });
@@ -235,6 +239,23 @@ void test("a re-submission syncs the reused calibration log before the observati
   const recorded = await recordKnowledgeStatement(spied, statement());
 
   assert.deepEqual([calls, recorded.calibration], [["calibration-sync", "observation-append"], "exited"]);
+});
+
+void test("a failed sync of a reused identity log returns delivery-unconfirmed", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const unsyncedIdentity: IdentityStore = {
+    load: () => logs.identityStore.load(),
+    append: (event) => logs.identityStore.append(event),
+    sync: diskError,
+  };
+  const answer = statement({subject: {kind: "topic", topic: {topicId}}, event: "answered-question", level: "encountered", placementFloor: false});
+
+  await assert.rejects(
+    () => recordKnowledgeStatement({...logs.dependencies, identityStore: unsyncedIdentity}, answer),
+    rejectsWith("delivery-unconfirmed", topicId),
+  );
+  assert.equal((await logs.read()).observations, "");
 });
 
 void test("a torn identity line from a failed append on an existing topic reports knowledge-log-corrupt", async () => {

@@ -287,13 +287,13 @@ function sameSubject(left: ObservationSubject, right: ObservationSubject): boole
 }
 
 /**
- * The dedupe key is subject, event, level, evidence and context; the date is left out. While an exit
- * is pending only a post-calibration line can be this statement's exit observation.
+ * The dedupe key is subject, event, level, evidence and context; the date is left out. A statement that
+ * carries an exit matches only a post-calibration line, never an earlier ordinary answer with its fields.
  */
-function findRecorded(state: ObservationState, claim: ObservationClaim, exitPending: boolean): SourceId | undefined {
+function findRecorded(state: ObservationState, claim: ObservationClaim, hasExit: boolean): SourceId | undefined {
   const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
   return state.observations.find((observation) => !tombstoned.has(observation.sourceId)
-    && !(exitPending && observation.calibrationEra)
+    && !(hasExit && observation.calibrationEra)
     && sameSubject(observation.subject, claim.subject)
     && observation.event === claim.event
     && observation.observedLevel === claim.observedLevel
@@ -339,6 +339,7 @@ interface StepFailure {
   readonly cause: unknown;
   readonly failedEvent: IdentityEvent | undefined;
   readonly topicExisted: boolean;
+  readonly hasExit: boolean;
   readonly exitPending: boolean;
 }
 
@@ -364,11 +365,11 @@ async function stepFailure(
     if (step === "identity") {
       const identityState = await dependencies.identityStore.load();
       topicInLog ||= identityState.topics.has(topicId);
-      landed = failure.failedEvent !== undefined && identityEventLanded(identityState, failure.failedEvent);
+      landed = failure.failedEvent === undefined || identityEventLanded(identityState, failure.failedEvent);
     } else if (step === "calibration") {
       landed = (await dependencies.calibrationStore.load(nextIdentity)).has(topicId);
     } else {
-      landed = findRecorded(await dependencies.observationStore.load(), claim, failure.exitPending) !== undefined;
+      landed = findRecorded(await dependencies.observationStore.load(), claim, failure.hasExit) !== undefined;
     }
   } catch (readbackError: unknown) {
     const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
@@ -430,7 +431,7 @@ export async function recordKnowledgeStatement(
   const outcome: CalibrationOutcome = exitPending ? "exited"
     : calibration === undefined ? "uncalibrated" : "calibrated";
 
-  const recordedSourceId = findRecorded(logs.observationState, claim, exitPending);
+  const recordedSourceId = findRecorded(logs.observationState, claim, exit !== null);
   if (recordedSourceId !== undefined) {
     try {
       await dependencies.observationStore.sync();
@@ -460,7 +461,7 @@ export async function recordKnowledgeStatement(
     return {topicId, sourceId, calibration: outcome, alreadyRecorded: false};
   } catch (error: unknown) {
     const topicExisted = logs.identityState.topics.has(topicId);
-    const failure = {step, cause: error, failedEvent, topicExisted, exitPending};
+    const failure = {step, cause: error, failedEvent, topicExisted, hasExit: exit !== null, exitPending};
     throw await stepFailure(dependencies, failure, nextIdentity, claim);
   }
 }
