@@ -143,4 +143,4 @@ follow/apply split, and decay of accessibility rather than of competence.
 - How the calibration transition and its exit observation commit together, for both exits (an
   attestation and the first confirmed placement floor). The spec fixes only the order, transition
   before append (observation-recording, "Per-topic calibration is stored forward-only control
-  state"); the task that builds the calibration control decides.
+  state"); task 2.4, which builds the calibration control, decides, including what happens when the append fails.

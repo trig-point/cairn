@@ -139,7 +139,11 @@ observation. For a subject-level observation it records a `SubjectLevel` floor; 
 observation it records a `TermFamiliarity` value.
 
 The context reference MUST name something with an identity of its own, independent of the observation:
-a conversation session, pull request, tracker issue, meeting, document, or calibration run. An opaque
+a conversation session, pull request, tracker issue, meeting, document, or calibration run. The `kind`
+MUST be one of the closed set `conversation-session`, `pull-request`, `tracker-issue`, `meeting`,
+`document` and `calibration-run`, and the `reference` MUST be a non-empty string. A context is
+identified by the pair of `kind` and `reference`, and a reference is scoped to its issuer: a session
+id within its tool, a pull request within its repository, an issue within its tracker. An opaque
 value minted by the writer at will is not an acceptable reference, because that lets the writer decide
 what counts as a distinct context and moves the self-assessment problem down one level. A conversation
 is a valid context without a ticket or pull request: its session identifies the context, two turns in
@@ -148,6 +152,11 @@ the merged claim shape has exactly seven claim fields and no field identifies wh
 happened. The CAI-1171 surface is not built and the log is empty, so adding this required field costs
 this spec revision and nothing else. Requiring an external anchor would make much of the operator's
 most valuable generative conversation evidence unrecordable.
+
+The store validates the context's shape. It cannot see where a reference came from, so a reference's
+independent identity is a precondition every writer MUST guarantee before it appends. A stored record
+without `context` is corrupt: loading it MUST fail loudly, and no compatibility layer reads the
+earlier shape.
 
 #### Scenario: Missing field
 - **WHEN** a record is submitted with any required field absent
@@ -158,8 +167,14 @@ most valuable generative conversation evidence unrecordable.
 - **THEN** the write is rejected and no record is appended
 
 #### Scenario: A context reference has independent identity
-- **WHEN** a writer supplies a context reference that it minted only for the observation
-- **THEN** the write is rejected because the reference does not identify an independent context
+- **WHEN** a writer has no independent context to cite and could only mint a reference for the
+  observation itself
+- **THEN** the writer does not append the observation
+- **AND** the store, which checks only the shape of `context`, is not relied on to catch it
+
+#### Scenario: A stored record from before context
+- **WHEN** the store loads a record that has no `context`
+- **THEN** the load fails with a corruption error, and the record is not read under the earlier shape
 
 #### Scenario: Conversation turns share a context
 - **WHEN** two observations are made in one conversation session and two more are made in separate
@@ -418,7 +433,9 @@ identity event for calibration.
 The write path MUST read this control to stamp the calibration era and to perform the exit. The read
 path MUST read the same control to gate an uncalibrated topic. The stored calibration exit is a fact
 established by an attestation or a demonstrated quiz floor, with no rule behind it to revise. Quiz
-completion alone is not an exit.
+completion alone is not an exit, and an ordinary answered question outside placement does not exit
+calibration. No producer SHALL write an `attested` observation or a placement answer before the
+calibration control exists, because without it the exit cannot fire before the append.
 
 The transition MUST fire before the exit observation is appended. Therefore the exit observation is
 stamped post-calibration and can carry the `fluent` floor when its event ceiling and demonstrated floor
