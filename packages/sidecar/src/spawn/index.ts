@@ -124,7 +124,7 @@ export type StartAgentOptions = Readonly<{
 
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
-  startOnly?: Readonly<{ diagnose(paneId: string): Promise<SpawnStartupReason> }>;
+  startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   admissionOwner?: string;
   admissionPayload?: unknown;
   kickoffBytes?: (parent: ReadyParent) => number;
@@ -242,6 +242,11 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
 
 export const NOT_DISPATCHED = "not dispatched";
 export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
+const CANARY_CLOSE_RESERVE_MS = 5_000;
+export function canaryStartBudget(requester: SpawnRequester, ceiling: number): number {
+  const remaining = requester.startOnly?.remainingMs?.();
+  return remaining === undefined ? ceiling : Math.min(ceiling, remaining - CANARY_CLOSE_RESERVE_MS);
+}
 const PANE_CLOSE_ACTION = "pane.close";
 type SpawnCleanup = Readonly<{ action: "pane.readiness" | "agent.start"; close: ClosePaneOutcome }>;
 
@@ -719,12 +724,13 @@ export class SpawnHandler {
     if (preflight.kind === "error") return startOnlyFailure("validation", preflight.response.code ?? "spawn-failed");
     if (preflight.resolvedWorkingDirectory !== message.workingDirectory) return startOnlyFailure("workspace", "invalid-canary-folder");
     if (requester.isCurrent?.() === false) return startOnlyFailure("admission", "source-revoked");
+    if (canaryStartBudget(requester, this.#startTimeoutMs) <= 0) return startOnlyFailure("admission", "canary-timeout");
     const { nodeId } = message;
     let pane: CreatedPane;
     try { pane = await this.#port.createPane(nodeId, preflight.resolvedWorkingDirectory, requester); }
     catch (error) {
-      return startOnlyFailure("workspace.create", spawnFailureCode(error, "create-failed"),
-        dispatchForFailure(error, DISPATCH_UNCONFIRMED));
+      const result = startOnlyFailure("workspace.create", spawnFailureCode(error, "create-failed"), dispatchForFailure(error, DISPATCH_UNCONFIRMED));
+      return error instanceof SpawnAdapterFailure && error.agentPresent === false ? { ...result, closed: true } : result;
     }
     let result: StartOnlyReply;
     let close: ClosePaneOutcome;
@@ -745,7 +751,8 @@ export class SpawnHandler {
   private async runCanaryPane(message: AgentSpawnMessage, requester: SpawnRequester, pane: CreatedPane,
     preflight: Extract<Awaited<ReturnType<SpawnHandler["preflightSpawn"]>>, { kind: "ready" }>): Promise<StartOnlyReply> {
     const now = this.#clock();
-    const startDeadline = now + this.#startTimeoutMs;
+    const startDeadline = now + canaryStartBudget(requester, this.#startTimeoutMs);
+    const diagnose = () => requester.startOnly?.diagnose(pane.paneId, canaryStartBudget(requester, Number.POSITIVE_INFINITY));
     const ready = await this.waitForPaneReady(message.nodeId, pane, requester, Math.min(startDeadline, now + this.#readinessTimeoutMs));
     if (ready.kind !== "ready") return startOnlyFailure("pane.readiness",
       ready.kind === "failed" ? spawnFailureCode(ready.error, "readiness-failed") : "readiness-timeout", ready.dispatch);
@@ -753,9 +760,9 @@ export class SpawnHandler {
     if (start.kind !== "started") {
       const failure = "failure" in start ? start.failure : undefined;
       if (failure instanceof SpawnStartUnobserved) return startOnlyFailure("startup",
-        await requester.startOnly?.diagnose(pane.paneId) ?? "startup-unobserved", start.dispatch);
+        await diagnose() ?? "startup-unobserved", start.dispatch);
       const code = spawnFailureCode(failure, start.kind === "timed-out" ? "start-timeout" : "start-failed");
-      const reasonCode = code === "daemon-refused" ? await requester.startOnly?.diagnose(pane.paneId) : undefined;
+      const reasonCode = code === "daemon-refused" ? await diagnose() : undefined;
       const occurrenceId = failure instanceof SpawnAdapterFailure ? failure.occurrenceId : undefined;
       return { ...startOnlyFailure("agent.start", code, start.dispatch), ...(reasonCode === undefined ? {} : { reasonCode }),
         ...(occurrenceId === undefined ? {} : { occurrenceId }) };
@@ -765,7 +772,7 @@ export class SpawnHandler {
     if (!spawned.success || spawned.data.paneId !== pane.paneId) return startOnlyFailure("agent.start", "invalid-start-report", start.dispatch);
     const { occurrenceId, startedState } = spawned.data;
     // Herdr readiness can precede a startup dialog, and the canary has no prompt delivery check.
-    const reason = await requester.startOnly?.diagnose(pane.paneId) ?? "pane-read-unavailable";
+    const reason = await diagnose() ?? "pane-read-unavailable";
     if (startedState !== "interactive_ready" || reason === "pane-read-unavailable"
       || reason === "agent-command-not-found" || SPAWN_PERSON_GATE_REASONS.some(gate => gate === reason)) {
       return { ...startOnlyFailure("startup", reason, start.dispatch), occurrenceId };
@@ -1944,7 +1951,7 @@ export class SpawnHandler {
     fencedStart?: RecoveredAttempt,
     requireEmpty = false,
   ): Promise<ClosePaneOutcome> {
-    const closeDeadline = Deadline.after(this.#daemonCallTimeoutMs, this.#clock);
+    const closeDeadline = Deadline.after(Math.min(this.#daemonCallTimeoutMs, requester.startOnly?.remainingMs?.() ?? Infinity), this.#clock);
     let dispatch: string | undefined;
     const close = async () => {
       const reservation = requester.reservation;

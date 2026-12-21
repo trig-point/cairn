@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { REPOSITORY, isRepositoryName } from "../scripts/archive-names.mts";
+import { INSTALL_REPOSITORY, isRepositoryName } from "../scripts/archive-names.mts";
 
 const installRepositoryVariable = "CAIRN_INSTALL_REPOSITORY";
 const installWorkflowDirectoryVariable = "CAIRN_INSTALL_WORKFLOW_DIR";
@@ -11,7 +11,7 @@ const setting = (environment: NodeJS.ProcessEnv, name: string) => environment[na
 /** The `owner/name` repository Install runs are dispatched in and read from; the build itself always comes from REPOSITORY. */
 export function installRepository(environment: NodeJS.ProcessEnv = process.env): string {
   const repository = setting(environment, installRepositoryVariable);
-  if (repository === undefined) return REPOSITORY;
+  if (repository === undefined) return INSTALL_REPOSITORY;
   if (!isRepositoryName(repository)) throw new Error(`${installRepositoryVariable} must be owner/name`);
   return repository;
 }

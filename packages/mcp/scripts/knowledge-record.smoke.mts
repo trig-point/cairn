@@ -1,21 +1,30 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import {chmod, mkdir, open, readFile, rm, writeFile} from "node:fs/promises";
-import {join} from "node:path";
+import {chmod, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile} from "node:fs/promises";
+import {connect, createServer} from "node:net";
+import {tmpdir} from "node:os";
+import {isAbsolute, join, relative, sep} from "node:path";
+import {loadConfig, resolveCorpusRelaySocketPath} from "@cairn/contract/config";
+import {knowledgeRecordReceiptSchema, parseCorpusRelayLocalReply} from "@cairn/contract/fleet";
 import {JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore, isTopicId} from "@cairn/knowledge-model";
 
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
-const publisher = await scratchPublisher("knowledge-record-smoke");
-const knowledge = join(publisher.authoringRoot, "_knowledge");
-const observationsPath = join(knowledge, "observations.jsonl");
-const identityStore = new JsonLinesIdentityStore(join(knowledge, "identity.jsonl"));
-const calibrationStore = new JsonLinesCalibrationStore(join(knowledge, "calibration.jsonl"));
-const observationStore = new JsonLinesObservationStore(observationsPath);
 const query = "alder calibration marker";
-const publicNote = "_global/personal/cairn/calibration-note.md";
-const privateNote = "hidden-calibration-note.md";
+
+if (process.argv[2] !== undefined) {
+	const [mode, path, runId, sourceId] = process.argv.slice(2);
+	assert.ok(path && runId, "Usage: knowledge-record.smoke.mts member|upgrade <test config home> <run ID>, or readback <test corpus> <topic ID> <source ID>");
+	const scratch = await realpath(path);
+	const inside = relative(await realpath(tmpdir()), scratch);
+	assert.ok(inside && !isAbsolute(inside) && inside !== ".." && !inside.startsWith(`..${sep}`), "Use a fixture folder under the system temp directory");
+	if (mode === "member" || mode === "upgrade") await relaySmoke(mode, scratch, runId);
+	else if (mode === "readback" && sourceId !== undefined) await readback(scratch, runId, sourceId);
+	else assert.fail("Unknown knowledge smoke mode or missing source ID");
+	await new Promise<void>((resolve, reject) => { process.stdout.write("", error => error ? reject(error) : resolve()); });
+	process.exit(0);
+}
 
 function attestation(topic: Record<string, unknown>, operationId: string) {
 	return {name: "knowledge_record", arguments: {
@@ -24,6 +33,110 @@ function attestation(topic: Record<string, unknown>, operationId: string) {
 		operation_id: operationId,
 	}};
 }
+
+async function readback(root: string, topicId: string, sourceId: string): Promise<void> {
+	assert.ok(isTopicId(topicId));
+	const folder = join(root, "_knowledge");
+	const identity = await new JsonLinesIdentityStore(join(folder, "identity.jsonl")).load();
+	assert.ok(identity.topics.has(topicId));
+	const calibration = await new JsonLinesCalibrationStore(join(folder, "calibration.jsonl")).load(identity);
+	assert.equal(calibration.get(topicId)?.exit, "attested");
+	const observations = (await new JsonLinesObservationStore(join(folder, "observations.jsonl")).load())
+		.observations.filter(item => item.subject.topicId === topicId);
+	assert.equal(observations.length, 1);
+	assert.partialDeepStrictEqual(observations[0], {sourceId, event: "attested", calibrationEra: false});
+	report("READBACK PASS", {topicId, sourceId, transitions: 1, observations: observations.length});
+}
+
+async function relaySmoke(mode: "member" | "upgrade", configHome: string, runId: string): Promise<void> {
+	const configPath = join(configHome, "cairn", "config.json");
+	const config = await loadConfig({configPath});
+	assert.ok(config.corpus.canonicalNodeId && config.corpus.canonicalNodeId !== config.daemon.nodeId && config.connector);
+	const statement = (attempt: string) => attestation({name: `Consensus relay ${runId}`, new_topic_confirmed: true}, `knowledge-smoke:${runId}:${attempt}`);
+	const environment = {PATH: process.env.PATH ?? "", HOME: configHome, USERPROFILE: configHome,
+		XDG_CONFIG_HOME: configHome, CAIRN_DISABLE_DENSE: "1"};
+	if (mode === "upgrade") {
+		const client = await connectBundle(environment);
+		try {
+			const result = await client.callTool(statement("upgrade"));
+			assert.equal(result.isError, true);
+			assert.partialDeepStrictEqual(result.structuredContent, {code: "knowledge-record-upgrade-required",
+				message: "Upgrade this machine's connector to record knowledge. Nothing was sent."});
+			report("UPGRADE PASS", result.structuredContent);
+		} finally {
+			await client.close();
+		}
+		return;
+	}
+	const proxyHome = await mkdtemp(join(tmpdir(), "kr-"));
+	const stateRoot = join(proxyHome, "state");
+	const realSocket = resolveCorpusRelaySocketPath(config.connector.paths.stateRoot);
+	const mockSocket = resolveCorpusRelaySocketPath(stateRoot);
+	let landed: unknown;
+	let proxyFailure: unknown;
+	const proxy = createServer(member => {
+		const connector = connect(realSocket);
+		let response = "";
+		member.on("error", error => connector.destroy(error));
+		connector.on("error", error => { proxyFailure = error; member.destroy(); });
+		member.pipe(connector);
+		connector.setEncoding("utf8");
+		connector.on("data", (text: string) => { response += text; });
+		connector.on("end", () => {
+			try {
+				const reply = parseCorpusRelayLocalReply(response.trim());
+				assert.equal(reply.result.outcome, "knowledge-recorded");
+				landed = reply.result.receipt;
+			} catch (error) { proxyFailure = error; }
+			member.end();
+		});
+	});
+	try {
+		const input = JSON.parse(await readFile(configPath, "utf8")) as {connector: {paths: Record<string, unknown>}};
+		await mkdir(stateRoot, {recursive: true});
+		await mkdir(join(proxyHome, "cairn"));
+		await writeFile(join(proxyHome, "cairn", "config.json"), JSON.stringify({...input,
+			connector: {...input.connector, paths: {...input.connector.paths, stateRoot}}}), {mode: 0o600});
+		await new Promise<void>((resolve, reject) => { proxy.once("error", reject); proxy.listen(mockSocket, resolve); });
+		const losingClient = await connectBundle({...environment, XDG_CONFIG_HOME: proxyHome});
+		let original: unknown;
+		try {
+			const lost = await losingClient.callTool(statement("lost"));
+			if (proxyFailure !== undefined) throw new Error("The relay fixture failed to receive a receipt", {cause: proxyFailure});
+			assert.equal(lost.isError, true);
+			assert.partialDeepStrictEqual(lost.structuredContent, {code: "delivery-unconfirmed"});
+			assert.match(JSON.stringify(lost.structuredContent), /new operation_id/u);
+			original = knowledgeRecordReceiptSchema.parse(landed);
+			assert.partialDeepStrictEqual(original, {calibration: "exited", alreadyRecorded: false});
+			report("LOST REPLY", original);
+		} finally {
+			await losingClient.close();
+		}
+		const client = await connectBundle(environment);
+		try {
+			const retry = await client.callTool(statement("retry"));
+			assert.notEqual(retry.isError, true, JSON.stringify(retry));
+			const receipt = knowledgeRecordReceiptSchema.parse(original);
+			assert.partialDeepStrictEqual(retry.structuredContent, {topicId: receipt.topicId, sourceId: receipt.sourceId,
+				alreadyRecorded: true, operationId: `knowledge-smoke:${runId}:retry`});
+			report("RESUBMISSION PASS", retry.structuredContent);
+		} finally {
+			await client.close();
+		}
+	} finally {
+		if (proxy.listening) await new Promise<void>((resolve, reject) => { proxy.close(error => error ? reject(error) : resolve()); });
+		await rm(proxyHome, {recursive: true, force: true});
+	}
+}
+
+const publisher = await scratchPublisher("knowledge-record-smoke");
+const knowledge = join(publisher.authoringRoot, "_knowledge");
+const observationsPath = join(knowledge, "observations.jsonl");
+const identityStore = new JsonLinesIdentityStore(join(knowledge, "identity.jsonl"));
+const calibrationStore = new JsonLinesCalibrationStore(join(knowledge, "calibration.jsonl"));
+const observationStore = new JsonLinesObservationStore(observationsPath);
+const publicNote = "_global/personal/cairn/calibration-note.md";
+const privateNote = "hidden-calibration-note.md";
 
 try {
 	const configHome = join(publisher.directory, "config-home");

@@ -54,6 +54,7 @@ function connectorOn(
     feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (_event, lifecycle) => { lifecycle?.open?.(1); return () => undefined; } },
     reconnectInitialDelayMs: 60_000,
     reconnectMaxDelayMs: 60_000,
+    corpusRelay: {readinessWaitMs: CONNECTOR_TEST_HANG_CEILING_MS, replyTimeoutMs: CONNECTOR_TEST_HANG_CEILING_MS},
     onDiagnostic: (message, error) => { diagnostics.push(message); diagnosticError?.(error); },
     socketFactory: socketFactory ?? (() => socket),
     observationFactory: fakeObservations().factory,
@@ -95,6 +96,28 @@ const NOT_OFFERED_HERE: readonly string[] = [
   ...GATEWAY_KEY_ACTIONS,
   ...FILE_READ_ACTIONS,
 ];
+
+void test("a sidecar hello ack without knowledge capability leaves the knowledge request unsent", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn({...socket, send: text => {
+    socket.send(text);
+    if (parseConnectorFrame(text).type === "connector.corpus.write") socket.remoteClose("unsupported frame", 1002);
+  }}, []);
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRecord: true});
+    socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      nodeId: CREDENTIAL.nodeId, fence: 0}));
+    const result = await connector.relayCorpusWrite({relay: 1, operationId: "knowledge:older-sidecar", canonicalNodeId: "canonical", payload: {
+      kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested",
+        level: "follows", evidence: "I can follow it.", context: {kind: "conversation-session", reference: "codex:session-id"}},
+    }});
+    assert.partialDeepStrictEqual(result, {sent: false, result: {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+    assert.deepEqual(socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write"), []);
+  } finally { await connector.stop(); }
+});
 
 void test("start-only checks the host capability before sending the caller request ID", async () => {
   const socket = fakeSocket();

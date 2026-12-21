@@ -9,6 +9,7 @@ import type {z} from "zod";
 
 import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
+import {CorpusReadRefusedError} from "./errors.ts";
 import {registerKnowledgeRecord} from "./knowledge-record.ts";
 
 const attestation = {
@@ -23,6 +24,7 @@ let directory: string;
 let call: (input: unknown) => Promise<CallToolResult>;
 let accepts: (input: unknown) => boolean;
 let schema: z.ZodType;
+let resolveHostRoot: () => Promise<string>;
 
 beforeEach(async () => {
 	scratch = await realpath(await mkdtemp(join(tmpdir(), "cairn-knowledge-record-")));
@@ -42,7 +44,8 @@ beforeEach(async () => {
 			accepts = (input) => inputSchema.safeParse(input).success;
 		},
 	} as unknown as McpServer;
-	registerKnowledgeRecord(server, () => Promise.resolve(scratch));
+	resolveHostRoot = () => Promise.resolve(scratch);
+	registerKnowledgeRecord(server, () => resolveHostRoot());
 });
 
 afterEach(async () => {
@@ -74,6 +77,17 @@ it("refuses a linked knowledge directory", async () => {
 	expect(result.structuredContent?.code).toBe("knowledge-log-unreadable");
 	expect(result.structuredContent?.message).toContain("symlink");
 	await expect(lstat(join(scratch, "identity.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("a host read refusal names the host and reason without exposing error details", async () => {
+	resolveHostRoot = () => Promise.reject(new CorpusReadRefusedError("AUTHORING_ROOT_INVALID", [join(scratch, "private-value")]));
+	const message = `Corpus host ${shortHostname()} refused the knowledge write (authoring-root-invalid). Nothing was written.`;
+	const result = await call(attestation);
+	expect(result).toMatchObject({isError: true,
+		content: [{type: "text", text: `[corpus-write-refused] ${message}`}],
+		structuredContent: {code: "corpus-write-refused", message},
+	});
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
 });
 
 it("refuses secret text before creating the knowledge directory", async () => {

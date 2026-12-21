@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import type { ArchitectureModel } from "../../src/features/architecture/model.ts";
+import type { GroupedArchitectureModel } from "../../src/features/architecture/model.ts";
 import { checkArchitectureModel, describeCheckedModel } from "../../src/features/architecture/model-check.ts";
 
 const MISSING_FILE_CODES = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
@@ -42,8 +42,8 @@ function main(argv: readonly string[]): number {
     process.stderr.write(`${problems.length} problem(s) in ${modelPath}\n`);
     return 1;
   }
-  // No problems means boxes, connections and every pointers list are arrays, which is all the counts line reads.
-  process.stdout.write(`${describeCheckedModel(model as ArchitectureModel)}\n`);
+  // No problems means the model has the grouped shape, and the counts line reads only its arrays.
+  process.stdout.write(`${describeCheckedModel(model as GroupedArchitectureModel)}\n`);
   return 0;
 }
 

@@ -8,7 +8,7 @@ Constraints that bind the build:
 - The web app may not import zod (the `no-web-zod-imports` boundary fixture), and browser source under `apps/web/src` may not import Node built-ins (the `no-browser-node-builtins` dependency rule).
 - PR CI runs every package for a changed path outside any package or containing "fixture". A change inside `apps/web` selects the web package and the packages that depend on it (today `@cairn/journeys`), not every package (scripts/ci-package-selection.mts).
 - Agents cannot push `.github/workflows` changes; the operator pushes them.
-- Director rulings from Dec 20: at most 10 requirements on a small feature, keyboard and focus behaviour is the component library's default, at most two review rounds on a low-risk UI PR, and a hard 800-line split.
+- Director rulings from Dec 20: at most 10 requirements on a small feature (the Dec 21 rework the operator approved adds five, taking the spec to 13; the cap governed the first build), keyboard and focus behaviour is the component library's default, at most two review rounds on a low-risk UI PR, and a hard 800-line split.
 
 ## Goals / Non-Goals
 

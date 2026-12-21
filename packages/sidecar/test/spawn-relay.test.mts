@@ -1125,9 +1125,12 @@ void test("after a managed stale-fence refusal the refused start ID cannot launc
 });
 
 const CREATE_REFUSALS: readonly string[] = ["source-held", "node-pin-unavailable", "node-version-unavailable"];
+const CONFIRMED_CREATE_REFUSALS: readonly string[] = ["internal", "not-connected", "transport-failed", "unsupported-action", "stale-fence"];
 
 function expectedCanaryResult(outcome: string) {
   if (CREATE_REFUSALS.includes(outcome)) return { outcome: "start-only", ok: false, closed: false, stage: "workspace.create", code: outcome };
+  if (CONFIRMED_CREATE_REFUSALS.includes(outcome)) return { outcome: "start-only", ok: false, closed: true,
+    stage: "workspace.create", code: outcome, dispatch: "request=spawn-request-1" };
   return { outcome: "start-only", ok: outcome === "ready", closed: outcome !== "close-unconfirmed",
     ...(outcome.startsWith("ready") || outcome === "blocked" ? { occurrenceId: "canary-occurrence" } : {}),
     ...(outcome === "refused" ? { stage: "agent.start", code: "daemon-unavailable" } : {}),
@@ -1144,7 +1147,8 @@ void test("start-only success, refusal and blocked startup close their panes wit
   context.after(() => rm(root, { recursive: true, force: true }));
   const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary", workingDirectory: join(root, ".cairn-lane-canary") };
   for (const policy of [undefined, { ceilings: { target: 0 }, loadAllowsStart: () => assert.fail("Admitted to capacity policy") }]) {
-    for (const outcome of ["ready", "ready-gate", "ready-read-rejected", "ready-read-expired", "refused", "blocked", "close-unconfirmed", ...CREATE_REFUSALS]) {
+    for (const outcome of ["ready", "ready-gate", "ready-read-rejected", "ready-read-expired", "refused", "blocked", "close-unconfirmed",
+      ...CREATE_REFUSALS, ...CONFIRMED_CREATE_REFUSALS]) {
       const reservations = LaneReservations.open(":memory:", policy, () => assert.fail("Read managed occupancy"));
       context.after(() => reservations.close());
       const before = reservations.readSavedAttempts(0);
@@ -1170,7 +1174,7 @@ void test("start-only success, refusal and blocked startup close their panes wit
         }
         return Promise.resolve(["blocked", "ready-gate"].includes(outcome) ? "Do you trust this folder?" : ">");
       } } });
-      const createRefused = CREATE_REFUSALS.includes(outcome);
+      const createRefused = CREATE_REFUSALS.includes(outcome) || CONFIRMED_CREATE_REFUSALS.includes(outcome);
       if (createRefused) world.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: outcome, requiredNodeVersion: "22.23.4" } });
       if (outcome === "refused") world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
       if (outcome === "close-unconfirmed") world.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-unavailable" } });
@@ -1189,6 +1193,21 @@ void test("start-only success, refusal and blocked startup close their panes wit
       assert.deepEqual([calls, leases.heldLeases(), world.records.observerCount()], [[], [], 0]);
     }
   }
+});
+
+void test("an expired canary deadline refuses before creating a workspace", async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "canary-expired-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const { firstPrompt, ...request } = frame;
+  void firstPrompt;
+  const relay = new SpawnRelay({ ...harness().options, canarySpawnRoot: root, spawn: {
+    handleClientMessage: () => assert.fail("ordinary spawn called"),
+    handleStartOnly: () => Promise.resolve({ relay: 1, outcome: "start-only", ok: false, closed: true,
+      stage: "workspace.create", code: "fixture reached spawn", dispatch: "not dispatched" }),
+  } });
+  const start = { ...request, startOnly: true as const, keepOpen: false as const, name: "cairn-lane-canary",
+    workingDirectory: join(root, ".cairn-lane-canary"), deadlineAt: 1 };
+  assert.partialDeepStrictEqual(await relay.relay("target", start, context.signal), { code: "canary-timeout", dispatch: "not dispatched" });
 });
 
 void test("the reserved canary directory refuses Git ancestry and directory links before launch", async context => {

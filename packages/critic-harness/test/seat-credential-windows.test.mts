@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runWindowsServiceTool } from "@cairn/host-service";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
@@ -75,9 +76,9 @@ void test("Credential receipts reject the other platform's boot pattern", { skip
   assert.throws(() => readCredentialReceipt(directory), /credential metadata is invalid/u);
 });
 
-function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string) {
+function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string, scriptName = "consumer.mjs") {
   const home = isolatedHome(context);
-  const script = join(home, "consumer.mjs");
+  const script = join(home, scriptName);
   writeFileSync(script, "console.log(JSON.stringify(Object.keys(process.env).sort()));");
   const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
   return runWindowsServiceTool(process.execPath,
@@ -98,9 +99,24 @@ void test("Windows owner refuses a token inherited through PATH before spawning 
 
 void test("Windows consumer receives exactly the documented environment keys", windows, async context => {
   const env = Object.fromEntries(environmentKeys.map(key => [key, process.env[key] ?? "fixture"]));
-  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, TMPDIR: "forbidden", UNRELATED: "forbidden" });
+  // The owner's boot probe starts PowerShell, which rescans every module without the image's prebuilt cache path.
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, ...windowsChildVariables(process.env), TMPDIR: "forbidden", UNRELATED: "forbidden" });
   assert.equal(result.exitCode, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), environmentKeys.toSorted());
+});
+
+void test("Windows owner failure names its step and error instead of a generic line", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node" + ".exe"));
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at run consumer: Error ENOENT: spawn .*node\.exe ENOENT$/u);
+  assert.equal(result.stderr.includes(token), false);
+});
+
+void test("Windows owner failure names the launch check when the consumer path holds a credential", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, undefined, token + ".mjs");
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at check launch data: /u);
+  assert.equal(result.stderr.includes(token), false);
 });
 
 void test("Windows owner refuses unsupported routes and shell consumers by name", windows, async context => {

@@ -108,6 +108,7 @@ const startOnlyPayloadSchema = schema.strictObject({
   startOnly: schema.literal(true),
   kind: payloadSchema.shape.kind,
   keepOpen: schema.literal(false),
+  deadlineAt: schema.number().int().positive().optional(),
 });
 const startOnlyRelaySchema = startOnlyPayloadSchema.extend({ ...relayFields, requestId: identifier });
 const promptRelaySchema = schema.union([

@@ -148,6 +148,9 @@ export class SpawnRelayRequester {
     const link = this.#ready();
     const refuse = (code: string): SpawnRelayReply => request.startOnly === true
       ? startOnlyFailure("relay", code) : { relay: 1, outcome: "refused", code };
+    const remaining = request.startOnly === true && request.deadlineAt !== undefined
+      ? Math.min(SPAWN_RELAY_TIMEOUT_MS, request.deadlineAt - Date.now()) : SPAWN_RELAY_TIMEOUT_MS;
+    if (remaining <= 0) return Promise.resolve(refuse("canary-timeout"));
     if (link === undefined) return Promise.resolve(refuse("machine-not-connected"));
     if (this.#pending.size >= 4) return Promise.resolve(refuse("input-overloaded"));
     const requestId = request.startOnly === true ? request.requestId : randomUUID();
@@ -156,7 +159,7 @@ export class SpawnRelayRequester {
       const uncertain = (): void => settle(request.startOnly === true
         ? startOnlyFailure("relay", "relay-unconfirmed", "dispatch unconfirmed")
         : { relay: 1, outcome: "delivery-unconfirmed" });
-      const timer = this.#timer.setTimeout(uncertain, SPAWN_RELAY_TIMEOUT_MS);
+      const timer = this.#timer.setTimeout(uncertain, remaining);
       const settle = (result: SpawnRelayReply): void => { this.#timer.clearTimeout(timer); this.#pending.delete(requestId); resolveReply(result); };
       this.#pending.set(requestId, { link, settle, uncertain });
       const { relay, ...payload } = request;

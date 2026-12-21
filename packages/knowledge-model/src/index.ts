@@ -76,6 +76,7 @@ export {
 
 export {
   foldObservationEvents,
+  isCalibrationExitWitness,
   JsonLinesObservationStore,
   MAX_OBSERVATION_EVENT_BYTES,
   ObservationDerivedFieldError,

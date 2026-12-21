@@ -9,7 +9,7 @@
  * ROLLED-BACK; a failed rollback is FAILED and left to the M5 watchdog. `register` installs and registers it.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -28,6 +28,13 @@ const GO_VALIDITY_MS = 10 * 60_000;
 const CLOCK_SKEW_MS = 30_000;
 /** Inside the task's 15 minute limit, which itself sits inside the watchdog's window. */
 const RUN_DEADLINE_MS = 14 * 60_000;
+export const CANARY_CEILING_MS = 60_000;
+export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
+const CANARY_HERDR_READ_MS = 5_000;
+const CANARY_RETRY_MS = 500;
+const CANARY_KIND = "claude";
+// Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
+const CANARY_NAME = "cairn-lane-canary";
 const DISK_MARGIN_BYTES = 2 * 1024 ** 3;
 const SYSTEM_SID = "S-1-5-18";
 
@@ -369,7 +376,13 @@ export function selfRollbackProblem(go: Go, rollbackDir: string, help: { code: n
 /** The runner backs up and restores the stores with the target's own commands. */
 export function storeCommandProblem(help: { code: number | null; stdout: string }): string | undefined {
   const listed = ["cairn tracked-work backup <", "cairn tracked-work restore <"].every((line) => help.stdout.includes(line));
-  return help.code === 0 && listed ? undefined : "target cannot back up and restore the tracked work store";
+  if (help.code !== 0 || !listed) return "target cannot back up and restore the tracked work store";
+  const lines = help.stdout.split(/\r?\n/u).map(line => line.trim());
+  if (!lines.some(line => line.startsWith("cairn tracked-work restore <") && line.endsWith(" --if-unchanged"))) return "target lacks guarded restore";
+  const canaryHelp = lines.find(line => line.startsWith("cairn lane canary "));
+  if (canaryHelp === undefined) return "target lacks lane canary";
+  if (!/(?:\s|\[)--deadline-at(?=\s|=|\]|$)/u.test(canaryHelp)) return "target lacks canary deadline";
+  return undefined;
 }
 
 /**
@@ -701,10 +714,10 @@ async function loopbackRead(configPath: string): Promise<{ served: string | unde
   return { served, health };
 }
 
-type Run = { go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>; left: (ceiling: number) => number; step: (name: string) => void };
+type Run = { go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>; left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void };
 type Checked = {
   managedHerdr: string; configPath: string; rollbackDir: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
-  readHerdr?: (left?: Run["left"]) => Promise<HerdrSnapshot>;
+  readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
   pauseForResume?: (milliseconds: number) => Promise<unknown>;
   waitForJudge?: () => Promise<void>;
   readReviewHistory?: (bin: string, releaseDir: string) => Promise<ReviewHistoryChildResult>;
@@ -865,11 +878,11 @@ async function trackReads(go: Go, launcherPath: string, receipt: Record<string, 
   const readLauncher = () => herdrFromLauncher(readFileSync(launcherPath, "utf8"));
   const initial = readLauncher();
   const listing = ({ herdr, socket }: ReturnType<typeof herdrFromLauncher>, budget = left) => herdrListing(runChild, herdr, socket, budget);
-  const readHerdr = async (budget = left) => {
+  const readHerdr = async (budget = left, includePanes = go.track === "herdr") => {
     const current = readLauncher();
     const list = listing(current, budget);
     return herdrReader(powershell, async () => parseAgents(await list("agent")), { program: current.herdr, arguments: current.programArguments },
-      budget, go.track === "herdr" ? () => list("pane") : undefined)();
+      budget, includePanes ? () => list("pane") : undefined)();
   };
   if (trackPlan(go).agentGate) {
     const readAgents = async (): Promise<string[]> => agentProblems(go.allow, parseAgents(await listing(initial)("agent")));
@@ -1289,9 +1302,9 @@ const sameHerdr = (before: HerdrSnapshot, after: HerdrSnapshot): boolean => befo
 const sameTerminals = (before: PaneTerminal[], after: PaneTerminal[]): boolean =>
   before.length === after.length && before.every(pane => after.some(current => current.pane === pane.pane && current.terminalId === pane.terminalId));
 
-async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"]): Promise<HerdrRead> {
+async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"], includePanes?: boolean): Promise<HerdrRead> {
   if (read === undefined) return { error: "Herdr snapshot reader is unavailable" };
-  try { return await read(left); } catch (error) { return { error: message(error) }; }
+  try { return await read(left, includePanes); } catch (error) { return { error: message(error) }; }
 }
 
 async function lastReadBeforeLine({ go, step, receipt }: Run, checked: Checked): Promise<HerdrSnapshot> {
@@ -1370,9 +1383,141 @@ async function driftAfterFailure(receipt: Record<string, unknown>, before: Herdr
   return checkHerdr(receipt, read, before);
 }
 
+export const CANARY_FAILURES = {
+  "relay:start-only-unsupported": "rollback", "admission:start-only-unavailable": "rollback", "admission:spawn-unavailable": "rollback",
+  "workspace.create:internal": "rollback", "workspace.create:transport-failed": "rollback", "workspace.create:unsupported-action": "rollback",
+  "pane.readiness:internal": "rollback", "pane.readiness:transport-failed": "rollback",
+  "agent.start:internal": "rollback", "agent.start:transport-failed": "rollback", "agent.start:unsupported-action": "rollback",
+  "agent.start:invalid-payload": "rollback", "agent.start:not-authorized": "rollback", "agent.start:invalid-start-report": "rollback",
+  "agent.start:claude-signed-out": "external", "agent.start:codex-signed-out": "external",
+  "agent.start:claude-cli-missing": "external", "agent.start:codex-cli-missing": "external", "agent.start:gemini-cli-missing": "external",
+  "agent.start:muse-cli-missing": "external", "agent.start:codex-path-not-set": "external", "agent.start:agent-cli-resolved-to-script": "external",
+  "agent.start:agent-presence-unavailable": "external", "agent.start:codex-version-mismatch": "external", "agent.start:claude-home-folder": "external",
+  "agent.start:gateway-unreachable": "external", "agent.start:gateway_unreachable": "external", "agent.start:not-connected": "external",
+  "workspace.create:not-connected": "external", "pane.readiness:not-connected": "external",
+  "validation:agent-name-taken": "cleanup", "agent.start:agent-name-taken": "cleanup", "agent.start:name-taken": "cleanup",
+  "relay:machine-not-connected": "retry", "validation:machine-not-connected": "retry",
+  "workspace.create:stale-fence": "retry", "agent.start:stale-fence": "retry",
+} as const;
+type CanaryClass = (typeof CANARY_FAILURES)[keyof typeof CANARY_FAILURES] | "uncertain";
+type CanaryReply = { stage: string; code?: string; dispatch: string; closed: boolean; ok: boolean; paneId?: string; occurrenceId?: string; closeCode?: string; closeDispatch?: string };
+const dispatchedRequest = (dispatch: string): boolean => /^request=.+$/u.test(dispatch);
+
+export function classifyCanaryFailure({ stage, code, dispatch, closed }: Pick<CanaryReply, "stage" | "code" | "dispatch" | "closed">): CanaryClass {
+  if (!closed || (dispatch !== "not dispatched" && !dispatchedRequest(dispatch))) return "uncertain";
+  if (code === "not-connected" && dispatch === "not dispatched") return "uncertain";
+  const key = `${stage}:${code}`;
+  return Object.hasOwn(CANARY_FAILURES, key) ? CANARY_FAILURES[key as keyof typeof CANARY_FAILURES] : "uncertain";
+}
+
+class CanaryFailure extends Error {
+  readonly disposition: Exclude<CanaryClass, "retry">;
+  constructor(disposition: CanaryFailure["disposition"], reason: string) {
+    super(reason);
+    this.disposition = disposition;
+  }
+}
+
+function canaryHoldOutcome(error: unknown): ReceiptOutcome | undefined {
+  if (!(error instanceof CanaryFailure) || error.disposition === "rollback") return undefined;
+  if (error.disposition === "external") return "EXTERNAL-OUTAGE";
+  return "ROLLBACK-UNSAFE";
+}
+
+type CanaryAttempt = { requestId: string; kind: string; name: string; workingDirectory: string };
+type CanaryIo = { child: RunChild; now: () => number; pause: (milliseconds: number) => Promise<unknown> };
+const WINDOWS_CANARY_IO: CanaryIo = { child: runChild, now: Date.now, pause: delay };
+
+function canaryFolder(configPath: string): string {
+  const config = readJson(configPath);
+  const connector = isRecord(config.connector) ? config.connector : undefined;
+  const paths = isRecord(connector?.paths) ? connector.paths : undefined;
+  const defaults = isRecord(config.paths) ? config.paths : undefined;
+  const root = paths?.spawnRoot ?? defaults?.spawnRoot;
+  if (typeof root !== "string" || !win32.isAbsolute(root)) throw new CanaryFailure("uncertain", "Canary spawn root is unavailable");
+  return win32.resolve(root, `.${CANARY_NAME}`);
+}
+
+function matchesCanary(reply: Record<string, unknown>, attempt: CanaryAttempt, nodeId: string): boolean {
+  return reply.relay === 1 && reply.outcome === "start-only" && reply.requestId === attempt.requestId
+    && reply.name === attempt.name && reply.kind === attempt.kind && (reply.nodeId === undefined || reply.nodeId === nodeId)
+    && (reply.workingDirectory === undefined || (typeof reply.workingDirectory === "string" && samePath(reply.workingDirectory, attempt.workingDirectory)));
+}
+
+function readCanaryReply(result: ChildResult, attempt: CanaryAttempt, nodeId: string): CanaryReply {
+  if (result.timedOut) throw new CanaryFailure("uncertain", "Lane canary timed out");
+  let reply: unknown;
+  try { reply = JSON.parse(result.stdout); } catch { throw new CanaryFailure("uncertain", "Lane canary reply is unreadable"); }
+  if (!isRecord(reply) || !matchesCanary(reply, attempt, nodeId)
+    || typeof reply.ok !== "boolean" || typeof reply.closed !== "boolean" || typeof reply.stage !== "string" || typeof reply.dispatch !== "string") {
+    throw new CanaryFailure("uncertain", "Lane canary reply does not match the request");
+  }
+  const paneId = typeof reply.paneId === "string" && reply.paneId ? reply.paneId : undefined;
+  const occurrenceId = typeof reply.occurrenceId === "string" && reply.occurrenceId ? reply.occurrenceId : undefined;
+  const fields = { stage: reply.stage, dispatch: reply.dispatch, closed: reply.closed, ok: reply.ok,
+    ...(paneId === undefined ? {} : { paneId }), ...(occurrenceId === undefined ? {} : { occurrenceId }) };
+  if (reply.ok && result.code === 0 && reply.closed && reply.stage === "complete" && paneId && occurrenceId
+    && reply.workingDirectory !== undefined && reply.nodeId === nodeId && dispatchedRequest(reply.dispatch)) return fields;
+  if (!reply.ok && result.code === 1 && typeof reply.code === "string") {
+    return { ...fields, code: reply.code, ...(typeof reply.closeCode === "string" ? { closeCode: reply.closeCode } : {}),
+      ...(typeof reply.closeDispatch === "string" ? { closeDispatch: reply.closeDispatch } : {}) };
+  }
+  throw new CanaryFailure("uncertain", "Lane canary reply is incomplete");
+}
+
+async function runCanaryAttempts(run: Run, checked: Checked, bin: string, releaseDir: string, deadline: number, io: CanaryIo,
+  replies: CanaryReply[]): Promise<void> {
+  const workingDirectory = canaryFolder(checked.configPath);
+  const room = () => Math.floor(deadline - io.now());
+  for (let budget = room(); budget > 0; budget = room()) {
+    const attempt = { kind: CANARY_KIND, name: CANARY_NAME, workingDirectory, requestId: randomUUID() };
+    run.receipt.canaryAttempt = attempt;
+    run.step("canary", attempt);
+    const child = await io.child(process.execPath, [bin, "lane", "canary", "--kind", attempt.kind, "--json", "--request-id", attempt.requestId,
+      "--timeout-ms", String(budget), "--deadline-at", String(deadline)], budget, { cwd: releaseDir, env: cairnEnv(run.paths) });
+    const reply = readCanaryReply(child, attempt, run.go.nodeId);
+    replies.push(reply);
+    run.step("canary-reply", { requestId: attempt.requestId, ...reply });
+    if (room() <= 0) break;
+    if (reply.ok) return;
+    const disposition = classifyCanaryFailure(reply);
+    if (disposition !== "retry") throw new CanaryFailure(disposition, `Lane canary ${reply.stage}: ${reply.code}`);
+    await io.pause(Math.max(0, Math.min(room(), CANARY_RETRY_MS)));
+  }
+  throw new CanaryFailure("uncertain", "Lane canary budget expired");
+}
+
+export async function runDeployCanary(run: Run, checked: Checked, bin: string, releaseDir: string, io = WINDOWS_CANARY_IO): Promise<void> {
+  const started = io.now();
+  const budget = Math.min(CANARY_CEILING_MS, run.left(RUN_DEADLINE_MS) - CANARY_ROLLBACK_RESERVE_MS);
+  const cutoff = started + Math.floor(budget);
+  const replies: CanaryReply[] = [];
+  let failure: CanaryFailure | undefined;
+  try {
+    await runCanaryAttempts(run, checked, bin, releaseDir, cutoff - CANARY_HERDR_READ_MS, io, replies);
+  } catch (error) {
+    failure = error instanceof CanaryFailure ? error : new CanaryFailure("uncertain", `Lane canary failed: ${message(error)}`);
+  } finally {
+    run.step("canary-cleanup");
+    const after = await readSnapshot(checked.readHerdr, ceiling => Math.min(ceiling, cutoff - io.now()), true);
+    run.receipt.canary = { replies, elapsedMs: io.now() - started };
+    failure = canaryCleanupProblem(after, replies) ?? failure;
+  }
+  if (failure !== undefined) throw failure;
+  if (io.now() > cutoff) throw new CanaryFailure("uncertain", "Lane canary budget expired");
+}
+
+function canaryCleanupProblem(after: HerdrRead, replies: CanaryReply[]): CanaryFailure | undefined {
+  if ("error" in after) return new CanaryFailure("uncertain", `Lane canary cleanup is unconfirmed: ${after.error}`);
+  if (after.panes === undefined) return new CanaryFailure("uncertain", "Lane canary pane list is unavailable");
+  const pane = after.agents.find(agent => agent.name === CANARY_NAME)?.pane
+    ?? after.panes.find(candidate => replies.some(reply => reply.paneId === candidate.pane))?.pane;
+  return pane === undefined ? undefined : new CanaryFailure("cleanup", `Lane canary pane remains: ${pane}`);
+}
+
 /** The Windows-bound steps of a run, replaceable so the receipt and cleanup logic can run off Windows. */
-export type Steps = { preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy; rollBack: typeof rollBack };
-const WINDOWS_STEPS: Steps = { preflight, unpack, saveStores, deploy, rollBack };
+export type Steps = { preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy; canary: typeof runDeployCanary; rollBack: typeof rollBack };
+const WINDOWS_STEPS: Steps = { preflight, unpack, saveStores, deploy, canary: runDeployCanary, rollBack };
 
 export const EXIT_CODES = { DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5, "EXTERNAL-OUTAGE": 1, "ROLLBACK-UNSAFE": 1 } as const;
 type ReceiptOutcome = keyof typeof EXIT_CODES;
@@ -1401,9 +1546,9 @@ function removeDryStaging(releaseDir: string): void {
 function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>) {
   // A file whose mode cannot be read has no known poller, so its refusal is written to both.
   const folders = mode === undefined ? [paths.receipts.run, paths.receipts.dry] : [paths.receipts[mode]];
-  const step = (name: string): void => {
+  const step = (name: string, fields?: Record<string, unknown>): void => {
     receipt.step = name;
-    for (const folder of folders) appendFileSync(join(folder, `${digest}.steps.jsonl`), `${JSON.stringify({ step: name, at: new Date().toISOString() })}\n`);
+    for (const folder of folders) appendFileSync(join(folder, `${digest}.steps.jsonl`), `${JSON.stringify({ step: name, at: new Date().toISOString(), ...fields })}\n`);
   };
   const finish = (outcome: ReceiptOutcome, reason?: string): number => {
     if (outcome === "FAILED") {
@@ -1442,6 +1587,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
     ...(track === undefined ? {} : { track }) };
   const { step, finish } = receiptWriter(paths, digest, mode, receipt);
   const finishFailure = async (error: unknown): Promise<number> => {
+    const held = canaryHoldOutcome(error);
+    if (held !== undefined) return finish(held, message(error));
     const parts = [message(error)];
     if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
     // The first failure stays first; what Herdr looks like afterwards is appended to it.
@@ -1506,6 +1653,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       step("review-history-read");
       requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir));
     }
+    await steps.canary(run, checked, bin, releaseDir);
     if (trackPlan(go).driftCheck) await requireHerdrUnchanged(receipt, before, checked.readHerdr, step);
     else {
       const problems = await checkResumes(run, checked, before);

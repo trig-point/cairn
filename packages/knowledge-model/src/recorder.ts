@@ -4,6 +4,7 @@ import {
   type CalibrationState,
   type CalibrationStore,
   type TopicCalibratedEvent,
+  type TopicCalibration,
 } from "./calibration-store.ts";
 import {
   findTopicByCorpusSlug,
@@ -22,6 +23,7 @@ import type {
   SubjectLevel,
 } from "./observation.ts";
 import {
+  isCalibrationExitWitness,
   TopicUncalibratedError,
   validateObservationAppend,
   type ObservationState,
@@ -274,9 +276,16 @@ function resolveStatementSubject(
 function exitOf(statement: KnowledgeStatement): CalibrationExit | null {
   if (statement.event === "attested") return statement.subject.kind === "topic" ? "attested" : null;
   if (statement.event !== "answered-question" && statement.event !== "prompted-elaboration") return null;
-  if (statement.placementFloor !== true) return null;
-  if (statement.subject.kind !== "topic") refuse("invalid-statement", "a placement floor must name a topic");
-  return "placement-floor";
+  const placementContext = statement.context?.kind === "calibration-run";
+  if (statement.placementFloor === true) {
+    if (statement.subject.kind !== "topic") refuse("invalid-statement", "a placement floor must name a topic");
+    if (!placementContext) refuse("invalid-statement", "a placement floor requires a calibration run");
+    return "placement-floor";
+  }
+  if (placementContext && statement.subject.kind === "topic") {
+    refuse("invalid-statement", "a topic answer in a calibration run requires a placement floor");
+  }
+  return null;
 }
 
 function sameSubject(left: ObservationSubject, right: ObservationSubject): boolean {
@@ -287,13 +296,17 @@ function sameSubject(left: ObservationSubject, right: ObservationSubject): boole
 }
 
 /**
- * The dedupe key is subject, event, level, evidence and context; the date is left out. A statement that
- * carries an exit matches only a post-calibration line, never an earlier ordinary answer with its fields.
+ * The dedupe key is subject, event, level, evidence and context. An exit also needs a stored witness.
  */
-function findRecorded(state: ObservationState, claim: ObservationClaim, hasExit: boolean): SourceId | undefined {
+function findRecorded(
+  state: ObservationState,
+  claim: ObservationClaim,
+  exitCalibration: TopicCalibration | null,
+): SourceId | undefined {
   const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
-  return state.observations.find((observation) => !tombstoned.has(observation.sourceId)
-    && !(hasExit && observation.calibrationEra)
+  return state.observations.find((observation) => (exitCalibration === null
+    ? !tombstoned.has(observation.sourceId)
+    : isCalibrationExitWitness(observation, claim.subject.topicId, exitCalibration, tombstoned))
     && sameSubject(observation.subject, claim.subject)
     && observation.event === claim.event
     && observation.observedLevel === claim.observedLevel
@@ -303,13 +316,9 @@ function findRecorded(state: ObservationState, claim: ObservationClaim, hasExit:
 }
 
 // An earlier call may have made the transition and then failed before its exit observation.
-function hasExitObservation(state: ObservationState, topicId: TopicId, exit: CalibrationExit): boolean {
+function hasExitObservation(state: ObservationState, topicId: TopicId, calibration: TopicCalibration): boolean {
   const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
-  return state.observations.some((observation) => !tombstoned.has(observation.sourceId)
-    && !observation.calibrationEra
-    && observation.subject.kind === "topic"
-    && observation.subject.topicId === topicId
-    && (exit === "attested" ? observation.event === "attested" : observation.sourceKind === "live"));
+  return state.observations.some((observation) => isCalibrationExitWitness(observation, topicId, calibration, tombstoned));
 }
 
 function validatePlan(
@@ -339,7 +348,7 @@ interface StepFailure {
   readonly cause: unknown;
   readonly failedEvent: IdentityEvent | undefined;
   readonly topicExisted: boolean;
-  readonly hasExit: boolean;
+  readonly exitCalibration: TopicCalibration | null;
   readonly exitPending: boolean;
 }
 
@@ -369,7 +378,7 @@ async function stepFailure(
     } else if (step === "calibration") {
       landed = (await dependencies.calibrationStore.load(nextIdentity)).has(topicId);
     } else {
-      landed = findRecorded(await dependencies.observationStore.load(), claim, failure.hasExit) !== undefined;
+      landed = findRecorded(await dependencies.observationStore.load(), claim, failure.exitCalibration) !== undefined;
     }
   } catch (readbackError: unknown) {
     const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
@@ -423,15 +432,16 @@ export async function recordKnowledgeStatement(
     context: statement.context,
   };
   const calibration = logs.calibrationState.get(topicId);
-  const transition: TopicCalibratedEvent | null = exit !== null && calibration === undefined
-    ? {type: "topic-calibrated", topicId, exit, at: now.toISOString()}
+  const exitCalibration = exit === null ? null : calibration ?? {exit, at: now.toISOString()};
+  const transition: TopicCalibratedEvent | null = calibration === undefined && exitCalibration !== null
+    ? {type: "topic-calibrated", topicId, ...exitCalibration}
     : null;
   const exitPending = transition !== null
-    || exit !== null && calibration?.exit === exit && !hasExitObservation(logs.observationState, topicId, exit);
+    || exitCalibration !== null && !hasExitObservation(logs.observationState, topicId, exitCalibration);
   const outcome: CalibrationOutcome = exitPending ? "exited"
     : calibration === undefined ? "uncalibrated" : "calibrated";
 
-  const recordedSourceId = findRecorded(logs.observationState, claim, exit !== null);
+  const recordedSourceId = transition === null ? findRecorded(logs.observationState, claim, exitCalibration) : undefined;
   if (recordedSourceId !== undefined) {
     try {
       await dependencies.observationStore.sync();
@@ -461,7 +471,7 @@ export async function recordKnowledgeStatement(
     return {topicId, sourceId, calibration: outcome, alreadyRecorded: false};
   } catch (error: unknown) {
     const topicExisted = logs.identityState.topics.has(topicId);
-    const failure = {step, cause: error, failedEvent, topicExisted, hasExit: exit !== null, exitPending};
+    const failure = {step, cause: error, failedEvent, topicExisted, exitCalibration, exitPending};
     throw await stepFailure(dependencies, failure, nextIdentity, claim);
   }
 }

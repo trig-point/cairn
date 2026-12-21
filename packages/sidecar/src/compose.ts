@@ -1913,7 +1913,10 @@ function composedCorpusHandlers(options: Readonly<{
     timer: options.timer,
     clock: options.clock,
   };
-  options.uplink?.useCorpusRelay(new CorpusWriteHandler(routing));
+  options.uplink?.useCorpusRelay(new CorpusWriteHandler({
+    ...routing,
+    supportsKnowledgeRecord: (nodeId) => options.uplink?.supportsKnowledgeRecord(nodeId) === true,
+  }));
   options.uplink?.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
   return {
     corpusInboxHandler: new CorpusInboxHandler(routing),
