@@ -43,8 +43,10 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
   const databasePath = join(directory, "private.sqlite");
   const database = new DatabaseSync(databasePath);
   try {
-    database.exec(readFileSync(new URL("./revision-2.sql", fixtures), "utf8"));
-    database.exec("INSERT INTO store_meta VALUES ('schema_revision', '2')");
+    database.exec(`BEGIN;
+      ${readFileSync(new URL("./revision-2.sql", fixtures), "utf8")}
+      INSERT INTO store_meta VALUES ('schema_revision', '2');
+      COMMIT`);
   } finally {
     database.close();
   }
@@ -145,7 +147,7 @@ void test("records and reads by key over two control legs and retries a lost com
 
 function enableJudgeWrites(world: Awaited<ReturnType<typeof historyWorld>>) {
   const database = new DatabaseSync(world.databasePath);
-  try { database.exec(readFileSync(new URL("./judge-revision-2.sql", fixtures), "utf8")); }
+  try { database.exec(`BEGIN;\n${readFileSync(new URL("./judge-revision-2.sql", fixtures), "utf8")}\nCOMMIT`); }
   finally { database.close(); }
   return createReviewHistoryHost({ ...world.config, reviewHistory: {
     ...world.config.reviewHistory!, serveOnDataHost: true, judgeWrites: true,

@@ -8,6 +8,7 @@ import { openReviewHistory, openReviewRoundWriter, readScorecardSnapshot } from 
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { revision5Schema } from "../src/schema.ts";
+import { loadSql } from "./support.mts";
 
 const pinnedDdl = readFileSync(new URL("./fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
 const upgradedDdl = readFileSync(new URL("./fixtures/revision-5-upgraded-objects.sql", import.meta.url), "utf8");
@@ -18,7 +19,7 @@ const capture = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.jso
 };
 const recorded = capture.fixtures[0]!;
 
-function fixture(context: TestContext, ddl = pinnedDdl) {
+function fixture(context: TestContext, ddl = pinnedDdl, upgrade = "") {
   const root = mkdtempSync(join(tmpdir(), "review-revision-five-"));
   const databasePath = join(root, "test.db");
   const handles: { close(): void }[] = [];
@@ -31,7 +32,10 @@ function fixture(context: TestContext, ddl = pinnedDdl) {
     rmSync(root, { recursive: true, force: true });
   });
   const openSql = (readOnly = false) => track(new DatabaseSync(databasePath, { readOnly }));
-  openSql().exec(ddl);
+  const seeded = openSql();
+  loadSql(seeded, ddl);
+  // Upgrade scripts keep their own statement order, and their foreign_keys pragma needs autocommit.
+  seeded.exec(upgrade);
   return { databasePath, environment: {}, root, openSql, track };
 }
 
@@ -84,7 +88,7 @@ void test("matches every pinned revision-five table and refuses each missing exp
     database.exec(sql);
   }
   opens(options);
-  const upgraded = fixture(context, pinnedDdl + upgradedDdl);
+  const upgraded = fixture(context, pinnedDdl, upgradedDdl);
   opens(upgraded);
   const copy = await protectedCopy(upgraded, "upgraded-copy.db");
   const result = await checkParity(copy, () => assert.fail("No rows to compare"));
@@ -106,14 +110,14 @@ void test("refuses loss of the publication rowid or verdict run uniqueness", (co
 
 void test("opens the pinned partial risk migration with risk_tier first", (context) => {
   const repaired = readFileSync(new URL("./fixtures/revision-5-risk-repair.sql", import.meta.url), "utf8");
-  const options = fixture(context, pinnedDdl + repaired);
+  const options = fixture(context, pinnedDdl, repaired);
   const columns = options.openSql().prepare("SELECT name FROM pragma_table_xinfo('review_round') ORDER BY cid").all();
   assert.deepEqual(columns.slice(-3).map(({ name }) => name), ["risk_tier", "risk_score", "risk_context_json"]);
   opens(options);
   record(options);
   const relaxed = repaired.replace("CHECK (comparable IN (0, 1))", "CHECK (comparable IN (0, 1, 2))");
   assert.notEqual(relaxed, repaired);
-  const incompatible = fixture(context, pinnedDdl + relaxed);
+  const incompatible = fixture(context, pinnedDdl, relaxed);
   assert.throws(() => openReviewRoundWriter(incompatible).close(), { name: "ReviewHistoryError", code: "incompatible" });
 });
 
