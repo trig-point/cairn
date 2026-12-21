@@ -233,7 +233,8 @@ async function walkDocuments(
 	const out: string[] = [];
 	let entries: DirEnt[];
 	try {
-		entries = await readdir(dir, {withFileTypes: true});
+		entries = (await readdir(dir, {withFileTypes: true}))
+			.filter((entry) => dir !== root || !isKnowledgePath(entry.name));
 	} catch (error) {
 		const reason = formatCoverageReason(error, root);
 		coverageFailures.push({path: dir, operation: "readdir", reason});
@@ -243,7 +244,6 @@ async function walkDocuments(
 	const topicsRoot = join(root, TOPICS_DIR);
 	const isInsideTopics = isPathWithin(topicsRoot, dir);
 	for (const ent of entries) {
-		if (dir === root && isKnowledgePath(ent.name)) continue;
 		if (ent.isSymbolicLink()) {
 			if (isInsideTopics) {
 				const symlinkPath = join(dir, ent.name);
