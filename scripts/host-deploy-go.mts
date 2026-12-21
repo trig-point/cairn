@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
-import { installRepository } from "../ci/install-repository.mts";
 import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
@@ -28,12 +27,7 @@ const STAGE_ROOT_WIN = (process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work").rep
 const STAGE_ROOT_POSIX = STAGE_ROOT_WIN.replace(/\\/gu, "/");
 const STAGE_ROOT_SFTP = STAGE_ROOT_POSIX.startsWith("/") ? STAGE_ROOT_POSIX : `/${STAGE_ROOT_POSIX}`;
 const REQUIRED_CHECK = "ci-result";
-/** The Windows restart test runs in the install repository on its main, with the build as an input and in the run title. */
-const RESTART_REPOSITORY = installRepository();
-const RESTART_ACTIONS = `repos/${RESTART_REPOSITORY}/actions`;
-const RESTART_WORKFLOW = "nightly-replica.yml";
-const RESTART_TITLE = "Windows restart ";
-const RESTART_JOB = "windows-restart";
+const NIGHTLY_ACTIONS = `repos/${REPOSITORY}/actions`;
 const WINDOWS_PIPE_PATH = /^[\\/]{2}[.?][\\/]pipe[\\/]/iu;
 /** The files the watchdog's rollback hashes from the kit folder before it runs them on the host. */
 const KIT_FILES = ["launch-host-rollback.ps1", "go-read-task.ps1"];
@@ -85,11 +79,11 @@ export type GateFacts = {
 function windowsProblem(target: string, windows: WindowsReading): string | undefined {
   if (windows.kind === "job" && windows.status === "completed" && windows.conclusion === "success") return undefined;
   const defect = windows.kind === "missing" ? windows.error : windows.status === "completed"
-    ? windows.conclusion ?? `${RESTART_JOB} job has no conclusion` : `${RESTART_JOB} job is ${windows.status}`;
+    ? windows.conclusion ?? "windows job has no conclusion" : `windows job is ${windows.status}`;
   const status = windows.kind === "job" ? windows.status : windows.runStatus;
   const next = status === "queued" || status === "pending" || status === "in_progress"
     ? `Wait for ${windows.runUrl}`
-    : `gh workflow run ${RESTART_WORKFLOW} --repo ${RESTART_REPOSITORY} --ref main -f windows-restart=true -f build=${target}`;
+    : `gh workflow run nightly.yml --repo ${REPOSITORY} --ref build-${target} -f windows-only=true`;
   return `windows is not green on ${target}: ${defect}. ${next}`;
 }
 
@@ -282,7 +276,7 @@ function run(file: string, args: string[], input?: string): string {
 const gh = (path: string, accept = "application/vnd.github+json"): string => run("gh", ["api", "-H", `Accept: ${accept}`, path]);
 
 type NightlyRun = {
-  id: number; run_attempt: number; status: string; created_at: string; head_branch: string; event: string; display_title: string; html_url: string;
+  id: number; run_attempt: number; status: string; created_at: string; head_sha: string; event: string; display_title: string; html_url: string;
 };
 type NightlyAttempt = { runId: number; attempt: number; runUrl: string; runStatus: string };
 type WindowsReading =
@@ -297,10 +291,10 @@ function nightlyRun(value: unknown): NightlyRun {
   const run = record(value);
   const url = typeof run?.html_url === "string" ? URL.parse(run.html_url) : null;
   if (run === undefined || !isId(run.id) || !isId(run.run_attempt) || typeof run.status !== "string" ||
-    typeof run.created_at !== "string" || !Number.isFinite(Date.parse(run.created_at)) || typeof run.head_branch !== "string" ||
+    typeof run.created_at !== "string" || !Number.isFinite(Date.parse(run.created_at)) || typeof run.head_sha !== "string" ||
     typeof run.event !== "string" || typeof run.display_title !== "string" || url?.protocol !== "https:") throw new Error("invalid nightly run");
   return { id: run.id, run_attempt: run.run_attempt, status: run.status, created_at: run.created_at,
-    head_branch: run.head_branch, event: run.event, display_title: run.display_title, html_url: url.href };
+    head_sha: run.head_sha, event: run.event, display_title: run.display_title, html_url: url.href };
 }
 
 function apiList(raw: string, key: "workflow_runs" | "jobs", label: string): unknown[] {
@@ -316,11 +310,11 @@ function windowsJob(raw: string, run: NightlyAttempt): WindowsReading {
     const job = record(value);
     if (job === undefined || typeof job.name !== "string") throw new Error("invalid nightly job");
     return job;
-  }).filter((job) => job.name === RESTART_JOB);
+  }).filter((job) => job.name === "windows");
   const job = jobs[0];
-  if (job === undefined) return { kind: "missing", ...run, error: `nightly run is ${run.runStatus} with no ${RESTART_JOB} job` };
+  if (job === undefined) return { kind: "missing", ...run, error: `nightly run is ${run.runStatus} with no windows job` };
   if (jobs.length !== 1 || !isId(job.id) || typeof job.status !== "string" ||
-    (typeof job.conclusion !== "string" && job.conclusion !== null)) throw new Error(`invalid ${RESTART_JOB} job`);
+    (typeof job.conclusion !== "string" && job.conclusion !== null)) throw new Error("invalid windows job");
   return { kind: "job", ...run, jobId: job.id, status: job.status, conclusion: job.conclusion };
 }
 
@@ -329,14 +323,16 @@ const errorMessage = (error: unknown): string => error instanceof Error ? error.
 export function readWindowsResult(target: string, api = gh): WindowsReading {
   let attempt: NightlyAttempt | undefined;
   try {
-    const runs = apiList(api(`${RESTART_ACTIONS}/workflows/${RESTART_WORKFLOW}/runs?event=workflow_dispatch&branch=main&per_page=100`), "workflow_runs", "nightly run list")
+    const runs = apiList(api(`${NIGHTLY_ACTIONS}/workflows/nightly.yml/runs?head_sha=${target}&per_page=100`), "workflow_runs", "nightly run list")
       .map(nightlyRun)
-      .filter((run) => run.event === "workflow_dispatch" && run.head_branch === "main" && run.display_title === `${RESTART_TITLE}${target}`)
+      .filter((run) => run.head_sha === target &&
+        ((run.event === "schedule" && run.display_title === "Nightly") ||
+          (run.event === "workflow_dispatch" && run.display_title === "Nightly Windows only")))
       .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id);
     for (const run of runs) {
       const { id: runId, run_attempt: runAttempt, status: runStatus } = run;
       attempt = { runId, attempt: runAttempt, runUrl: run.html_url, runStatus };
-      const reading = windowsJob(api(`${RESTART_ACTIONS}/runs/${String(runId)}/attempts/${String(runAttempt)}/jobs?per_page=100`), attempt);
+      const reading = windowsJob(api(`${NIGHTLY_ACTIONS}/runs/${String(runId)}/attempts/${String(runAttempt)}/jobs?per_page=100`), attempt);
       if (reading.kind !== "job" || reading.status !== "completed" || reading.conclusion !== "skipped") return reading;
     }
     return { kind: "missing", error: "no eligible nightly run" };

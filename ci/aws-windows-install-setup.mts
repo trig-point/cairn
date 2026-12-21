@@ -24,6 +24,7 @@ type Stack = { status: string; id: unknown; changedAt: unknown; outputs: Row[] |
 const groupPath = "orgs/trig-point/actions/runner-groups";
 const appPath = "orgs/trig-point/installations";
 const workflow = repo + "/.github/workflows/install-windows.yml@refs/heads/main";
+const repoName = repo.slice(repo.indexOf("/") + 1);
 const stackArgs = ["--stack-name", stack];
 const documentArgs = ["--name", document];
 const awsFlags = ["--region", windowsInstallImage.region, "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"];
@@ -403,7 +404,7 @@ async function checkAppScope({ gh, ask, print }: Guide, appId: string, installat
       verify(names.length === 1 && names[0] === repo, "GitHub App repository access");
       if (ownership.kind === "found") {
         print("Required App permissions are present.");
-        print("Only Cairn is selected.");
+        print("Only " + repoName + " is selected.");
         return;
       }
     }
@@ -412,7 +413,7 @@ async function checkAppScope({ gh, ask, print }: Guide, appId: string, installat
   print(appUrl);
   print(settings + "/installations");
   print("Confirm trig-point owns the App.");
-  print("Confirm only Cairn is selected.");
+  print("Confirm only " + repoName + " is selected.");
   if ((await ask("Type confirm to continue: ")).toLowerCase() !== "confirm") declined();
   print("GitHub App scope: confirmed by you.");
 }
@@ -500,7 +501,7 @@ async function setup(guide: Guide, terminal: Terminal, options: Options) {
     return { id, entry: await orgEntry(id, kind) };
   };
   const app = await choose(appIdName, "app", "Create or find the Windows Install GitHub App.", appUrl,
-    ["Set Administration to write and Actions to read.", "Install it on Cairn only and save a private key locally.", settings + "/installations"]);
+    ["Set Administration to write and Actions to read.", "Install it on " + repoName + " only and save a private key locally.", settings + "/installations"]);
   const permissions = app.entry?.permissions;
   verify(!!app.entry && record(app.entry.account) && app.entry.account.login === "trig-point"
     && app.entry.repository_selection === "selected" && app.entry.suspended_at === null
@@ -509,7 +510,7 @@ async function setup(guide: Guide, terminal: Terminal, options: Options) {
   await checkAppScope(guide, app.id, app.entry);
   const keyWritten = await setupAppKey(guide, terminal.fetchApp, app.id, options.keyFile);
   const group = await choose(groupIdName, "group", "Create or find the Windows Install runner group.", groupUrl,
-    ["Give Cairn access to the group.", "Allow only " + workflow + "."]);
+    ["Give " + repoName + " access to the group.", "Allow only " + workflow + "."]);
   verify(!!group.entry && group.entry.visibility === "selected" && group.entry.restricted_to_workflows === true
     && Array.isArray(group.entry.selected_workflows) && group.entry.selected_workflows.length === 1
     && group.entry.selected_workflows[0] === workflow, "Runner group workflow access");

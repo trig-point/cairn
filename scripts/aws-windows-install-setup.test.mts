@@ -182,6 +182,8 @@ void test("walks setup in order without printing the account or private key", as
   const { iss, iat, exp } = JSON.parse(Buffer.from(claims!, "base64url").toString()) as { iss: string; iat: number; exp: number };
   assert.deepEqual([iss, exp - iat], ["89", 120]);
   assert.equal(fake.lines.at(-1), "Route prerequisites ready.");
+  assert.ok(["Install it on cairn-install-ops only and save a private key locally.", "Only cairn-install-ops is selected.",
+    "Give cairn-install-ops access to the group."].every(line => fake.lines.includes(line)));
 });
 void test("create-stack carries the repository and owner IDs read from GitHub", async () => {
   const fake = fixture();
