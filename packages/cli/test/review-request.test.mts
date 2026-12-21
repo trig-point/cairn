@@ -376,3 +376,34 @@ void test("every paid reply without a settled cost prints unknown, and known 0 o
     "run in progress": undecided, "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
   });
 });
+void test("a subscription request under a caller's operation ID prints unknown cost without a receipt, and a minted ID known 0 only where nothing was claimed", async () => {
+  const cases = {
+    busy: { kind: "judge-unavailable", reason: "busy" },
+    "run in progress": { kind: "judge", result: { ok: true, status: "noop", runStatus: "claimed", judgeRunId: "run", message: "Claimed",
+      costUsd: null, costStatus: "unknown" } },
+    "round completed by its run": { kind: "judge", result: { ok: true, status: "noop", runStatus: "completed", judgeRunId: "run",
+      message: "Done", costUsd: 0.0123, costStatus: "known", published: 0, queued: 2, suppressRecommended: 0 } },
+  } as const;
+  const printedCost = async (reply: object, operationId: string | undefined) => {
+    const output: string[] = [];
+    await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+      write: value => output.push(value), warn: () => undefined, dispatch: () => assert.fail("Judge reached generic dispatch"),
+      judgeUnenrolled: () => Promise.resolve(false), judge: request => Promise.resolve({ ...reply, invocationId: request.invocationId }) as never,
+    });
+    const printed = JSON.parse(output[0] ?? "{}") as { costUsd?: unknown; costStatus?: unknown };
+    return [printed.costUsd, printed.costStatus];
+  };
+  const observed: [string, unknown][] = [];
+  for (const [name, reply] of Object.entries(cases)) {
+    observed.push([name, { callerId: await printedCost(reply, "subscription-cost"), freshId: await printedCost(reply, undefined) }]);
+  }
+  // Written from the contract: a caller's ID may follow an earlier paid request under the same ID, whatever this request asks for.
+  // A named run's cost comes from that run, so a run in progress is unknown and a completed one prints what it recorded.
+  const unknown = [null, "unknown"];
+  assert.deepEqual(Object.fromEntries(observed), {
+    busy: { callerId: unknown, freshId: [0, "known"] },
+    "run in progress": { callerId: unknown, freshId: unknown },
+    "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
+  });
+});

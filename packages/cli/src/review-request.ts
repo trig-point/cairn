@@ -76,9 +76,9 @@ type ClaimDetail = { judgeRunId: string; roundKey: string };
 /** The cost of a failure this CLI writes itself, with no backing receipt. */
 type UnsentCost = (code: string) => JudgeReportedCost;
 
-/** A skip, a subscription round or an ID this CLI minted cannot follow an earlier spend; a caller's paid operation ID can. */
-function unsentCost(paid: boolean, callerOperationId: boolean): UnsentCost {
-  return code => paid && callerOperationId ? paidFailureCost(code, undefined) : noJudgeSpend;
+/** An ID this CLI minted cannot follow an earlier spend; a caller's operation ID can, whatever this request asks for. */
+function unsentCost(callerOperationId: boolean): UnsentCost {
+  return code => callerOperationId ? paidFailureCost(code, undefined) : noJudgeSpend;
 }
 
 /** Every failure names its cost: `noJudgeSpend` only where this request provably claimed nothing. */
@@ -130,7 +130,7 @@ function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: strin
   const outcome = reply.result;
   if (outcome.status === "noop" && reply.receipt === undefined) {
     const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey };
-    const cost = paid ? namedRunCost(outcome) : noJudgeSpend;
+    const cost = skip ? noJudgeSpend : namedRunCost(outcome);
     return outcome.runStatus === "completed"
       ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, cost, claim)
       : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, cost, claim);
@@ -150,7 +150,7 @@ type JudgeArguments = Extract<ReturnType<typeof judgeRoundInput.safeParse>, { su
 function prepareJudgeRequest(io: RequestIO, input: JudgeArguments, invocationId: string, callerOperationId: boolean) {
   const skip = input.skip === true;
   const credentialRef = skip ? undefined : io.judgeCredentialRef;
-  const unsent = unsentCost(credentialRef !== undefined, callerOperationId);
+  const unsent = unsentCost(callerOperationId);
   if (credentialRef !== undefined && !isJudgeCredentialReference(credentialRef)) {
     return writeJudgeFailure(io, "JUDGE_CREDENTIAL_UNAVAILABLE", `Judge credential handoff is invalid. ${handoffAdvice}`, unsent);
   }
@@ -185,7 +185,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
   const input = judgeRoundInput.safeParse(operation.arguments);
   const callerOperationId = operation.operationId !== undefined;
   if (!input.success) {
-    return writeJudgeFailure(io, "BAD_INPUT", input.error.message, unsentCost(io.judgeCredentialRef !== undefined, callerOperationId));
+    return writeJudgeFailure(io, "BAD_INPUT", input.error.message, unsentCost(callerOperationId));
   }
   const invocationId = operation.operationId ?? randomUUID();
   const unconfirmed = () => refusal(io, { kind: "delivery-unconfirmed", operationId: invocationId }, 3);

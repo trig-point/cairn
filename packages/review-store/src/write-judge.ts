@@ -6,7 +6,7 @@ import {
   judgeClaimReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey,
   type JudgeClaimReply, type JudgeCompletionDetails, type JudgeRecordedRound,
   type JudgeTerminalReceipt, type JudgeWriteRequest,
-  type JudgeOwner,
+  type JudgeOwner, judgeGrantTooLarge,
 } from "@cairn/contract/judge-history";
 import { ReviewHistoryError, type JudgeClock } from "./history-path.ts";
 import { checkJudgeOwner, judgeLeaseMilliseconds, judgeRefusal, ownerDefinition, ownerTable, ownerTableExists } from "./judge-owner.ts";
@@ -79,7 +79,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
     const { judgeRunId, status, message, costUsd, costStatus, costUnavailable } = active;
     const receipt = reply.parse({ ...tag, ok: true, status: "noop", operationId, roundKey,
       run: { judgeRunId, status, stale: false, message, costUsd, costStatus, costUnavailable } });
-    return receiptFits(request, receipt) ? receipt : judgeRefusal("JUDGE_GRANT_TOO_LARGE", "Judge grant exceeds the reply limit");
+    return receiptFits(request, receipt) ? receipt : judgeRefusal(judgeGrantTooLarge, "Judge grant exceeds the reply limit");
   }
   const snapshot = readSnapshot(database, roundKey);
   if (!snapshot) return judgeRefusal("JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found");
@@ -89,7 +89,7 @@ function claim(database: DatabaseSync, callerNodeId: string, request: Claim, clo
   const receipt = reply.parse({ ...tag, ...(tagged ? { identity: subscriptionJudgeIdentity } : {}), ok: true, status: "claimed", operationId, judgeRunId,
     round: snapshot });
   if (!decodeReceipt(request, receipt)) throw new ReviewHistoryError("invalid-row", "Invalid recorded judge round identity");
-  if (!receiptFits(request, receipt)) return judgeRefusal("JUDGE_GRANT_TOO_LARGE", "Judge grant exceeds the reply limit");
+  if (!receiptFits(request, receipt)) return judgeRefusal(judgeGrantTooLarge, "Judge grant exceeds the reply limit");
   if (!exists) database.exec(ownerDefinition);
   // The legacy unique index counts an expired claimed row until it is abandoned.
   database.prepare(`UPDATE main.review_judge_run SET status = 'failed', failure_code = 'abandoned', updated_at = ?,
