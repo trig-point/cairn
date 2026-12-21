@@ -20,6 +20,7 @@ await test("probe directory check retains the missing-home reason", async () => 
     { state: "unknown", reason: "Home directory missing." });
 });
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const TEST = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
@@ -164,7 +165,7 @@ await test("Windows final runtime opts into EOF cancellation", TEST, async conte
   const world = await fixture(context);
   await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
   await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(report()))});`);
-  const environment = { ...world.context.environment, SystemRoot: process.env.SystemRoot ?? "C:\\Windows" };
+  const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
   const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
   assert.equal((await runtime.plane(new AbortController().signal)).ok, true);
 });

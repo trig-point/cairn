@@ -13,6 +13,7 @@ import { launchdSidecarCommand } from "./support/launchd-sidecar-host.mts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { fakeTaskScheduler } from "./support/windows-member-fixture.mts";
 import { SteppedClock } from "./support/setup-clock.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 const RUNNING_OUTPUT = readFileSync(new URL("fixtures/launchd/host-install-running.txt", import.meta.url), "utf8");
 export const fixtureNodeProgram = process.platform === "win32" ? process.execPath.slice(2).replaceAll("\\", "/") : process.execPath;
 export const fixtureInstallPlatform = process.platform === "win32" ? "win32" : "darwin";
@@ -228,7 +229,7 @@ export async function prepareHostFixture(context: InstallContext) {
   const configured: InstallContext = {
     ...context, print: (line) => output.push(line), warn: (line) => warnings.push(line), stdoutIsTerminal: false,
     environment: scheduler === undefined ? context.environment : { ...context.environment,
-      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+      PATH: process.env.PATH, ...windowsChildVariables(process.env), WINDIR: process.env.WINDIR,
       ProgramData: process.env.ProgramData, LOCALAPPDATA: context.environment.LOCALAPPDATA ?? join(context.repositoryRoot, "local-app-data"), APPDATA: process.env.APPDATA,
       USERPROFILE: context.environment.HOME,
       TEMP: context.environment.HOME, TMP: context.environment.HOME },

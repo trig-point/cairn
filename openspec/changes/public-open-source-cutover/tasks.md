@@ -41,7 +41,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
 - [ ] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
 - [ ] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
-- [ ] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
+- [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
+- [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
 
 ## 4. Contributor testing documentation
 
@@ -82,9 +83,10 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.6", "ticket": "CAI-6369", "noPr": null, "dependsOn": ["3.3", "3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6370", "noPr": null, "dependsOn": ["3.5", "3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6371", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
-    { "task": "3.9", "ticket": "CAI-6343", "noPr": null, "dependsOn": ["3.7", "3.8", "3.11"], "complexity": "standard", "gate": "none" },
+    { "task": "3.9", "ticket": "CAI-6343", "noPr": null, "dependsOn": ["3.7", "3.8", "3.11", "3.12"], "complexity": "standard", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6390", "noPr": null, "dependsOn": ["3.8"], "complexity": "standard", "gate": "none" },
+    { "task": "3.12", "ticket": "CAI-6393", "noPr": null, "dependsOn": ["3.7"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
