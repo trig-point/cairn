@@ -2,7 +2,7 @@ import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
-import { REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, type GatedRead } from "./tracked-work-limits.ts";
+import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
 
@@ -28,17 +28,24 @@ const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const GITHUB_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u;
 
 export type SendReport = Readonly<{ owner: string; aliases: number; cost: number | null; remaining: number | null; limit: number | null; resetsAt: number | null }>;
+type PrRole = "merge" | "pr-status";
 /**
- * `terminal` is true for a PR observed in any state but open: it needs no read while its evidence stays current.
+ * `terminal` means this role needs no further read while its evidence stays current.
  * `sent` is false when no GitHub call carried the PR, so a failure with it unset says nothing about GitHub.
  */
-type MergeRead = Readonly<{ result: RefreshResult<"merge">; terminal: boolean; sent: boolean }>;
+type PrRead<Role extends PrRole> = Readonly<{ result: RefreshResult<Role>; terminal: boolean; sent: boolean }>;
 /** `reads` has one entry per asked PR, keyed by `refKey`; a PR that was not sent comes back failed, never missing. */
-export type MergeReads = Readonly<{ reads: ReadonlyMap<string, MergeRead>; sends: readonly SendReport[] }>;
+type PrReads<Role extends PrRole> = Readonly<{ reads: ReadonlyMap<string, PrRead<Role>>; sends: readonly SendReport[] }>;
+export type MergeReads = PrReads<"merge">;
+type PrQuery<Role extends PrRole> = Readonly<{
+  role: Role;
+  parse: (pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date) => RefreshResult<Role>;
+  terminal: (result: RefreshResult<Role>) => boolean;
+}>;
 
 /**
- * A read sends at most as many calls as the request timeout fits into `refreshIntervalMs`, the poll interval one read must
- * stay inside. A getter is asked at each read, so the bound follows connections added or removed while the reader runs.
+ * The request timeout bounds the number of sends per read. Merge and keel use refreshIntervalMs, and PR status uses its
+ * own polling interval. The refresh interval getter follows connections added or removed while the reader runs.
  */
 export type GitHubMergeReaderOptions = Readonly<{
   access: (owner: string) => Promise<OwnerAccess>;
@@ -56,7 +63,7 @@ export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boo
 /** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
 type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number }>;
 /** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
-type Spend = { points: number; resetsAt: number | null };
+type Spend = { points: number; resetsAt: number | null; status: boolean };
 /** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
 type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
 export type AccessDecision = Readonly<{ kind: "allowed" }> | Exclude<Resolved, { kind: "ready" }>;
@@ -104,7 +111,15 @@ export class GitHubMergeReader {
    * A `knownWindowOnly` read never sends the call that learns an owner's points window, checked when each chunk is about to go.
    */
   readMerges(refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly = false): Promise<MergeReads> {
-    const run = this.#tail.then(() => this.#run(refs, signal, knownWindowOnly));
+    return this.#readPrs({ role: "merge", parse: interpretMerge, terminal: isTerminal }, refs, signal, knownWindowOnly);
+  }
+
+  readPrStatuses(refs: readonly ExternalRef[], signal: AbortSignal): Promise<PrReads<"pr-status">> {
+    return this.#readPrs({ role: "pr-status", parse: interpretStatus, terminal: (result) => result.outcome === "read" && result.snapshot.state === "merged" }, refs, signal, false);
+  }
+
+  #readPrs<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
+    const run = this.#tail.then(() => this.#run(query, refs, signal, knownWindowOnly));
     this.#tail = run.catch(() => undefined);
     return settledOnAbort(run, signal, () => ({ reads: new Map(refs.map((ref) => [refKey(ref), { result: failed("aborted", this.#now()), terminal: false, sent: false }])), sends: [] }));
   }
@@ -144,8 +159,8 @@ export class GitHubMergeReader {
     return { result: interpretKeel(source, data.repository, errors, readAt), record: true };
   }
 
-  async #run(refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<MergeReads> {
-    const reads = new Map<string, MergeRead>();
+  async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
+    const reads = new Map<string, PrRead<Role>>();
     const sends: SendReport[] = [];
     const fail = (ref: ExternalRef, reason: string): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent: false });
     const lookup = this.#lookup();
@@ -162,7 +177,7 @@ export class GitHubMergeReader {
       }
       owners.set(owner, state);
       const { gated, access } = state;
-      const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0));
+      const refusal = this.#gateFor(owner).admit(gated, () => signal.aborted ? "aborted" : knownWindowOnly && !this.#windowKnown(owner) ? "points-window-unknown" : this.#overBudget(owner, sent, sentToOwner.get(owner) ?? 0, query.role === "pr-status"));
       if (refusal !== null || access.kind !== "ready") {
         // A retry that could not proceed leaves the first read's failure.
         for (const target of chunk) if (!reads.has(refKey(target.ref))) fail(target.ref, refusal ?? GITHUB_NO_ACCESS);
@@ -171,7 +186,7 @@ export class GitHubMergeReader {
       }
       sent++;
       sentToOwner.set(owner, (sentToOwner.get(owner) ?? 0) + 1);
-      const report = await this.#sendChunk(owner, access, gated, chunk, signal, reads);
+      const report = await this.#sendChunk(query, owner, access, gated, chunk, signal, reads);
       if (report !== null) sends.push(report);
       await this.#queueRetries(queues, chunk, reads, lookup, signal, null);
     }
@@ -206,13 +221,13 @@ export class GitHubMergeReader {
   }
 
   /** Sends one chunk, records its points, and stores each PR's outcome in `reads`. */
-  async #sendChunk(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, reads: Map<string, MergeRead>): Promise<SendReport | null> {
-    const outcome = await this.#metered(owner, () => this.#send(owner, access, gated, chunk, signal));
+  async #sendChunk<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, reads: Map<string, PrRead<Role>>): Promise<SendReport | null> {
+    const outcome = await this.#metered(owner, () => this.#send(query, owner, access, gated, chunk, signal), query.role === "pr-status");
     for (const target of chunk) {
       const result = outcome.results.get(refKey(target.ref)) ?? failed("no-outcome", this.#now());
       this.#learnMove(target, result, access.generation);
       if (reads.has(refKey(target.ref)) && !supersedes(result)) continue;
-      reads.set(refKey(target.ref), { result, terminal: isTerminal(result), sent: true });
+      reads.set(refKey(target.ref), { result, terminal: query.terminal(result), sent: true });
     }
     return outcome.report;
   }
@@ -228,7 +243,7 @@ export class GitHubMergeReader {
     return target;
   }
 
-  #learnMove(target: Target, result: RefreshResult<"merge">, generation: string): void {
+  #learnMove(target: Target, result: RefreshResult<PrRole>, generation: string): void {
     const key = `${target.origin}/${target.repository}`;
     if (target.owner !== target.origin && (result.outcome === "read" || result.outcome === "absent")) this.#moves.set(key, { owner: target.owner, generation });
     // Only a failure under the learned owner means the move is gone; the move already accounts for the URL owner failing.
@@ -236,13 +251,13 @@ export class GitHubMergeReader {
   }
 
   /** A refusal stops only its owner; retries continue to the next ready owner unless the whole read is stopped. */
-  async #queueRetries(queues: Map<string, Target[]>, chunk: readonly Target[], reads: ReadonlyMap<string, MergeRead>, lookup: Lookup, signal: AbortSignal, refusal: string | null): Promise<void> {
+  async #queueRetries(queues: Map<string, Target[]>, chunk: readonly Target[], reads: ReadonlyMap<string, PrRead<PrRole>>, lookup: Lookup, signal: AbortSignal, refusal: string | null): Promise<void> {
     if (refusal === "aborted" || refusal === "request-budget") return;
     for (const retry of await this.#retries(chunk, reads, lookup, signal)) enqueue(queues, retry);
   }
 
   /** For each PR whose repository its owner's token could not see, the same PR aimed at the next ready owner not yet asked. */
-  async #retries(chunk: readonly Target[], reads: ReadonlyMap<string, MergeRead>, lookup: Lookup, signal: AbortSignal): Promise<Target[]> {
+  async #retries(chunk: readonly Target[], reads: ReadonlyMap<string, PrRead<PrRole>>, lookup: Lookup, signal: AbortSignal): Promise<Target[]> {
     const retries: Target[] = [];
     if (signal.aborted) return retries;
     for (const target of chunk) {
@@ -259,8 +274,8 @@ export class GitHubMergeReader {
   }
 
   /** Runs one send and books its points against the owner's budget: the estimate while it runs, the measured cost after. */
-  async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>): Promise<Outcome> {
-    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null };
+  async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>, status = false): Promise<Outcome> {
+    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null, status };
     this.#spent.set(owner, [...this.#spent.get(owner) ?? [], spend]);
     const outcome = await send();
     if (outcome.report !== null) {
@@ -319,21 +334,24 @@ export class GitHubMergeReader {
     return window !== undefined && this.#now().getTime() < window.resetsAt;
   }
 
-  #overBudget(owner: string, sent: number, sentToOwner: number): string | null {
-    if (sent >= Math.max(1, Math.floor(this.#refreshIntervalMs() / REQUEST_TIMEOUT_MS))) return "request-budget";
+  #overBudget(owner: string, sent: number, sentToOwner: number, status = false): string | null {
+    const interval = status ? PR_STATUS_INTERVAL_MS : this.#refreshIntervalMs();
+    if (sent >= Math.max(1, Math.floor(interval / REQUEST_TIMEOUT_MS))) return "request-budget";
     const window = this.#hourlyPoints.get(owner);
     // A token's limit is known only from a reply, so a read sends one call per owner to learn it before it spends a share.
     if (window === undefined || this.#now().getTime() >= window.resetsAt) return sentToOwner === 0 ? null : "points-budget";
     const share = window.limit * this.#caps.pointsSharePercent / 100;
-    const spent = this.#recent(owner).reduce((total, spend) => total + spend.points, 0);
-    return spent + this.#estimate(owner) > share ? "points-budget" : null;
+    const recent = this.#recent(owner);
+    const cost = this.#estimate(owner);
+    if (recent.reduce((total, spend) => total + spend.points, cost) > share) return "points-budget";
+    return status && recent.reduce((total, spend) => total + (spend.status ? spend.points : 0), cost) > share * STATUS_POINTS_SHARE ? "points-budget" : null;
   }
 
-  async #send(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<"merge">>; report: SendReport | null }>> {
-    const posted = await this.#post(owner, access, gated, { query: queryFor(chunk.length), variables: variablesFor(chunk[0]!.origin, chunk), aliases: chunk.length }, signal);
+  async #send<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<Role>>; report: SendReport | null }>> {
+    const posted = await this.#post(owner, access, gated, { query: queryFor(chunk.length, query.role), variables: variablesFor(chunk[0]!.origin, chunk), aliases: chunk.length }, signal);
     if ("failure" in posted) return { results: new Map(chunk.map((target) => [refKey(target.ref), failed(posted.failure, this.#now())])), report: null };
     const { data, errors, report, readAt } = posted;
-    const answered = chunk.map((target, index) => [target, interpret(target, data[`pr${index}`], errors.filter((error) => Array.isArray(error.path) && error.path[0] === `pr${index}`), readAt)] as const);
+    const answered = chunk.map((target, index) => [target, interpret(query, target, data[`pr${index}`], errors.filter((error) => Array.isArray(error.path) && error.path[0] === `pr${index}`), readAt)] as const);
     const readable = this.#readable(owner, access.generation);
     for (const [, result] of answered) if (result.outcome === "read") readable.add(result.snapshot.repositoryRef.externalId);
     const results = new Map(answered.map(([target, result]) => [refKey(target.ref),
@@ -401,7 +419,7 @@ export class GitHubMergeReader {
 }
 
 /** A retry's answer replaces the first read's failure only when it settles the PR or names another owner for the repository. */
-function supersedes(result: RefreshResult<"merge">): boolean {
+function supersedes(result: RefreshResult<PrRole>): boolean {
   return result.outcome !== "failed" || result.failure === MISMATCH;
 }
 
@@ -451,14 +469,18 @@ function parseTarget(ref: ExternalRef, priority: number): Target | null {
   return number > GRAPHQL_INT_MAX ? null : { ref, owner, origin: owner, tried: [owner], repository, number, priority };
 }
 
-function queryFor(count: number): string {
+function queryFor(count: number, role: PrRole): string {
   const indexes = Array.from({ length: count }, (_, index) => index);
   const parameters = ["$owner: String!", ...indexes.flatMap((index) => [`$name${index}: String!`, `$number${index}: Int!`])];
+  const status = role === "pr-status";
+  const fields = status
+    ? "isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }"
+    : "title merged mergedAt closedAt mergeCommit { oid }";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner
-      pullRequest(number: $number${index}) { number title state merged mergedAt closedAt mergeCommit { oid } }
+      pullRequest(number: $number${index}) { number state ${fields} }
     }`);
-  return `query MergeReads(${parameters.join(", ")}) {
+  return `query ${status ? "PullRequestStatuses" : "MergeReads"}(${parameters.join(", ")}) {
     rateLimit { cost limit remaining resetAt }
     ${aliases.join("\n    ")}
   }`;
@@ -482,9 +504,9 @@ function variablesFor(queryOwner: string, chunk: readonly Target[]): Fields {
 }
 
 /** One alias's answer against its own request: repository, number, state and revision must all agree or the read fails. */
-function interpret(target: Target, entry: unknown, errors: readonly Fields[], readAt: Date): RefreshResult<"merge"> {
+function interpret<Role extends PrRole>(query: PrQuery<Role>, target: Target, entry: unknown, errors: readonly Fields[], readAt: Date): RefreshResult<Role> {
   const read = readAt.toISOString();
-  const fail = (reason: string): RefreshResult<"merge"> => ({ outcome: "failed", failure: reason, readAt: read });
+  const fail = (reason: string): Failure => failed(reason, readAt);
   const repository = record(entry);
   if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : UNREADABLE);
   const name = typeof repository.nameWithOwner === "string" ? repository.nameWithOwner.toLowerCase() : "";
@@ -494,14 +516,40 @@ function interpret(target: Target, entry: unknown, errors: readonly Fields[], re
     return missing ? { outcome: "absent", readAt: read, sourceChangedAt: null } : fail(errors.some(isForbidden) ? "forbidden" : "malformed-response");
   }
   const pull = record(repository.pullRequest);
-  if (pull === undefined || errors.length > 0) return fail("read-error");
+  if (pull === undefined || (query.role === "merge" && errors.length > 0)) return fail("read-error");
   if (pull.number !== target.number) return fail("number-mismatch");
-  const state = pullState(pull, { connectionId: target.ref.connectionId, externalId: name });
-  if (typeof state === "string") return fail(state);
+  return query.parse(pull, { connectionId: target.ref.connectionId, externalId: name }, errors, readAt);
+}
+
+function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date): RefreshResult<"merge"> {
+  if (errors.length > 0) return failed("read-error", readAt);
+  const state = pullState(pull, repositoryRef);
+  if (typeof state === "string") return failed(state, readAt);
   // The title is display only: one that fails validation is left out and the merge evidence stands.
   const titled = sourceSnapshotSchemas.merge.safeParse({ ...state.snapshot as object, ...pull.title === undefined ? {} : { title: pull.title } });
   const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(state.snapshot);
-  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: read, sourceChangedAt: state.changedAt } : fail("malformed-response");
+  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);
+}
+
+function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date): RefreshResult<"pr-status"> {
+  const rollupError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" &&
+    error.path[2] === "commits" && error.path[6] === "statusCheckRollup";
+  if (errors.some((error) => !rollupError(error))) return failed(errors.some(isForbidden) ? "forbidden" : "read-error", readAt);
+  const nodes = record(pull.commits)?.nodes;
+  const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
+  if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
+  const rollup = head?.statusCheckRollup;
+  const status = record(rollup)?.state;
+  let checks = "unknown";
+  if (head?.oid === pull.headRefOid && errors.length === 0) {
+    if (rollup === null) checks = "none";
+    else if (status === "PENDING" || status === "EXPECTED") checks = "pending";
+    else if (status === "FAILURE" || status === "ERROR") checks = "failed";
+    else if (status === "SUCCESS") checks = "passed";
+  }
+  const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
+  const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks });
+  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
 }
 
 /** The snapshot and GitHub's own time for it, or the failure reason when the fields disagree or the revision is missing. */

@@ -55,6 +55,16 @@ interface HarnessRow {
   readonly state: DriftState | null;
   readonly stateLabel: string | null;
   readonly note?: string;
+  readonly cli?: CliDetails;
+}
+
+type CliReading = HarnessReport["codex"];
+
+interface CliDetails {
+  readonly source: string;
+  readonly path: string | undefined;
+  readonly alternatesLabel: string;
+  readonly alternates: readonly { path: string; origin: string; version: string }[];
 }
 
 export interface HarnessView {
@@ -74,6 +84,26 @@ type Reading<Value> = Readonly<{ status: "read"; value: Value }> | Readonly<{ st
 function readingText<Value>(reading: Reading<Value> | undefined, text: (value: Value) => string): string {
   if (reading === undefined) return reasonLabel("not-reported");
   return reading.status === "read" ? text(reading.value) : reasonLabel(reading.reason);
+}
+
+export const COPY_ORIGIN = { pane: "Pane", service: "Service", both: "Pane and service" } as const;
+
+function cliDetails(reading: CliReading): CliDetails {
+  const { alternates, alternatesTruncated } = reading;
+  let alternatesLabel = "Other copies";
+  if (alternates === undefined) alternatesLabel = "Other copies: Not checked";
+  else if (alternatesTruncated !== undefined) alternatesLabel = `Other copies (${String(alternatesTruncated.total)} total)`;
+  else if (alternates.length === 0) alternatesLabel = "Other copies: None";
+  return {
+    source: reading.source === "pane" ? "Pane" : "Service reading",
+    path: reading.path,
+    alternatesLabel,
+    alternates: (alternates ?? []).map((copy) => ({
+      path: copy.path,
+      origin: COPY_ORIGIN[copy.origin],
+      version: readingText(copy.version, (value) => value.version),
+    })),
+  };
 }
 
 function revisionText(value: Readonly<{ commit: string; dirty: boolean }>): string {
@@ -118,7 +148,7 @@ function tooltipValue(field: DriftField, report: HarnessReport): string {
 
 const RELATION_TO_HOST: Partial<Record<DriftState, string>> = { behind: "behind the host", differs: "differs from the host" };
 
-/** A service-sourced reading keeps its compared state on the page; showing the source is CAI-6218. */
+/** The source appears separately so the version comparison stays visible. */
 function shownReason(entry: DriftEntry): string | undefined {
   return entry.reason === "service-sourced" ? undefined : entry.reason;
 }
@@ -135,14 +165,25 @@ export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | 
   const driftOf = (field: DriftField): DriftEntry => status?.drift[field] ?? NOT_REPORTED;
   const rows: HarnessRow[] = DRIFT_FIELDS.map((field) => {
     const entry = driftOf(field);
+    const cli = field === "claudeCode" || field === "codex" ? report?.[field] : undefined;
     return {
       label: HARNESS_FIELD_LABELS[field],
       value: fieldValue(field, report),
       state: entry.state,
       stateLabel: shownReason(entry) === undefined ? HARNESS_STATE_LABELS[entry.state] : reasonLabel(entry.reason),
       ...(field === "codex" ? { note: CODEX_CONFIG_NOTE } : {}),
+      ...(cli === undefined ? {} : { cli: cliDetails(cli) }),
     };
   });
+  if (report?.muse !== undefined) {
+    rows.push({
+      label: "Muse",
+      value: readingText(report.muse, (value) => value.version),
+      state: null,
+      stateLabel: null,
+      cli: cliDetails(report.muse),
+    });
+  }
   const routingUnknown = report === null || report.routing.claude.status === "unknown" || report.routing.codex.status === "unknown";
   rows.push({
     label: ROUTING_LABEL,

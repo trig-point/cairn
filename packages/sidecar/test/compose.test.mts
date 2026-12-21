@@ -6,6 +6,7 @@ import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 import {
   NO_CORPUS_CONFIGURED_MESSAGE,
   PROTOCOL_VERSION_MAX,
@@ -165,11 +166,13 @@ void test("the composed lane count serves unknown to direct loopback GETs only",
   const socketAddress = socketFixtureAddress(process.platform);
   const daemon = new CompositionFeedServer(socketAddress.socketPath, { respondToAgentList: false });
   context.after(() => daemon.close());
+  let composed: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+  context.after(() => composed?.close());
+  await useTemporaryStateHome(context);
   await daemon.ready();
-  const sidecar = await composeSidecar(compositionConfig(socketAddress), {
+  const sidecar = composed = await composeSidecar(compositionConfig(socketAddress), {
     readPushChecks: () => Promise.resolve({ count: 0, unavailable: null }),
   });
-  context.after(() => sidecar.close());
   await daemon.waitForRequest("agent.list");
   const url = `http://127.0.0.1:${sidecar.address.port}/lane-counts?live`;
   const local = await fetch(url);
@@ -254,7 +257,8 @@ async function readUntilWebSocketMessage(
   }
 }
 
-void test("composeSidecar wires an injected pane source and releases it on connection close", async () => {
+void test("composeSidecar wires an injected pane source and releases it on connection close", async (context) => {
+  await useTemporaryStateHome(context);
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-compose-injected-pane-test-"));
   const socketAddress = socketFixtureAddress(process.platform);
   const socketPath = socketAddress.socketPath;
@@ -351,7 +355,8 @@ void test("composeSidecar wires an injected pane source and releases it on conne
   }
 });
 
-void test("composeSidecar with no corpus configured serves the fleet and answers every corpus request no-corpus", async () => {
+void test("composeSidecar with no corpus configured serves the fleet and answers every corpus request no-corpus", async (context) => {
+  await useTemporaryStateHome(context);
   const socketAddress = socketFixtureAddress(process.platform);
   const feedHarness = new CompositionFeedServer(socketAddress.socketPath);
   await feedHarness.ready();
@@ -425,6 +430,7 @@ void test("composeSidecar with no corpus configured serves the fleet and answers
 });
 
 void test("browser machine names persist, fall back on clear and preserve a revocation after the fleet seals", async context => {
+  await useTemporaryStateHome(context);
   const directory = await mkdtemp(join(tmpdir(), "cairn-machine-name-"));
   const credentialPath = join(directory, "credential.json"), statePath = join(directory, "fleet.json");
   const store = new DurableRevocationStore({ statePath, lockPath: resolveFleetStateLockPath(statePath) });
@@ -533,6 +539,7 @@ void test("browser machine names persist, fall back on clear and preserve a revo
 });
 
 void test("a configured Linear connection opens the tracked-work store on a sidecar with no fleet uplink", async (context) => {
+  await useTemporaryStateHome(context);
   const directory = await mkdtemp(join(tmpdir(), "cairn-compose-tracked-work-"));
   const opened: { daemon?: CompositionFeedServer; sidecar?: Awaited<ReturnType<typeof composeSidecar>> } = {};
   // Windows cannot delete the store file while the sidecar holds it open, so close first.

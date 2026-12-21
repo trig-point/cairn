@@ -2018,7 +2018,7 @@ void test("pinned Claude resume preserves Windows PATH with the private GitHub l
 });
 
 void test("pinned Claude resume seeds workspace trust only inside the spawn root", async (context) => {
-  const homeDirectory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-resume-trust-")));
+  const homeDirectory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-resume-trust-")));
   const stores: StartAttempts[] = [];
   context.after(() => {
     for (const store of stores) store.close();
