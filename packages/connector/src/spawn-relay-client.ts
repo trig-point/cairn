@@ -3,11 +3,19 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { MAX_LANE_ATTEMPTS_REPLY_BYTES, githubTokenResultSchema, laneAttemptsResultSchema } from "@cairn/contract/fleet";
+import { MAX_LANE_ATTEMPTS_REPLY_BYTES, githubTokenResultSchema, laneAttemptsResultSchema, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { parseMachineCredential } from "@cairn/contract/machine-credential";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withNativeFileHelper } from "@cairn/host-service/native-file";
 import { authenticateLocalServer, deriveLaneStartKey, readLocalLine } from "./local-socket.ts";
 
+export const LANE_CANARY_NAME = "cairn-lane-canary";
+export const LANE_CANARY_FOLDER = `.${LANE_CANARY_NAME}`;
+export type StartOnlyReply = Extract<SpawnRelayReply, { outcome: "start-only" }>;
+
+export function startOnlyFailure(stage: string, code: string, dispatch = "not dispatched"): StartOnlyReply {
+  return { relay: 1, outcome: "start-only", ok: false, closed: dispatch === "not dispatched", stage, code, dispatch,
+    ...(code === "start-only-unsupported" ? { message: "Upgrade Cairn on the host" } : {}) };
+}
 export const SPAWN_READINESS_REQUEST = "spawn.readiness";
 export type SpawnReadiness = Readonly<{ ready: true } | { ready: false; reason: string }>;
 

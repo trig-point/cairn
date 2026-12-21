@@ -229,6 +229,7 @@ export { PublicationJobReader } from "./corpus/publication-job.ts";
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
+export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
 export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
 export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
 

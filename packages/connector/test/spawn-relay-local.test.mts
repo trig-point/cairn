@@ -21,6 +21,33 @@ const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 const secret = "test-machine-secret";
 const request = { relay: 1 as const, nodeId: "other", name: "lane", kind: "claude" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "CANARY-PRIVATE-PROMPT" };
 
+void test("an older local connector receives only the readiness probe", options, async () => {
+  for (const destroy of [false, true]) await expectOldConnectorRefusal(destroy);
+});
+
+async function expectOldConnectorRefusal(destroy: boolean) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-"));
+  const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const heard = Promise.withResolvers<unknown>();
+  const server = createServer(socket => {
+    void authenticateLocalClient(socket, key).then(() => readLocalLine(socket, 1024)).then(line => {
+      heard.resolve(JSON.parse(line));
+      if (destroy) socket.destroy();
+      else socket.end();
+    }, error => { heard.reject(error); socket.destroy(); });
+  });
+  server.listen(path);
+  await once(server, "listening");
+  try {
+    const { firstPrompt, ...target } = request;
+    void firstPrompt;
+    const receipt = await requestSpawnRelay(path, key, { ...target, startOnly: true, requestId: "caller", keepOpen: false });
+    assert.deepEqual(await heard.promise, { type: "lane.canary.ready" });
+    assert.partialDeepStrictEqual(receipt, { outcome: "start-only", code: "start-only-unsupported", dispatch: "not dispatched" });
+  } finally { server.close(); await once(server, "close"); await rm(root, { recursive: true }); }
+}
+
 type StartupFixture = {
   namedPipe?: boolean;
   corruptIdentities?: boolean;
@@ -160,7 +187,7 @@ void test("mutual authentication carries one real socket request and refuses a w
     assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), request), { relay: 1, outcome: "refused", code: "unknown-machine" });
     assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: {} }),
       { relay: 1, outcome: "refused", code: "profile-missing" });
-    assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: { identity: "malformed" } }),
+    assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: { identity: "malformed" as const } }),
       { relay: 1, outcome: "refused", code: "profile-malformed" });
     await assert.rejects(requestSpawnRelay(path, deriveLaneStartKey("wrong"), request), /local-auth-server-proof/);
     assert.deepEqual(seen, [request]);
@@ -187,7 +214,7 @@ void test("the local relay sends a director replay in the original CLI role form
   try {
     const reply = await requestSpawnRelay(path, key, { ...request, nodeId: undefined, placement: {
       mode: "explicit", nodeId: request.nodeId, version: "1", startId: "22222222-2222-4222-8222-222222222222",
-    } });
+    } } as const);
     assert.equal(reply.outcome, "placement");
     assert.equal(reply.status, "replay");
     assert.deepEqual([reply.result?.role, reply.result?.parentAgentId, reply.result?.parentRef], ["orchestrator", null, undefined]);

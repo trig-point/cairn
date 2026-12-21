@@ -1426,6 +1426,7 @@ export async function composeSidecar(
     fenceReadinessClock: options.fenceReadinessClock,
   });
   uplink?.useSpawnRelay(new SpawnRelay({ spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+    canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
   }));
