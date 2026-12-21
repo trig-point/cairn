@@ -1,0 +1,89 @@
+# Tasks
+
+Each checkbox tracks one ticket in the Public open-source cutover program.
+
+## 1. Public builds and hosted install checks
+
+- [x] 1.1 Publish `build-<sha>` tarballs to GitHub Releases without requiring Cloudflare R2
+- [x] 1.2 Add free nightly ephemeral install and uninstall check on GitHub-hosted `macos-latest` and `windows-latest`
+- [x] 1.3 Fix setup `cloudflared` download 403 when GitHub's anonymous API limit is exhausted on a shared IP
+- [ ] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
+- [ ] 1.5 Fix macOS `cairn uninstall` leaving setup services running after a `--cli-only` install followed by `cairn setup`
+
+## 2. Hosted CI speed and green `windows-latest`
+
+- [x] 2.1 Open public PRs ready so free CI and the round-1 review panel run in tandem
+- [x] 2.2 Cap Linux PR test concurrency to runner CPUs
+- [x] 2.3 Add test-runner sharding (`CAIRN_TEST_SHARD`) and per-step budget reporting
+- [x] 2.4 Shard the `windows-latest` CI job into parallel shards and drop the no-op Defender step
+- [x] 2.5 Give sidecar compose tests an explicit state home when `HOME` is unset on Windows
+- [x] 2.6 Give ten more sidecar composition test files an explicit state home with `HOME` unset
+- [x] 2.7 Fix two connector test files when `TEMP` uses an 8.3 short path
+- [ ] 2.8 Diagnose and fix the remaining `windows-latest` test failures until a full-workspace Windows run passes
+- [ ] 2.9 Preserve the machine's inherited `PSModuleAnalysisCachePath` under the test process guard
+- [ ] 2.10 On Windows, create the corpus staging folder owned by the user when run elevated
+- [ ] 2.11 On Windows, accept `BUILTIN\Administrators` owner as this account when the process token is elevated
+- [ ] 2.12 On Windows, handle 8.3 short paths and long paths consistently in private-folder checks
+- [ ] 2.13 On Windows, release the sidecar fleet-state lock and lane store when startup fails
+- [ ] 2.14 On Windows, refuse a corpus file owned by Administrators when non-elevated
+- [ ] 2.15 On Windows, launch System32 PowerShell explicitly instead of bare `powershell.exe`
+- [ ] 2.16 On Windows with `HOME` unset, fix the gateway key folder test case
+
+## 3. Private replica install-ops migration
+
+- [ ] 3.1 Re-home real-reboot and Cloudflare Tunnel replica install runs into private `trig-point/cairn-install-ops`
+- [x] 3.2 Parameterize install-run tooling with repository and workflow path inputs
+- [x] 3.3 Initialize private `trig-point/cairn-install-ops` with README and the three called install workflows
+- [ ] 3.4 Update replica install tooling to read builds from public GitHub Releases and run from a private repository
+- [ ] 3.5 Add the `installed-product` workflow to private `trig-point/cairn-install-ops`
+- [ ] 3.6 Add the `install-runs` workflow to private `trig-point/cairn-install-ops`
+- [ ] 3.7 Add nightly replica jobs, route checks, and watcher silence check to private `trig-point/cairn-install-ops`
+- [ ] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
+- [ ] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
+- [ ] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
+
+## 4. Contributor testing documentation
+
+- [ ] 4.1 Document testing infrastructure, PR vs nightly split, CI trigger rules, and per-package test coverage in `docs/TESTING.md`
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "CAI-6326", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.2", "ticket": "CAI-6327", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-6359", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-6353", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none" },
+    { "task": "1.5", "ticket": "CAI-6375", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-6329", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-6334", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-6335", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-6336", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-6337", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-6355", "noPr": null, "dependsOn": ["2.5"], "complexity": "standard", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-6356", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.8", "ticket": "CAI-6255", "noPr": null, "dependsOn": ["2.4", "2.9", "2.11", "2.12", "2.13"], "complexity": "standard", "gate": "none" },
+    { "task": "2.9", "ticket": "CAI-6365", "noPr": null, "dependsOn": ["2.4"], "complexity": "standard", "gate": "none" },
+    { "task": "2.10", "ticket": "CAI-6254", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.11", "ticket": "CAI-6340", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.12", "ticket": "CAI-6345", "noPr": null, "dependsOn": ["2.11"], "complexity": "standard", "gate": "none" },
+    { "task": "2.13", "ticket": "CAI-6354", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.14", "ticket": "CAI-6351", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.15", "ticket": "CAI-6352", "noPr": null, "dependsOn": ["2.11"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.16", "ticket": "CAI-6378", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6328", "noPr": "OPS", "dependsOn": ["3.9", "3.10"], "complexity": "standard", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6341", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-6342", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "3.4", "ticket": "CAI-6367", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "3.5", "ticket": "CAI-6368", "noPr": null, "dependsOn": ["3.3", "3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-6369", "noPr": null, "dependsOn": ["3.3", "3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.7", "ticket": "CAI-6370", "noPr": null, "dependsOn": ["3.5", "3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-6371", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
+    { "task": "3.9", "ticket": "CAI-6343", "noPr": null, "dependsOn": ["3.7", "3.8"], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+  ]
+}
+```
