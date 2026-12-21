@@ -12,7 +12,7 @@ import { isMainModule } from "./main-module.mts";
  * writes a per-package results table. CI's Windows job uses it so a hung suite costs one row
  * instead of the whole report (CAI-1982).
  *
- *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--budget-minutes 20] [--exclude <package>]... [--allow-empty]
+ *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--budget-minutes 20] [--exclude <package> | --only <package>]... [--allow-empty]
  *   node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
  *
  * Exits 1 when a package fails, times out, misses the shared deadline, or counts no tests in test mode.
@@ -35,8 +35,8 @@ export type RunPackage = (packageName: string, started: number) => Promise<RunOu
 const NONEXISTENT_COMMAND = "<NONEXISTENT>";
 const OUTPUT_TAIL_CHARACTERS = 65_536;
 
-/** Packages with a real command for the task in turbo's --dry=json selection, sorted. */
-export function packagesFromSelection(selectionJson: string, task: string, excluded: ReadonlySet<string>): readonly string[] {
+/** Packages with a real command for the task in turbo's --dry=json selection, sorted. A name in `only` that is not one of them throws. */
+export function packagesFromSelection(selectionJson: string, task: string, excluded: ReadonlySet<string>, only: ReadonlySet<string> = new Set()): readonly string[] {
   const selection = JSON.parse(selectionJson) as { tasks?: unknown };
   if (!Array.isArray(selection.tasks)) throw new Error("the selection has no tasks list");
   const packages = new Set<string>();
@@ -46,7 +46,9 @@ export function packagesFromSelection(selectionJson: string, task: string, exclu
     }
     if (entry.task === task && entry.command !== NONEXISTENT_COMMAND && !excluded.has(entry.package)) packages.add(entry.package);
   }
-  return [...packages].sort();
+  const missing = [...only].filter(name => !packages.has(name));
+  if (missing.length > 0) throw new Error(`--only names no ${task} task in the selection: ${missing.join(", ")}`);
+  return [...(only.size > 0 ? only : packages)].sort();
 }
 
 const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, "gu");
@@ -273,8 +275,12 @@ export async function reportPackages(launches: ReadonlyMap<string, Launch>, task
 
 type Arguments = Readonly<
   { touchedNightlyOnly: true; budgetMinutes: number }
-  | { touchedNightlyOnly: false; ceilingMinutes: number; budgetMinutes: number | undefined; task: string; selection: string; excluded: ReadonlySet<string>; allowEmpty: boolean }
+  | { touchedNightlyOnly: false; ceilingMinutes: number; budgetMinutes: number | undefined; task: string; selection: string; excluded: ReadonlySet<string>; only: ReadonlySet<string>; allowEmpty: boolean }
 >;
+
+function assertOneFilter(only: ReadonlySet<string>, excluded: ReadonlySet<string>): void {
+  if (only.size > 0 && excluded.size > 0) throw new Error("usage: --only and --exclude cannot be combined");
+}
 
 export function parseArguments(argv: readonly string[]): Arguments {
   let task: string | undefined;
@@ -284,6 +290,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
   let allowEmpty = false;
   let touchedNightlyOnly = false;
   const excluded = new Set<string>();
+  const only = new Set<string>();
   let index = 0;
   while (index < argv.length) {
     const flag = argv[index];
@@ -304,11 +311,12 @@ export function parseArguments(argv: readonly string[]): Arguments {
     else if (flag === "--ceiling-minutes" && /^[1-9]\d*$/u.test(value)) ceilingMinutes = Number(value);
     else if (flag === "--budget-minutes" && /^[1-9]\d*$/u.test(value) && Number(value) * 60_000 <= 2_147_483_647) budgetMinutes = Number(value);
     else if (flag === "--exclude") excluded.add(value);
+    else if (flag === "--only") only.add(value);
     else throw new Error(`unknown or malformed argument ${String(flag)} ${value}`);
     index += 2;
   }
   if (touchedNightlyOnly) {
-    if (budgetMinutes === undefined || ceilingMinutes !== undefined || task !== undefined || selection !== undefined || allowEmpty || excluded.size > 0) {
+    if (budgetMinutes === undefined || ceilingMinutes !== undefined || task !== undefined || selection !== undefined || allowEmpty || excluded.size > 0 || only.size > 0) {
       throw new Error("usage: --touched-nightly-only --budget-minutes <positive integer>");
     }
     return { touchedNightlyOnly, budgetMinutes };
@@ -316,7 +324,8 @@ export function parseArguments(argv: readonly string[]): Arguments {
   if (task === undefined || selection === undefined || ceilingMinutes === undefined) {
     throw new Error("--task, --selection and --ceiling-minutes are required");
   }
-  return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, allowEmpty };
+  assertOneFilter(only, excluded);
+  return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, only, allowEmpty };
 }
 
 async function packageLaunches(parsed: Arguments): Promise<Map<string, Launch>> {
@@ -327,7 +336,7 @@ async function packageLaunches(parsed: Arguments): Promise<Map<string, Launch>> 
       ...launch, env: { ...launch.env, CAIRN_TEST_FILE_PROGRESS_SCOPE: TOUCHED_NIGHTLY_PROGRESS_SCOPE },
     }]));
   }
-  const packages = packagesFromSelection(await readFile(parsed.selection, "utf8"), parsed.task, parsed.excluded);
+  const packages = packagesFromSelection(await readFile(parsed.selection, "utf8"), parsed.task, parsed.excluded, parsed.only);
   return new Map(packages.map(name => [name, {
     // pnpm is a .cmd shim on Windows, which Node starts only through a shell.
     command: "pnpm", args: ["--filter", name, "run", parsed.task], shell: process.platform === "win32",

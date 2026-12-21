@@ -135,7 +135,7 @@ The macOS job does not filter by package. It typechecks every package and tests 
 | | Every ready PR | Nightly only |
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
-| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package, 100 minute step, then the nightly-only list one test file at a time (55 minute step) and the gateway supervisor tests |
+| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package, listed nightly-only files included, in twelve parallel legs with a 20 minute test step each; one leg also runs the gateway supervisor tests |
 | Windows connector restart | Not run | `windows-restart`, scheduled runs only, on a self-hosted Windows test machine |
 | macOS package tests | Every package, only when a macOS path is touched, 7 minutes per package | Every package, 10 minutes per package |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
@@ -143,7 +143,9 @@ The macOS job does not filter by package. It typechecks every package and tests 
 | Architecture model | Not run | `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`, in the `checks` job |
 | Installs | Not run | Install runs and the hosted install check |
 
-Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass (and `windows-restart` on scheduled runs). Run it by hand with `windows-only` to run only the Windows job, or with `journey-tag` set to `smoke` or `regression`.
+Nightly starts with a `select` job. A scheduled or manual run is skipped when the last completed Nightly run on that branch passed on the same commit, so an idle main is not retested. `nightly-result` fails if `windows`, `macos`, `checks` or `journeys` did not pass (and `windows-restart` on scheduled runs). Run it by hand with `windows-only` to run only the Windows legs, or with `journey-tag` set to `smoke` or `regression`.
+
+The nightly Windows tests run in the `windows-legs` matrix, listed as `windows (<leg>)`: six shards of `@cairn/cli`, two each of `@cairn/sidecar` and `@cairn/connector`, one for `@cairn/corpus-core` with `@cairn/review-store`, and `rest`. `rest` is defined by exclusion, so a new package runs there. `@cairn/web` and `@cairn/journeys` run in no leg, and nightly Windows runs no typecheck. The `windows` job runs no tests: it fails unless every leg passed, and it is the job the release deploy gate and the timing report read.
 
 ### `ci/nightly-only.json`
 
@@ -153,7 +155,7 @@ What the list changes depends on the platform:
 
 - On Linux and macOS, a PR runs these files like any other test, in the job named by `prCheck`.
 - On the Windows PR job, `CAIRN_TEST_SELECTION=pr` removes them from each package's run.
-- In the nightly Windows job, the "Run listed package test files" step runs only these files, one at a time.
+- In the nightly Windows legs, each file runs with the rest of its package, at the normal concurrency.
 
 A PR pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for that shard's Install, build and touched-test steps.
 

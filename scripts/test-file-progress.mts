@@ -210,16 +210,21 @@ function readRecord(path: string): TestFileProgress | string {
 }
 
 /** Packages whose selected test task attaches this reporter, read from turbo's --dry=json selection. */
-export function expectedPackagesFromSelection(selectionFile: string, excluded: ReadonlySet<string> = new Set()): readonly string[] {
+export function expectedPackagesFromSelection(selectionFile: string, excluded: ReadonlySet<string> = new Set(), only: ReadonlySet<string> = new Set()): readonly string[] {
   const selection = JSON.parse(readFileSync(selectionFile, "utf8")) as { tasks?: unknown };
   if (!Array.isArray(selection.tasks)) throw new Error(`${selectionFile} has no tasks list`);
   const packages = new Set<string>();
+  const tested = new Set<string>();
   for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown }[]) {
     if (typeof task.task !== "string" || typeof task.package !== "string" || typeof task.command !== "string") {
       throw new Error(`${selectionFile} has a task without task, package and command strings`);
     }
-    if (task.task === "test" && task.command.includes("scripts/test-file-progress.mts") && !excluded.has(task.package)) packages.add(task.package);
+    if (task.task !== "test" || task.command === "<NONEXISTENT>") continue;
+    tested.add(task.package);
+    if (task.command.includes("scripts/test-file-progress.mts") && !excluded.has(task.package) && (only.size === 0 || only.has(task.package))) packages.add(task.package);
   }
+  const missing = [...only].filter(name => !tested.has(name));
+  if (missing.length > 0) throw new Error(`--only names no test task in ${selectionFile}: ${missing.join(", ")}`);
   return [...packages].sort();
 }
 
@@ -276,6 +281,7 @@ async function main(): Promise<number> {
   const argumentsList = process.argv.slice(2);
   let selectionFile: string | undefined;
   const excluded = new Set<string>();
+  const only = new Set<string>();
   let validArguments = true;
   for (let index = 0; index < argumentsList.length; index += 2) {
     const flag = argumentsList[index];
@@ -286,20 +292,21 @@ async function main(): Promise<number> {
     }
     if (flag === "--selection" && selectionFile === undefined) selectionFile = value;
     else if (flag === "--exclude") excluded.add(value);
+    else if (flag === "--only") only.add(value);
     else validArguments = false;
   }
   if (runnerTemp === undefined) {
     process.stderr.write("RUNNER_TEMP is not set; there is no test file progress to report.\n");
     return 1;
   }
-  if (!validArguments || selectionFile === undefined) {
-    process.stderr.write("Usage: test-file-progress.mts --selection <turbo --dry=json file> [--exclude <package>]...\n");
+  if (!validArguments || selectionFile === undefined || (only.size > 0 && excluded.size > 0)) {
+    process.stderr.write("Usage: test-file-progress.mts --selection <turbo --dry=json file> [--exclude <package> | --only <package>]...\n");
     return 64;
   }
   let expectedPackages: readonly string[] = [];
   let selectionFailed = false;
   try {
-    expectedPackages = expectedPackagesFromSelection(selectionFile, excluded);
+    expectedPackages = expectedPackagesFromSelection(selectionFile, excluded, only);
   } catch (error) {
     process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
     selectionFailed = true;
