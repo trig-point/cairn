@@ -1236,6 +1236,7 @@ void test("management starts reserve one slot and keep it after an uncertain del
     let connector: FleetConnector | undefined;
     let browser: BrowserSocket | undefined;
     let competingBrowser: BrowserSocket | undefined;
+    let memberStartSettled = false;
     const pending = Promise.withResolvers<void>();
     const boot = async () => {
       sidecar = await composeSidecar(world, config, { allowManagementRoles: true,
@@ -1243,14 +1244,15 @@ void test("management starts reserve one slot and keep it after an uncertain del
       connector = localActionConnector(world, roster, undefined, undefined, undefined, undefined, deliver => {
         if (role === "member") deliver(); else pending.resolve();
       },
-      undefined, {}, scenario === "readiness-refused" ? (text, send) => {
+      undefined, {}, (text, send) => {
         const frame = parseConnectorFrame(text);
-        if (frame.type === "connector.action.reply" && frame.action === "pane.readiness")
+        if (role === "member" && frame.type === "connector.action.reply" && frame.action === "agent.start") memberStartSettled = true;
+        if (scenario === "readiness-refused" && frame.type === "connector.action.reply" && frame.action === "pane.readiness")
           send(serializeFrame({ ...frame, outcome: "refused", reason: { code: "not-found" } }));
-        else if (frame.type === "connector.action.reply" && frame.action === "pane.occupancy")
+        else if (scenario === "readiness-refused" && frame.type === "connector.action.reply" && frame.action === "pane.occupancy")
           send(serializeFrame({ ...frame, outcome: "ok", result: { status: "occupied" } }));
         else send();
-      } : undefined, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
+      }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
       connector.start();
       browser = await openBrowser(sidecar.address.port, "management", protocols);
       competingBrowser = await openBrowser(sidecar.address.port, "competing-management", protocols);
@@ -1258,10 +1260,15 @@ void test("management starts reserve one slot and keep it after an uncertain del
         "management connector is ready");
     };
     const stop = async () => {
-      if (competingBrowser?.socket.readyState === WebSocket.OPEN) await competingBrowser.close();
-      if (browser?.socket.readyState === WebSocket.OPEN) await browser.close();
-      await connector?.stop();
-      await sidecar?.close();
+      try {
+        try {
+          if (competingBrowser?.socket.readyState === WebSocket.OPEN) await competingBrowser.close();
+        } finally {
+          if (browser?.socket.readyState === WebSocket.OPEN) await browser.close();
+        }
+      } finally {
+        try { await connector?.stop(); } finally { await sidecar?.close(); }
+      }
     };
     const send = (client: BrowserSocket, name: string) => client.socket.send(JSON.stringify({ type: "agent.spawn", requestId: name,
       nodeId: REMOTE_NODE_ID, name, kind: "codex", workingDirectory: ".", parentAgentId: null }));
@@ -1289,9 +1296,11 @@ void test("management starts reserve one slot and keep it after an uncertain del
         return;
       }
       if (role === "member") {
-        await waitForCondition(() => daemon.requestsFor("agent.start").length > 0
-          || browser?.messages.some(frame => settlesSpawn(frame, "management-first")) === true, "member dispatch");
+        // The daemon can see the request while the connector still owns its start journal.
+        await waitForCondition(() => memberStartSettled
+          || browser?.messages.some(frame => settlesSpawn(frame, "management-first")) === true, "member start settlement");
         assert.equal(daemon.requestsFor("agent.start").length, 1, scenario);
+        assert.equal(memberStartSettled, true, scenario);
         return;
       }
       if (scenario === "unavailable" || scenario === "management-store-failed") {
@@ -1313,8 +1322,7 @@ void test("management starts reserve one slot and keep it after an uncertain del
           { phase: "uncertain", held: 1 });
       } finally { reader.close(); }
     } finally {
-      await stop();
-      await daemon.close();
+      try { await stop(); } finally { await daemon.close(); }
     }
   });
 });
@@ -1644,10 +1652,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
             pane_id: "selected-pane", role: "lane", agent_session: { ...tuple, value: "named-lane-session" } }]),
         ],
         paneText: CODEX_EMPTY_PROMPT_SCREEN,
-        promptPaneText: CODEX_EMPTY_PROMPT_SCREEN.replace(
-          "13.13 cell 2 case 2. Reply with only this word: CASE2-MACCODEX-2250",
-          `Relay proof brief DONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`,
-        ),
+        startWorkingOnPrompt: true,
         startAgent: agent => ({ ...agent, agent_session: tuple, agent_status: "idle", interactive_ready: true }),
       });
       register(() => daemon.close());
@@ -1903,6 +1908,12 @@ void test("managed resume recovery waits for a matching provider session across 
           await enroll(1);
           assert.equal(reading()?.launchCredits.length, 1);
           assert.deepEqual(await reply("recorded"), { ...recovered, requestId: "recorded" });
+          browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "reopened-launch" }));
+          publish({ ...agent, agent_session: tuple, cwd: world.root });
+          const resumed = () => browser.messages.find(frame => frame.type === "agent.state"
+            && frame.cairnAgentId === keptId && frame.cwd === world.root);
+          await waitForCondition(() => resumed() !== undefined, "the kept ID after reopening the plane");
+          assert.partialDeepStrictEqual(resumed(), { harness: "codex", launchSource: "requested" });
         } else {
           assert.deepEqual(recovered, { type: "agent.spawn.placement", requestId: "recovered", status: "replay", nodeId: LOCAL_NODE_ID });
         }

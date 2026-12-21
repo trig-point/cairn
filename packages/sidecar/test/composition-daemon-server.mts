@@ -17,7 +17,7 @@ export class CompositionFeedServer {
   private readonly protocol: number;
   private agentStartBusyCount: number;
   private paneText: string;
-  private readonly promptPaneText: string | undefined;
+  private readonly startWorkingOnPrompt: boolean;
   private sockets = new Set<Socket>();
   private eventSockets = new Set<Socket>();
   private requests: Array<{ id: string; method: string; params?: Record<string, unknown> }> = [];
@@ -30,7 +30,7 @@ export class CompositionFeedServer {
       panes?: readonly Record<string, unknown>[];
       protocol?: number;
       paneText?: string;
-      promptPaneText?: string;
+      startWorkingOnPrompt?: boolean;
       agentStartBusyCount?: number;
       startAgent?: (agent: Record<string, unknown>) => Record<string, unknown>;
       replyToStart?: (send: () => void, drop: () => void) => void;
@@ -42,7 +42,7 @@ export class CompositionFeedServer {
     this.protocol = options.protocol ?? 20;
     this.agentStartBusyCount = options.agentStartBusyCount ?? 0;
     this.paneText = options.paneText ?? "composition pane";
-    this.promptPaneText = options.promptPaneText;
+    this.startWorkingOnPrompt = options.startWorkingOnPrompt ?? false;
     this.server = createServer((socket) => {
       this.sockets.add(socket);
       socket.on("error", () => undefined);
@@ -299,9 +299,13 @@ export class CompositionFeedServer {
       }));
       return { type: "agent_started", agent: launched };
     }
-    if (request.method === "agent.prompt" && this.promptPaneText !== undefined) {
-      this.paneText = this.promptPaneText;
-      return { type: "agent_prompted" };
+    if (request.method === "agent.prompt" && this.startWorkingOnPrompt) {
+      const agent = this.agents.find(agent => agent.pane_id === request.params?.target);
+      if (agent !== undefined) {
+        agent.agent_status = "working";
+        this.emitEvent({ event: "pane.agent_status_changed",
+          data: { pane_id: agent.pane_id, workspace_id: agent.workspace_id, agent_status: agent.agent_status } });
+      }
     }
     const deliveredText = request.params?.text;
     if (typeof deliveredText === "string") {

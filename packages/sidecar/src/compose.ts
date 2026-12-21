@@ -2091,7 +2091,10 @@ export function composeRestartLaunches(reservations: LaneReservations | undefine
       if (bound !== true && target.management) {
         throw new ReservationRefused("Launch changed");
       }
-      return live => { store.withLaunchStore(false, launches => live ? launches.live(launch, paneId, terminalId) : launches.finish(launch)); };
+      return identity => {
+        store.withLaunchStore(false, launches => identity === undefined
+          ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
+      };
     },
   };
 }

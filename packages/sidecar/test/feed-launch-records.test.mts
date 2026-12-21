@@ -85,7 +85,7 @@ void test("a reopened launch record store reads the saved model and effort", (co
     { agentName: AGENT_NAME, harness: "codex", model: "saved-model", effort: "high" }));
   assert.equal(records.bind(launch, PANE_ID, "term_lane"), true);
   assert.equal(records.arm(launch, PANE_ID), true);
-  records.live(launch, PANE_ID, "term_lane");
+  records.live(launch, PANE_ID, "term_lane", null);
   writer.close();
   const reader = new DatabaseSync(databasePath);
   try {

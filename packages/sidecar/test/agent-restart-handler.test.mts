@@ -21,6 +21,8 @@ import type {
   RosterCompleteListener,
 } from "../src/feed/index.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { composeRestartLaunches } from "../src/compose.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { SerialDispatcher } from "../src/router/router.ts";
@@ -36,6 +38,7 @@ import {
   type RestartStep,
 } from "../src/restart/index.ts";
 import type { RestartEffect } from "../src/restart/journal.ts";
+import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
 import { PLAIN_SHELL_SCREEN, readPromptFixture } from "./feed-question-harness.mts";
 import { openUplinkSocket, startUplink } from "./connector-uplink-harness.mts";
@@ -203,10 +206,13 @@ class FakePort implements RestartPort {
     return Promise.resolve(this.typeStep);
   }
 
-  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect): Promise<RestartStep> {
+  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
+    beforeDispatch?: () => void): Promise<RestartStep> {
     if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
     this.calls.push({ write: "start", payload });
-    return Promise.resolve(effect?.admit() === false ? { kind: "refused", code: "not-authorized" } : this.startStep);
+    if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
+    beforeDispatch?.();
+    return Promise.resolve(this.startStep);
   }
 
   public writes(): readonly PortCall[] {
@@ -272,6 +278,7 @@ function world(options: Readonly<{
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
+  trackLaunch?: RestartHandlerOptions["trackLaunch"];
   onDiagnostic?: (error: unknown) => void;
 }> = {}) {
   const feed = new FakeFeed();
@@ -292,6 +299,7 @@ function world(options: Readonly<{
     ...(options.omitGeminiRoute ? {} : { geminiRouteFor: options.geminiRouteFor ?? (() => ({ route: "none" })) }),
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
+    ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     launchRecordFor: (_nodeId, _paneId, agentName) =>
@@ -882,8 +890,16 @@ void test("a switch reads the live permission mode before the launch stamp", asy
   }
 });
 
-void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async () => {
+void test("an agent Cairn never recorded gets a new ID and reports the flags its relaunch dropped", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "restarted-launch-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  let reservations = open();
+  context.after(() => {
+    try { reservations.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
   const target = world({
+    ...composeRestartLaunches(reservations, nodeId => ({ nodeId, generation: 1, management: false })),
     snapshot: agent({
       cairn_agent_id: null,
       cairn_agent_id_status: "none",
@@ -898,7 +914,11 @@ void test("an agent Cairn never recorded gets a new ID and reports the flags its
   assert.equal(start?.write === "start" ? start.payload.cairnAgentId : undefined, MINTED_AGENT_ID);
   target.port.screen = BYPASS_BOX;
   target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
-  assert.deepEqual(resultOf(await pending).droppedFlags, ["--add-dir", "other arguments"]);
+  assert.partialDeepStrictEqual(resultOf(await pending), { outcome: "restarted", droppedFlags: ["--add-dir", "other arguments"] });
+  reservations.close();
+  reservations = open();
+  assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(NODE_ID, 1, PANE, "scratch-lane", TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
 });
 
 void test("refusals that stop nothing", async (context) => {

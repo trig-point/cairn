@@ -94,24 +94,28 @@ export class Launches {
       .run(id, nodeId, generation);
   }
 
-  public live({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string): void {
-    this.#database.prepare(`UPDATE launches SET phase = 'live'
-      WHERE id = ? AND node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?
-        AND armed = 1 AND phase IN ('pending', 'uncertain')`).run(id, nodeId, generation, paneId, terminalId);
+  public live({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string, agentIdentity: string | null): void {
+    this.markLive(agentIdentity, "id = ? AND node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?",
+      id, nodeId, generation, paneId, terminalId);
   }
 
   public observe(nodeId: string, generation: number, agent: AgentStateMessage): void {
     if (agent.cairnAgentId == null || agent.cairnAgentIdStatus !== "bound") return;
-    this.#database.prepare(`UPDATE launches SET phase = 'live'
-      WHERE node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ? AND agent_identity = ?
-        AND excluded_occurrence IS NOT ? AND armed = 1 AND phase IN ('pending', 'uncertain')`)
-      .run(nodeId, generation, agent.paneId, agent.agentId, agent.cairnAgentId, agent.occurrenceId);
+    this.markLive(agent.cairnAgentId, `node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?
+      AND agent_identity = ? AND excluded_occurrence IS NOT ? AND phase IN ('pending', 'uncertain')`,
+      nodeId, generation, agent.paneId, agent.agentId, agent.cairnAgentId, agent.occurrenceId);
   }
 
-  public end({ id, nodeId, generation }: LaunchKey, paneId: string | null, clearSlot: boolean): boolean {
-    return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = CASE WHEN ? THEN 0 ELSE held END
+  private markLive(identity: string | null, match: string, ...bindings: (string | number)[]): void {
+    this.#database.prepare(`UPDATE launches SET phase = 'live', agent_identity = COALESCE(?, agent_identity)
+      WHERE armed = 1 AND phase <> 'ended' AND (${match}) AND (phase <> 'live' OR agent_identity IS NOT ?)`)
+      .run(identity, ...bindings, identity);
+  }
+
+  public end({ id, nodeId, generation }: LaunchKey, paneId: string | null): boolean {
+    return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = 0
       WHERE id = ? AND node_id = ? AND generation = ? AND pane_id IS ?`)
-      .run(Number(clearSlot), id, nodeId, generation, paneId).changes === 1;
+      .run(id, nodeId, generation, paneId).changes === 1;
   }
 
   public lookup(nodeId: string, generation: number, paneId: string, name: string, terminalId?: string,
