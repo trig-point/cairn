@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fetchPublished } from "../support/install-download.mts";
+import { ELEVATED_REFUSAL, followRedirects, hostedMachine, refusedElevated, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
+import { isInstallMachine } from "../support/install-stage-receipts.mts";
+
+const build = "b".repeat(40);
+const decisions = (platform: "macos" | "windows", state: PlanState, stages: DriverStage[]) =>
+  Object.fromEntries(stages.map(stage => { const decision = stageDecision(platform, stage, state); return [stage, decision.run ? "run" : decision.reason]; }));
+
+void test("hosted identities pass receipt validation and never carry RUNNER_NAME", () => {
+  const environment = { GITHUB_RUN_ID: "9001", GITHUB_RUN_ATTEMPT: "2", ImageOS: "macos15", ImageVersion: "20261207.0585", RUNNER_NAME: "GitHub Actions 1000000123" };
+  const machine = hostedMachine(environment, "macos", build);
+  assert.deepEqual(machine, { platform: "macos", run: "9001", attempt: "2", image: "github-hosted:macos15-20261207.0585", instance: "github-hosted:run-9001-2-macos", build });
+  assert.ok(isInstallMachine(machine));
+  assert.ok(!JSON.stringify(machine).includes("GitHub Actions"));
+  assert.throws(() => hostedMachine({ ...environment, ImageVersion: undefined }, "macos", build), /identity is incomplete/u);
+});
+
+void test("uninstall and the three checks run after a failed setup", () => {
+  const state: PlanState = { installStarted: true, guiDomain: true, outcomes: { fetch: "passed", install: "passed", setup: "failed" } };
+  assert.deepEqual(decisions("macos", state, ["health-local", "product-uninstall", "checks"]),
+    { "health-local": "setup did not pass", "product-uninstall": "run", checks: "run" });
+  assert.deepEqual(decisions("macos", { installStarted: true, outcomes: { fetch: "passed", install: "failed" } }, ["setup", "product-uninstall", "checks"]),
+    { setup: "install did not pass", "product-uninstall": "run", checks: "run" });
+  assert.deepEqual(decisions("macos", { installStarted: false, outcomes: { fetch: "failed" } }, ["install", "product-uninstall", "checks"]),
+    { install: "fetch did not pass", "product-uninstall": "install never started", checks: "install never started" });
+});
+
+void test("setup and health-local are not tested without a gui domain", () => {
+  const outcomes = { fetch: "passed", install: "passed" } as const;
+  assert.deepEqual(decisions("macos", { installStarted: true, guiDomain: false, outcomes }, ["setup", "health-local", "product-uninstall"]),
+    { setup: "no gui domain", "health-local": "no gui domain", "product-uninstall": "run" });
+  assert.deepEqual(decisions("macos", { installStarted: true, guiDomain: true, outcomes }, ["setup"]), { setup: "run" });
+});
+
+void test("on Windows every stage after the installer refusal is not tested on the elevated runner", () => {
+  const state: PlanState = { installStarted: false, outcomes: { fetch: "passed" } };
+  assert.deepEqual(decisions("windows", state, ["fetch", "installer-refusal", "install", "setup", "health-local", "product-uninstall", "checks"]), {
+    fetch: "run", "installer-refusal": "run", install: "elevated runner", setup: "elevated runner", "health-local": "elevated runner", "product-uninstall": "elevated runner", checks: "elevated runner" });
+  assert.deepEqual(decisions("windows", { installStarted: false, outcomes: { fetch: "failed" } }, ["installer-refusal"]), { "installer-refusal": "fetch did not pass" });
+});
+
+void test("the installer red control passes only on the elevated refusal", () => {
+  assert.equal(refusedElevated({ code: 1, output: `install.ps1 : ${ELEVATED_REFUSAL}\r\n` }), true);
+  assert.equal(refusedElevated({ code: 0, output: ELEVATED_REFUSAL }), false);
+  assert.equal(refusedElevated({ code: 1, output: "Extract the whole Cairn ZIP first." }), false);
+});
+
+void test("hosted downloads follow a release's https redirect", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "install-hosted-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const name = `cairn-bootstrap-${build}.tar.gz`, bytes = Buffer.from("bootstrap bytes");
+  const files = new Map<string, string | Buffer>([[name, bytes], [`${name}.sha256`, `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`]]);
+  const read = (url: URL) => Promise.resolve(url.hostname === "localhost"
+    ? new Response(null, { status: 302, headers: { location: `https://127.0.0.1/${url.pathname.split("/").at(-1)}` } })
+    : new Response(files.get(url.pathname.slice(1)) ?? null, { status: files.has(url.pathname.slice(1)) ? 200 : 404 }));
+  const root = await fetchPublished("bootstrap", { build, downloads: "https://localhost/releases/download" }, directory, followRedirects(read),
+    async (_archive, into) => { await mkdir(join(into, `cairn-bootstrap-${build}`)); });
+  assert.equal(root, join(directory, `bootstrap-${build}`, `cairn-bootstrap-${build}`));
+});
