@@ -369,7 +369,7 @@ for (const ruleCase of RULE_CASES) {
   });
 }
 
-void test("a model whose parents loop gets its problems back instead of hanging", () => {
+void test("a model whose parents loop gets its problems listed instead of an endless parent walk", () => {
   const model = variant((edited) => {
     boxIn(edited, "web-app").parent = "sidecar";
     boxIn(edited, "sidecar").parent = "web-app";

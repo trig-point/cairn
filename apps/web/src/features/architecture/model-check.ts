@@ -66,7 +66,7 @@ export function checkArchitectureModel(model: unknown, readFile: ArchitectureFil
     ...boxes.flatMap((box) => checkBox(box, index)),
     ...connections.flatMap((connection) => checkConnection(connection, index)),
     ...checkGroupMembership(boxes, levels),
-    // The level rule follows parents up to the top, which never ends on a loop; checkBox already reports one as a wrong parent kind.
+    // The level rule walks parents to the top, which never ends on a loop; checkBox already reports a loop as a wrong parent kind.
     ...(parentsLoop(index) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
     ...boxes.flatMap((box) => checkPointers(`box ${quoted(box.id)}`, box.pointers)),
     ...connections.flatMap((connection) => checkPointers(`connection ${quoted(connection.id)}`, connection.pointers)),
