@@ -55,6 +55,14 @@ export function credentialToken(value: string | undefined): string | undefined {
   return value && value.length <= MAX_TOKEN_BYTES && /^[A-Za-z0-9._~+/-]+=*$/u.test(value) ? value : undefined;
 }
 
+/** One stderr line naming the step and the error, with every credential value replaced. */
+export function ownerFailure(step: string, error: unknown, tokens: readonly string[]): string {
+  const code = error instanceof Error && "code" in error ? " " + String(error.code) : "";
+  const cause = error instanceof Error ? error.name + code + ": " + error.message : "a value that is not an error";
+  const line = `Review credential owner failed at ${step}: ${cause}`.split(/\r?\n/u)[0]!.slice(0, 400);
+  return tokens.reduce((text, token) => text.replaceAll(token, "[credential]"), line);
+}
+
 export function prepareOwnerCredential(
   directory: string, kind: CredentialKind, endpoint: URL, value: string, issuedAt = Date.now(),
   verifyReceipt: (receipt: string) => void = () => {},

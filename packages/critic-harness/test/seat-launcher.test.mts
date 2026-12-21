@@ -25,7 +25,7 @@ import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } 
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
-import { createCredentialDirectory, credentialOwnerRoot, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
@@ -2680,4 +2680,13 @@ void test("native judge refuses a drifting registry or launcher before releasing
     await assert.rejects(withNativeSubscriptionSeat(work, { command, fingerprint: digest, registryPath, profile: root }, 1,
       () => assert.fail("Released the judge before readiness")), { message });
   }
+});
+
+void test("the owner failure line names the step and the error, one line, with every credential value replaced", () => {
+  const spawnFailure = Object.assign(new Error("spawn C:\\work\\node.exe ENOENT\nsecond line"), { code: "ENOENT" });
+  assert.equal(ownerFailure("run consumer", spawnFailure, []), "Review credential owner failed at run consumer: Error ENOENT: spawn C:\\work\\node.exe ENOENT");
+  assert.equal(ownerFailure("publish credentials", new TypeError("bad value secret-one and secret-two"), ["secret-one", "secret-two"]),
+    "Review credential owner failed at publish credentials: TypeError: bad value [credential] and [credential]");
+  assert.equal(ownerFailure("start", "text", []), "Review credential owner failed at start: a value that is not an error");
+  assert.equal(ownerFailure("start", new Error("x".repeat(900)), []).length, 400);
 });

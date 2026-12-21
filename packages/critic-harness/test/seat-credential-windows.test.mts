@@ -103,6 +103,13 @@ void test("Windows consumer receives exactly the documented environment keys", w
   assert.deepEqual(JSON.parse(result.stdout), environmentKeys.toSorted());
 });
 
+void test("Windows owner failure names its step and error instead of a generic line", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node.exe"));
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at run consumer: Error ENOENT: spawn .*node\.exe ENOENT$/u);
+  assert.equal(result.stderr.includes(token), false);
+});
+
 void test("Windows owner refuses unsupported routes and shell consumers by name", windows, async context => {
   for (const [flags, child, reason] of [
     [["--judge-handoff", "--google", baseUrl], undefined, /--judge-handoff is unavailable on Windows/u],
