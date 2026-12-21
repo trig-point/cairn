@@ -32,7 +32,7 @@ function reading(overrides: Partial<Extract<KeyDescriptorReading, { kind: "read"
   };
 }
 
-void test("a key file is private only when this user owns it and no other account outside SYSTEM and Administrators is allowed in", () => {
+void test("a key file is private only when its owner counts as this account and no other account outside SYSTEM and Administrators is allowed in", () => {
   assert.equal(judgePrivateFile(reading()), true);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: USER, mask: 2032127 }, { type: 0, flags: 0, sid: SYSTEM, mask: 2032127 }, { type: 0, flags: 0, sid: ADMINISTRATORS, mask: 2032127 }] })), true);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: USER, mask: 2032127 }, { type: 1, flags: 0, sid: EVERYONE, mask: 1 }] })), true);
@@ -40,6 +40,10 @@ void test("a key file is private only when this user owns it and no other accoun
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: EVERYONE, mask: 1179785 }] })), false);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 9, flags: 0, sid: USER, mask: 1 }] })), false);
   assert.equal(judgePrivateFile(reading({ owner: OTHER })), false);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS, elevated: true })), true);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS, elevated: false })), false);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS })), false);
+  assert.equal(judgePrivateFile(reading({ owner: OTHER, elevated: true })), false);
   assert.equal(judgePrivateFile(reading({ daclNull: true })), false);
   assert.equal(judgePrivateFile(reading({ daclPresent: false })), false);
   assert.equal(judgePrivateFile(reading({ readable: false })), false);
@@ -140,13 +144,14 @@ void test("a key file's ACL is read through the descriptor script and judged; a 
   assert.equal(await privacy.fileIsPrivate(String.raw`D:\cairn\gateway-client-key`), false);
 });
 
-void test("signalled gateway ACL checks bypass a stalled shared PowerShell request", async () => {
+void test("signalled gateway ACL checks and the key write bypass a stalled shared PowerShell request", async () => {
   const privacy = powershellPrivacy();
   const path = String.raw`D:\cairn\gateway-keys`;
   const check = async (signal: AbortSignal) => withWindowsScriptSignal(signal, async () =>
-    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json")]);
+    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json"), await privacy.writePrivateFile(path + "\\gateway-key-temp", "key")]);
   const answer = (script: string): ToolRun => {
     const descriptor = { ...reading().descriptor, status: "read", reparse: false, directory: false, label: "none" };
+    if (script.includes("[IO.FileMode]::CreateNew")) return { exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify({ status: "secured", identity: "1:2:3" })}\n`, stderr: "" };
     return { exitCode: 0, stdout: framed(script.includes("# cairn-operation: key-acl") ? descriptor : { status: "private", private: true }), stderr: "" };
   };
   const controller = new AbortController();
@@ -157,8 +162,8 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     standalone.push(script);
     return Promise.resolve(answer(script));
   }, session: <Result,>(_args: readonly string[], work: (signal: AbortSignal) => Promise<Result>) => work(policySignal) };
-  assert.deepEqual(await withServiceCommandPolicy(policy, () => check(controller.signal)), [true, true]);
-  assert.equal(standalone.length, 2);
+  assert.deepEqual(await withServiceCommandPolicy(policy, () => check(controller.signal)), [true, true, true]);
+  assert.equal(standalone.length, 3);
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const transport = new EventEmitter();
@@ -177,10 +182,10 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     try {
       const result = check(controller.signal);
       const outcome = await Promise.race([result, new Promise(resolve => setImmediate(() => resolve("waiting on shared FIFO")))]);
-      assert.deepEqual(outcome, [true, true]);
-      assert.equal(standalone.length, 4);
+      assert.deepEqual(outcome, [true, true, true]);
+      assert.equal(standalone.length, 6);
       controller.abort();
-      assert.deepEqual(await check(controller.signal), [false, false]);
+      assert.deepEqual(await check(controller.signal), [false, false, false]);
       return await result;
     } finally {
       stdout.write(framed({ id: pendingId, exitCode: 0, stdout: framed({ status: "done" }), stderr: "" }));
@@ -188,7 +193,7 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     }
   }, { platform: "win32", startProcess: () =>
     Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") }) }));
-  assert.deepEqual(shared, [true, true]);
+  assert.deepEqual(shared, [true, true, true]);
 });
 
 void test("standalone gateway ACL checks without a caller signal cancel at sixty seconds", async context => {
@@ -212,5 +217,7 @@ void test("standalone gateway ACL checks without a caller signal cancel at sixty
     assert.equal(clock.now(), 60_000);
     assert.equal(await privacy.fileIsPrivate(String.raw`D:\cairn\gateway-keys\keys.json`), false);
     assert.equal(clock.now(), 120_000);
+    assert.equal(await privacy.writePrivateFile(String.raw`D:\cairn\gateway-keys\gateway-key-temp`, "key"), false);
+    assert.equal(clock.now(), 180_000);
   });
 });

@@ -240,9 +240,8 @@ malformed or truncated record MUST fail loudly rather than being skipped.
 - **THEN** no identity type or resolver signature changes
 
 ### Requirement: V1 does not support concurrent identity writes, and says so
-Every write to this store is downstream of one human's attention: a topic is created only on the operator's
-answer during placement, and every live observation requires an observable event in which the operator
-answered, corrected, asked, or authored. Seeding and the importer run are dropped (CAI-1162 was
+Every write to this store is downstream of one human's attention: placement and the host knowledge recorder may create a topic only after the operator confirms the new
+topic. Every live observation requires a confirmed observable event. Seeding and the importer run are dropped (CAI-1162 was
 cancelled on Dec 20); topics grow from use.
 
 **One human gates when a write starts, not how long the process runs.** the operator can start a long write
@@ -251,8 +250,8 @@ that two processes never overlap. The operational claim is narrower and is the o
 requirement makes: V1 does not ship overlapping writers, and **exclusive workflow execution is a
 stated precondition** of every appending caller rather than a property the store enforces.
 
-V1 therefore SHALL NOT implement interprocess locking, and SHALL state this limitation in writing
-rather than implying safety it does not provide.
+The identity store SHALL require caller exclusion. The host recorder holds one corpus write lock
+across all three stores.
 
 This is a deliberately narrow contract. Multiple MCP server processes do exist, eight were counted
 live on 2026-08-23, but a process that could write is not a writer. Building a locking protocol for a

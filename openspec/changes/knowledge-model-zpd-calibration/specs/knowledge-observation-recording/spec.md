@@ -28,14 +28,14 @@ identity parser does not have to understand observation events.
 ### Requirement: Observable event labels are closed claims
 Every observation MUST name one value from the closed `ObservableEvent` set: the operator answered a question,
 the operator corrected the assistant or another model, the operator asked what a term meant, the operator authored the artifact
-under discussion, the operator attested his own level, the operator applied the subject in unprompted reasoning, or the operator
-elaborated after a prompt. The assistant's own assessment that the operator displayed competence is NOT an
+under discussion, the operator attested his own level, the operator applied the subject in unprompted reasoning, the operator
+elaborated after a prompt, or the operator explicitly lowered his level. The assistant's own assessment that the operator displayed competence is NOT an
 admissible event.
 
 The event identifiers SHALL remain claims about observable acts, not stored judgments. The attestation
 event is `attested`; it records the operator stating his own level in a confirmed conversation, uses the
-`self-report` source kind, and is the calibration exit when its topic is still uncalibrated. Whichever
-comes first, an attestation or the first confirmed placement floor, is the topic's one calibration
+`self-report` source kind, and exits calibration only when it attests the topic itself and that topic is still uncalibrated. Whichever
+comes first, a topic-level attestation or the first confirmed placement floor, is the topic's one calibration
 exit. The unprompted reasoning event is
 `unprompted-reasoning`; it records the operator applying a concept to produce a design, inference, explanation,
 or tradeoff during a task whose primary purpose is not testing his knowledge of that concept. Agreement,
@@ -43,12 +43,13 @@ paraphrase, a requested definition, a quiz answer, and a bare claim to know the 
 A correction qualifies as unprompted reasoning only when it carries that generative application, not
 merely because it contradicts the assistant. The prompted elaboration event is
 `prompted-elaboration`; it records a generative answer after a prompt and is written by the quiz writer
-or the live observer.
+or the live observer. The `level-lowered` event records the operator's confirmed request to lower an
+existing topic or term-in-topic. Its source MUST be `self-report` and it never exits calibration.
 
 The event label records what the writer claims occurred. It does not verify that the named event
 occurred, so consumers MUST read it as a claim rather than as proof of provenance. The
-`observedLevel` field records the floor that the event is claimed to demonstrate, not a verdict about
-the subject's current state. Neither field is proof of provenance or of current knowledge.
+`observedLevel` field records the demonstrated floor, the term familiarity, or the stated ceiling for `level-lowered`.
+Neither field is proof of provenance or of current knowledge.
 
 The observation parser and `append` path MUST reject an unknown event value and the named
 `assistant-judgment` kind at runtime, not only through the TypeScript union. The log is data and the
@@ -66,9 +67,9 @@ union is erased at runtime.
 - **AND** no observation is appended against the topic itself
 
 #### Scenario: The operator attests his own level
-- **WHEN** the operator states his level for a subject in a conversation and confirms the proposed observation
+- **WHEN** the operator states his level for a topic in a conversation and confirms the proposed observation
 - **THEN** an observation is appended with the `attested` event and `self-report` source kind
-- **AND** that attestation is the calibration exit for its topic when the topic is still uncalibrated
+- **AND** a topic-level attestation exits calibration when its topic is still uncalibrated
 
 #### Scenario: The operator applies a concept without being tested
 - **WHEN** the operator applies a concept to produce a design, inference, explanation, or tradeoff during a task
@@ -135,11 +136,16 @@ field using the closed type appropriate to the observation, the observable event
 statement, a source kind from the closed set, the date, a minted `SourceId`, a reliability weight, and
 a `calibrationEra` flag. It MUST also carry a required `context` with a `kind` and a `reference`. A
 record missing any of these MUST be rejected at write time. The level field remains present on every
-observation. For a subject-level observation it records a `SubjectLevel` floor; for a term-familiarity
+observation. For a subject-level observation it records a `SubjectLevel` floor or, for `level-lowered`, a ceiling; for a term-familiarity
 observation it records a `TermFamiliarity` value.
 
 The context reference MUST name something with an identity of its own, independent of the observation:
-a conversation session, pull request, tracker issue, meeting, document, or calibration run. An opaque
+a conversation session, pull request, tracker issue, meeting, document, or calibration run. The `kind`
+MUST be one of the closed set `conversation-session`, `pull-request`, `tracker-issue`, `meeting`,
+`document` and `calibration-run`, and the `reference` MUST be a non-empty string with no leading or trailing whitespace. A context is
+identified by the pair of `kind` and `reference`, and a reference is scoped to its issuer: a session
+id within its tool, a pull request within its repository, an issue within its tracker, so a reference carries its issuer, such as a repository with a pull
+request number. An opaque
 value minted by the writer at will is not an acceptable reference, because that lets the writer decide
 what counts as a distinct context and moves the self-assessment problem down one level. A conversation
 is a valid context without a ticket or pull request: its session identifies the context, two turns in
@@ -149,6 +155,11 @@ happened. The CAI-1171 surface is not built and the log is empty, so adding this
 this spec revision and nothing else. Requiring an external anchor would make much of the operator's
 most valuable generative conversation evidence unrecordable.
 
+The store validates the context's shape. It cannot see where a reference came from, so a reference's
+independent identity is a precondition every writer MUST guarantee before it appends. A stored record
+without `context` is corrupt: loading it MUST fail loudly, and no compatibility layer reads the
+earlier shape.
+
 #### Scenario: Missing field
 - **WHEN** a record is submitted with any required field absent
 - **THEN** the write is rejected and no record is appended
@@ -157,9 +168,20 @@ most valuable generative conversation evidence unrecordable.
 - **WHEN** a record is submitted without its `context`, `kind`, or `reference`
 - **THEN** the write is rejected and no record is appended
 
+#### Scenario: A blank or padded reference
+- **WHEN** a record's context reference is empty, only whitespace, or has leading or trailing
+  whitespace
+- **THEN** the write is rejected and no record is appended
+
 #### Scenario: A context reference has independent identity
-- **WHEN** a writer supplies a context reference that it minted only for the observation
-- **THEN** the write is rejected because the reference does not identify an independent context
+- **WHEN** a writer has no independent context to cite and could only mint a reference for the
+  observation itself
+- **THEN** the writer does not append the observation
+- **AND** the store, which checks only the shape of `context`, is not relied on to catch it
+
+#### Scenario: A stored record from before context
+- **WHEN** the store loads a record that has no `context`
+- **THEN** the load fails with a corruption error, and the record is not read under the earlier shape
 
 #### Scenario: Conversation turns share a context
 - **WHEN** two observations are made in one conversation session and two more are made in separate
@@ -180,7 +202,7 @@ most valuable generative conversation evidence unrecordable.
 `TermFamiliarity` SHALL be a separate closed type with exactly `unknown` and `known`. It MUST NOT be
 represented as a `SubjectLevel`, and a subject level MUST NOT be used as term familiarity. Every
 writer and every reader MUST use these closed types rather than a bare string or number that creates a
-second scale at a call site. An observation's value is a demonstrated floor or term-familiarity claim;
+second scale at a call site. An observation's value is a demonstrated floor, a term-familiarity claim, or a stated level ceiling;
 it is not the subject's current estimate.
 
 #### Scenario: A writer uses an undefined level
@@ -196,21 +218,23 @@ it is not the subject's current estimate.
 - **THEN** its `observedLevel` uses `TermFamiliarity` with `unknown` or `known`
 - **AND** it is not coerced to `new`, `encountered`, `follows`, or `fluent`
 
-#### Scenario: An observed level is a demonstrated floor
-- **WHEN** a confirmed event is recorded with an `observedLevel`
+#### Scenario: Evidence states a floor
+- **WHEN** a confirmed subject-level event other than `level-lowered` is recorded with an `observedLevel`
 - **THEN** that field records the floor the event demonstrates
 - **AND** it is not read as the subject's current state
 
-### Requirement: Event kind caps the demonstrated floor
-On the `follow` axis, the observable event sets the highest floor that its observation may claim:
+### Requirement: Event kind caps the observation value
+On the `follow` axis, the observable event limits what its observation may claim. A lowering states an absolute
+`SubjectLevel` through `follows` and acts as a ceiling at its position in the log.
 
-| event | maximum demonstrated floor |
+| event | maximum observation value |
 |---|---|
 | The operator asked what a term meant | `unknown` term familiarity for that term only; no subject floor |
 | The operator answered a question | `encountered` |
 | The operator corrected the assistant or another model | `follows` |
 | The operator authored the artifact under discussion | `fluent` when the observation is not calibration-era |
-| The operator attested his own level | `fluent`; the attestation is also the calibration exit when its topic is still uncalibrated |
+| The operator attested his own level | `fluent`; a topic-level attestation exits calibration when the topic is still uncalibrated |
+| The operator explicitly lowered his level | Absolute stated ceiling through `follows` |
 | The operator applied the subject in unprompted reasoning | `follows` for one observation |
 | The operator elaborated after a prompt | `follows` |
 
@@ -316,11 +340,12 @@ conventions that each caller may follow differently.
 `self-report`, and `mined`. `ObservableEvent` SHALL be a separate closed union naming what happened:
 the operator answered a question, the operator corrected the assistant or another model, the operator asked what a term meant,
 the operator authored the artifact under discussion, the operator attested his own level, the operator applied the subject in
-unprompted reasoning, or the operator elaborated after a prompt.
+unprompted reasoning, the operator elaborated after a prompt, or the operator explicitly lowered his level.
 
 The write path SHALL derive and stamp `reliabilityWeight` from one exhaustiveness-checked table keyed
 by the full cross product of `(SourceKind, ObservableEvent)`. The table SHALL be total over that cross
-product and SHALL contain exactly eight supported pairs and twenty `unsupported` pairs. The support
+product of 32 cells and SHALL contain exactly nine supported pairs and 23 `unsupported` pairs.
+A hand-written totality test SHALL enumerate and verify all 32 entries independently of the table. The support
 matrix SHALL keep three questions separate: whether the source/event pair is grammatical, whether a
 named producer can write it today, and what ceiling the event has. A pair can be grammatical while
 unsupported because it has no producer today; a ceiling does not imply either grammar or a producer.
@@ -331,42 +356,47 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 | `live` | `corrected-model` | yes | live observer | `follows` | `live` position | |
 | `live` | `asked-term-meaning` | yes | live observer | `unknown` term familiarity only; no subject floor | `live` position | |
 | `live` | `authored-artifact` | yes | live observer | `fluent` when not calibration-era | `live` position | |
-| `live` | `attested` | yes | none for this pair; attestation uses `self-report` | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | No live-source producer is defined for an attestation. |
+| `live` | `attested` | yes | none for this pair; attestation uses `self-report` | `fluent`; topic-level attestation exits calibration if the topic is still uncalibrated | `unsupported` | No live-source producer is defined for an attestation. |
 | `live` | `unprompted-reasoning` | yes | live observer | `follows` for one observation | `live` position | |
 | `live` | `prompted-elaboration` | yes | quiz writer or live observer | `follows` | `live` position | |
+| `live` | `level-lowered` | no | none | stated ceiling through `follows` | `unsupported` | Only a confirmed self-report can lower a level. |
 | `authored-artifact` | `answered-question` | no | none | `encountered` | `unsupported` | An artifact cannot answer a question. |
 | `authored-artifact` | `corrected-model` | no | none | `follows` | `unsupported` | An artifact cannot correct a model. |
 | `authored-artifact` | `asked-term-meaning` | no | none | `unknown` term familiarity only; no subject floor | `unsupported` | An artifact cannot ask what a term means. |
 | `authored-artifact` | `authored-artifact` | yes | none until a later task names one; the importer (CAI-1162) was cancelled on Dec 20 | `fluent` when not calibration-era | `authored-artifact` position | |
-| `authored-artifact` | `attested` | no | none | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | An artifact cannot attest a level. |
+| `authored-artifact` | `attested` | no | none | `fluent`; topic-level attestation exits calibration if the topic is still uncalibrated | `unsupported` | An artifact cannot attest a level. |
 | `authored-artifact` | `unprompted-reasoning` | no | none | `follows` for one observation | `unsupported` | An artifact cannot perform the operator's reasoning act. |
 | `authored-artifact` | `prompted-elaboration` | no | none | `follows` | `unsupported` | An artifact cannot provide the operator's prompted elaboration. |
+| `authored-artifact` | `level-lowered` | no | none | stated ceiling through `follows` | `unsupported` | An artifact cannot state the operator's request to lower a level. |
 | `self-report` | `answered-question` | yes | none for this event | `encountered` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `corrected-model` | yes | none for this event | `follows` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `asked-term-meaning` | yes | none for this event | `unknown` term familiarity only; no subject floor | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `authored-artifact` | yes | none for this event | `fluent` when not calibration-era | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
-| `self-report` | `attested` | yes | operator attestation in a confirmed conversation | `fluent`; calibration exit if the topic is still uncalibrated | `self-report` position | |
+| `self-report` | `attested` | yes | operator attestation in a confirmed conversation | `fluent`; topic-level attestation exits calibration if the topic is still uncalibrated | `self-report` position | |
 | `self-report` | `unprompted-reasoning` | yes | none for this event | `follows` for one observation | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `prompted-elaboration` | yes | none for this event | `follows` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
+| `self-report` | `level-lowered` | yes | confirmed statement through the recorder | stated ceiling through `follows` | `self-report` position |  |
 | `mined` | `answered-question` | yes | none in V1 | `encountered` | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `corrected-model` | yes | none in V1 | `follows` | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `asked-term-meaning` | yes | none in V1 | `unknown` term familiarity only; no subject floor | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `authored-artifact` | yes | none in V1 | `fluent` when not calibration-era | `unsupported` | `mined` has no V1 writer or event path. |
-| `mined` | `attested` | yes | none in V1 | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | `mined` has no V1 writer or event path. |
+| `mined` | `attested` | yes | none in V1 | `fluent`; topic-level attestation exits calibration if the topic is still uncalibrated | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `unprompted-reasoning` | yes | none in V1 | `follows` for one observation | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `prompted-elaboration` | yes | none in V1 | `follows` | `unsupported` | `mined` has no V1 writer or event path. |
+| `mined` | `level-lowered` | no | none | stated ceiling through `follows` | `unsupported` | Mined evidence cannot lower a level. |
 
 The `authored-artifact`/`authored-artifact` pair remains grammatical and retains its `fluent` ceiling
 and source rank. It has no writer: the importer (CAI-1162) was cancelled on Dec 20 by operator
-decision, and the pair stays defined until a later task names a writer. Nothing depends on it. The `self-report`/`attested` pair reopens `self-report` because its writer is named
-here, in contrast to `mined`, which still has no writer. This distinction prevents a reliability rank
+decision, and the pair stays defined until a later task names a writer. The recorder writes the two
+supported `self-report` pairs, `attested` and `level-lowered`. The `mined` source has no writer.
+This distinction prevents a reliability rank
 from implying that a pair is live or supported.
 
 For every supported pair, `reliabilityWeight` is the source kind's position in one closed source
 ordering: `live` > `authored-artifact` > `self-report` > `mined`. This is a source-reliability
 ordering, not a calibrated likelihood ratio for level promotion. Grammar and producer status decide
 whether a pair is supported, never its rank. `self-report` and `mined` retain their positions while
-`mined` has no supported pair and `self-report` has only the attestation pair in V1. That is deliberate
+`mined` has no supported pair and `self-report` supports `attested` and `level-lowered` in V1. That is deliberate
 and forward-compatible; adding a supported pair later belongs in this table. The only operation
 defined on the rank is comparison with another rank in the same ordering. It MUST NOT be accumulated
 or compared with a threshold to promote a level. A caller MUST NOT provide a reliability weight to
@@ -417,8 +447,10 @@ identity event for calibration.
 
 The write path MUST read this control to stamp the calibration era and to perform the exit. The read
 path MUST read the same control to gate an uncalibrated topic. The stored calibration exit is a fact
-established by an attestation or a demonstrated quiz floor, with no rule behind it to revise. Quiz
-completion alone is not an exit.
+established by a topic-level attestation or a demonstrated quiz floor, with no rule behind it to revise. Quiz
+completion alone is not an exit, and an ordinary answered question outside placement does not exit
+calibration. No producer SHALL write an `attested` observation or a placement answer before the
+calibration control exists, because without it the exit cannot fire before the append.
 
 The transition MUST fire before the exit observation is appended. Therefore the exit observation is
 stamped post-calibration and can carry the `fluent` floor when its event ceiling and demonstrated floor
@@ -428,12 +460,28 @@ exit.
 Because the transition is forward-only, records stamped calibration-era keep that stamp and their cap
 forever. A later calibration MUST NOT unsuppress earlier evidence or reinterpret its stamp.
 
+`CalibrationStore` SHALL load and append the records in `calibration.jsonl`. Each line is a
+`topic-calibrated` event with `topicId`, `exit` (`attested` or `placement-floor`), and `at`, a UTC
+timestamp in `YYYY-MM-DDTHH:mm:ss.sssZ` format. Load returns a map from topic id to `{exit, at}`.
+An absent topic entry means uncalibrated. Both load and append MUST reject a second transition for
+the same topic and a transition for a topic absent from identity state. The store MUST enforce the
+encoded byte limit per line and report a malformed or torn line as `knowledge-log-corrupt`.
+A transition without an exit observation is valid. Loading control requires no observation read.
+
+Observation append MUST derive each record's era from loaded control for its topic, after any exit
+transition. Claim parsing checks the shape and event ceilings independent of era. Append also
+enforces the calibration-era cap once it has derived the era. If control still shows the topic as
+uncalibrated, append refuses `attested` with `attestation-topic-uncalibrated` and `level-lowered`
+with `lowering-topic-uncalibrated`. The recorder refuses a term-in-topic attestation on an
+uncalibrated topic with `attestation-topic-uncalibrated`, since only an attestation of the topic
+itself can cause the exit.
+
 #### Scenario: A topic starts with uncalibrated control
 - **WHEN** the calibration control for a topic has not made its one forward transition
 - **THEN** the topic is `uncalibrated` for both observation writes and estimate reads
 
 #### Scenario: The exit transition precedes its observation
-- **WHEN** a confirmed attestation establishes the calibration exit for an uncalibrated topic
+- **WHEN** a confirmed topic-level attestation establishes the calibration exit for an uncalibrated topic
 - **THEN** the control transitions to `calibrated` before the attestation is appended
 - **AND** the attestation carries `calibrationEra: false` and may carry `fluent`
 
@@ -531,3 +579,103 @@ years at single-user volume. This is a stated V1 tradeoff, not a reason to add a
 - **WHEN** the Nth observation is appended
 - **THEN** the V1 path may re-read and re-fold the previous N-1 records as part of its load and append
   work
+
+### Requirement: The knowledge log lives in the host's corpus folder
+The host SHALL keep the knowledge log in three JSON-lines files relative to its corpus folder:
+`_knowledge/identity.jsonl`, `_knowledge/calibration.jsonl`, and `_knowledge/observations.jsonl`.
+These files are store data outside the AIDB document collection. The folder is host-only and
+MUST be excluded from member snapshots. Corpus backup covers the folder and uninstall leaves it
+in place. The host SHALL reserve the folder case-insensitively, exclude it from document
+listing, reads, indexing and search, and refuse generic corpus writes there. Only the host recorder
+may write it. The recorder creates the folder on demand after host and destination authorization,
+and refuses symlink paths.
+
+Agents SHALL read the log through a dedicated host read tool, forwarded by members over the Cairn
+connection. Task 3.1 registers that tool in `CORPUS_MCP_TOOL_NAMES` and `CORPUS_READ_TOOL_NAMES`.
+Existing document tools have no access to the log.
+
+#### Scenario: Search excludes the knowledge log
+- **WHEN** the host has recorded a statement and a member uses `aidb_search`
+- **THEN** search returns ordinary matching documents and excludes entries under `_knowledge/`
+
+### Requirement: The host recorder writes one confirmed statement
+The host SHALL use one recorder over the identity, calibration and observation stores, an injected
+id generator and a clock. The corpus publisher exposes it through `knowledge_record` as a live
+write that bypasses Inbox staging. Members forward calls to the host and have no local write fallback.
+
+The tool accepts a subject, `attested` or `level-lowered`, the stated level, the operator's words
+as `evidence`, and a `conversation-session` context with an independently issued reference of
+the form `<harness>:<session id>` using a closed set of harness identifiers. Topic creation can
+include optional nullable `corpus_slug` and `surface_forms`. The host stamps the `follow` axis,
+`self-report` source and UTC date. The tool accepts only operator-confirmed statements and
+describes the confirmation and reference preconditions. The internal placement exit uses the same
+recorder with `placement-floor`. It records the confirmed quiz answer with source `live`. A
+recognition answer that demonstrates `new` records `answered-question` with a measured `new`
+floor and exits calibration. Ordinary answers outside placement do not exit calibration. The producer
+for `known` term familiarity remains open until task 2.5.
+
+The recorder SHALL acquire the corpus write lock once under the fixed resource name `_knowledge/`
+before loading any of the three logs and hold it through validation and all appends. The stores
+rely on the recorder for exclusion. If lock acquisition returns `BUSY`, return
+`knowledge-recorder-busy` with “Nothing was written” and allow re-submission under a new
+`operation_id`. If acquisition returns `UNAVAILABLE`, return `knowledge-recorder-unavailable`
+with “Nothing was written”. Record lock release failures in the audit log.
+
+Under the lock, the recorder SHALL resolve identity from the logs using `resolveSurfaceForm`
+by topic id, verified corpus slug or unique normalized name. It reuses the single match, refuses
+ambiguity as `ambiguous-topic` and refuses a conflicting slug and name as `conflicting-topic-identity`.
+Terms resolve by written form within the topic. The recorder may mint ids for an unknown subject
+when the statement requires it and the operator explicitly confirms any new topic. A lowering may
+only use existing identity. Before the first append, validate the exact planned records against
+the identity and control state those appends would create. Check each line's encoded byte
+limit and validate the observation using the era it will carry. Scan caller strings for secrets
+before writing and return a redacted refusal if the scan rejects or cannot complete.
+
+Before appending, compare the resolved subject, event, level, evidence and context with every
+non-tombstoned observation for that subject. Exclude the date from the comparison. A match
+returns the existing `SourceId` after confirming the matching line is synced, syncing it first
+if durability is uncertain. It appends nothing, even if a later observation lowered the subject.
+
+For a new observation, the recorder SHALL persist these steps in order:
+
+1. Append the required identity events and sync them before writing any dependent record.
+2. If the statement triggers calibration, append and sync the transition before appending the
+   observation.
+3. Append the observation with its era from the resulting control state and sync it before
+   acknowledging success.
+
+Sync newly created directory entries through the platform helper before depending on them. An
+append uses `appendFile` and may leave a torn tail on failure. A load that finds one SHALL
+report `knowledge-log-corrupt` and stop. The recorder performs no repair. A failed later step leaves
+any successful earlier step in place.
+
+If a transition is durable and readback of an intact observation log confirms that its exit
+observation is absent, return `exit-observation-not-recorded` with the topic id. If the write
+outcome cannot be confirmed, return `delivery-unconfirmed`. For a confirmed non-exit append
+failure, return `knowledge-append-failed`. Return a `SourceId` only after its observation line is
+synced, including when re-submission finds a matching complete line from an earlier attempt.
+Re-submit under a new `operation_id`, using the returned topic id when provided. A request with
+the same id can only retrieve a retained relay result.
+
+#### Scenario: The transition is durable and the append fails
+- **WHEN** an intact observation log confirms that the exit observation is absent after the transition
+- **THEN** the recorder returns `exit-observation-not-recorded` with the topic id
+- **AND** a re-submission under a new operation id writes the observation without a second transition
+
+#### Scenario: The reply is lost after the observation is durable
+- **WHEN** the same confirmed statement is submitted again under a new operation id
+- **THEN** the recorder returns the existing source id and appends nothing
+
+### Requirement: Forwarding checks knowledge recorder capability on both relay legs
+Before sending a member's `knowledge_record` request, the relay SHALL check a hello capability
+flag on both the sidecar and canonical-host connector legs. Each check MUST establish support
+on the other end of that leg. If either lacks support, refuse with `knowledge-record-upgrade-required`
+and identify which component to upgrade. Use the existing protocol version and require an upgrade
+on unsupported routes. A successful relay returns a typed receipt with topic id, source id and
+calibration outcome. The relay retains each settled result, including `knowledge-recorder-busy`,
+under its `operation_id`. A repeated id retrieves that result without invoking the recorder.
+Every re-submission that asks the recorder to run uses a new id.
+
+#### Scenario: An older host lacks recorder capability
+- **WHEN** the sidecar supports the recorder and the canonical-host connector does not
+- **THEN** the request is refused as `knowledge-record-upgrade-required` before it is sent

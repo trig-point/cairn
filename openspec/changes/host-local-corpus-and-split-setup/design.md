@@ -51,7 +51,7 @@ Reads take the path writes already take. The operator: "I don't understand why r
 
 The cost is measured, not assumed: the operator's host was in Fedora from 3:28 AM to 12:07 PM ET on Nov 11, about 8.6 hours, and under this decision every member agent has no corpus for such a window (00-overview, "Environment losses"). The 2026-09 topology decision rejected live reads for exactly this availability reason; that reason was argued, not measured, and the operator has now accepted the cost. The named host-unreachable status makes the outage visible instead of looking like an empty corpus.
 
-The forwarded set is 12 tools, not 13 as report 01 says: `CORPUS_MCP_TOOL_NAMES` lists 17 (`packages/contract/src/corpus-mcp-tools.ts:5-23`), four are forwarded writes (`packages/mcp/src/forward/forward-write.ts:24-42`), and `cockpit_handoff` writes a local pickup file and "does NOT touch the durable AIDB corpus" (`packages/corpus-core/src/register-tools.ts:947-960`), so it stays local.
+The forwarded read set has 12 tools. With `knowledge_record`, `CORPUS_MCP_TOOL_NAMES` lists 18 tools. Five are forwarded writes and `cockpit_handoff` stays local because it writes a pickup file outside the corpus.
 
 ### 3. Reads go through one long-lived helper process on the host (measured)
 Task 6.1 is done (CAI-3897 comment, Nov 11 2026). Medians of 20 on the operator's host with the real corpus (3,525 documents):

@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, win32 } from "node:path";
+import { isAbsolute, join, sep, win32 } from "node:path";
 import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
@@ -275,7 +275,8 @@ export function runToolProcess(executable: string, argumentList: readonly string
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+    const program = executable === POWERSHELL ? windowsScriptExecutable(POWERSHELL) : executable;
+    const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
       if (signal === undefined) settle(result);
@@ -326,8 +327,10 @@ export type ScriptSession = Readonly<{
   close(): Promise<void>;
 }>;
 
-function windowsScriptExecutable(executable: string): string {
-  if (process.platform !== "win32") return executable;
+/** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
+export function windowsScriptExecutable(executable: string): string {
+  // The path module is the host's own, so a POSIX test that sets process.platform gets the name unchanged.
+  if (process.platform !== "win32" || sep !== win32.sep) return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);

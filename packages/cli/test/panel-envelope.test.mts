@@ -6,6 +6,19 @@ import test from "node:test";
 import { defaultReviewPanelSeats, reviewPanelRoster } from "@cairn/critic-harness";
 import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 
+void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
+  const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"];
+  for (const model of models) {
+    const seat = reviewPanelRoster.find(candidate => candidate.model === model);
+    assert.equal(seat?.id, `${model}-gw`);
+    assert.equal(seat.kind, "gateway");
+    assert.ok(defaultReviewPanelSeats.includes(seat));
+  }
+  assert.ok(defaultReviewPanelSeats.some(seat => seat.id === "glm-gw"));
+  assert.ok(reviewPanelRoster.some(seat => seat.id === "ember1-gw"));
+  assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === "ember1-gw"));
+});
+
 void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
   const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
   const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));

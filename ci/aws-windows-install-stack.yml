@@ -11,6 +11,13 @@ Parameters:
     Type: AWS::EC2::VPC::Id
   SubnetId:
     Type: AWS::EC2::Subnet::Id
+  # GitHub's immutable OIDC subject names the owner and repository by number as well as by name.
+  GitHubOwnerId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
+  GitHubRepositoryId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
   ImageId:
     Type: AWS::EC2::Image::Id
     AllowedValues: [ami-03447ea9a0de98592]
@@ -50,7 +57,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: repo:trig-point/cairn:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: { 'Fn::Sub': 'repo:trig-point@${GitHubOwnerId}/cairn@${GitHubRepositoryId}:ref:refs/heads/main' }
       Policies:
         - PolicyName: windows-install-controller
           PolicyDocument:

@@ -19,7 +19,7 @@ export function parseRequiredPlatforms(source: string): Platform[] {
   }
   return targets.requiredPlatforms;
 }
-export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast?: FastChecks): string[] {
+export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast?: FastChecks, windowsSteps?: StepStates): string[] {
   const failures: string[] = [];
   const route = needs.route;
   if (route?.result !== "success") failures.push(`route: ${route?.result ?? "missing"}`);
@@ -41,8 +41,11 @@ export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast
   }
   const touched = touchedNightlyTests(route?.outputs?.nightly_touched);
   if (touched === undefined) failures.push("windows: route nightly_touched is not a list of test files");
-  else if (touched.length > 0 && needs.windows?.result !== "success") {
-    failures.push(`windows: ${needs.windows?.result ?? "missing"} (touched nightly-only tests need a Windows pass: ${touched.join(", ")})`);
+  else if (touched.length > 0) {
+    for (const step of TOUCHED_NIGHTLY_STEPS) {
+      const state = windowsSteps?.[step] ?? "missing";
+      if (state !== "success") failures.push(`${SHARD_ONE_JOB} step "${step}": ${state} (touched nightly-only tests need a Windows pass: ${touched.join(", ")})`);
+    }
   }
   return failures;
 }
@@ -118,32 +121,44 @@ export async function findFastChecks(
   throw new Error(`fast-ci: timed out waiting for Fast CI on the tested merge commit ${GITHUB_SHA}`);
 }
 
-const WINDOWS_JOB = /^windows(?: \(\d+\))?$/u;
+/** The only shard that runs the touched files; the other shards cannot say anything about them. */
+const SHARD_ONE_JOB = "windows (1)";
+const UNSHARDED_JOB = "windows";
+export const TOUCHED_NIGHTLY_STEPS = ["Install", "Build packages before tests", "Test touched nightly-only files"] as const;
+type StepStates = Record<string, string>;
+type JobsReply = { jobs: { name: string; status: string; conclusion: string | null; steps?: { name: string; status: string; conclusion: string | null }[] }[] };
 
-/** This run's Windows job conclusion, waited for because `ci-result` does not need it; touched nightly-only tests depend on it. */
-export async function findWindowsResult(
+/** Each required step's conclusion in this run's shard 1, or its running state, or "missing". Waits until none is still running. */
+export async function findTouchedNightlySteps(
   env = process.env,
   { request = fetch, now = () => performance.now(), wait = delay, progress }: FastLookupOptions = {},
-): Promise<string> {
+): Promise<StepStates> {
   const { CI_ACTIONS_TOKEN, GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = env;
   if (!CI_ACTIONS_TOKEN || !GITHUB_API_URL || !GITHUB_REPOSITORY || !GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT) throw new Error("windows: missing GitHub Actions context");
   const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
   const started = now();
   const deadline = started + 155 * 60_000;
+  let waitingOn = SHARD_ONE_JOB;
   while (now() < deadline) {
     const response = await request(url, { headers: { Authorization: `Bearer ${CI_ACTIONS_TOKEN}` }, signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`windows: job lookup failed (HTTP ${response.status})`);
-    const { jobs } = await response.json() as { jobs: { name: string; status: string; conclusion: string | null }[] };
-    // A shard matrix names its legs "windows (N)"; GitHub creates them together (run 50713375280: all six created at 02:19:00Z).
-    const legs = jobs.filter(job => WINDOWS_JOB.test(job.name));
-    if (legs.length > 0 && legs.every(leg => leg.status === "completed")) {
-      const unsuccessful = legs.find(leg => leg.conclusion !== "success");
-      return unsuccessful === undefined ? "success" : unsuccessful.conclusion ?? "missing";
+    const { jobs } = await response.json() as JobsReply;
+    const shardOne = jobs.find(job => job.name === SHARD_ONE_JOB);
+    // A matrix job that was skipped as a whole is reported under the plain name and never gets a shard 1.
+    const skippedAsWhole = shardOne === undefined && jobs.some(job => job.name === UNSHARDED_JOB && job.status === "completed");
+    const states: StepStates = {};
+    for (const name of TOUCHED_NIGHTLY_STEPS) {
+      const step = shardOne?.steps?.find(candidate => candidate.name === name);
+      states[name] = step === undefined ? "missing" : step.status === "completed" ? step.conclusion ?? "missing" : step.status;
     }
+    const unsettled = TOUCHED_NIGHTLY_STEPS.filter(name => ["queued", "in_progress", "pending"].includes(states[name]!)
+      || (states[name] === "missing" && shardOne?.status !== "completed"));
+    if (skippedAsWhole || (shardOne !== undefined && unsettled.length === 0)) return states;
+    waitingOn = shardOne === undefined || unsettled[0] === undefined ? SHARD_ONE_JOB : `${SHARD_ONE_JOB} step "${unsettled[0]}" (${states[unsettled[0]]!})`;
     progress?.(Math.floor((now() - started) / 1_000));
     await wait(Math.max(0, Math.min(15_000, deadline - now())));
   }
-  throw new Error("windows: timed out waiting for the Windows job that touched nightly-only tests need");
+  throw new Error(`windows: timed out waiting for ${waitingOn}, which touched nightly-only tests need`);
 }
 
 async function main(): Promise<void> {
@@ -151,14 +166,14 @@ async function main(): Promise<void> {
   const needs = JSON.parse(process.env.CI_NEEDS ?? "null") as Record<string, NeededJob | undefined>;
   const event = { eventName: process.env.GITHUB_EVENT_NAME };
   const touched = touchedNightlyTests(needs.route?.outputs?.nightly_touched);
-  if (!process.argv.includes("--platforms") && touched !== undefined && touched.length > 0) {
-    needs.windows = { result: await findWindowsResult(process.env, { progress: elapsedSeconds => process.stdout.write(`Waiting for Windows (${elapsedSeconds}s elapsed)\n`) }) };
-  }
+  const windowsSteps = !process.argv.includes("--platforms") && touched !== undefined && touched.length > 0
+    ? await findTouchedNightlySteps(process.env, { progress: elapsedSeconds => process.stdout.write(`Waiting for ${SHARD_ONE_JOB} (${elapsedSeconds}s elapsed)\n`) })
+    : undefined;
   const failures = process.argv.includes("--platforms")
     ? checkPlatformResult(needs, event, requiredPlatforms)
     : checkCiResult(needs, process.env.CI_PILOT_PR === "true" ? await findFastChecks(process.env, {
       progress: elapsedSeconds => process.stdout.write(`Waiting for Fast CI (${elapsedSeconds}s elapsed)\n`),
-    }) : undefined);
+    }) : undefined, windowsSteps);
   if (failures.length) { process.stderr.write(failures.join("\n") + "\n"); process.exitCode = 1; }
   else process.stdout.write(`CI passed: ${successReason(needs)}\n`);
 }
