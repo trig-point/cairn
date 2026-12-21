@@ -88,9 +88,9 @@ async function readEnvelope(response: Response): Promise<ProviderEnvelope> {
   return value;
 }
 
-function requireServedModel(envelope: ProviderEnvelope, requiredModel: string): void {
+function requireServedModel(envelope: ProviderEnvelope, requiredModel: string | undefined): void {
   const served = servedModelIdentity(envelope.model);
-  if (served === requiredModel) return;
+  if (requiredModel === undefined || served === requiredModel) return;
   const named = served !== undefined && /^[\w.:/-]{1,128}$/u.test(served) ? served : "an unnamed model";
   throw new InvalidScorerOutputError(`Judge reply came from ${named}, not ${requiredModel}`);
 }
@@ -195,7 +195,7 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
         throw error;
       }
       const price = recordUsageCost(usage);
-      if (requiredModel !== undefined) requireServedModel(envelope, requiredModel);
+      requireServedModel(envelope, requiredModel);
       if (content === undefined) {
         const reason = envelope.choices?.[0]?.finish_reason;
         const finishReason = typeof reason === "string" && /^[a-z0-9_-]{1,64}$/iu.test(reason) ? reason : "unknown";
