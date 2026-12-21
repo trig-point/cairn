@@ -36,3 +36,17 @@ export function herdrAsset(context: Pick<SetupToolContext, "platform" | "archite
   if (!Object.hasOwn(HERDR_ASSETS, key)) throw new Error("Unsupported setup platform");
   return HERDR_ASSETS[key as keyof typeof HERDR_ASSETS];
 }
+
+export const CLOUDFLARED_RELEASE = "2026.12.2";
+
+export const CLOUDFLARED_ASSETS = {
+  "darwin/arm64": { asset: "cloudflared-darwin-arm64.tgz", sha256: "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3" },
+  "darwin/x64": { asset: "cloudflared-darwin-amd64.tgz", sha256: "f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97" },
+  "win32/x64": { asset: "cloudflared-windows-amd64.exe", sha256: "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264" },
+} as const;
+
+export function cloudflaredAsset(context: Pick<SetupToolContext, "platform" | "architecture">): (typeof CLOUDFLARED_ASSETS)[keyof typeof CLOUDFLARED_ASSETS] {
+  const key = `${context.platform}/${context.architecture}`;
+  if (!Object.hasOwn(CLOUDFLARED_ASSETS, key)) throw new Error("Unsupported setup platform");
+  return CLOUDFLARED_ASSETS[key as keyof typeof CLOUDFLARED_ASSETS];
+}

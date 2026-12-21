@@ -11,6 +11,7 @@ import { resolveQualifiedMuse, reviewAgentPath, reviewLauncherFingerprint } from
 import { captureSeatOutput } from "./seat-cli-output.ts";
 import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
+import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { launchReviewSeat } from "./seat-launcher.ts";
 import { prepareReviewLauncher } from "./seat-signed-in.ts";
 import { externalToolPath, trustedSeatPath } from "./seat-tools.ts";
@@ -105,6 +106,7 @@ interface ApproachSeatInput {
   route?: SeatProviderRoute | undefined;
   view?: ApproachView | undefined;
   excluded?: readonly string[];
+  readProcessRows?: ReviewProcessRows | undefined;
 }
 
 export interface ApproachAnswer {
@@ -236,7 +238,7 @@ async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "clau
     check();
     await qualifyCli(profile, seat.model, deadline, signal, input.preparationGate, unverified, check);
     const prompt = view ? `${input.prompt}\n\nRepository evidence comes from the committed_view tools. ${repositoryEvidence}` : input.prompt;
-    const result = await runSeatCli(profile.review(seat.model, seat.effort, prompt), signal,
+    const result = await runSeatCli({ ...profile.review(seat.model, seat.effort, prompt), readProcessRows: input.readProcessRows }, signal,
       captureSeatOutput(binary, seat.model, join(scratch, "review.json"), view ? profile.toolSurface : true), input.processGate, check);
     if (!result.canRemoveScratch) unverified();
     const { outcome } = result;

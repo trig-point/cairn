@@ -1,0 +1,3 @@
+# Public open-source cutover
+
+Move `trig-point/cairn` to a clean public repository under AGPL-3.0 on free GitHub-hosted CI (`ubuntu-latest`, `windows-latest`, `macos-latest`), replace private R2 build storage with GitHub Releases, add free GitHub-hosted ephemeral install checks, re-home self-hosted replica install workflows into private `trig-point/cairn-install-ops`, and turn `windows-latest` PR CI green.

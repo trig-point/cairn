@@ -3,9 +3,9 @@
 // is still uploading or does not qualify is skipped and named; an explicit build either qualifies or fails.
 import { appendFileSync } from "node:fs";
 import { REPOSITORY, TAG_PREFIX, archiveName, bootstrapName } from "../scripts/archive-names.mts";
-import { isWorkflowBuild, pageStep } from "../scripts/build-archive.mts";
+import { isWorkflowBuild, pageStep } from "../scripts/build-release-rules.mts";
 import { isMainModule } from "../scripts/main-module.mts";
-import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
+import { GITHUB_API_ORIGIN } from "../packages/contract/src/config-values.ts";
 
 export type ReleaseListing = { tag_name: string; draft: boolean; created_at: string; author: { login: string } | null; assets: { name: string; state: string }[] };
 type Request = (url: string, init: RequestInit) => Promise<Response>;

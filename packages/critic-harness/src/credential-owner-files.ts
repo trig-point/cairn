@@ -2,14 +2,54 @@ import {
   chmodSync, closeSync, constants, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { loadConfig } from "@cairn/contract/config";
 import { isJudgeCredentialReference } from "@cairn/contract/review-history-tools";
 import { judgeCredentialRoot } from "./judge-credential.ts";
 import { windowsCredentialFile, windowsCredentialRoot } from "./credential-windows.ts";
 import {
-  credentialTempLocation, currentCredentialBoot, directoryStamp, fileStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, MAX_TOKEN_BYTES,
+  credentialEndpoint, credentialTempLocation, currentCredentialBoot, directoryStamp, fileStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, MAX_TOKEN_BYTES,
   privateCredentialDirectory, privateCredentialFile, readCredentialReceipt, RECEIPT_NAME, type CredentialKind,
   type CredentialReceipt, verifyPrivateAccess,
 } from "./seat-credential.ts";
+
+export type OwnerRoute = { endpoint: URL; baseUrl: string };
+
+/** Parses the owner's route options; a judge handoff also needs exactly one route that passed its pin, and the connector's state folder. */
+export async function ownerRoutes(arguments_: string[], environment: NodeJS.ProcessEnv, fleet: boolean, judgeHandoff: boolean) {
+  const routes = new Map<CredentialKind, OwnerRoute | null>();
+  const addRoute = (kind: CredentialKind, baseUrl: string) => {
+    try { routes.set(kind, { endpoint: credentialEndpoint(kind, baseUrl), baseUrl }); }
+    catch { routes.set(kind, null); }
+  };
+  for (let index = 0; index < arguments_.length; index += 1) {
+    const option = arguments_[index];
+    const value = arguments_[index + 1];
+    const hasValue = value && !value.startsWith("--");
+    if (option === "--fleet-gateway" && !routes.has("gateway") && hasValue) {
+      const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1$/u.exec(value)?.[1];
+      if (!port || Number(port) === 80 || Number(port) > 65535) throw new Error("Invalid fleet gateway URL");
+      routes.set("gateway", { endpoint: credentialEndpoint("gateway", value), baseUrl: value });
+      index += 1;
+    } else if (option === "--gateway" && !fleet && !routes.has("gateway")) {
+      const origin = environment.YO_PROXY_URL ?? "http://127.0.0.1:4141";
+      addRoute("gateway", origin.replace(/\/$/u, "") + "/v1");
+    } else if (option === "--google" && !routes.has("direct") && hasValue) {
+      addRoute("direct", value);
+      index += 1;
+    } else if (option === "--openrouter" && !routes.has("openrouter") && hasValue) {
+      addRoute("openrouter", value);
+      index += 1;
+    } else {
+      throw new Error("Invalid credential owner arguments");
+    }
+  }
+  if (!judgeHandoff) return { routes, stateRoot: undefined };
+  const [route] = routes.values();
+  if (routes.size !== 1 || !route) throw new Error("Judge handoff requires one paid route");
+  const stateRoot = (await loadConfig({ environment })).connector?.paths.stateRoot;
+  if (stateRoot === undefined) throw new Error("Judge connector is not configured");
+  return { routes, stateRoot };
+}
 
 export function credentialToken(value: string | undefined): string | undefined {
   return value && value.length <= MAX_TOKEN_BYTES && /^[A-Za-z0-9._~+/-]+=*$/u.test(value) ? value : undefined;
