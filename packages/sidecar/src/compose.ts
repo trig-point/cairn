@@ -1103,6 +1103,7 @@ export async function composeSidecar(
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
   const fleetReloadEffects: FleetReloadEffects = {
+    reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
@@ -1139,11 +1140,7 @@ export async function composeSidecar(
     effects: fleetReloadEffects,
     readCredential: readMachineRegistryCredential,
     onDiagnostic: (message, error) => diagnostics(error ?? message),
-    onPublished: async () => {
-      try { reconcileRegistryLaunches(); }
-      catch (error) { diagnostics(error); }
-      await pendingJoins.reconcile();
-    },
+    onPublished: () => pendingJoins.reconcile(),
     nameWritesAvailable: () => admissionGate.availability() === "available",
     onIndeterminateCommit: () => {
       // The document may already be the new one, so the registry still live here could admit a

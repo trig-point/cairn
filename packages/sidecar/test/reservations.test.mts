@@ -363,12 +363,36 @@ void test("only the operator can confirm release of a management launch", async 
   assert.ok(offer?.type === "agent.spawn.release.result" && offer.confirmationToken !== undefined);
   assert.partialDeepStrictEqual(await send(lane, offer.confirmationToken), { type: "error", code: "unauthorized" });
   assert.equal(pool.releaseStart(nodeId, hold.id, "lane"), false);
+  await context.test("matching missing pane proof still requires operator confirmation", () => {
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "uncertain", held: 1 });
+  });
   pane = "unknown";
   const operatorOffer = await send(operator);
   assert.ok(operatorOffer?.type === "agent.spawn.release.result" && operatorOffer.confirmationToken !== undefined);
   assert.partialDeepStrictEqual(await send(operator, operatorOffer.confirmationToken),
     { outcome: "operator-release", message: "Launch slot is still held" });
   assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "ended", held: 1 });
+});
+
+void test("operator release clears a current launch slot when the pane is missing", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const launch = pool.beginLaunch({ nodeId, generation: 7, management: true },
+      { agentName: request.name, harness: request.kind });
+    assert.ok(launch);
+    assert.equal(pool.launches.bind(launch, binding.paneId, binding.terminalId), true);
+    assert.equal(pool.launches.arm(launch, binding.paneId), true);
+    pool.launches.finish(launch);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "uncertain", held: 1 });
+    assert.equal(pool.releaseStart(nodeId, launch.id, "operator", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: true, pane: "missing",
+    }), true);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "ended", held: 0 });
+  } finally { pool.close(); }
 });
 
 void test("a failed management release leaves member reservations writable", async () => {

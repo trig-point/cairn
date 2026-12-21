@@ -1228,10 +1228,23 @@ void test("a failed launch reconciliation still removes a revoked connector", as
     try {
       await openRawControlLeg(sidecar, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "revoked");
       const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
-      try { database.exec("DROP TABLE launches"); } finally { database.close(); }
-      assert.equal((await sidecar.reloadFleet(world.configWith([]))).kind, "applied");
-      assert.equal(sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID), false);
-      assert.equal((await feedNodeIds(sidecar.address.port, "after-revoke")).has(REMOTE_NODE_ID), false);
+      try {
+        const launches = new Launches(database);
+        const launch = launches.transaction(() => launches.insert("revoked-start",
+          { nodeId: REMOTE_NODE_ID, generation: 1, management: false }, { agentName: "revoked-start", harness: "codex" }));
+        database.exec(`CREATE TRIGGER reject_launch_end BEFORE UPDATE ON launches WHEN NEW.phase = 'ended'
+          BEGIN SELECT RAISE(ABORT, 'could not end launch'); END`);
+        const withoutRemote = world.configWith([]);
+        const failed = await sidecar.reloadFleet(withoutRemote);
+        assert.equal(sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID), false);
+        assert.equal((await feedNodeIds(sidecar.address.port, "after-revoke")).has(REMOTE_NODE_ID), false);
+        assert.partialDeepStrictEqual(failed, { kind: "applied-with-failed-effects",
+          removed: [REMOTE_NODE_ID], failures: ["launch reconciliation: could not end launch"] });
+        assert.equal(launches.read(launch.id)?.phase, "pending");
+        database.exec("DROP TRIGGER reject_launch_end");
+        assert.equal((await sidecar.reloadFleet(withoutRemote)).kind, "applied");
+        assert.equal(launches.read(launch.id)?.phase, "ended");
+      } finally { database.close(); }
     } finally { await sidecar.close(); }
   });
 });
