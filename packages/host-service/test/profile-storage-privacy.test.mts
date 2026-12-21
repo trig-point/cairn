@@ -57,7 +57,7 @@ void test("judgments asked for together share one inspection and answer each pat
   assert.equal(batches.length, 2);
 });
 
-void test("an Administrators-owned, misread or failed inspection is never private", async () => {
+void test("an Administrators owner read by a process that is not elevated, or a misread or failed inspection, is never private", async () => {
   const user = "S-1-5-21-1";
   const administratorOwned = await parsed(readAnswer({ owner: ADMINISTRATORS, user, realPath: "C:\\store\\approved.json" }));
   assert.equal(administratorOwned.kind, "read");
@@ -153,13 +153,18 @@ for (const refusal of refusals) {
 
 const elevated = async () => process.platform === "win32" && (await powershell("elevation", `Emit @{ status = 'read'; elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }`)).elevated === true;
 
-void test("the profile store judgment refuses a file owned by Administrators", windowsOnly, async (context) => {
+void test("in an elevated process the profile store judgment accepts a file owned by Administrators and refuses one owned by SYSTEM", windowsOnly, async (context) => {
   if (!await elevated()) {
     context.skip("setting another owner needs an elevated process; the parse-level case covers the owner rule");
     return;
   }
   const folder = await privateFolder(context);
-  await writeFile(join(folder, "approved.json"), "{}");
-  await icacls(join(folder, "approved.json"), "/setowner", `*${ADMINISTRATORS}`);
-  assert.equal(await createProfileStoragePrivacy().judge(join(folder, "approved.json"), "file"), false);
+  const administratorOwned = join(folder, "approved.json");
+  const systemOwned = join(folder, "system.json");
+  await writeFile(administratorOwned, "{}");
+  await writeFile(systemOwned, "{}");
+  await icacls(administratorOwned, "/setowner", `*${ADMINISTRATORS}`);
+  await icacls(systemOwned, "/setowner", "*S-1-5-18");
+  assert.equal(await createProfileStoragePrivacy().judge(administratorOwned, "file"), true);
+  assert.equal(await createProfileStoragePrivacy().judge(systemOwned, "file"), false);
 });

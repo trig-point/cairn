@@ -11,7 +11,7 @@ import {
   type CairnConfig,
 } from "@cairn/contract/config";
 import { ConfigFileExistsError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { inspectNativeFile } from "@cairn/host-service";
+import { inspectNativeFile, ownerIsThisAccount } from "@cairn/host-service";
 import type { FleetReloadOutcome } from "./registry-reload.ts";
 
 type ReloadRequest = Readonly<{
@@ -44,7 +44,7 @@ type RequestRead =
 
 /**
  * The host platform and the Windows owner and access-list reader. Windows has no owner uid or mode
- * bits, so there a file is trusted when it is owned by this user, private, reached by no reparse
+ * bits, so there a file is trusted when its owner counts as this account (`ownerIsThisAccount`), private, reached by no reparse
  * point, and the file the read holds open.
  */
 export type ReloadFileHost = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile }>;
@@ -392,7 +392,7 @@ async function readWindowsDocument(path: string, host: ReloadFileHost): Promise<
 
 async function windowsPrivate(path: string, kind: "file" | "directory", host: ReloadFileHost, opened?: BigIntStats): Promise<boolean> {
   const reading = await (host.inspect ?? inspectNativeFile)(path, kind, { platform: "win32" });
-  if (reading.kind !== "read" || !reading.private || reading.reparse || reading.owner !== reading.user || reading.realPath.toLowerCase() !== path.toLowerCase()) {
+  if (reading.kind !== "read" || !reading.private || reading.reparse || !ownerIsThisAccount(reading) || reading.realPath.toLowerCase() !== path.toLowerCase()) {
     return false;
   }
   return opened === undefined || (reading.identity.volume === opened.dev.toString(16).toUpperCase().padStart(8, "0")

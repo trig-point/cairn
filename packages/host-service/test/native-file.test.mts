@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, symlink, chmod } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
@@ -115,6 +115,49 @@ void test("Windows parser rejects malformed, missing, and reparse answers", () =
     readNativeUserPathsOutcome({ answer: { status: "read", home: "C:\\scratch\\x", temp: "", user: "S-1-5-21-1" } }),
     { kind: "unreadable", reason: "WINDOWS_NATIVE_USER_PATHS_MALFORMED" },
   );
+});
+
+const elevationReadings: ReadonlyArray<Readonly<{ name: string; answer: Record<string, unknown>; private: boolean | "malformed" }>> = [
+  { name: "an Administrators owner in an elevated process is private", answer: { owner: "S-1-5-32-544", elevated: true }, private: true },
+  { name: "an Administrators owner in a process that is not elevated is not private", answer: { owner: "S-1-5-32-544", elevated: false }, private: false },
+  { name: "an Administrators owner with no elevation reported is not private", answer: { owner: "S-1-5-32-544" }, private: false },
+  { name: "elevation reported as the string true is malformed", answer: { owner: "S-1-5-32-544", elevated: "true" }, private: "malformed" },
+  { name: "elevation reported as 1 is malformed", answer: { owner: "S-1-5-32-544", elevated: 1 }, private: "malformed" },
+  { name: "a SYSTEM owner in an elevated process is not private", answer: { owner: "S-1-5-18", elevated: true }, private: false },
+  { name: "this user's own folder in an elevated process is private", answer: { elevated: true }, private: true },
+];
+
+for (const row of elevationReadings) {
+  void test(`Windows owner rule: ${row.name}`, () => {
+    const reading = readNativeFileReading(toolRun(readAnswer(row.answer)));
+    if (row.private === "malformed") {
+      assert.deepEqual(reading, { kind: "unreadable", reason: "WINDOWS_NATIVE_FILE_MALFORMED" });
+      return;
+    }
+    assert.equal(reading.kind === "read" && reading.private, row.private);
+    assert.equal(nativeFile.isPrivateNativeReading(reading, "C:\\scratch\\test\\file"), row.private);
+  });
+}
+
+void test("the inspection script reads elevation from this process's token and reports it beside the owner", async () => {
+  const scripts: string[] = [];
+  const runTool: typeof runToolProcess = (_executable, argumentList) => {
+    scripts.push(readFileSync(argumentList.at(-1)!, "utf8"));
+    return Promise.resolve(toolRun(readAnswer()));
+  };
+  await inspectNativeFile("C:\\scratch\\test\\file", "file", { platform: "win32", runTool });
+  assert.ok(scripts[0]!.includes("$elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+  assert.ok(scripts[0]!.includes("user = [string]$user.User.Value; elevated = [bool]$elevated"));
+});
+
+void test("the Windows inspection reports elevation that matches who Windows made the owner of a new folder", { skip: process.platform !== "win32" }, async (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-elevation-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const reading = await inspectNativeFile(root, "directory");
+  assert.equal(reading.kind, "read");
+  if (reading.kind !== "read") return;
+  assert.equal(typeof reading.elevated, "boolean");
+  assert.equal(reading.elevated, reading.owner === "S-1-5-32-544", `owner ${reading.owner}, elevated ${String(reading.elevated)}`);
 });
 
 void test("Windows user-paths sets the token profile while the file-script runner keeps the default environment", async () => {
