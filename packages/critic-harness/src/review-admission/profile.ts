@@ -44,8 +44,6 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default", tokens: 32000 }),
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
-  api("ergo-1.0-gw", "ergo-1.0", "Ergo 1.0 (gateway)",
-    { kind: "gateway", provider: "ergo", model: "ergo-1.0", effort: "default", tokens: 131_072, temperature: "omit", voteWeight: 0 }),
 ];
 
 /** Seats that run only when a caller names them; the full panel leaves them out. */

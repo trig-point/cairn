@@ -204,7 +204,7 @@ void test("Ember remains selectable by its caller ID", () => {
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "retired-seats"];
-  for (const id of ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3"]) {
+  for (const id of ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "ergo-1.0"]) {
     assert.throws(() => parseReviewPanelOptions([...args, "--include", id]), /Unknown or retired seat/u);
     assert.doesNotThrow(() => parseReviewPanelOptions([...args, "--exclude", id]));
   }
