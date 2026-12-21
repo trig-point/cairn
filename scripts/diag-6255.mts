@@ -231,20 +231,11 @@ async function matrix(): Promise<void> {
   const fresh = (): string => mkdtempSync(join(tmpdir(), "diag-6255-lad-"));
   type Cell = { label: string; env: NodeJS.ProcessEnv; list?: string };
   const cells: Array<() => Cell> = [
-    () => ({ label: "1 real LAD, cache var unset", env: without(process.env, "PSModuleAnalysisCachePath") }),
-    () => ({ label: "2 real LAD, cache var = real default", env: { ...process.env, PSModuleAnalysisCachePath: realDefault } }),
-    () => { const folder = fresh(); return { label: "3 real LAD, cache var = fresh path", env: { ...process.env, PSModuleAnalysisCachePath: join(folder, "ModuleAnalysisCache") }, list: folder }; },
-    () => { const folder = fresh(); return { label: "4 fresh LAD, cache var unset", env: { ...without(process.env, "PSModuleAnalysisCachePath"), LOCALAPPDATA: folder }, list: folder }; },
-    () => { const folder = fresh(); return { label: "5 fresh LAD, cache var = real default", env: { ...process.env, LOCALAPPDATA: folder, PSModuleAnalysisCachePath: realDefault }, list: folder }; },
-    () => { const folder = fresh(); return { label: "6 fresh LAD, cache var = fresh path", env: { ...process.env, LOCALAPPDATA: folder, PSModuleAnalysisCachePath: join(folder, "ModuleAnalysisCache") }, list: folder }; },
-    () => {
-      const folder = fresh();
-      mkdirSync(join(folder, "Microsoft", "Windows"), { recursive: true });
-      symlinkSync(realPowerShell, join(folder, "Microsoft", "Windows", "PowerShell"), "junction");
-      return { label: "7 fresh LAD + junction to real PowerShell folder, cache var unset", env: { ...without(process.env, "PSModuleAnalysisCachePath"), LOCALAPPDATA: folder }, list: folder };
-    },
-    () => ({ label: "8 guard env as is", env: guardEnv, list: guardEnv["LOCALAPPDATA"] }),
-    () => ({ label: "9 guard env, LAD = real, cache var = real default", env: { ...guardEnv, LOCALAPPDATA: realLocal, PSModuleAnalysisCachePath: realDefault } }),
+    () => ({ label: "0 env unchanged (image value kept)", env: process.env }),
+    () => ({ label: "G guard env (this branch's guard)", env: guardEnv }),
+    () => ({ label: "2 real LAD, cache var = per-user default (contrast)", env: { ...process.env, PSModuleAnalysisCachePath: realDefault } }),
+    () => ({ label: "0 env unchanged, again", env: process.env }),
+    () => ({ label: "G guard env, again", env: guardEnv }),
   ];
   for (const make of cells) {
     let cell: Cell;
