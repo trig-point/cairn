@@ -325,7 +325,8 @@ export type ScriptSession = Readonly<{
   close(): Promise<void>;
 }>;
 
-function windowsScriptExecutable(executable: string): string {
+/** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
+export function windowsScriptExecutable(executable: string): string {
   if (process.platform !== "win32") return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");

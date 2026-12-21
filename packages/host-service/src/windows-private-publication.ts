@@ -1,4 +1,4 @@
-import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, withPowerShellScript, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
+import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, withPowerShellScript, windowsScriptExecutable, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
@@ -62,11 +62,12 @@ const cancelledBeforeDispatch = { exitCode: 1, stdout: "", stderr: "Publication 
 
 const defaultRunner: WindowsPrivatePublicationProcess = (argumentsList, input, signal) => {
   if (signal?.aborted) return Promise.resolve(cancelledBeforeDispatch);
+  const program = windowsScriptExecutable("powershell.exe");
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture("powershell.exe", argumentsList, undefined, input);
+  if (policy !== undefined) return policy.capture(program, argumentsList, undefined, input);
   return new Promise((resolve) => {
     const closed = Promise.withResolvers<void>();
-    const child = execFile("powershell.exe", [...argumentsList], { encoding: "utf8", timeout: 60_000, signal, windowsHide: true }, (error, stdout, stderr) => {
+    const child = execFile(program, [...argumentsList], { encoding: "utf8", timeout: 60_000, signal, windowsHide: true }, (error, stdout, stderr) => {
       // Undelivered input fails the run even on exit 0, and dropping stdout keeps a result frame from masking that.
       void Promise.all([delivered, closed.promise]).then(([inputError]) => resolve(inputError === undefined
         ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }

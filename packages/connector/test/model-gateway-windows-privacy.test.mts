@@ -217,5 +217,7 @@ void test("standalone gateway ACL checks without a caller signal cancel at sixty
     assert.equal(clock.now(), 60_000);
     assert.equal(await privacy.fileIsPrivate(String.raw`D:\cairn\gateway-keys\keys.json`), false);
     assert.equal(clock.now(), 120_000);
+    assert.equal(await privacy.writePrivateFile(String.raw`D:\cairn\gateway-keys\.key.tmp`, "key"), false);
+    assert.equal(clock.now(), 180_000);
   });
 });

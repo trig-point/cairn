@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock } from "../src/windows-private-publication.ts";
+import { createWindowsConfigWriteOperations, secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock } from "../src/windows-private-publication.ts";
+import { withServiceCommandPolicy } from "../src/command-policy.ts";
 
 async function withRoot(body: (root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "cairn-private-directory-"));
@@ -70,4 +71,23 @@ void test("an existing folder owned by Administrators passes the pre-write owner
   assert.ok(script.includes("Assert-PrivateDescriptor $path $false $true $null $false $elevated\n"));
   assert.ok(script.includes("Assert-PrivateDescriptor $path $true $true\n"), "the post-write check takes no elevation");
   assert.ok(script.includes("if (!$check.AreAccessRulesProtected -or $owner -ne $user -or"), "the post-write readback requires this user as owner");
+}));
+
+void test("a standalone private write starts the System32 Windows PowerShell and works when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => withRoot(async (root) => {
+  const programs: string[] = [];
+  const capture = (program: string) => {
+    programs.push(program);
+    return Promise.resolve({ exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify({ status: "secured", identity: "1:2:3" })}\n`, stderr: "" });
+  };
+  await withServiceCommandPolicy({ capture, session: () => assert.fail("expected a standalone write") },
+    () => createWindowsConfigWriteOperations(undefined, {}, true).writeNewFile(join(root, "captured.tmp"), "key"));
+  assert.deepEqual(programs, [join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]);
+  const empty = join(root, "empty");
+  await mkdir(empty);
+  const path = process.env.Path ?? process.env.PATH;
+  context.after(() => { process.env.Path = path; });
+  process.env.Path = empty;
+  await createWindowsConfigWriteOperations(undefined, {}, true).writeNewFile(join(root, "key.tmp"), "key");
+  process.env.Path = path;
+  assert.equal(await readFile(join(root, "key.tmp"), "utf8"), "key");
 }));
