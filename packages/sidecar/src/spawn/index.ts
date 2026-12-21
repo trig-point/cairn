@@ -66,6 +66,7 @@ export type CreatedPane = Readonly<{
   paneId: string;
   terminalId: string;
   ownership: string;
+  finishLaunch?: () => void;
   // The workspace the adapter owns for this spawn; cleanup closes this rather than a reported id.
   workspaceId: string;
 }>;
@@ -130,6 +131,7 @@ export type SpawnRequester = Readonly<{
   checkPlacement?: () => void;
   recheckWorkspace?: () => Promise<void>;
   reservation?: LaneReservation;
+  launchRecord?: AgentLaunchRecord;
   replyFields?: SpawnReplyFields;
   profile?: Readonly<{ harness: string; identity: AgentProfileIdentity }> | null;
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
@@ -955,6 +957,7 @@ export class SpawnHandler {
     // Revocation can arrive while directory resolution is pending.
     if (spawnRequester.isCurrent?.() === false) return this.preSendError(message, "machine-not-connected", "Source disconnected");
     const reservation = reserve?.();
+    spawnRequester = { ...spawnRequester, launchRecord: this.launchFor(message) };
     if (reservation !== undefined) {
       spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {
         reservation.closed();
@@ -982,7 +985,7 @@ export class SpawnHandler {
     const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
     if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
       return await this.failureAfterReadiness(message, createdPane, spawnRequester,
-        readiness.kind === "ready" ? { kind: "expired", dispatch: readiness.dispatch } : readiness);
+        readiness.kind === "ready" ? { kind: "expired", dispatch: readiness.dispatch } : readiness).finally(createdPane.finishLaunch);
     }
 
     return await this.startUnderLaunchRecord(
@@ -994,7 +997,7 @@ export class SpawnHandler {
       readinessDeadline,
       resolvedWorkingDirectory,
       progress,
-    );
+    ).finally(createdPane.finishLaunch);
   }
 
   /**
