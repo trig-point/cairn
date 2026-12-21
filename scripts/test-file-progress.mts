@@ -39,7 +39,27 @@ export type TestFileProgress = Readonly<{
   complete: boolean;
   started: number;
   unfinishedOrFailed: readonly string[];
+  /** Set only when the package's CI shard held none of its files ("index/total"). */
+  emptyShard?: string;
 }>;
+
+function progressFileName(packageName: string): string {
+  return `${packageName.replace(/[^A-Za-z0-9._-]/gu, "_")}-${String(process.pid)}.json`;
+}
+
+/** Records that a shard selected no file of this package, so the summary can tell it from a run that never started. */
+export function recordEmptyShard(runnerTemp: string | undefined, packageName: string, shard: string): string | undefined {
+  if (runnerTemp === undefined) return undefined;
+  const directory = progressDirectory(runnerTemp, process.env.CAIRN_TEST_FILE_PROGRESS_SCOPE === TOUCHED_NIGHTLY_PROGRESS_SCOPE);
+  const progress: TestFileProgress = { package: packageName, complete: true, started: 0, unfinishedOrFailed: [], emptyShard: shard };
+  try {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, progressFileName(packageName)), `${JSON.stringify(progress)}\n`);
+    return undefined;
+  } catch (error) {
+    return `TEST_FILE_PROGRESS_UNAVAILABLE ${errorCode(error)}\n`;
+  }
+}
 
 export type TestFileProgressSummary = Readonly<{
   exitCode: 0 | 1;
@@ -117,7 +137,7 @@ class ProgressRecord {
       this.unavailableLine = `TEST_FILE_PROGRESS_UNAVAILABLE ${errorCode(error)}\n`;
       return;
     }
-    this.progressFile = join(directory, `${packageName.replace(/[^A-Za-z0-9._-]/gu, "_")}-${String(process.pid)}.json`);
+    this.progressFile = join(directory, progressFileName(packageName));
     this.write();
   }
 
@@ -182,7 +202,8 @@ function readRecord(path: string): TestFileProgress | string {
   if (typeof candidate?.package !== "string" || typeof candidate.complete !== "boolean"
     || typeof candidate.started !== "number"
     || !Array.isArray(candidate.unfinishedOrFailed)
-    || !candidate.unfinishedOrFailed.every((entry) => typeof entry === "string")) {
+    || !candidate.unfinishedOrFailed.every((entry) => typeof entry === "string")
+    || (candidate.emptyShard !== undefined && typeof candidate.emptyShard !== "string")) {
     return `malformed progress record ${basename(path)}`;
   }
   return candidate as TestFileProgress;
@@ -228,7 +249,7 @@ export function summarizeTestFileProgress(runnerTemp: string, expectedPackages: 
     unfinishedLines.push(...progress.unfinishedOrFailed.map((file) => `${progress.package}: ${file}`));
     if (!progress.complete) {
       problems.push(`${progress.package} progress record stopped before its run ended (${entry})`);
-    } else if (progress.started === 0) {
+    } else if (progress.started === 0 && progress.emptyShard === undefined) {
       problems.push(`${progress.package} ran the progress reporter but started no test files (${entry})`);
     }
   }

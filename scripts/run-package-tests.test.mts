@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { ciTestBudget, defaultTestConcurrency, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -56,4 +59,41 @@ void test("a malformed concurrency override refuses and names the variable", () 
     assert.throws(() => readTestConcurrency({ CAIRN_TEST_CONCURRENCY: value }), new RegExp(`^Error: CAIRN_TEST_CONCURRENCY must be a positive integer, got "${value}"$`, "u"));
     assert.throws(() => readTestConcurrency({ CAIRN_WEB_TEST_CONCURRENCY: value }, webVariables, 2), /^Error: CAIRN_WEB_TEST_CONCURRENCY must be a positive integer/u);
   }
+});
+
+void test("a shard runs only its share of the package's files, and a shard with none of them says so and runs nothing", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-shard-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const marks = join(root, "marks");
+  for (const name of ["first", "second"]) {
+    const source = [
+      'import { writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'import test from "node:test";',
+      `void test("${name}", () => { writeFileSync(join(process.env.SHARD_FIXTURE_MARKS ?? "", "${name}"), ""); });`,
+    ].join("\n");
+    writeFileSync(join(root, `${name}.test.mts`), `${source}\n`);
+  }
+  const environment: NodeJS.ProcessEnv = { ...process.env, SHARD_FIXTURE_MARKS: marks, RUNNER_TEMP: join(root, "runner"), npm_package_name: "@cairn/shard-fixture" };
+  delete environment.NODE_TEST_CONTEXT;
+  context.mock.property(process, "env", environment);
+  const written: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return write(chunk); });
+  const pattern = `${root.replaceAll("\\", "/")}/*.test.mts`;
+  const runShard = (shard: string) => {
+    rmSync(marks, { recursive: true, force: true });
+    mkdirSync(marks);
+    written.length = 0;
+    const exit = main(["--test", "--test-reporter=dot", pattern], { ...environment, CAIRN_TEST_SHARD: shard });
+    return { exit, ran: readdirSync(marks).sort(), printed: written.join("") };
+  };
+  const first = runShard("1/2");
+  assert.deepEqual([first.exit, first.ran], [0, ["first"]]);
+  const second = runShard("2/2");
+  assert.deepEqual([second.exit, second.ran], [0, ["second"]]);
+  const empty = runShard("3/3");
+  assert.deepEqual([empty.exit, empty.ran], [0, []]);
+  assert.match(empty.printed, /^CAIRN_TEST_SHARD_EMPTY 3\/3$/mu);
+  assert.doesNotMatch(first.printed + second.printed, /CAIRN_TEST_SHARD_EMPTY/u);
 });
