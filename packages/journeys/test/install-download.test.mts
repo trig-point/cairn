@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { captureCommandOutput, fetchPublished, publishedCli } from "../support/install-download.mts";
+import { RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
+import { RELEASE_ASSET_HOSTS, captureCommandOutput, fetchPublished, publishedCli } from "../support/install-download.mts";
 
 const build = "a".repeat(40), selected = { build, downloads: "https://localhost/downloads" }, bundle = Buffer.from("published bundle bytes");
 const sum = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -51,4 +52,31 @@ void test("previous-release cleanup takes the published CLI only when it reports
   assert.deepEqual(checked, [bin]);
   await assert.rejects(cli(`cairn ${"b".repeat(40)}`), /expected "cairn a{40}"/u);
   await assert.rejects(cli(`cairn ${build}\n`, 1), /Published CLI --version exited 1/u);
+});
+
+void test("a release download follows one redirect to a GitHub asset host and nothing else", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "install-download-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const name = `cairn-bootstrap-${build}.tar.gz`, key = `build-${build}/${name}`, release = { build, downloads: RELEASE_DOWNLOADS };
+  const files = new Map<string, Buffer | string>([[key, bundle], [`${key}.sha256`, `${sum(bundle)}  ${name}\n`]]);
+  const moved = (location: string) => new Response(null, { status: 302, headers: { location } });
+  const redirecting = (target: (file: string) => string, second?: () => Response): typeof fetch => (url, init) => {
+    assert.equal(init?.redirect, "manual");
+    const address = url as string;
+    if (address.startsWith(`${RELEASE_DOWNLOADS}/`) || address.startsWith(`${selected.downloads}/`)) return Promise.resolve(moved(target(address.slice(address.indexOf("build-")))));
+    if (second) return Promise.resolve(second());
+    const body = files.get(new URL(address).pathname.slice(1));
+    return Promise.resolve(body === undefined ? new Response(null, { status: 404 }) : new Response(body));
+  };
+  const toAssets = (host: string) => redirecting(file => `https://${host}/${file}`);
+  unpacked.length = 0;
+  for (const host of RELEASE_ASSET_HOSTS) {
+    assert.equal(await fetchPublished("bootstrap", release, directory, toAssets(host), unpackRoot(`cairn-bootstrap-${build}`)), join(directory, `bootstrap-${build}`, `cairn-bootstrap-${build}`));
+  }
+  assert.deepEqual(unpacked, RELEASE_ASSET_HOSTS.map(() => bundle));
+  await assert.rejects(fetchPublished("bootstrap", release, directory, toAssets("assets.localhost")), new RegExp(`redirect refused: ${RELEASE_DOWNLOADS}/${key}.sha256 \\(HTTP 302\\)`, "u"));
+  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `http://${RELEASE_ASSET_HOSTS[0]}/${file}`)), /redirect refused/u);
+  await assert.rejects(fetchPublished("bootstrap", selected, directory, toAssets(RELEASE_ASSET_HOSTS[0]!)), new RegExp(`redirect refused: ${selected.downloads}/${key}.sha256`, "u"));
+  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `https://${RELEASE_ASSET_HOSTS[0]}/${file}`, () => moved(`https://${RELEASE_ASSET_HOSTS[0]}/again`))),
+    /redirected twice: .*\.sha256 \(HTTP 302\)/u);
 });

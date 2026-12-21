@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 
 export const TAG_PREFIX = "build-";
 export const REPOSITORY = "trig-point/cairn";
+/**
+ * Where public GitHub Releases serve each build's files, under the same `build-<sha>/<file>` keys as the downloads host.
+ * The origin restates GITHUB_WEB_ORIGIN (packages/contract/src/config-values.ts) because this file imports only built-ins.
+ */
+export const RELEASE_DOWNLOADS = `https://github.com/${REPOSITORY}/releases/download`;
 
 /** True for a GitHub `owner/name` repository. */
 export function isRepositoryName(repository: string): boolean {

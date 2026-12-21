@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { machineNotTested, machineReady, missingWorkflowInputs, routeMachines } from "../packages/journeys/support/install-preflight.mts";
 import { installStages, reduceInstall, type InstallMachine } from "../packages/journeys/support/install-stage-receipts.mts";
 import { tmpdir } from "node:os";
 import { MAC_HOST_PAIR, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairStepStatus, requirePairDeadline } from "../packages/journeys/support/install-pair.mts";
 import { WINDOWS_MEMBER_FINISH_CEILING_MS } from "../packages/journeys/support/install-windows-member.mts";
-import { checkRoute, readInstallWorkflow, type WorkflowJob } from "../ci/install-route-jobs.mts";
+import { checkRoute, lintSelection, lintTargets, readInstallWorkflow, verifyRoutes, type WorkflowJob } from "../ci/install-route-jobs.mts";
 import { compatibilitySummary } from "../ci/install-compatibility-result.mts";
 import { evaluateCondition, evaluateExpression, evaluateJob } from "../ci/install-workflow-expressions.mts";
 import { inputRows } from "./install-workflow-inputs.mts";
@@ -1433,4 +1434,20 @@ void test("Install workflow inputs read an absolute configured directory as give
   process.env.CAIRN_INSTALL_WORKFLOW_DIR = join(root, "ops", "workflows");
   process.chdir(tmpdir());
   assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
+}));
+void test("a configured Install workflow directory supplies the routes, the linted workflows and the actionlint config", () => inWorkflowDirectory(root => {
+  const routes = join(root, "ops", "routes.yml"), directory = join(root, "ops", "workflows"), environment = { CAIRN_INSTALL_WORKFLOW_DIR: directory, CAIRN_INSTALL_ROUTES: routes };
+  writeFileSync(routes, "only: {trigger: workflow_dispatch, run: null, defaultJobResult: success, expected: [only]}\n");
+  assert.deepEqual(verifyRoutes(undefined, environment), { passed: ["only (run none): only"], failed: [] });
+  const { paths, config, repository } = lintTargets(environment);
+  assert.deepEqual([paths, config, repository], [[join(directory, "install-runs.yml")], join(root, "ops", "actionlint.yaml"), directory]);
+  assert.deepEqual(lintSelection(paths, config, []), []);
+  assert.deepEqual(lintSelection(paths, config, [config]), paths);
+  assert.equal(lintTargets({}).paths.length, 7);
+  mkdirSync(join(root, "empty"));
+  for (const [missing, reason] of [[join(root, "absent"), "cannot be read"], [join(root, "empty"), "holds no .yml file"]] as const) {
+    const refused = (error: Error) => error.message === `Install workflow directory ${missing} ${reason}`;
+    assert.throws(() => lintTargets({ CAIRN_INSTALL_WORKFLOW_DIR: missing }), refused);
+    assert.throws(() => verifyRoutes(undefined, { ...environment, CAIRN_INSTALL_WORKFLOW_DIR: missing }), refused);
+  }
 }));
