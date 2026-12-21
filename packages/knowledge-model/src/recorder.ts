@@ -20,7 +20,6 @@ import type {
   ObservationContext,
   ObservationSubject,
   SourceId,
-  SubjectLevel,
 } from "./observation.ts";
 import {
   isCalibrationExitWitness,
@@ -30,6 +29,7 @@ import {
   type ObservationStore,
 } from "./observation-store.ts";
 import {planIdentityEvents, type IdentityEvent, type IdentityStore} from "./store.ts";
+import type {SubjectLevel} from "./subject-level.ts";
 
 /** Names a topic by an id returned earlier, its corpus slug, or a name the store resolves uniquely. */
 export interface RecordedTopic {

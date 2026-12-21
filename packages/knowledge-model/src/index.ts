@@ -64,7 +64,6 @@ export {
   type SourceEventReliability,
   type SourceId,
   type SourceKind,
-  type SubjectLevel,
   type SubjectLevelObservation,
   type SubjectLevelObservationClaim,
   type TermFamiliarity,
@@ -73,6 +72,11 @@ export {
   type TermObservationSubject,
   type TopicObservationSubject,
 } from "./observation.ts";
+
+export {
+  SUBJECT_LEVEL_SCALE,
+  type SubjectLevel,
+} from "./subject-level.ts";
 
 export {
   foldObservationEvents,
@@ -127,3 +131,18 @@ export {
   type RecordedTopic,
   type SelfReportStatement,
 } from "./recorder.ts";
+
+export {
+  CONFIDENCE_FLOOR,
+  CONFLICT_PENALTY,
+  deriveSubjectEstimate,
+  ESTIMATE_FOLD_VERSION,
+  isLowRetrievability,
+  readTermFamiliarity,
+  RELIABILITY_CONFIDENCE,
+  RETRIEVABILITY_HALF_LIFE_DAYS,
+  type KnowledgeLogs,
+  type ReadingGroup,
+  type SubjectEstimate,
+  type TermFamiliarityEstimate,
+} from "./estimate.ts";

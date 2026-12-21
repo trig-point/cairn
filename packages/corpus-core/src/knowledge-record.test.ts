@@ -1,10 +1,11 @@
 import {lstat, mkdtemp, realpath, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore} from "@cairn/knowledge-model";
+import type {KnowledgeRecordInput} from "@cairn/contract/fleet";
+import {JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore, type SubjectLevel} from "@cairn/knowledge-model";
 import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
-import {afterEach, beforeEach, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, expect, expectTypeOf, it, vi} from "vitest";
 import type {z} from "zod";
 
 import {shortHostname} from "./corpus-write-guard.ts";
@@ -111,6 +112,10 @@ it("only accepts self-report events at the tool boundary", () => {
 		"unprompted-reasoning", "prompted-elaboration", "assistant-judgment", "", undefined]) {
 		expect(accepts({...attestation, event}), String(event)).toBe(false);
 	}
+});
+
+it("the wire levels are exactly the subject level scale", () => {
+	expectTypeOf<KnowledgeRecordInput["level"]>().toEqualTypeOf<SubjectLevel>();
 });
 
 it("rejects fluent as the ceiling for a lowering", () => {
