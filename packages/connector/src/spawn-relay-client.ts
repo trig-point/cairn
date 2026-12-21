@@ -8,6 +8,9 @@ import { parseMachineCredential } from "@cairn/contract/machine-credential";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withNativeFileHelper } from "@cairn/host-service/native-file";
 import { authenticateLocalServer, deriveLaneStartKey, readLocalLine } from "./local-socket.ts";
 
+export const SPAWN_READINESS_REQUEST = "spawn.readiness";
+export type SpawnReadiness = Readonly<{ ready: true } | { ready: false; reason: string }>;
+
 export async function withSpawnRelayConnection<Result>(
   socketPath: string, key: Buffer, signal: AbortSignal, use: (socket: Socket) => Promise<Result>,
 ): Promise<Result> {
@@ -68,6 +71,20 @@ export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, o
   return withSpawnRelayConnection(socketPath, key, signal, async socket => {
     socket.write(`${JSON.stringify({ githubOwner: owner })}\n`);
     return githubTokenResultSchema.parse(JSON.parse(await readLocalLine(socket, 1024, signal)));
+  });
+}
+
+export async function requestSpawnReadiness(socketPath: string, key: Buffer, signal: AbortSignal): Promise<SpawnReadiness> {
+  return withSpawnRelayConnection(socketPath, key, signal, async socket => {
+    socket.write(`${JSON.stringify({ type: SPAWN_READINESS_REQUEST })}\n`);
+    const reply: unknown = JSON.parse(await readLocalLine(socket, 1_024, signal));
+    if (typeof reply === "object" && reply !== null && "ready" in reply) {
+      if (reply.ready === true) return { ready: true };
+      if (reply.ready === false && "reason" in reply && typeof reply.reason === "string" && reply.reason.trim()) {
+        return { ready: false, reason: reply.reason };
+      }
+    }
+    throw new Error("Invalid spawn readiness reply");
   });
 }
 

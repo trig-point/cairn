@@ -53,6 +53,7 @@ export async function prepareConnectorLocalListeners(options: Readonly<{
   secret: string;
   reviewRuntimeRepository?: string | undefined;
   connector: Pick<FleetConnector, "relayCorpusWrite" | "relayCorpusRead" | "revokeSelf" | "relaySpawn" | "resumeInPane" | "resumeReady" | "requestGitHubToken" | "readLaneAttempts">;
+  checkSpawnReadiness?: FleetConnector["checkSpawnReadiness"];
   onDiagnostic(message: string, error?: unknown): void;
   onWindowsGitHubFailure?(): void;
 }>) {
@@ -86,6 +87,7 @@ export async function prepareConnectorLocalListeners(options: Readonly<{
       socketPath, key: spawnKey, relay: request => connector.relaySpawn(request),
       resumeInPane: target => connector.resumeInPane(target),
       resumeReady: () => connector.resumeReady(),
+      ...(options.checkSpawnReadiness === undefined ? {} : { checkSpawnReadiness: options.checkSpawnReadiness }),
       readGitHubToken: (owner, signal) => connector.requestGitHubToken(owner, signal),
       readLaneAttempts: (after, signal) => connector.readLaneAttempts(after, signal),
       ...(windows ? { privateWindowsPipe: { onFailure: () => {
