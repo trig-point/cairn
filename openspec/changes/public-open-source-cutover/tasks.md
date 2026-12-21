@@ -45,7 +45,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
 - [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
-- [ ] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
+- [x] 3.14 Let the install watcher and AWS install adapters accept a build from GitHub Releases when its release job succeeded
 
 ## 4. Contributor testing documentation
 
