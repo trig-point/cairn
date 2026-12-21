@@ -142,9 +142,11 @@ export async function protectPrivateDirectory(path: string, dependencies: Protec
     const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
       protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
     if ("failure" in outcome) {
+      process.stderr.write(`CAI-6340 diagnostic: attempt ${String(attempt)} failed at ${outcome.failure.step} planned=${before.accessList.protected ? "P" : "U"}|${before.accessList.entries.map((entry) => `${String(entry.type)}:${String(entry.flags)}:${entry.sid}:${String(entry.mask)}`).join(";")}\n`);
       if (attempt === 1 && outcome.failure.step === "compare-access-list" && outcome.failure.message.startsWith(ACCESS_LIST_CHANGED)) continue;
       throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
     }
+    if (attempt > 1) process.stderr.write(`CAI-6340 diagnostic: attempt ${String(attempt)} wrote planned=${before.accessList.protected ? "P" : "U"}|${before.accessList.entries.map((entry) => `${String(entry.type)}:${String(entry.flags)}:${entry.sid}:${String(entry.mask)}`).join(";")}\n`);
     await requireProtectedReadback(path, before, userOnly, inspect);
     return "protected";
   }
