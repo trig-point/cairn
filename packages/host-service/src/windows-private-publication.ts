@@ -535,7 +535,10 @@ async function publicationFailure(source: string | undefined, target: string, er
 type PublicationTiming = Pick<NonNullable<Parameters<typeof durableReplaceFile>[2]>, "now" | "after" | "deadline" | "timeoutSignal">;
 type PrivateWriterTiming = PublicationTiming & Readonly<{ wait?: (milliseconds: number) => Promise<void> }>;
 
-export function createWindowsConfigWriteOperations(runner: WindowsPrivatePublicationProcess = defaultRunner, timing: PrivateWriterTiming = {}): WindowsPrivateWriteOperations {
+/** With `standalone`, every script runs as its own process, never queued behind the shared PowerShell session. */
+export function createWindowsConfigWriteOperations(requested: WindowsPrivatePublicationProcess = defaultRunner, timing: PrivateWriterTiming = {}, standalone = false): WindowsPrivateWriteOperations {
+  // The shared session is used only for the default runner itself, so a wrapper around it runs standalone.
+  const runner: WindowsPrivatePublicationProcess = standalone ? (argumentsList, input, signal) => requested(argumentsList, input, signal) : requested;
   const now = timing.now ?? (() => performance.now());
   const after = timing.after ?? timing.wait;
   const owned = new Map<string, Exclude<ConfigFileBaseline, null>>();

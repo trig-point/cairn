@@ -144,13 +144,14 @@ void test("a key file's ACL is read through the descriptor script and judged; a 
   assert.equal(await privacy.fileIsPrivate(String.raw`D:\cairn\gateway-client-key`), false);
 });
 
-void test("signalled gateway ACL checks bypass a stalled shared PowerShell request", async () => {
+void test("signalled gateway ACL checks and the key write bypass a stalled shared PowerShell request", async () => {
   const privacy = powershellPrivacy();
   const path = String.raw`D:\cairn\gateway-keys`;
   const check = async (signal: AbortSignal) => withWindowsScriptSignal(signal, async () =>
-    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json")]);
+    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json"), await privacy.writePrivateFile(path + "\\key.tmp", "key")]);
   const answer = (script: string): ToolRun => {
     const descriptor = { ...reading().descriptor, status: "read", reparse: false, directory: false, label: "none" };
+    if (script.includes("[IO.FileMode]::CreateNew")) return { exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify({ status: "secured", identity: "1:2:3" })}\n`, stderr: "" };
     return { exitCode: 0, stdout: framed(script.includes("# cairn-operation: key-acl") ? descriptor : { status: "private", private: true }), stderr: "" };
   };
   const controller = new AbortController();
@@ -161,8 +162,8 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     standalone.push(script);
     return Promise.resolve(answer(script));
   }, session: <Result,>(_args: readonly string[], work: (signal: AbortSignal) => Promise<Result>) => work(policySignal) };
-  assert.deepEqual(await withServiceCommandPolicy(policy, () => check(controller.signal)), [true, true]);
-  assert.equal(standalone.length, 2);
+  assert.deepEqual(await withServiceCommandPolicy(policy, () => check(controller.signal)), [true, true, true]);
+  assert.equal(standalone.length, 3);
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const transport = new EventEmitter();
@@ -181,10 +182,10 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     try {
       const result = check(controller.signal);
       const outcome = await Promise.race([result, new Promise(resolve => setImmediate(() => resolve("waiting on shared FIFO")))]);
-      assert.deepEqual(outcome, [true, true]);
-      assert.equal(standalone.length, 4);
+      assert.deepEqual(outcome, [true, true, true]);
+      assert.equal(standalone.length, 6);
       controller.abort();
-      assert.deepEqual(await check(controller.signal), [false, false]);
+      assert.deepEqual(await check(controller.signal), [false, false, false]);
       return await result;
     } finally {
       stdout.write(framed({ id: pendingId, exitCode: 0, stdout: framed({ status: "done" }), stderr: "" }));
@@ -192,7 +193,7 @@ void test("signalled gateway ACL checks bypass a stalled shared PowerShell reque
     }
   }, { platform: "win32", startProcess: () =>
     Object.assign(transport, { stdin, stdout, stderr: new PassThrough(), kill: () => transport.emit("exit") }) }));
-  assert.deepEqual(shared, [true, true]);
+  assert.deepEqual(shared, [true, true, true]);
 });
 
 void test("standalone gateway ACL checks without a caller signal cancel at sixty seconds", async context => {

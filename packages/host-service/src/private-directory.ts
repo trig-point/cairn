@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  grantsChange, inspectNativeFile, isPrivateAccessEntries, isPrivateAccessEntry, isPrivateNativeReading, ownerIsThisAccount,
+  ADMINISTRATORS_SID, grantsChange, inspectNativeFile, isPrivateAccessEntries, isPrivateAccessEntry, isPrivateNativeReading, ownerIsThisAccount,
   type NativeAccessEntry, type NativeFileIdentity, type NativeFileReading,
 } from "./native-file.ts";
 import { quote, runScript, runToolProcess } from "./windows-powershell.ts";
@@ -8,7 +8,6 @@ import type { ToolRunner } from "./launchd.ts";
 
 const PROTECT_OPERATION = "native-protect-directory";
 const SYSTEM_SID = "S-1-5-18";
-const ADMINISTRATORS_SID = "S-1-5-32-544";
 const INHERITED_ACE_FLAG = 0x10;
 const INHERIT_ONLY_ACE_FLAG = 0x08;
 /** Object inherit and container inherit: children of the directory get the same three entries. */

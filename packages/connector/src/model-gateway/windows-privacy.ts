@@ -100,7 +100,7 @@ export function powershellPrivacy(runTool?: ToolRunner): WindowsPrivacy {
     },
     writePrivateFile: async (path, text) => {
       try {
-        await createWindowsConfigWriteOperations().writeNewFile(path, text);
+        await check(() => createWindowsConfigWriteOperations(undefined, {}, true).writeNewFile(path, text));
         return true;
       } catch {
         return false;
