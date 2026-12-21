@@ -15,6 +15,7 @@
     "ps", // The backup supervision tests read a killed run's process group back through ps.
     "pwsh", // The standalone router installer's tests run its Cairn host probe through PowerShell 7 when installed.
     "ssh-keygen", // Backup init refuses a passphrase-protected deploy key by asking ssh-keygen to read it.
+    "takeown", // The backup test sandbox makes the test user own its scratch key on an elevated Windows runner.
     "tart", // The Mac install rehearsal script drives the operator's installed Tart CLI.
     "taskkill" // The connector ends a hung codex process tree on Windows, where there are no process groups.
   ],
