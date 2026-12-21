@@ -39,7 +39,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.6 Add the `install-runs` workflow to private `trig-point/cairn-install-ops`
 - [x] 3.7 Add nightly replica jobs, route checks, and watcher silence check to private `trig-point/cairn-install-ops`
 - [x] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
-- [ ] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
+- [x] 3.9 Point the install watcher, AWS setup scripts, and deploy restart dispatch at `trig-point/cairn-install-ops`
 - [ ] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
 - [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
