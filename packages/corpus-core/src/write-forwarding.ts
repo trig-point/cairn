@@ -1,12 +1,11 @@
 /*
- * The seam through which a host sends the four corpus write tools to another machine. The host
- * decides per call; corpus-core formats the reply the same way it formats a local write, so an
- * agent reads one shape whichever machine ran the publisher.
+ * Routes corpus document writes and formats their replies the same way on either machine.
+ * The corpus also has a live log write, `knowledge_record`, implemented on the host.
  */
 import {prependTopicWarning} from "./topic-warning.ts";
 import {sanitizeFilesystemRefusalMessage, sanitizeFilesystemRefusalValue} from "./errors.ts";
 
-/** The write tools a host may forward. Reads never forward: they stay on the local snapshot. */
+/** The tools that use the document-write reply. */
 export type CorpusWriteToolName = "aidb_write" | "aidb_update" | "aidb_propose_topic" | "create_handoff";
 
 /** What the canonical machine's publisher reported for a forwarded write. */

@@ -1,4 +1,4 @@
-const KNOWLEDGE_DIRECTORY = "_knowledge";
+export const KNOWLEDGE_DIRECTORY = "_knowledge";
 
 export const KNOWLEDGE_PATH_REFUSAL = `${KNOWLEDGE_DIRECTORY}/ is reserved for the knowledge log`;
 

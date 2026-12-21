@@ -124,6 +124,18 @@ void test("a checkout equal to the remote reads clean", async (context) => {
   assert.equal(collection.sampledAtMilliseconds, NOW);
 });
 
+void test("publication excludes committed and uncommitted knowledge logs", async (context) => {
+  const space = await scratch(context);
+  await writeAt(join(space.authoring, "docs", "published.md"), "# Published\n", NOW - 2_000);
+  await localCommit(space, "_Knowledge/identity.jsonl", "{}\n", 2);
+  await writeAt(join(space.authoring, "_Knowledge", "observations.jsonl"), "{}\n", NOW - 1_000);
+  await writeAt(join(space.authoring, "docs", "pending.md"), "# Pending\n", NOW - 1_000);
+  const collection = await collectPublication(dependencies(space));
+  assert.deepEqual({ committed: collection.committedPaths, uncommitted: collection.uncommittedPaths }, {
+    committed: ["docs/published.md"], uncommitted: ["docs/pending.md"],
+  });
+});
+
 /** A directory only its owner can use: the Windows ACL the production check reads, a plain mkdir elsewhere. */
 async function privateDirectory(path: string): Promise<void> {
   if (process.platform === "win32") await secureWindowsDirectories([path]);

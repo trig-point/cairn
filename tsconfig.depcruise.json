@@ -35,6 +35,7 @@
       "@cairn/host-service/cliproxy-management": ["packages/host-service/src/cliproxy-management.ts"],
       "@cairn/host-service/access-assertion": ["packages/host-service/src/access-assertion.ts"],
       "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
+      "@cairn/knowledge-model": ["packages/knowledge-model/src/index.ts"],
       "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
       "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
       "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
