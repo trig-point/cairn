@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -29,6 +29,9 @@ import {
   withTestDeadline,
 } from "./helpers.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 const ALLOWED_ORIGIN = "https://127.0.0.1";
 const LOCAL_NODE_ID = "node-compose";

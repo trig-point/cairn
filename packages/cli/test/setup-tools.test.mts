@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
+import { CLOUDFLARED_ASSETS, cloudflaredAsset, HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
 import { checkSetupTool, installSetupTool, selectedSetupTools, createSetupToolSteps } from "../src/setup-tools.ts";
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: { HOME: "/fixture/user" }, signal: new AbortController().signal };
@@ -15,6 +15,16 @@ void test("release pins cover exactly the supported OS and CPU pairs", () => {
   });
   assert.equal(herdrAsset({ platform: "darwin", architecture: "x64" }).asset, "herdr-macos-x86_64");
   assert.throws(() => herdrAsset({ platform: "win32", architecture: "arm64" }), /Unsupported/u);
+});
+
+void test("cloudflared pins cover exactly the supported OS and CPU pairs", () => {
+  assert.deepEqual(CLOUDFLARED_ASSETS, {
+    "darwin/arm64": { asset: "cloudflared-darwin-arm64.tgz", sha256: "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3" },
+    "darwin/x64": { asset: "cloudflared-darwin-amd64.tgz", sha256: "f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97" },
+    "win32/x64": { asset: "cloudflared-windows-amd64.exe", sha256: "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264" },
+  });
+  assert.equal(cloudflaredAsset({ platform: "win32", architecture: "x64" }).asset, "cloudflared-windows-amd64.exe");
+  assert.throws(() => cloudflaredAsset({ platform: "win32", architecture: "arm64" }), /Unsupported/u);
 });
 
 void test("tool selection follows role and each chosen agent exactly once", () => {

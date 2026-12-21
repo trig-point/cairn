@@ -15,11 +15,11 @@ export class IncompleteReviewProcessCensus extends Error {
   }
 }
 
-export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number): TResult {
+export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number, now: () => number = () => performance.now()): TResult {
   for (let attempt = 1; ; attempt++) {
     try { return sample(); }
     catch (error) {
-      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || performance.now() >= deadline) throw error;
+      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || now() >= deadline) throw error;
     }
   }
 }
@@ -68,7 +68,7 @@ function birthOrder(birth: string): bigint | undefined {
   return value === undefined ? undefined : BigInt(value);
 }
 
-function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
+export function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
   if (process.platform === "darwin") return darwinRows(undefined, remainingMs);
   if (process.platform !== "linux") throw new Error("Review calibration requires macOS or Linux");
   const rows = readdirSync("/proc").filter(name => /^[1-9]\d*$/u.test(name))
