@@ -10,9 +10,9 @@ import {
 import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {forwardedToolResult, type ForwardOutcome} from "./write-forwarding.ts";
 
-import {assertWriteAuthorized} from "./corpus-write-guard.ts";
+import {assertWriteAuthorized, shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
-import {CorpusWriteRefusedError, ReadError} from "./errors.ts";
+import {CorpusReadRefusedError, CorpusWriteRefusedError, ReadError} from "./errors.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {assertPublisherAlive, syncPublishedDirectories} from "./publisher-durability.ts";
 import {redactSecrets} from "./redact.ts";
@@ -150,7 +150,8 @@ export function registerKnowledgeRecord(
 				};
 			}
 			if (error instanceof ReadError) {
-				return failure("corpus-write-refused", "Knowledge recording requires the authorized corpus host. Nothing was written.");
+				const reason = error instanceof CorpusReadRefusedError ? error.reason : error.code;
+				return failure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
 			}
 			const detail = error instanceof Error ? error.message : String(error);
 			auditLog({
