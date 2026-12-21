@@ -5,6 +5,7 @@ import {join} from "node:path";
 import test from "node:test";
 
 import {
+  isCalibrationExitWitness,
   JsonLinesCalibrationStore,
   JsonLinesIdentityStore,
   JsonLinesObservationStore,
@@ -16,6 +17,7 @@ import {
   type IdentityStore,
   type KnowledgeRecorderDependencies,
   type KnowledgeStatement,
+  type ObservationContext,
   type ObservationStore,
   type RecordedSubject,
   type TopicId,
@@ -76,6 +78,7 @@ function lines(text: string): readonly Record<string, unknown>[] {
 }
 
 const newTopic: RecordedSubject = {kind: "topic", topic: {name: "Distributed systems", newTopicConfirmed: true}};
+const placementContext: ObservationContext = {kind: "calibration-run", reference: "placement:run-7"};
 
 function statement(overrides: Partial<KnowledgeStatement> & Record<string, unknown> = {}): KnowledgeStatement {
   return {
@@ -116,6 +119,14 @@ function observationsWith(real: ObservationStore, overrides: Partial<Observation
 
 function eras(observations: string): readonly unknown[] {
   return lines(observations).map((event) => (event.observation as Record<string, unknown>).calibrationEra);
+}
+
+async function readExitWitness(logs: Logs, topicId: TopicId) {
+  const {calibrationStore, observationStore} = logs.dependencies;
+  const calibration = (await calibrationStore.load(await logs.identityStore.load())).get(topicId);
+  const {observations, tombstones} = await observationStore.load();
+  const tombstoned = new Set(tombstones.map((tombstone) => tombstone.sourceId));
+  return observations.find((observation) => isCalibrationExitWitness(observation, topicId, calibration, tombstoned));
 }
 
 async function seedTopic(logs: Logs, displayName: string, surfaceForms: readonly string[], corpusSlug: string | null): Promise<TopicId> {
@@ -185,20 +196,90 @@ void test("a failed transition leaves the observation unwritten and a re-submiss
 
 void test("a placement floor with the same fields as an earlier ordinary answer records its own exit observation", async () => {
   const logs = await createLogs();
-  const answer = statement({event: "answered-question", level: "new", placementFloor: false, evidence: "Did not recognize any option."});
-  const ordinary = await recordKnowledgeStatement(logs.dependencies, answer);
-  const floor = statement({...answer, subject: {kind: "topic", topic: {topicId: ordinary.topicId}}, placementFloor: true});
-  const failing = {...logs.dependencies, observationStore: observationsWith(logs.dependencies.observationStore, {append: diskError})};
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const {calibrationStore, observationStore} = logs.dependencies;
+  const identity = await logs.identityStore.load();
+  const evidence = "Did not recognize any option.";
+  const ordinarySource = await observationStore.append([{
+    subject: {kind: "topic", topicId}, axis: "follow", event: "answered-question", observedLevel: "new",
+    evidence, sourceKind: "live", date: "2026-12-21", context: placementContext,
+  }], identity, await calibrationStore.load(identity));
+  const floor = statement({
+    subject: {kind: "topic", topic: {topicId}}, event: "answered-question", level: "new",
+    placementFloor: true, evidence, context: placementContext,
+  });
+  const failing = {...logs.dependencies, observationStore: observationsWith(observationStore, {append: diskError})};
 
-  await assert.rejects(() => recordKnowledgeStatement(failing, floor), rejectsWith("exit-observation-not-recorded", ordinary.topicId));
+  await assert.rejects(() => recordKnowledgeStatement(failing, floor), rejectsWith("exit-observation-not-recorded", topicId));
   const retried = await recordKnowledgeStatement(logs.dependencies, floor);
 
-  assert.deepEqual([retried.alreadyRecorded, retried.calibration, retried.sourceId === ordinary.sourceId], [false, "exited", false]);
+  assert.deepEqual([retried.alreadyRecorded, retried.calibration, retried.sourceId === ordinarySource], [false, "exited", false]);
   const replay = await recordKnowledgeStatement(logs.dependencies, floor);
 
   assert.deepEqual([replay.sourceId, replay.alreadyRecorded, replay.calibration], [retried.sourceId, true, "calibrated"]);
   const written = await logs.read();
   assert.deepEqual([lines(written.calibration).length, eras(written.observations)], [1, [true, false]]);
+});
+
+void test("a placement floor outside a calibration run leaves all logs untouched", async () => {
+  const logs = await createLogs();
+  const before = await logs.read();
+  const floor = statement({event: "prompted-elaboration", level: "follows", placementFloor: true});
+  await assert.rejects(() => recordKnowledgeStatement(logs.dependencies, floor), rejectsWith("invalid-statement"));
+  assert.deepEqual(await logs.read(), before);
+});
+
+void test("an ordinary answer leaves a lost placement exit for the measured new retry", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const subject = {kind: "topic", topic: {topicId}} as const;
+  const answer = {subject, event: "answered-question", level: "new", evidence: "I do not know."} as const;
+  const floor = statement({...answer, context: placementContext, placementFloor: true});
+  const {calibrationStore, observationStore} = logs.dependencies;
+  const failing = {...logs.dependencies, observationStore: observationsWith(observationStore, {append: diskError})};
+  await assert.rejects(() => recordKnowledgeStatement(failing, floor), rejectsWith("exit-observation-not-recorded", topicId));
+
+  const before = await logs.read();
+  await assert.rejects(() => recordKnowledgeStatement(
+    logs.dependencies,
+    statement({...answer, context: placementContext, placementFloor: false}),
+  ), rejectsWith("invalid-statement"));
+  assert.deepEqual(await logs.read(), before);
+
+  await recordKnowledgeStatement(logs.dependencies, statement({...answer, placementFloor: false}));
+  const identity = await logs.identityStore.load();
+  await observationStore.append([{
+    subject: {kind: "topic", topicId}, axis: "follow", event: "corrected-model", observedLevel: "follows",
+    evidence: "Explained the current design after a correction.", sourceKind: "live",
+    date: "2026-12-21", context: placementContext,
+  }], identity, await calibrationStore.load(identity));
+  assert.equal(await readExitWitness(logs, topicId), undefined);
+
+  logs.clock.current = new Date("2026-12-20T23:59:00.000Z");
+  const retry = await recordKnowledgeStatement(logs.dependencies, floor);
+  const witness = await readExitWitness(logs, topicId);
+  assert.deepEqual([retry.calibration, retry.alreadyRecorded], ["exited", false]);
+  assert.deepEqual([witness?.sourceId, witness?.observedLevel, witness?.calibrationEra], [retry.sourceId, "new", false]);
+  assert.equal((await logs.read()).calibration, before.calibration);
+});
+
+void test("a topic attestation witnesses a placement transition whose observation was lost", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const subject = {kind: "topic", topic: {topicId}} as const;
+  const floor = statement({
+    subject, event: "answered-question", level: "new", evidence: "I do not know.",
+    context: placementContext, placementFloor: true,
+  });
+  const failing = {...logs.dependencies, observationStore: observationsWith(logs.dependencies.observationStore, {append: diskError})};
+  await assert.rejects(() => recordKnowledgeStatement(failing, floor), rejectsWith("exit-observation-not-recorded", topicId));
+  const {calibration} = await logs.read();
+
+  const recorded = await recordKnowledgeStatement(logs.dependencies, statement({subject}));
+  const witness = await readExitWitness(logs, topicId);
+  assert.equal(recorded.calibration, "exited");
+  assert.deepEqual([witness?.sourceId, witness?.event], [recorded.sourceId, "attested"]);
+  assert.equal((await logs.read()).calibration, calibration);
 });
 
 void test("a transition written before its append threw returns delivery-unconfirmed", async () => {
@@ -319,7 +400,7 @@ void test("an ordinary answer never exits calibration and a placement floor at n
     level: "new",
     placementFloor: true,
     evidence: "Did not recognize any option.",
-    context: {kind: "calibration-run", reference: "placement:run-7"},
+    context: placementContext,
   }));
 
   const written = await logs.read();

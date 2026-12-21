@@ -1,7 +1,7 @@
 import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
-import type {CalibrationState} from "./calibration-store.ts";
+import type {CalibrationState, TopicCalibration} from "./calibration-store.ts";
 
 import {
   isTermId,
@@ -54,6 +54,24 @@ export type ObservationEvent = ObservationAppendedEvent | SourceTombstonedEvent;
 export interface ObservationState {
   readonly observations: readonly Observation[];
   readonly tombstones: readonly SourceTombstonedEvent[];
+}
+
+/** The era stamp establishes order relative to calibration control across the two logs. */
+export function isCalibrationExitWitness(
+  observation: Observation,
+  topicId: TopicId,
+  calibration: TopicCalibration | undefined,
+  tombstonedSources: ReadonlySet<SourceId>,
+): boolean {
+  return calibration !== undefined
+    && !tombstonedSources.has(observation.sourceId)
+    && observation.subject.kind === "topic"
+    && observation.subject.topicId === topicId
+    && observation.axis === "follow"
+    && observation.calibrationEra === false
+    && ((observation.sourceKind === "self-report" && observation.event === "attested")
+      || (observation.sourceKind === "live" && observation.context.kind === "calibration-run"
+        && (observation.event === "answered-question" || observation.event === "prompted-elaboration")));
 }
 
 export interface ObservationStore {
