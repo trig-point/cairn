@@ -96,7 +96,7 @@ of evidence, because authorship and unprompted reasoning are generative while co
 repeated corrections therefore do not become `fluent` by accumulation. One eligible
 `unprompted-reasoning` observation has a ceiling of `follows`. The same subject reaches `fluent` from
 unprompted reasoning only when such observations exist in at least two distinct contexts. One eligible
-`attested` observation can reach `fluent` directly. The attestation is the calibration exit, and the
+`attested` observation can reach `fluent` directly. The attestation is the calibration exit when its topic is still uncalibrated, and the
 write ordering makes it post-calibration before the fold sees it. A `prompted-elaboration` observation
 can demonstrate `follows`, but cannot reach `fluent`; this is what makes a generative quiz answer
 representable without making quiz completion a top-rung shortcut. No universal observation count is

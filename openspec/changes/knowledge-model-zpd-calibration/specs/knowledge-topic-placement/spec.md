@@ -78,8 +78,8 @@ post-calibration. A topic that is already calibrated makes no second exit.
 - **WHEN** the answer given on either item type is an explicit "I do not know" and the operator
   confirms the proposed observation
 - **THEN** an observation with source `live` and event `answered-question` records `new`
-- **AND** the subject reads a measured `new`, not `NO_DATA`, when no higher floor is recorded
-- **AND** an earlier higher confirmed floor still stands, because floors never fall
+- **AND** the subject reads a measured `new`, not `NO_DATA`, when no higher eligible floor is recorded
+- **AND** an earlier higher eligible floor still stands, because floors never fall
 
 #### Scenario: An answer the operator does not confirm
 - **WHEN** the operator answers a placement item but does not confirm the proposed observation
