@@ -53,6 +53,15 @@ describe("titleFromSlug", () => {
 });
 
 describe("aidbProposeTopic", () => {
+	it("refuses topic seeds in the reserved knowledge folder in any case", async () => {
+		for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+			await expect(aidbProposeTopic({slug: "example", title: "Example", seedDocs: [`${directory}/record.md`],
+				source: "mcp:test", aidbRoot: root, now: NOW})).rejects.toMatchObject({
+				code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
+			});
+		}
+	});
+
 	it("refuses to drop a seed added after reading a staged topic manifest", async () => {
 		const propose = (seed: string) => aidbProposeTopic({slug: "race", title: "Race", seedDocs: [seed], source: "mcp:test", aidbRoot: root});
 		const {absolutePath} = await propose("initial.md");

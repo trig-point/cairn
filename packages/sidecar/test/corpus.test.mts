@@ -153,6 +153,38 @@ void test("host corpus get and listings hide the profile and its aliases", async
   }
 });
 
+void test("host corpus readers hide the reserved knowledge folder and its aliases", async () => {
+  const fixture = await createFixture();
+  const reader = createConfiguredCorpusReader({
+    nodeId: LOCAL_NODE_ID, authoringFolder: { kind: "configured", path: fixture.folder },
+  });
+  try {
+    const knowledgeFolder = join(fixture.folder, "_Knowledge");
+    await mkdir(knowledgeFolder);
+    await writeFile(join(knowledgeFolder, "observations.jsonl"), '{"evidence":"private"}\n');
+    await writeFile(join(knowledgeFolder, "record.md"), "# Private log\n");
+    await linkDirectory(knowledgeFolder, join(fixture.folder, "knowledge-alias"));
+
+    assert.equal((await reader.read(corpusRead("docs/readme.md"))).type, "corpus.document");
+    for (const prefix of ["_knowledge", "_Knowledge", "_KNOWLEDGE", "knowledge-alias"]) {
+      assert.equal(errorCode(await reader.read(corpusRead(`${prefix}/observations.jsonl`))), "not-found");
+      const listing = await reader.list(corpusList(prefix));
+      assert.deepEqual(listing.type === "corpus.listing" && listing.documents, []);
+      const prefixes = await reader.prefixes(corpusPrefixes(prefix));
+      assert.deepEqual(prefixes.type === "corpus.prefixListing" && prefixes.prefixes, []);
+    }
+    const listing = await reader.list(corpusList());
+    assert.deepEqual(listing.type === "corpus.listing" &&
+      listing.documents.map((document) => document.relativePath), ["docs/readme.md"]);
+    const prefixes = await reader.prefixes(corpusPrefixes());
+    assert.deepEqual(prefixes.type === "corpus.prefixListing" &&
+      prefixes.prefixes.map((entry) => entry.relativePath), ["docs"]);
+  } finally {
+    await reader.close?.();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 // Test contract corrected because: pagination now exposes explicit continuation and provisional
 // count state without scanning or buffering the complete corpus.
 async function readAllPrefixPages(
