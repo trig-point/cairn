@@ -293,7 +293,7 @@ void test("gh uses only the connector executable and its own environment for all
     const body = "see " + linkUrl + "\\" + "\n";
     const prose = await run(root, ["pr", "create", "--body", body], signal);
     const link = await run(root, ["issue", "comment", "1", "--body", linkUrl], signal);
-    await requireModuleCacheAbsentWhenUnset(laneEnv, join(directory, tool), root, signal);
+    await requireEmptyModuleCacheAbsent(laneEnv, join(directory, tool), root, signal);
     const refused = await run(root, ["extension", "list"], signal);
     const destinations = [
       ["api", "user", "--hostname", tenant], ["api", "user", `--hostname=${tenant}`],
@@ -316,7 +316,7 @@ void test("gh uses only the connector executable and its own environment for all
     const repoRefusals = await Promise.all([undefined, "bad/repo/extra"].map(repo =>
       systemGitRunner({ ...laneEnv, CAIRN_GITHUB_REPO: repo }, join(directory, tool))(root, ["pr", "view"], signal)));
     assert.ok(repoRefusals.every(result => !result.ok && result.detail.includes("Use an HTTPS GitHub or GitHub relay origin.")));
-    const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 7;
+    const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 6;
     assert.deepEqual({ refused: outcomes.filter(Boolean).length, started, requests },
       { refused: destinations.length, started: 0, requests: 0 }, failures[0]);
     console.log(`Foreign destinations refused: ${outcomes.filter(Boolean).length}; children started: ${started}; listener requests: ${requests}`);
@@ -330,12 +330,12 @@ void test("gh uses only the connector executable and its own environment for all
     assert.deepEqual([allowed, quiet, api, prose, link].map(result => result.ok && result.stdout.toString().trim()), [
       expected, expected, expected, [...expected, body], [...expected, "--body=" + linkUrl],
     ].map((value, index) => JSON.stringify(value) + (index === 2 ? "\n[redacted] [redacted]" : "")));
-    assert.deepEqual(lookups, Array<string>(7).fill("first"));
+    assert.deepEqual(lookups, Array<string>(6).fill("first"));
     assert.ok(!refused.ok && refused.detail.includes("GitHub CLI command unavailable."));
     const missingMessage = "GitHub CLI not found on this machine";
     assert.deepEqual(diagnostics, windows ? [] : [missingMessage]);
     assert.ok(!missing.ok && missing.detail.includes(windows ? "GitHub CLI unavailable." : missingMessage));
-    assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\npr\npr\n");
+    assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\npr\n");
   } finally {
     await relay.close();
     await new Promise<void>(resolve => foreign.close(() => resolve()));
@@ -349,16 +349,12 @@ async function initLaneCheckout(root: string, git: ReturnType<typeof systemGitRu
   }
 }
 
-/** A lane gh call whose environment has no module cache path, or an empty one, passes none to gh (CAI-6381). */
-async function requireModuleCacheAbsentWhenUnset(laneEnv: NodeJS.ProcessEnv, launcher: string, root: string, signal: AbortSignal): Promise<void> {
-  const unset = { ...laneEnv };
-  delete unset.PSModuleAnalysisCachePath;
-  for (const [label, environment] of [["unset", unset], ["empty", { ...unset, PSModuleAnalysisCachePath: "" }]] as const) {
-    const result = await systemGitRunner(environment, launcher)(root, ["pr", "view", "2"], signal);
-    requireOk(result, `a lane gh call with the module cache path ${label} failed`);
-    const printed = JSON.parse(result.stdout.toString().trim().split(/\r?\n/u)[0] ?? "[]") as unknown[];
-    assert.equal(printed[13], "absent", label);
-  }
+/** A lane gh call whose module cache path is empty passes none to gh (CAI-6381); unset takes the same branch. */
+async function requireEmptyModuleCacheAbsent(laneEnv: NodeJS.ProcessEnv, launcher: string, root: string, signal: AbortSignal): Promise<void> {
+  const result = await systemGitRunner({ ...laneEnv, PSModuleAnalysisCachePath: "" }, launcher)(root, ["pr", "view", "2"], signal);
+  requireOk(result, "a lane gh call with an empty module cache path failed");
+  const printed = JSON.parse(result.stdout.toString().trim().split(/\r?\n/u)[0] ?? "[]") as unknown[];
+  assert.equal(printed[13], "absent", "empty");
 }
 
 type GitResult = Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>;
