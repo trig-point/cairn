@@ -10,7 +10,8 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { awsError, windowsInstallRunnerDocument as document } from "./aws-windows-install-adapters.mts";
 import { windowsInstallImage } from "./aws-windows-install-lifecycle.mts";
-import { checkPrerequisites, files, readGitHubProvider, repo, reviewedTemplateMatches, runnerDocumentMatches, stack } from "./aws-windows-install-prereqs.mts";
+import { checkPrerequisites, files, readGitHubProvider, repo, repositoryIds, reviewedTemplateMatches, runnerDocumentMatches, stack, subjectParameters }
+  from "./aws-windows-install-prereqs.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, type Read } from "./outside-read.mts";
 
 type Program = "aws" | "gh";
@@ -205,7 +206,7 @@ function stackOutput(deployed: Stack, key: string) {
 function predates(older: unknown, newer: unknown) {
   return typeof older === "string" && typeof newer === "string" && Date.parse(older) < Date.parse(newer);
 }
-async function ensureStack({ print, change, aws, readStack, deleteStack, finishDeletion, waitForStack }: Guide, selectedSubnet: string | undefined,
+async function ensureStack({ print, change, aws, gh, readStack, deleteStack, finishDeletion, waitForStack }: Guide, selectedSubnet: string | undefined,
   requirePresent: (name: string) => void,
 ) {
   let deployed = known(await readStack(), "AWS stack");
@@ -221,6 +222,7 @@ async function ensureStack({ print, change, aws, readStack, deleteStack, finishD
   };
   const create = !deployed || deployed.status === "ROLLBACK_COMPLETE";
   let retried = false;
+  let ids: { owner: number; repository: number } | undefined;
   while (!deployed || deployed.status === "ROLLBACK_COMPLETE") {
     if (deployed) print("Stack is in ROLLBACK_COMPLETE.");
     const subnet = need(selectedSubnet, "--subnet", subnetId);
@@ -232,13 +234,20 @@ async function ensureStack({ print, change, aws, readStack, deleteStack, finishD
     }), "subnet");
     const network = need(vpc, "VpcId", /^vpc-[a-f0-9]+$/u);
     const existingProvider = await provider();
+    if (!ids) {
+      const read = repositoryIds(known(await outside(async () => JSON.parse(await gh(["api", "repos/" + repo])) as unknown), "GitHub repository"));
+      ids = "invalid" in read ? stop("Missing or invalid repository " + read.invalid + ".") : read;
+    }
     if (deployed) { await deleteStack(deployed.id); retried = true; }
     const args = ["cloudformation", "create-stack", ...stackArgs, "--template-body", "file://" + files.template, "--capabilities",
       "CAPABILITY_NAMED_IAM", "--parameters", "ParameterKey=CreateGitHubOidcProvider,ParameterValue=" + (existingProvider === undefined)];
     const vpcParameter = "ParameterKey=VpcId,ParameterValue=", subnetParameter = "ParameterKey=SubnetId,ParameterValue=";
+    const ownerParameter = "ParameterKey=" + subjectParameters.owner + ",ParameterValue=";
+    const repositoryParameter = "ParameterKey=" + subjectParameters.repository + ",ParameterValue=";
     print("Create the Windows Install stack.");
-    const response = await change("Creating the stack", "aws", [...args, vpcParameter + network, subnetParameter + subnet],
-      { preview: [...args, vpcParameter + '"$VPC_ID"', subnetParameter + '"$SUBNET_ID"'] });
+    const response = await change("Creating the stack", "aws", [...args, vpcParameter + network, subnetParameter + subnet,
+      ownerParameter + ids.owner, repositoryParameter + ids.repository], { preview: [...args, vpcParameter + '"$VPC_ID"', subnetParameter + '"$SUBNET_ID"',
+      ownerParameter + '"$GITHUB_OWNER_ID"', repositoryParameter + '"$GITHUB_REPOSITORY_ID"'] });
     const created = known(await outside(() => {
       const reply: unknown = JSON.parse(response);
       return Promise.resolve(record(reply) && typeof reply.StackId === "string" && stackArn.test(reply.StackId) ? reply.StackId : undefined);

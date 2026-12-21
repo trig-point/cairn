@@ -8,10 +8,15 @@ import { GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 import { windowsInstallImage, windowsInstallPurpose as purpose } from "./aws-windows-install-lifecycle.mts";
 import { windowsInstallParameterPrefix as prefix, windowsInstallRunnerDocument as documentName } from "./aws-windows-install-adapters.mts";
 import { installRepository } from "./install-repository.mts";
-import { confirmedAbsent, outside, record, type Read as OutsideRead } from "./outside-read.mts";
+import { confirmedAbsent, idNumber, outside, record, type Read as OutsideRead } from "./outside-read.mts";
 
 export const repo = installRepository();
 export const stack = "cairn-windows-install";
+/** Stack parameters that carry the repository's numeric IDs into GitHub's immutable OIDC subject. */
+export const subjectParameters = { owner: "GitHubOwnerId", repository: "GitHubRepositoryId" } as const;
+const [repoOwner, repoName] = repo.split("/") as [string, string];
+const mainSubject = (owner: string, name: string) => `repo:${owner}/${name}:ref:refs/heads/main`;
+const subjectKey = "token.actions.githubusercontent.com:sub";
 export const files = { template: "ci/aws-windows-install-stack.yml", runner: "ci/aws-windows-install-runner.yml" };
 // Account-specific IDs stay out of the repo; only the public image the driver pins is allowed.
 const identifiers = /\b\d{12}\b|\b(?:subnet|vpc|sg|lt|i|vol|snap|igw|nat|ami)-[0-9a-f]{8,}\b/gu;
@@ -49,7 +54,7 @@ export function stackProblems(templateText: string, runnerText: string): string[
     ["instance type", at(data, "InstanceType"), windowsInstallImage.instanceType],
     ["IMDSv2", at(data, "MetadataOptions", "HttpTokens"), "required"],
     ["main-only trust", at(template, "Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement", 0, "Condition",
-      "StringEquals", "token.actions.githubusercontent.com:sub"), `repo:${repo}:ref:refs/heads/main`],
+      "StringEquals", subjectKey), { "Fn::Sub": mainSubject(`${repoOwner}@\${${subjectParameters.owner}}`, `${repoName}@\${${subjectParameters.repository}}`) }],
     ["launch tags", at(statement(template, "ControllerRole", "LaunchTaggedInstance"), "Condition", "StringEquals", "aws:RequestTag/purpose"), purpose],
     ["terminate tags", at(statement(template, "ControllerRole", "TerminateOwned"), "Condition", "StringEquals"),
       { "aws:ResourceTag/repo": repo, "aws:ResourceTag/purpose": purpose }],
@@ -107,6 +112,29 @@ export function readGitHubProvider(read: (args: string[]) => Promise<unknown>): 
     const ids = at(await read(["iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", github[0]!]), "ClientIDList");
     return Array.isArray(ids) && ids.every(id => typeof id === "string") ? ids.includes(GITHUB_AWS_OIDC_AUDIENCE) : undefined;
   });
+}
+
+/** The repository's numeric IDs from a `gh api repos/<repo>` reply, or the first field that is not a positive integer. */
+export function repositoryIds(reply: unknown): { owner: number; repository: number } | { invalid: "id" | "owner.id" } {
+  const repository = at(reply, "id"), owner = at(reply, "owner", "id");
+  if (!idNumber(repository)) return { invalid: "id" };
+  return idNumber(owner) ? { owner, repository } : { invalid: "owner.id" };
+}
+
+async function trustRow({ read, add }: Check, controller: string) {
+  const described = await read("aws", ["iam", "get-role", "--role-name", controller.split("/").at(-1) ?? ""]);
+  const repository = await read("gh", ["api", `repos/${repo}`]);
+  if (!described.ok) return add("controller trust", "unverified", described.code);
+  if (!repository.ok) return add("controller trust", "unverified", repository.code);
+  const ids = repositoryIds(repository.value);
+  const statements = at(described.value, "Role", "AssumeRolePolicyDocument", "Statement");
+  if ("invalid" in ids || !(record(statements) || Array.isArray(statements))) return add("controller trust", "unverified", "reply unreadable");
+  // A condition value may be one string or a list of them, so flatMap takes both.
+  const subjects = (Array.isArray(statements) ? statements : [statements])
+    .flatMap(entry => { const condition = at(entry, "Condition"); return record(condition) ? Object.values(condition) : []; })
+    .flatMap(operator => at(operator, subjectKey));
+  if (subjects.includes(mainSubject(`${repoOwner}@${ids.owner}`, `${repoName}@${ids.repository}`))) return add("controller trust", "present", "immutable subject");
+  add("controller trust", "missing", subjects.includes(mainSubject(repoOwner, repoName)) ? "trusts only the old repo:OWNER/REPO subject" : "trusts neither subject form");
 }
 
 async function networkRow({ read, add }: Check, subnet: string | undefined) {
@@ -235,6 +263,7 @@ export async function checkPrerequisites(command: Command, subnet: string | unde
     if (body.ok && matches === undefined) check.add("stack runs the reviewed template", "unverified", "reply unreadable");
     else check.add("stack runs the reviewed template", ...verdict(body, matches === true, "deployed template differs"));
     await permissionRows(check, outputs.ControllerRoleArn ?? "");
+    await trustRow(check, outputs.ControllerRoleArn ?? "");
   }
   await githubRows(check, outputs, runner);
   return rows;
