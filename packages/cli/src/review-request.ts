@@ -131,7 +131,7 @@ function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: strin
   const outcome = reply.result;
   if (outcome.status === "noop" && reply.receipt === undefined) {
     const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey };
-    const cost = skip ? noJudgeSpend : namedRunCost(outcome);
+    const cost = skip ? unsent : namedRunCost(outcome);
     return outcome.runStatus === "completed"
       ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, cost, claim)
       : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, cost, claim);

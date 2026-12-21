@@ -158,12 +158,25 @@ void test("a definite judge refusal exits four", async () => {
       judge: () => Promise.resolve(reply),
     });
     const line = output[0];
-    const result = line === undefined ? undefined : JSON.parse(line) as { code: string; message: string };
-    observed.push({ case: code, exitCode, lines: output.length, code: result?.code, message: result?.message, warnings });
+    const result = line === undefined ? undefined : JSON.parse(line) as { code: string; message: string; costStatus: string };
+    observed.push({ case: code, exitCode, lines: output.length, code: result?.code, message: result?.message, costStatus: result?.costStatus, warnings });
   }
-  assert.deepEqual(observed, cases.map(([, code, message]) => ({
-    case: code, exitCode: 4, lines: 1, code, message, warnings: [],
-  })));
+  for (const [reply, code] of cases.slice(4)) {
+    const output: string[] = [];
+    await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ ...input, operationId: undefined })]), write: value => output.push(value), warn: assert.fail,
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+      judge: request => Promise.resolve({ ...reply, invocationId: request.invocationId }),
+    });
+    observed.push({ case: `${code} under a minted ID`, costStatus: (JSON.parse(output[0] ?? "{}") as { costStatus?: string }).costStatus });
+  }
+  // A caller's ID may follow an earlier paid request that spent, so a skip's own refusal is unknown under that ID.
+  // The server's refusals print the fixture's cost as sent. An ID this CLI minted refers to no earlier request.
+  const costs = ["unknown", "unknown", "known", "known", "unknown", "unknown"];
+  assert.deepEqual(observed, [...cases.map(([, code, message], index) => ({
+    case: code, exitCode: 4, lines: 1, code, message, costStatus: costs[index], warnings: [],
+  })), { case: "JUDGE_ALREADY_COMPLETED under a minted ID", costStatus: "known" },
+  { case: "JUDGE_ALREADY_CLAIMED under a minted ID", costStatus: "known" }]);
 });
 
 void test("a judge-unavailable reply names its reason and exits four", async () => {
@@ -316,10 +329,11 @@ void test("a paid judge refused before its claim prints the connector's named ca
     });
     observed.push({ exitCode, output: output.map(line => JSON.parse(line) as unknown), warnings });
   }
-  assert.deepEqual(observed.map(({ exitCode, output, warnings }) => ({ exitCode, codes: output.map(line => (line as { code: string }).code), warnings })), [
-    { exitCode: 4, codes: ["JUDGE_ROUND_NOT_FOUND"], warnings: [] },
-    { exitCode: 4, codes: ["registry_missing"], warnings: [] },
-    { exitCode: 4, codes: ["JUDGE_WRITES_DISABLED"], warnings: [] },
+  assert.deepEqual(observed.map(({ exitCode, output, warnings }) => ({ exitCode, warnings,
+    printed: output.map(line => { const { code, costStatus } = line as { code: string; costStatus: string }; return { code, costStatus }; }) })), [
+    { exitCode: 4, printed: [{ code: "JUDGE_ROUND_NOT_FOUND", costStatus: "known" }], warnings: [] },
+    { exitCode: 4, printed: [{ code: "registry_missing", costStatus: "known" }], warnings: [] },
+    { exitCode: 4, printed: [{ code: "JUDGE_WRITES_DISABLED", costStatus: "unknown" }], warnings: [] },
   ]);
 });
 
