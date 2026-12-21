@@ -106,7 +106,7 @@ void test("Windows consumer receives exactly the documented environment keys", w
 });
 
 void test("Windows owner failure names its step and error instead of a generic line", windows, async context => {
-  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node.exe"));
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node" + ".exe"));
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr.trim(), /^Review credential owner failed at run consumer: Error ENOENT: spawn .*node\.exe ENOENT$/u);
   assert.equal(result.stderr.includes(token), false);
