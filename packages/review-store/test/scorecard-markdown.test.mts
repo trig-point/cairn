@@ -3,6 +3,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { reconcileRunningTotalsRows, renderCostPerFinding, renderPerSeatDrift, renderSeatOverlap } from "../src/index.ts";
 
+import { scorecardRosterSeatIds, scorecardSeatPool } from "../src/scorecard-seat-metadata.ts";
+
+void test("new gateway seats have distinct scorecard ledger IDs", () => {
+  const roster = scorecardRosterSeatIds(true);
+  for (const id of ["deepseek-v4.1-flash-1214-gw", "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw", "deepseek-v4.1-1017-gw", "kimik3-gw"]) {
+    assert.ok(roster.includes(id), id);
+    assert.equal(scorecardSeatPool(id, true), "gateway-budget", id);
+  }
+});
+
 type OracleCases<TInput> = readonly { name: string; input: TInput; expected: string }[];
 
 const cases = JSON.parse(readFileSync(new URL("./fixtures/scorecard-markdown-oracle.json", import.meta.url), "utf8")) as {
