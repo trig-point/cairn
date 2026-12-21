@@ -1,7 +1,9 @@
+import { fileURLToPath } from "node:url";
 import { REPOSITORY, isRepositoryName } from "../scripts/archive-names.mts";
 
 const installRepositoryVariable = "CAIRN_INSTALL_REPOSITORY";
 const installWorkflowDirectoryVariable = "CAIRN_INSTALL_WORKFLOW_DIR";
+const installRoutesVariable = "CAIRN_INSTALL_ROUTES";
 
 // A workflow expression renders a missing variable as "", so an empty value counts as unset.
 const setting = (environment: NodeJS.ProcessEnv, name: string) => environment[name] || undefined;
@@ -16,5 +18,15 @@ export function installRepository(environment: NodeJS.ProcessEnv = process.env):
 
 /** The local directory Install workflow files are read from. Paths GitHub reports stay under .github/workflows. */
 export function installWorkflowDirectory(environment: NodeJS.ProcessEnv = process.env): string {
-  return setting(environment, installWorkflowDirectoryVariable) ?? ".github/workflows";
+  return configuredWorkflowDirectory(environment) ?? ".github/workflows";
+}
+
+/** The Install workflow directory only when one is configured; unset means this checkout's own workflows. */
+export function configuredWorkflowDirectory(environment: NodeJS.ProcessEnv = process.env): string | undefined {
+  return setting(environment, installWorkflowDirectoryVariable);
+}
+
+/** The local routes file the Install route guard checks; by default the one beside this module. */
+export function installRoutesFile(environment: NodeJS.ProcessEnv = process.env): string {
+  return setting(environment, installRoutesVariable) ?? fileURLToPath(new URL("./install-route-jobs.yml", import.meta.url));
 }
