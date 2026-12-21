@@ -282,7 +282,7 @@ void test("cloudflared downloads the pinned release asset without the GitHub API
       if (mode === "valid") await installToolFiles(context, "cloudflared");
       else await assert.rejects(installToolFiles(context, "cloudflared"), /checksum differs/u);
     } finally { cloudflaredSha256 = undefined; }
-    assert.deepEqual(requested, ["https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-darwin-arm64.tgz"]);
+    assert.deepEqual(requested, ["https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/" + "cloudflared-darwin-arm64.tgz"]);
     assert.deepEqual(await readdir(join(home, ".local/share/cairn/tools")), mode === "valid" ? ["cloudflared"] : []);
   });
 });
