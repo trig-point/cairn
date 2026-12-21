@@ -3,12 +3,14 @@
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
- * it gives the run its own LOCALAPPDATA, HOME and XDG_STATE_HOME, keeps an inherited PowerShell module cache path (else
- * uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures.
+ * it gives the run its own LOCALAPPDATA, HOME and USERPROFILE (the XDG folders unset), keeps an inherited PowerShell
+ * module cache path (else uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH
+ * for local fixtures.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { HOME_VARIABLES } from "../test-support/home-variables.mts";
 
 const GUARDED_PROGRAMS = ["docker", "launchctl", "systemctl", "gh"] as const;
 const GUARD_EXIT_CODE = 97;
@@ -91,16 +93,23 @@ export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: 
 }
 
 /**
- * On Windows, points HOME and XDG_STATE_HOME into the guard folder, replacing any inherited HOME, and returns the folders to
- * create. Cairn resolves its state folder from them, so a test never writes into the machine's, and code that needs HOME
- * works on runners that leave it unset (CAI-6384).
+ * On Windows, points HOME and USERPROFILE at one folder inside the guard folder and unsets the XDG folders, so they default
+ * under it and a test that sets only HOME gets its own. Cairn resolves its state folder from them, so a test never writes
+ * into the machine's, and code that needs HOME works where it is unset (CAI-6384). Returns the folder to create.
  */
 export function isolateWindowsHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
   if (platform !== "win32") return [];
   const home = join(guardDirectory, "home");
-  environment["HOME"] = home;
-  environment["XDG_STATE_HOME"] = join(home, ".local", "state");
-  return [home, environment["XDG_STATE_HOME"]];
+  for (const name of HOME_VARIABLES) {
+    switch (name) {
+      case "HOME": case "USERPROFILE": environment[name] = home; break;
+      case "XDG_STATE_HOME": case "XDG_CONFIG_HOME": case "XDG_DATA_HOME": case "XDG_CACHE_HOME": delete environment[name]; break;
+      // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA holds tools' own settings and stays.
+      case "LOCALAPPDATA": case "APPDATA": break;
+      default: { const unclassified: never = name; throw new Error(`unclassified home variable ${String(unclassified)}`); }
+    }
+  }
+  return [home];
 }
 
 const MODULE_CACHE_FILE = "ModuleAnalysisCache";

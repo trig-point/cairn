@@ -81,17 +81,22 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
   assert.equal(run.stdout.trim().split(delimiter)[0] === run.directory, process.platform === "win32");
 });
 
-void test("CAI-6384: on Windows a test run's HOME and XDG_STATE_HOME are under the guard folder, whether or not HOME was set", () => {
+void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder under the guard folder and the XDG folders are unset, whether or not HOME was set", () => {
   const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
   const home = join(guardDirectory, "home");
-  const state = join(home, ".local", "state");
-  for (const inherited of [{ HOME: "C:\\Users\\runner", XDG_STATE_HOME: "C:\\Users\\runner\\.local\\state" }, {}]) {
-    const environment: NodeJS.ProcessEnv = { ...inherited, LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local" };
-    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, state]);
-    assert.deepEqual(environment, { HOME: home, XDG_STATE_HOME: state, LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local" }, `inherited ${JSON.stringify(inherited)}`);
+  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming" };
+  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache" };
+  for (const inherited of [inheritedSet, {}]) {
+    const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
+    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home]);
+    assert.deepEqual(environment, { HOME: home, USERPROFILE: home, ...kept }, `inherited ${JSON.stringify(inherited)}`);
   }
-  const posix: NodeJS.ProcessEnv = { HOME: "/home/runner" };
+  const posix: NodeJS.ProcessEnv = { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" };
   assert.deepEqual(isolateWindowsHome("darwin", "/tmp/cairn-test-guard-x", posix), []);
-  assert.deepEqual(posix, { HOME: "/home/runner" });
-  if (process.platform === "win32") assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
+  assert.deepEqual(posix, { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" });
+  if (process.platform === "win32") {
+    assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
+    assert.equal(process.env["USERPROFILE"], process.env["HOME"]);
+    assert.equal(process.env["XDG_STATE_HOME"], undefined);
+  }
 });
