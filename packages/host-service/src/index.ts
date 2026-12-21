@@ -79,7 +79,7 @@ export { legacyWindowsTaskDefinitions, windowsTaskAssetHealthy, windowsTaskField
 export { windowsTaskXml, windowsTaskXmlPolicy } from "./windows-task-xml.ts";
 export type { NativeAccessEntry, NativeAccessList, NativeFileHelperDependencies, NativeFileIdentity, NativeFileMeasurements, NativeFileReading, NativeUserPaths, NativeUserPathsReading } from "./native-file.ts";
 export {
-  inspectNativeFile, measureNativeFileReads, isPrivateAccessEntries, isPrivateNativeReading, isSafeAncestorNativeReading, nativeHandleIdentity, withNativeFileHelper, nativeFileHelperFault, nativeFileInvocation, readNativeFileReading, nativeUserPathsInvocation,
+  inspectNativeFile, measureNativeFileReads, isPrivateAccessEntries, isPrivateNativeReading, isSafeAncestorNativeReading, nativeHandleIdentity, ownerIsThisAccount, withNativeFileHelper, nativeFileHelperFault, nativeFileInvocation, readNativeFileReading, nativeUserPathsInvocation,
   readNativeUserPathsOutcome, readNativeUserPaths, durableReplaceInvocation, durableReplaceFile, NativeMoveError, normalizeWindowsFinalPath,
 } from "./native-file.ts";
 export {

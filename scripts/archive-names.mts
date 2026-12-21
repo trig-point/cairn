@@ -1,9 +1,17 @@
 // The build archive's names, checksum line and public keys, shared by the publisher and the bootstrap.
-// The bootstrap runs from a source ZIP with no node_modules, so this file imports only Node built-ins.
+// The bootstrap runs from a source ZIP with no node_modules, so this file imports only Node built-ins and config-values.ts.
 import { createHash } from "node:crypto";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 
 export const TAG_PREFIX = "build-";
 export const REPOSITORY = "trig-point/cairn";
+/** Where public GitHub Releases serve each build's files, under the same `build-<sha>/<file>` keys as the downloads host. */
+export const RELEASE_DOWNLOADS = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/download`;
+
+/** True for a GitHub `owner/name` repository. */
+export function isRepositoryName(repository: string): boolean {
+  return /^[a-z\d]+(?:-[a-z\d]+)*\/(?!\.{1,2}$)[a-z\d_.-]+$/iu.test(repository) && repository === repository.trim();
+}
 
 export function archiveName(commit: string): string {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error(`Not a full commit SHA: ${commit}`);

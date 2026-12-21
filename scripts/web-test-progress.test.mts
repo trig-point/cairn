@@ -44,7 +44,7 @@ void test("an interrupted test leaves its file named in the timeout report", {
   delete childEnvironment.NODE_TEST_CONTEXT;
   const child = spawn(process.execPath, [
     "--test", `--test-reporter=${reporter}`, fixture,
-  ], { env: childEnvironment, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  ], { env: childEnvironment, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   function terminateFixture(signal: NodeJS.Signals): void {
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
     if (process.platform === "win32") {

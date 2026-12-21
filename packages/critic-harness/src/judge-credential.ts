@@ -28,7 +28,7 @@ export function verifyJudgeCredentialHandoff(stateRoot: string, reference: strin
   }
   const { kind, endpoint } = receipt;
   const base = endpoint.replace(/\/chat\/completions$/u, "");
-  if (kind === "direct" || credentialEndpoint(kind, base).href !== endpoint) {
+  if (credentialEndpoint(kind, base).href !== endpoint) {
     throw new SeatRouteUnavailable("Invalid judge credential route");
   }
   const header = openCredentialHeader(join(directory, HEADER_NAME), kind, endpoint, JSON.stringify(receipt), root);

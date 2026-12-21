@@ -771,6 +771,7 @@ function fakePrivacy(answers: Readonly<{ file: boolean; directory: boolean }>, c
       if (answers.directory) mkdirSync(path, { recursive: true });
       return Promise.resolve(answers.directory);
     },
+    writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
   };
 }
 
@@ -895,6 +896,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   chmodSync(paths.keyPath, 0o600);
   const windows = new GatewayLaunchRoute({ ...options, platform: "win32", windowsPrivacy: {
     fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true),
+    writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
   } });
   await windows.prepare();
   assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
@@ -958,6 +960,7 @@ void test("on Windows the gateway route refuses a pinned Claude launch whose set
       mkdirSync(path, { recursive: true });
       return Promise.resolve(true);
     },
+    writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
   };
   const route = windowsRoute(paths, privacy);
   await route.prepare();

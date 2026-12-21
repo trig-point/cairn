@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Readable } from "node:stream";
-import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 
 export type PublishedBuild = { build: string; downloads: string };
 type Unpack = (archive: string, into: string) => Promise<void>;
@@ -26,6 +26,35 @@ export function publishedBuild(environment = process.env): PublishedBuild {
   return { build, downloads: downloads.replace(/\/$/u, "") };
 }
 
+/** The hosts a release download may redirect to: the current asset host and the one GitHub used before it. */
+export const RELEASE_ASSET_HOSTS: readonly string[] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+const DOWNLOAD_TIMEOUT_MS = 600_000;
+
+const redirected = (response: Response) => response.status >= 300 && response.status < 400;
+
+/** Fetches one published file. Only a release download may redirect, once, and only to a GitHub asset host over HTTPS. */
+export async function fetchPublishedFile(url: string, request: typeof fetch = fetch): Promise<Response> {
+  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const response = await request(url, { redirect: "manual", signal });
+  if (!redirected(response)) return response;
+  await response.body?.cancel();
+  const location = URL.parse(response.headers.get("location") ?? "", url);
+  if (!url.startsWith(`${RELEASE_DOWNLOADS}/`) || location?.protocol !== "https:" || !RELEASE_ASSET_HOSTS.includes(location.host)) {
+    throw new Error(`Published download redirect refused: ${url} (HTTP ${response.status})`);
+  }
+  const asset = await request(location.href, { redirect: "manual", signal });
+  if (!redirected(asset)) return asset;
+  await asset.body?.cancel();
+  throw new Error(`Published download redirected twice: ${url} (HTTP ${asset.status})`);
+}
+
+/** The digest a `.sha256` file holds, refused unless it is one `sha256sum` line naming `name`. */
+export function publishedDigest(text: string, name: string, source: string): string {
+  const line = /^([0-9a-f]{64}) {2}(\S+)\n?$/u.exec(text);
+  if (line?.[2] !== name) throw new Error(`Published checksum is malformed or names another file: ${source}`);
+  return line[1]!;
+}
+
 const untar: Unpack = (archive, into) => new Promise((resolveUnpack, reject) => {
   const child = spawn("tar", ["-xzf", archive, "-C", into], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   let errors = "";
@@ -42,12 +71,11 @@ export async function fetchPublished(kind: "bootstrap" | "runtime", selected: Pu
   const keys = kind === "bootstrap" ? bootstrapKeys(selected.build) : publicKeys(selected.build), name = basename(keys.archive);
   const get = async (key: string) => {
     const url = `${selected.downloads}/${key}`;
-    const response = await request(url, { redirect: "error", signal: AbortSignal.timeout(600_000) });
+    const response = await fetchPublishedFile(url, request);
     if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`Published ${kind} download failed: ${url} (HTTP ${response.status})`); }
     return response.body;
   };
-  const line = /^([0-9a-f]{64}) {2}(\S+)\n?$/u.exec(await new Response(await get(keys.checksum)).text());
-  if (line?.[2] !== name) throw new Error(`Published ${kind} checksum is malformed or names another file: ${keys.checksum}`);
+  const expected = publishedDigest(await new Response(await get(keys.checksum)).text(), name, keys.checksum);
   const folder = join(directory, `${kind}-${selected.build}`);
   await rm(folder, { recursive: true, force: true });
   await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -55,7 +83,7 @@ export async function fetchPublished(kind: "bootstrap" | "runtime", selected: Pu
   try { for await (const chunk of await get(keys.archive)) { digest.update(chunk); await file.writeFile(chunk); } }
   finally { await file.close(); }
   const actual = digest.digest("hex");
-  if (actual !== line[1]) { await rm(folder, { recursive: true, force: true }); throw new Error(`Published ${kind} checksum failed for ${name}: expected ${line[1]}, got ${actual}`); }
+  if (actual !== expected) { await rm(folder, { recursive: true, force: true }); throw new Error(`Published ${kind} checksum failed for ${name}: expected ${expected}, got ${actual}`); }
   await unpack(archive, folder);
   const root = join(folder, name.replace(/\.tar\.gz$/u, ""));
   if (!(await lstat(root).catch(() => undefined))?.isDirectory()) throw new Error(`Published ${kind} did not unpack to ${basename(root)}`);

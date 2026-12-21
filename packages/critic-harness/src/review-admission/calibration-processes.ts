@@ -68,7 +68,7 @@ function birthOrder(birth: string): bigint | undefined {
   return value === undefined ? undefined : BigInt(value);
 }
 
-function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
+export function reviewProcessRows(remainingMs?: number): (ProcessRow | undefined)[] {
   if (process.platform === "darwin") return darwinRows(undefined, remainingMs);
   if (process.platform !== "linux") throw new Error("Review calibration requires macOS or Linux");
   const rows = readdirSync("/proc").filter(name => /^[1-9]\d*$/u.test(name))
