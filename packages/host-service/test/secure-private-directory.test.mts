@@ -59,3 +59,15 @@ void test("CAI-3765: a missing run lock folder is made private before the lock i
   for (let run = 0; run < 2; run += 1) { const attempt = await takePrivateRunLock(join(root, "state", "cairn", "setup-lock.db"), { platform: "win32", secure }); kinds.push(attempt.kind); if (attempt.kind === "held") attempt.lock.release(); }
   assert.deepEqual([kinds, secured], [["held", "held"], [join(root, "state", "cairn")]], "the lock created its folder with inherited rules, or re-secured an existing one");
 }));
+
+void test("an existing folder owned by Administrators passes the pre-write owner check only in an elevated process, and the readback after the write stays strict", async () => withRoot(async (root) => {
+  const scripts: string[] = [];
+  await secureWindowsDirectories([join(root, "existing")], reportingRunner([], scripts));
+  const script = scripts[0]!;
+  assert.ok(script.includes("$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+  assert.ok(script.includes("return $owner -eq $user -or ($administratorsOwner -and $owner -eq 'S-1-5-32-544')"));
+  assert.ok(script.includes("if (-not (Test-PrivateOwner $existingOwner $user $elevated)) { throw \"private directory has a foreign owner: $path\" }"));
+  assert.ok(script.includes("Assert-PrivateDescriptor $path $false $true $null $false $elevated\n"));
+  assert.ok(script.includes("Assert-PrivateDescriptor $path $true $true\n"), "the post-write check takes no elevation");
+  assert.ok(script.includes("if (!$check.AreAccessRulesProtected -or $owner -ne $user -or"), "the post-write readback requires this user as owner");
+}));

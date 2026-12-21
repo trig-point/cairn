@@ -10,13 +10,17 @@ import { tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
 import { ConfigPublicationError, retryWindowsFileReplace, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { serviceCommandPolicy, withServiceCommandIdentity } from "./command-policy.ts";
 import { deliverChildInput } from "./child-input.ts";
-import { durableReplaceFile, NativeMoveError, WINDOWS_NATIVE_FILE_API } from "./native-file.ts";
+import { ADMINISTRATORS_SID, durableReplaceFile, NativeMoveError, WINDOWS_NATIVE_FILE_API } from "./native-file.ts";
 
-const VERIFY_DESCRIPTOR = String.raw`function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $describe = $false) {
+// Only a pre-write check passes $administratorsOwner: the write then makes this user the owner, and the readback stays strict.
+const VERIFY_DESCRIPTOR = String.raw`function Test-PrivateOwner($owner, $user, $administratorsOwner) {
+  return $owner -eq $user -or ($administratorsOwner -and $owner -eq '${ADMINISTRATORS_SID}')
+}
+function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $describe = $false, $administratorsOwner = $false) {
   $descriptor = if ($null -eq $handle) { [CairnKeyDescriptor]::Read($path) } else { [CairnNativeFileApi]::Security($handle) }
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new([byte[]]$descriptor, 0)
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  if ($raw.Owner.Value -ne $user -or $null -eq $raw.DiscretionaryAcl -or ([int]$raw.ControlFlags -band 4) -eq 0) { throw "private ACL owner or DACL refused: $path" }
+  if (-not (Test-PrivateOwner $raw.Owner.Value $user $administratorsOwner) -or $null -eq $raw.DiscretionaryAcl -or ([int]$raw.ControlFlags -band 4) -eq 0) { throw "private ACL owner or DACL refused: $path" }
   foreach ($ace in $raw.DiscretionaryAcl) {
     if ($ace.AceType -ne 0 -or ([int]$ace.AceFlags -band (-bnot 19)) -ne 0 -or $ace.SecurityIdentifier.Value -notin @($user, 'S-1-5-18', 'S-1-5-32-544')) { throw "private ACL has an untrusted raw entry: $path" }
   }
@@ -114,6 +118,7 @@ async function runNamedPrivateScript(operation: string, script: string, runner: 
 function scriptFor(directories: readonly string[]): string {
   return `${WINDOWS_ADD_TYPE_PRELUDE}$ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
 $directories = @(${directories.map(quote).join(", ")})
 $narrowed = [Collections.Generic.List[string]]::new()
 try {
@@ -144,8 +149,9 @@ ${VERIFY_DESCRIPTOR}
     $attributes = [IO.File]::GetAttributes($path)
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -eq 0) { throw "private directory is not a real directory: $path" }
     $acl = Get-Acl -LiteralPath $path
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user) { throw "private directory has a foreign owner: $path" }
-    Assert-PrivateDescriptor $path $false $true
+    $existingOwner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (-not (Test-PrivateOwner $existingOwner $user $elevated)) { throw "private directory has a foreign owner: $path" }
+    Assert-PrivateDescriptor $path $false $true $null $false $elevated
     $before = $acl.Sddl
     [IO.Directory]::SetAccessControl($path, $security)
     Assert-PrivateDescriptor $path $true $true
