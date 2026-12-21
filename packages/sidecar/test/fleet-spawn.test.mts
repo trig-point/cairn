@@ -194,7 +194,7 @@ void test("legacy Claude resumes recover from a lost reply while pinned resumes 
   reservations.close();
   reservations = open();
   assert.deepEqual(reservations.withLaunchStore(true, launches =>
-    launches.lookup(SPAWN_NODE_ID, 1, "pane-1", START_OPTIONS.name, "terminal-1", keptId)), launchRecord);
+    launches.lookup(SPAWN_NODE_ID, 1, "terminal-1", keptId)), launchRecord);
 });
 
 void test("verified Claude resumes keep a blocked feed status", async () => {

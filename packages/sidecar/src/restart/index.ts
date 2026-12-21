@@ -100,7 +100,7 @@ export type RestartHandlerOptions = Readonly<{
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   geminiRouteFor?: (nodeId: string) => LaunchRoutes["gemini"];
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
-  launchRecordFor?: (nodeId: string, paneId: string, agentName: string) => AgentLaunchRecord | undefined;
+  launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
   trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
     ((confirmedIdentity: string | null | undefined) => void) | undefined;
@@ -364,7 +364,7 @@ export class AgentRestartHandler {
         sessionId,
         workingDirectory,
         name,
-        launch: this.#options.launchRecordFor?.(message.nodeId, record.paneId, name),
+        launch: this.#options.launchRecordFor?.(message.nodeId, snapshot.terminal_id, snapshot.cairn_agent_id),
       },
     };
   }

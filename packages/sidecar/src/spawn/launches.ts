@@ -32,7 +32,7 @@ export class Launches {
         phase TEXT NOT NULL CHECK (phase IN ('pending', 'uncertain', 'live', 'ended'))
       ) STRICT;
       CREATE INDEX IF NOT EXISTS launches_slots ON launches(node_id) WHERE held = 1;
-      CREATE INDEX IF NOT EXISTS launches_panes ON launches(node_id, generation, pane_id);
+      CREATE INDEX IF NOT EXISTS launches_terminal_identity ON launches(node_id, generation, terminal_id, agent_identity);
       UPDATE launches SET phase = 'ended', held = 0 WHERE phase = 'pending' AND armed = 0;
       UPDATE launches SET phase = 'uncertain' WHERE phase = 'pending';
     `);
@@ -118,13 +118,10 @@ export class Launches {
       .run(id, nodeId, generation, paneId).changes === 1;
   }
 
-  public lookup(nodeId: string, generation: number, paneId: string, name: string, terminalId?: string,
-    agentIdentity?: string | null): AgentLaunchRecord | undefined {
-    const row = this.#database.prepare(`SELECT launch FROM launches WHERE node_id = ? AND generation = ?
-      AND pane_id = ? AND name = ? AND (phase = 'live' OR (phase = 'pending' AND armed = 1 AND excluded_occurrence IS NULL))
-      AND (? IS NULL OR terminal_id = ? OR agent_identity = ?) AND (? IS NULL OR agent_identity = ?)
-      ORDER BY rowid DESC LIMIT 1`).get(nodeId, generation, paneId, name, terminalId ?? null, terminalId ?? null,
-      agentIdentity ?? null, agentIdentity ?? null, agentIdentity ?? null);
+  public lookup(nodeId: string, generation: number, terminalId: string | undefined, agentIdentity: string | null | undefined): AgentLaunchRecord | undefined {
+    const row = this.#database.prepare(`SELECT launch FROM launches WHERE node_id = ? AND generation = ? AND terminal_id = ? AND agent_identity = ?
+      AND (phase = 'live' OR (phase = 'pending' AND armed = 1 AND excluded_occurrence IS NULL))
+      ORDER BY rowid DESC LIMIT 1`).get(nodeId, generation, terminalId || null, agentIdentity || null);
     return row === undefined ? undefined : JSON.parse(String(row.launch)) as AgentLaunchRecord;
   }
 }

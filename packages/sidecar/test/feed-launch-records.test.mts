@@ -84,14 +84,16 @@ void test("a reopened launch record store reads the saved model and effort", (co
   const launch = records.transaction(() => records.insert("launch-id", target,
     { agentName: AGENT_NAME, harness: "codex", model: "saved-model", effort: "high" }));
   assert.equal(records.bind(launch, PANE_ID, "term_lane"), true);
-  assert.equal(records.arm(launch, PANE_ID), true);
+  const identity = "00000000-0000-4000-8000-000000000001";
+  assert.equal(records.arm(launch, PANE_ID, identity), true);
   records.live(launch, PANE_ID, "term_lane", null);
   writer.close();
   const reader = new DatabaseSync(databasePath);
   try {
     const persisted = new Launches(reader);
     const reopened = new LaunchRecordStore((nodeId, ...agent) => persisted.lookup(nodeId, target.generation, ...agent));
-    const state = mapRawAgentSnapshot(snapshot(), "occurrence-1", undefined, undefined, undefined, contextWith(reopened));
+    const state = mapRawAgentSnapshot(snapshot({ cairn_agent_id: identity }), "occurrence-1", undefined, undefined, undefined,
+      { ...contextWith(reopened), launchRecordFor: (...keys) => reopened.lookup(NODE_ID, ...keys) });
     assert.partialDeepStrictEqual(state, { model: "saved-model", effort: "high", launchSource: "requested" });
   } finally { reader.close(); }
 });

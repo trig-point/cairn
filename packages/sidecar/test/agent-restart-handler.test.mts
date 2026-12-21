@@ -274,6 +274,7 @@ function world(options: Readonly<{
   omitGeminiRoute?: boolean;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
+  launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
   claimLease?: boolean;
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
@@ -302,8 +303,7 @@ function world(options: Readonly<{
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
-    launchRecordFor: (_nodeId, _paneId, agentName) =>
-      options.launchRecord?.agentName === agentName && feed.records.has(TERMINAL) ? options.launchRecord : undefined,
+    launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
     ...WAITS,
     schedule: timers.schedule,
     mintAgentId: () => MINTED_AGENT_ID,
@@ -918,7 +918,29 @@ void test("an agent Cairn never recorded gets a new ID and reports the flags its
   reservations.close();
   reservations = open();
   assert.partialDeepStrictEqual(reservations.withLaunchStore(true, launches =>
-    launches.lookup(NODE_ID, 1, PANE, "scratch-lane", TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
+    launches.lookup(NODE_ID, 1, TERMINAL, CAIRN_AGENT_ID)), { model: "claude-opus-5-5" });
+});
+
+void test("a replacement in the same pane and name restarts without the previous launch settings", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const { launches } = reservations;
+  const previous = launches.transaction(() => launches.insert("previous", { nodeId: NODE_ID, generation: 1, management: false },
+    { agentName: "scratch-lane", harness: "claude", model: "claude-opus-5-5", effort: "high" }));
+  assert.equal(launches.bind(previous, PANE, "previous-terminal"), true);
+  assert.equal(launches.arm(previous, PANE, MINTED_AGENT_ID), true);
+  launches.live(previous, PANE, "previous-terminal", MINTED_AGENT_ID);
+  const target = world({ snapshot: agent({ observed_launch: { source: "observed", otherFlags: [] } }),
+    launchRecordFor: (nodeId, ...keys) => launches.lookup(nodeId, 1, ...keys) });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "keys"), "the exit");
+  departs(target);
+  await until(() => hasWrite(target.port, "start"), "the replacement relaunch");
+  target.port.screen = BYPASS_BOX;
+  target.feed.apply(agent({ permission_mode: "bypass" }), "occurrence-2");
+  assert.equal(resultOf(await pending).outcome, "restarted");
+  const start = target.port.calls.find(call => call.write === "start");
+  assert.deepEqual([start?.payload.model, start?.payload.effort], [undefined, undefined]);
 });
 
 void test("refusals that stop nothing", async (context) => {

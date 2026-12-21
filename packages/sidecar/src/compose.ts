@@ -1341,7 +1341,7 @@ export async function composeSidecar(
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
-    launchRecordFor: (nodeId, paneId, agentName) => launchRecords.lookup(nodeId, paneId, agentName),
+    launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     stopWaitMs: RESTART_STOP_WAIT_MS,

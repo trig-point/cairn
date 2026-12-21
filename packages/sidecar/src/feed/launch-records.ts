@@ -21,16 +21,19 @@ function launchKey(nodeId: string, paneId: string): string {
   return `${nodeId}\u0000${paneId}`;
 }
 
+/**
+ * The values are what the spawn asked for, never read back from the pane.
+ */
 export class LaunchRecordStore {
   readonly #records = new Map<string, AgentLaunchRecord>();
-  readonly #durableLookup: ((nodeId: string, ...agent: Parameters<LaunchRecordLookup>) => AgentLaunchRecord | undefined) | undefined;
+  public readonly lookupDurable: ((nodeId: string, terminalId: string | undefined, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined) | undefined;
 
-  public constructor(durableLookup?: (nodeId: string, ...agent: Parameters<LaunchRecordLookup>) => AgentLaunchRecord | undefined) {
-    this.#durableLookup = durableLookup;
+  public constructor(durableLookup?: (nodeId: string, terminalId: string | undefined, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined) {
+    this.lookupDurable = durableLookup;
   }
 
   public record(nodeId: string, paneId: string, launch: AgentLaunchRecord): void {
-    if (this.#durableLookup === undefined) this.#records.set(launchKey(nodeId, paneId), launch);
+    if (this.lookupDurable === undefined) this.#records.set(launchKey(nodeId, paneId), launch);
   }
 
   public forget(nodeId: string, paneId: string): void {
@@ -53,7 +56,11 @@ export class LaunchRecordStore {
    */
   public lookup(nodeId: string, paneId: string, agentName: string, terminalId?: string,
     agentIdentity?: string | null): AgentLaunchRecord | undefined {
-    if (this.#durableLookup !== undefined) return this.#durableLookup(nodeId, paneId, agentName, terminalId, agentIdentity);
+    if (this.lookupDurable !== undefined) return this.lookupDurable(nodeId, terminalId, agentIdentity);
+    return this.lookupInMemoryForFeed(nodeId, paneId, agentName);
+  }
+
+  private lookupInMemoryForFeed(nodeId: string, paneId: string, agentName: string): AgentLaunchRecord | undefined {
     const record = this.#records.get(launchKey(nodeId, paneId));
     return record?.agentName === agentName ? record : undefined;
   }

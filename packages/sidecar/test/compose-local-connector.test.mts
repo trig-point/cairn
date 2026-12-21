@@ -1720,7 +1720,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           const launches = new Launches(reader);
           const generation = Number(reader.prepare("SELECT generation FROM launches WHERE name = ?").get(launch.name)?.generation);
           const rebuilt = new LaunchRecordStore((nodeId, ...agent) => launches.lookup(nodeId, generation, ...agent));
-          assert.partialDeepStrictEqual(rebuilt.lookup(LOCAL_NODE_ID, "spawned-local-pane", launch.name, undefined, keptId),
+          assert.partialDeepStrictEqual(rebuilt.lookup(LOCAL_NODE_ID, "spawned-local-pane", launch.name, "spawned-local-terminal", keptId),
             { agentName: launch.name, harness: launch.kind });
         } finally { reader.close(); }
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
