@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { isolatedLocalAppData, isolatedWindowsVariables } from "./test-process-guard.mts";
+import { isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -79,4 +79,24 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(run.stderr, /Cairn test guard/u);
   assert.equal(run.stdout.trim().split(delimiter)[0] === run.directory, process.platform === "win32");
+});
+
+void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder under the guard folder and the XDG folders are unset, whether or not HOME was set", () => {
+  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
+  const home = join(guardDirectory, "home");
+  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming" };
+  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache" };
+  for (const inherited of [inheritedSet, {}]) {
+    const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
+    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, join(home, "AppData", "Roaming")]);
+    assert.deepEqual(environment, { HOME: home, USERPROFILE: home, ...kept }, `inherited ${JSON.stringify(inherited)}`);
+  }
+  const posix: NodeJS.ProcessEnv = { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" };
+  assert.deepEqual(isolateWindowsHome("darwin", "/tmp/cairn-test-guard-x", posix), []);
+  assert.deepEqual(posix, { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" });
+  if (process.platform === "win32") {
+    assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
+    assert.equal(process.env["USERPROFILE"], process.env["HOME"]);
+    assert.equal(process.env["XDG_STATE_HOME"], undefined);
+  }
 });
