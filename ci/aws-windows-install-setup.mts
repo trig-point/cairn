@@ -273,8 +273,17 @@ async function updateStack(guide: Guide, stackId: unknown, ids: { owner: number;
   await apply().catch((error: unknown) => discard(error instanceof Error ? error.message : notApplied));
   const failure = await waitForStack("Waiting for the stack update", "stack-update-complete");
   const updated = known(await readStack(), "AWS stack");
-  if (updated?.status === "UPDATE_ROLLBACK_COMPLETE") stop("Stack update rolled back.");
-  if (failure) stop("Stack update wait failed: " + failure + ". Stack status: " + (updated?.status ?? "missing") + ".");
+  if (updated?.status === "UPDATE_ROLLBACK_COMPLETE") {
+    print("Stack update rolled back.");
+    stop("The stack still runs its previous template. Rerun setup to update it again.");
+  }
+  if (failure) {
+    const reason = "Stack update wait failed: " + failure + ". Stack status: " + (updated?.status ?? "missing") + ".";
+    if (updated?.status !== "UPDATE_ROLLBACK_FAILED") stop(reason);
+    print(reason);
+    print("Finish the rollback, then rerun setup:");
+    stop(["aws", "cloudformation", "continue-update-rollback", ...stackArgs, "--region", windowsInstallImage.region].join(" "));
+  }
   if (!updated || updated.id !== stackId || updated.status !== "UPDATE_COMPLETE") return stop("Stack update: change not confirmed.");
   return updated;
 }

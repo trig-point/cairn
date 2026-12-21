@@ -83,7 +83,7 @@ function fixture() {
       case "organizations describe-organization": return { Organization: { Id: "fixture" } };
       case "ec2 get-ebs-default-kms-key-id": return { KmsKeyId: "alias/aws/ebs" };
       case "ec2 describe-subnets": return { Subnets: [{ SubnetId: subnet, VpcId: vpc, MapPublicIpOnLaunch: true }] };
-      case "ec2 describe-route-tables": return { RouteTables: [{ Routes: [{ DestinationCidrBlock: "0.0.0.0/0", State: "active", GatewayId: "igw-abcd1234" }] }] };
+      case "ec2 describe-route-tables": return { RouteTables: [{ Routes: state.broken === "network" ? [] : [{ DestinationCidrBlock: "0.0.0.0/0", State: "active", GatewayId: "igw-abcd1234" }] }] };
       case "cloudformation describe-stacks": return describe();
       case "cloudformation create-stack":
         if (state.stack || state.broken === "write") throw awsError(state.stack ? "AlreadyExistsException" : "AccessDenied", "CreateStack", outputArn);
@@ -385,15 +385,17 @@ void test("a change set that fails to create stops with its named message and ne
   }
 });
 void test("a stack update that rolls back stops", async () => {
-  for (const [updateEnd, message] of [["UPDATE_ROLLBACK_COMPLETE", "Stack update rolled back."],
-    ["UPDATE_ROLLBACK_FAILED", "Stack update wait failed: other. Stack status: UPDATE_ROLLBACK_FAILED."]]) {
+  for (const [updateEnd, ...ending] of [
+    ["UPDATE_ROLLBACK_COMPLETE", "Stack update rolled back.", "The stack still runs its previous template. Rerun setup to update it again."],
+    ["UPDATE_ROLLBACK_FAILED", "Stack update wait failed: other. Stack status: UPDATE_ROLLBACK_FAILED.", "Finish the rollback, then rerun setup:",
+      "aws cloudformation continue-update-rollback --stack-name " + stack + " --region us-east-1"]]) {
     const fake = fixture();
     fake.seed();
     Object.assign(fake.state, { deployed: older, rollback: true, updateEnd });
     fake.answers.push("go", "go");
     assert.equal(await fake.run(), 1);
     assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set"]);
-    assert.equal(fake.lines.at(-1), message);
+    assert.deepEqual(fake.lines.slice(-ending.length), ending);
   }
 });
 void test("a matching template, after a create or a rolled-back update, creates no change set", async () => {
@@ -432,5 +434,13 @@ void test("a differing template with another subnet stops before any change set"
   fake.state.deployed = older;
   assert.equal(await fake.run({ subnet: "subnet-ef567890" }, () => Promise.resolve("go")), 1);
   assert.equal(fake.lines.at(-1), "The stack uses a different subnet.");
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
+});
+void test("a differing template without a present guest network stops before any change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  Object.assign(fake.state, { deployed: older, broken: "network" });
+  assert.equal(await fake.run({}, () => Promise.resolve("go")), 1);
+  assert.equal(fake.lines.at(-1), "guest network: fix the prerequisite first.");
   assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
 });
