@@ -1,4 +1,5 @@
-import type { ArchitectureModel, BoxKind, ConnectionKind } from "./model.ts";
+import { drawLevel } from "./levels.ts";
+import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./model.ts";
 
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
 export type ArchitectureFileReader = (path: string) => string | undefined;
@@ -17,6 +18,9 @@ export const CONNECTION_KINDS = ["http", "websocket", "socket", "process", "file
 
 const MAX_LABEL_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 120;
+const MAX_DETAILS_LENGTH = 600;
+/** Most boxes one group may draw, its own boxes plus the stand-ins for the boxes they connect to. */
+const MAX_GROUP_SIZE = 12;
 
 const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -45,7 +49,7 @@ type BoxIndex = {
 
 /**
  * Validates an architecture model and resolves each code pointer through `readFile`.
- * Returns one line per problem, each naming the box or connection; an empty list means the model passes.
+ * Returns one line per problem, each naming the box, connection or group; an empty list means the model passes.
  * Line endings never change the result: file text and symbols are compared with CRLF read as LF.
  */
 export function checkArchitectureModel(model: unknown, readFile: ArchitectureFileReader): string[] {
@@ -56,10 +60,14 @@ export function checkArchitectureModel(model: unknown, readFile: ArchitectureFil
   const connections = (model.connections as unknown[]).map((connection) => (isFields(connection) ? connection : {}));
   const index = indexBoxes(boxes);
   const checkPointers = pointerChecker(readFile);
+  const levels = (Array.isArray(model.levels) ? (model.levels as unknown[]) : []).map((level) => (isFields(level) ? level : {}));
   return [
     ...checkIds(boxes, connections),
     ...boxes.flatMap((box) => checkBox(box, index)),
     ...connections.flatMap((connection) => checkConnection(connection, index)),
+    ...checkGroupMembership(boxes, levels),
+    // The level rule walks parents to the top, which never ends on a loop; checkBox already reports a loop as a wrong parent kind.
+    ...(parentsLoop(index) ? [] : checkGroupSizes({ boxes, connections } as unknown as ArchitectureModel, levels)),
     ...boxes.flatMap((box) => checkPointers(`box ${quoted(box.id)}`, box.pointers)),
     ...connections.flatMap((connection) => checkPointers(`connection ${quoted(connection.id)}`, connection.pointers)),
   ];
@@ -73,6 +81,17 @@ function indexBoxes(boxes: readonly Fields[]): BoxIndex {
     if (typeof box.parent === "string") boxesWithParts.add(box.parent);
   }
   return { boxById, boxesWithParts };
+}
+
+function parentsLoop(index: BoxIndex): boolean {
+  return [...index.boxById.keys()].some((start) => {
+    const seen = new Set<unknown>();
+    for (let id: unknown = start; typeof id === "string" && index.boxById.has(id); id = index.boxById.get(id)?.parent) {
+      if (seen.has(id)) return true;
+      seen.add(id);
+    }
+    return false;
+  });
 }
 
 function checkIds(boxes: readonly Fields[], connections: readonly Fields[]): string[] {
@@ -95,6 +114,8 @@ function checkBox(box: Fields, index: BoxIndex): string[] {
   checkRequiredText(problems, where, "name", box.name);
   checkRequiredText(problems, where, "technology", box.technology);
   checkText(problems, where, "description", box.description, MAX_DESCRIPTION_LENGTH);
+  checkRequiredText(problems, where, "details", box.details);
+  if (typeof box.details === "string" && box.details.trim() !== "") checkText(problems, where, "details", box.details, MAX_DETAILS_LENGTH);
   const librariesProblem = checkLibraries(box);
   if (librariesProblem !== undefined) problems.push(`${where}: ${librariesProblem}`);
   if (!isBoxKind(box.kind)) {
@@ -125,6 +146,73 @@ function checkConnection(connection: Fields, index: BoxIndex): string[] {
   for (const end of [connection.from, connection.to]) {
     if (typeof end !== "string" || !index.boxById.has(end)) problems.push(`${where}: end ${quoted(end)} does not exist`);
     else if (index.boxesWithParts.has(end)) problems.push(`${where}: end "${end}" has parts, so the connection belongs on one of them`);
+  }
+  return problems;
+}
+
+type GroupEntry = { readonly where: string; readonly name: string; readonly level: unknown; readonly boxIds: readonly unknown[] };
+
+function levelName(level: unknown): string {
+  return level === null ? "the system level" : `level ${quoted(level)}`;
+}
+
+function groupEntries(levels: readonly Fields[]): GroupEntry[] {
+  return levels.flatMap((entry) =>
+    (Array.isArray(entry.groups) ? (entry.groups as unknown[]) : []).map((group) => {
+      const fields = isFields(group) ? group : {};
+      const name = typeof fields.name === "string" ? fields.name : "";
+      return {
+        where: `group ${quoted(name)} on ${levelName(entry.level)}`,
+        name,
+        level: entry.level,
+        boxIds: Array.isArray(fields.boxes) ? (fields.boxes as unknown[]) : [],
+      };
+    }),
+  );
+}
+
+/** Each box sits in exactly one group of the level that shows it, and a group lists only that level's own boxes, each once. */
+function checkGroupMembership(boxes: readonly Fields[], levels: readonly Fields[]): string[] {
+  const problems: string[] = [];
+  const groups = groupEntries(levels);
+  for (const group of groups) {
+    if (group.name.trim() === "") problems.push(`a group on ${levelName(group.level)} has no name`);
+    if (group.boxIds.length === 0) problems.push(`${group.where}: lists no boxes`);
+    for (const id of new Set(group.boxIds.filter((id, position) => group.boxIds.indexOf(id) !== position))) {
+      problems.push(`${group.where}: lists ${quoted(id)} more than once`);
+    }
+    for (const id of group.boxIds) {
+      const own = boxes.some((box) => box.id === id && box.parent === group.level);
+      if (!own) problems.push(`${group.where}: ${quoted(id)} is not one of the level's own boxes`);
+    }
+  }
+  for (const box of boxes) {
+    if (typeof box.id !== "string") continue;
+    const holders = groups.filter((group) => group.level === box.parent && group.boxIds.includes(box.id));
+    if (holders.length === 0) problems.push(`box "${box.id}": is in no group on its level`);
+    else if (holders.length > 1) {
+      problems.push(`box "${box.id}": is in more than one group on its level: ${holders.map((group) => quoted(group.name)).join(", ")}`);
+    }
+  }
+  return problems;
+}
+
+/** A group draws its own boxes plus one stand-in for each distinct box outside it that a drawn line reaches. */
+function checkGroupSizes(model: ArchitectureModel, levels: readonly Fields[]): string[] {
+  const problems: string[] = [];
+  for (const group of groupEntries(levels)) {
+    const levelBox = group.level === null ? null : model.boxes.find((box) => box.id === group.level);
+    if (levelBox === undefined) continue;
+    const own = new Set(group.boxIds.filter((id): id is string => typeof id === "string" && model.boxes.some((box) => box.id === id && box.parent === group.level)));
+    const standIns = new Set<string>();
+    for (const line of drawLevel(model, levelBox).lines) {
+      if (own.has(line.source) && !own.has(line.target)) standIns.add(line.target);
+      if (own.has(line.target) && !own.has(line.source)) standIns.add(line.source);
+    }
+    const size = own.size + standIns.size;
+    if (size > MAX_GROUP_SIZE) {
+      problems.push(`${group.where}: draws ${size} boxes (${own.size} own, ${standIns.size} stand-ins), over ${MAX_GROUP_SIZE}`);
+    }
   }
   return problems;
 }
@@ -173,7 +261,7 @@ function checkText(problems: string[], where: string, field: string, value: unkn
 }
 
 /** The one line printed when the check passes. */
-export function describeCheckedModel(model: ArchitectureModel): string {
+export function describeCheckedModel(model: GroupedArchitectureModel): string {
   const pointerCount = [...model.boxes, ...model.connections].reduce((total, item) => total + item.pointers.length, 0);
   return `Checked ${model.boxes.length} boxes, ${model.connections.length} connections and ${pointerCount} pointers: no problems.`;
 }
