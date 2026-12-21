@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,23 +41,20 @@ void test("the channel takes one connection: nothing a second connection sends i
   if ("failure" in channel) assert.fail(channel.failure);
   const received: PipeMessage[] = [];
   channel.onMessage((message) => received.push(message));
-  const first = await connectToSupervisor(path);
+  // Both connect before the channel can accept either, so the second takes a spare pipe instance on Windows.
+  // Connecting after the channel has its one connection waits 30 s for a busy pipe instead.
+  const [first, second] = await Promise.all([connectToSupervisor(path), connectToSupervisor(path)]);
   if ("failure" in first) assert.fail(first.failure);
   first.send({ kind: "hello" });
-
-  // A unix socket refuses the second client once the listener has closed; Windows keeps spare pipe
-  // instances, so a second client can connect first, and the channel destroys it unread.
-  const second = await connectToSupervisor(path);
-  if (!("failure" in second)) {
-    second.send({ kind: "escalate", step: "not-the-worker" });
-    await second.end();
-  }
-  const raw = connect(path);
-  await new Promise<void>((settle) => raw.once("error", () => settle()).once("close", () => settle()));
+  if (process.platform === "win32") assert.ok(!("failure" in second), "the second client did not connect");
+  if (!("failure" in second)) second.send({ kind: "escalate", step: "not-the-worker" });
+  // Not awaited before the check: a channel that wrongly kept this connection would never close it.
+  const secondEnded = "failure" in second ? undefined : second.end();
 
   await first.end();
   await channel.closed;
   assert.deepEqual(received, [{ kind: "hello" }]);
+  await secondEnded;
 });
 
 void test("a worker whose supervisor is not listening gets a failure, not a silent run", options, async () => {
