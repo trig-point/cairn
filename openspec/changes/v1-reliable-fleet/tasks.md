@@ -34,6 +34,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 5.2 CAI-6260: a refused/internal agent.start logs a redacted cause, and the wire reply stays internal
 - [ ] 5.3 CAI-6261: cairn install --role host --check plans a host install with zero writes, and the deploy runner runs it on the target and rollback before stopping anything
 - [ ] 5.4 CAI-6269: on a host install that replaces Herdr, a read-only restore preflight runs before anything stops, and unconfirmed lane resumes exit 5
+- [ ] 5.5a CAI-6402: a --track herdr host deploy runner never stops or starts Herdr itself, and refuses a legacy start-guard launcher before crossing
 - [ ] 5.5 CAI-6262: a --track herdr host deploy leaves Herdr's stop and restore to install-host --restart-herdr, and its rollback never restarts Herdr a second time
 - [ ] 5.6 CAI-6268: before a host install reports ready, the connector checks it can start an agent
 - [x] 5.7 CAI-6270: the nightly workflow gets a windows-only dispatch mode
@@ -79,7 +80,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "5.2", "ticket": "CAI-6260", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.3", "ticket": "CAI-6261", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.4", "ticket": "CAI-6269", "noPr": null, "dependsOn": ["5.3"], "complexity": "judgment", "gate": null },
-    { "task": "5.5", "ticket": "CAI-6262", "noPr": null, "dependsOn": ["5.3", "5.4"], "complexity": "judgment", "gate": null },
+    { "task": "5.5a", "ticket": "CAI-6402", "noPr": null, "dependsOn": ["5.4"], "complexity": "judgment", "gate": null },
+    { "task": "5.5", "ticket": "CAI-6262", "noPr": null, "dependsOn": ["5.3", "5.4", "5.5a"], "complexity": "judgment", "gate": null },
     { "task": "5.6", "ticket": "CAI-6268", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.7", "ticket": "CAI-6270", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.8", "ticket": "CAI-6264", "noPr": null, "dependsOn": ["5.7"], "complexity": "judgment", "gate": null },

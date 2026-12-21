@@ -134,7 +134,7 @@ export function gateProblems(facts: GateFacts): string[] {
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
-  try { herdrFromLauncher(facts.launcher, facts.track); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
+  try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
 }
 

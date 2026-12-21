@@ -4,8 +4,8 @@
  * only inputs are the go file the M5 published into the runner folder and the staged release. It imports
  * only Node built-ins because it is installed outside every release and must survive a deploy or rollback.
  * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, store backup, install, task start,
- * receipt. The go file's track decides Herdr: the herdr track stops it and installs with --restart-herdr; the cairn track never
- * stops it and passes only if Herdr's process and panes survive. A failure after the backup rolls back here and writes
+ * receipt. Only install-host manages Herdr. The herdr track passes --restart-herdr and the cairn track checks
+ * that Herdr's process and panes survive. A failure after the backup rolls back here and writes
  * ROLLED-BACK; a failed rollback is FAILED and left to the M5 watchdog. `register` installs and registers it.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -172,27 +172,23 @@ export function parseAgents(output: string): Agent[] {
   });
 }
 
-/**
- * Reads the Herdr and socket from the launcher the product wrote for cairn.herdr: the start guard's `--herdr` and
- * `--socket-path`, or the direct `$program`, `$programArguments` and `$env:HERDR_SOCKET_PATH` lines. Refuses a launcher
- * with both shapes, and refuses a start guard on the cairn track, since install replaces it only by restarting Herdr.
- * `programArguments` is set only for the direct shape, whose process is Herdr itself.
- */
-export function herdrFromLauncher(launcher: string, track: Track): { herdr: string; socket: string; programArguments: string[] | undefined } {
+/** Reads the direct launcher so the runner can identify Herdr itself. */
+export function herdrFromLauncher(launcher: string): { herdr: string; socket: string; programArguments: string[] } {
   const value = (pattern: string, what: string): string | undefined => {
     const found = [...launcher.matchAll(new RegExp(pattern, "gmu"))].map((match) => match[1]!.replaceAll("''", "'"));
     if (found.length > 1) throw new Refused(`cairn.herdr launcher names ${what} more than once`);
     return found[0];
   };
-  const legacy = [value(`'--herdr', ${LITERAL}`, "--herdr"), value(`'--socket-path', ${LITERAL}`, "--socket-path")];
-  const direct = [value(`^\\$program = ${LITERAL}\r?$`, "$program"), value(`^\\$env:HERDR_SOCKET_PATH = ${LITERAL}\r?$`, "HERDR_SOCKET_PATH")];
-  const isLegacy = legacy.some((found) => found !== undefined);
-  if (isLegacy && direct[1] !== undefined) throw new Refused("cairn.herdr launcher mixes the start guard and direct shapes");
-  if (isLegacy && track === "cairn") throw new Refused(`cairn.herdr still runs the start guard; set "track": "herdr" in the go file`);
-  const [herdr, socket] = isLegacy ? legacy : direct;
+  if (value(`'--herdr', ${LITERAL}`, "--herdr") !== undefined || value(`'--socket-path', ${LITERAL}`, "--socket-path") !== undefined) {
+    throw new Refused("Legacy Herdr start guard. Close its lanes and stop Herdr before running cairn install --role host --restart-herdr.");
+  }
+  const herdr = value(`^\\$program = ${LITERAL}\r?$`, "$program");
+  const socket = value(`^\\$env:HERDR_SOCKET_PATH = ${LITERAL}\r?$`, "HERDR_SOCKET_PATH");
   if (herdr === undefined || socket === undefined) throw new Refused("cairn.herdr launcher has no Herdr program or socket");
-  if (!isLegacy && !/\\herdr\.exe$/iu.test(herdr)) throw new Refused("cairn.herdr launcher does not run herdr.exe");
-  return { herdr, socket, programArguments: isLegacy ? undefined : launcherArguments(launcher) };
+  if (!/\\herdr\.exe$/iu.test(herdr)) throw new Refused("cairn.herdr launcher does not run herdr.exe");
+  const programArguments = launcherArguments(launcher);
+  if (programArguments === undefined) throw new Refused("cairn.herdr launcher has no readable $programArguments line");
+  return { herdr, socket, programArguments };
 }
 
 /** The `$programArguments` line as the product's quote() writes it, or undefined when it is missing, repeated or malformed. */
@@ -205,14 +201,11 @@ function launcherArguments(launcher: string): string[] | undefined {
 }
 
 /** What the go file's track changes; everything else in a deploy is the same on both tracks. */
-export type TrackPlan = { stop: string[]; installFlags: string[]; start: string[]; agentGate: boolean; driftCheck: boolean };
+export type TrackPlan = { installFlags: string[]; agentGate: boolean; driftCheck: boolean };
 
-export function trackPlan(go: Pick<Go, "track" | "expectedTasks">): TrackPlan {
+export function trackPlan(go: Pick<Go, "track">): TrackPlan {
   const herdr = go.track === "herdr";
-  return {
-    stop: herdr ? ["cairn.herdr"] : [], installFlags: herdr ? ["--restart-herdr"] : [],
-    start: herdr ? go.expectedTasks : go.expectedTasks.filter((name) => name !== "cairn.herdr"), agentGate: herdr, driftCheck: !herdr,
-  };
+  return { installFlags: herdr ? ["--restart-herdr"] : [], agentGate: herdr, driftCheck: !herdr };
 }
 
 /** One job member as the identity script describes it. */
@@ -604,15 +597,6 @@ if($env:CAIRN_RUNNER_CHECK_JUDGE -eq 'true'){
 }
 [pscustomobject]@{session=$me.SessionId;elevated=$elevated;userSid=$identity.User.Value;taskUserSid=$taskSid;ancestors=$ancestors;tasks=$tasks;installers=$installers;privateAcl=@{protected=$acl.AreAccessRulesProtected;sids=$sids};launcher=$launcher;bootIdentity=$bootIdentity} | ConvertTo-Json -Compress -Depth 4`;
 
-// Cairn's Herdr runs inside the kill-on-close job its launcher joins; the job is gone only when every process in it
-// has exited. Other herdr.exe processes (the operator's own) are reported, never counted.
-const HERDR_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
-Stop-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr'
-$clock=[Diagnostics.Stopwatch]::StartNew()
-do { Start-Sleep -Milliseconds 500; $state=(Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').State.ToString(); $job=[CairnRunnerJob]::Exists('Global\cairn-task-cairn.herdr') } while(($state -eq 'Running' -or $job) -and $clock.ElapsedMilliseconds -lt 30000)
-$others=@(Get-CimInstance Win32_Process -Filter "Name='herdr.exe'" | ForEach-Object { [pscustomobject]@{pid=$_.ProcessId;session=$_.SessionId} })
-[pscustomobject]@{state=$state;job=$job;others=$others} | ConvertTo-Json -Compress -Depth 3`;
-
 // List and the list-describe-list read copy packages/host-service/src/windows-job.ts (CairnTaskJobProcesses.List and
 // jobProcessesScript), each member's UTC CreationDate included, and a test keeps them equal. It only reads.
 const HERDR_JOB_SCRIPT = String.raw`Add-Type -TypeDefinition @'
@@ -862,10 +846,6 @@ async function trackReads(go: Go, launcher: ReturnType<typeof herdrFromLauncher>
     return { readAgents };
   }
   const readAgents = (): Promise<string[]> => Promise.resolve([]);
-  if (launcher.programArguments === undefined) {
-    problems.push("cairn.herdr launcher has no readable $programArguments line");
-    return { readAgents };
-  }
   const readHerdr = herdrReader(powershell, listAgents, { program: launcher.herdr, arguments: launcher.programArguments }, left);
   try { receipt.herdrPreflight = await readHerdr(); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
   return { readAgents, readHerdr };
@@ -895,7 +875,7 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   if (typeof config.sidecar?.authToken !== "string" || config.sidecar.authToken.length === 0) problems.push("no sidecar passphrase exists yet, so the installer would print a new one");
   const bootIdentity = facts.bootIdentity;
   if (databasePath !== undefined && (typeof bootIdentity !== "string" || bootIdentity.length === 0)) problems.push("Windows boot identity is unavailable");
-  const launcher = herdrFromLauncher(readFileSync(String(facts.launcher), "utf8"), go.track);
+  const launcher = herdrFromLauncher(readFileSync(String(facts.launcher), "utf8"));
   const managedHerdr = win32.join(process.env.LOCALAPPDATA ?? "", "Cairn", "tools", MANAGED_HERDR_DIRECTORY, "herdr.exe");
   if (process.env.LOCALAPPDATA === undefined || !existsSync(managedHerdr)) problems.push(`managed Herdr is missing at ${managedHerdr}`);
   const herdrReads = await trackReads(go, launcher, receipt, problems, left);
@@ -1040,15 +1020,9 @@ class InstallRefused extends Error {
   constructor(text: string, freeTarget: () => Promise<void>) { super(text); this.freeTarget = freeTarget; }
 }
 
-/** The changing half: the herdr track's Herdr stop, install, task start, and the DONE checks. Any failure here rolls back or becomes FAILED. */
+/** Install, start the Cairn tasks and check readiness. */
 export async function deploy({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<void> {
   const plan = trackPlan(go);
-  if (plan.stop.length > 0) {
-    step("herdr-stop");
-    const stop = await io.powershell(HERDR_STOP_SCRIPT, {}, left(60_000));
-    receipt.herdrStop = stop;
-    if (stop.state === "Running" || stop.job !== false) throw new Error("Cairn's Herdr did not stop");
-  }
   step("install");
   const log = win32.join(paths.owned, `${digest}.install.log`);
   const argv = hostInstallArguments(bin, checked.managedHerdr, plan);
@@ -1066,7 +1040,7 @@ export async function deploy({ go, paths, digest, receipt, left, step }: Run, ch
       () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
   }
   step("start-tasks");
-  const started = await startAndCheck(io, go, checked, plan.start, go.target.sha, left(120_000));
+  const started = await startAndCheck(io, go, checked, cairnTasks(go), go.target.sha, left(120_000));
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
@@ -1184,8 +1158,7 @@ export async function rollBack({ go, paths, digest, left, step }: Run, checked: 
   };
   const plan = trackPlan(go);
   step("rollback-stop");
-  // The herdr track reinstalls with --restart-herdr, so Herdr is stopped first, as deploy does.
-  await stopCairnTasks(io, [...cairnTasks(go), ...plan.stop], budget(90_000));
+  await stopCairnTasks(io, cairnTasks(go), budget(90_000));
   step("rollback-restore");
   await trackedWork(io, paths, bin, releaseDir, ["restore", backup], budget(180_000));
   step("rollback-install");
@@ -1195,7 +1168,7 @@ export async function rollBack({ go, paths, digest, left, step }: Run, checked: 
   if (install.timedOut) throw new Error("install timed out");
   if (install.code !== 0) throw new Error(installExitReason(install.code));
   step("rollback-start");
-  const problem = (await startAndCheck(io, go, checked, plan.start, go.rollback.sha, budget(120_000))).problem;
+  const problem = (await startAndCheck(io, go, checked, cairnTasks(go), go.rollback.sha, budget(120_000))).problem;
   if (problem !== undefined) throw new Error(problem);
 }
 
