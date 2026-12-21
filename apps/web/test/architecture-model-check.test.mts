@@ -203,13 +203,13 @@ const RULE_CASES: readonly RuleCase[] = [
 ];
 
 for (const ruleCase of RULE_CASES) {
-  test(`the check accepts and rejects one model for the rule: ${ruleCase.rule}`, () => {
+  void test(`the check accepts and rejects one model for the rule: ${ruleCase.rule}`, () => {
     assert.deepEqual(checkArchitectureModel(ruleCase.accepted, readFrom(FILES)), []);
     assert.deepEqual(checkArchitectureModel(ruleCase.rejected, readFrom(FILES)), [ruleCase.problem]);
   });
 }
 
-test("a file with CRLF line endings gives the same result as its LF copy", () => {
+void test("a file with CRLF line endings gives the same result as its LF copy", () => {
   const crlfFiles = new Map([...FILES].map(([path, text]) => [path, text.replace(/\n/g, "\r\n")]));
   const spanningSymbol = { path: SERVER_PATH, symbol: "(request) {\n  return new WebSocketServer(" };
   const model = variant((edited) => {
@@ -221,13 +221,13 @@ test("a file with CRLF line endings gives the same result as its LF copy", () =>
   assert.deepEqual(checkArchitectureModel(model, readFrom(crlfFiles)), lfResult);
 });
 
-test("the passing line counts boxes, connections and pointers", () => {
+void test("the passing line counts boxes, connections and pointers", () => {
   const model = BASE as unknown as ArchitectureModel;
   assert.deepEqual(checkArchitectureModel(model, readFrom(FILES)), []);
   assert.equal(describeCheckedModel(model), "Checked 8 boxes, 3 connections and 12 pointers: no problems.");
 });
 
-test("the parent-kind table covers every box kind with its one parent kind, and nothing else", () => {
+void test("the parent-kind table covers every box kind with its one parent kind, and nothing else", () => {
   const expectedParentKinds: Record<string, string | null> = {
     person: null,
     system: null,

@@ -15,8 +15,8 @@ export const PARENT_KIND_BY_BOX_KIND = {
 
 export const CONNECTION_KINDS = ["http", "websocket", "socket", "process", "file", "call"] as const satisfies readonly ConnectionKind[];
 
-export const MAX_LABEL_LENGTH = 60;
-export const MAX_DESCRIPTION_LENGTH = 120;
+const MAX_LABEL_LENGTH = 60;
+const MAX_DESCRIPTION_LENGTH = 120;
 
 const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -38,6 +38,11 @@ function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n");
 }
 
+type BoxIndex = {
+  readonly boxById: ReadonlyMap<string, Fields>;
+  readonly boxesWithParts: ReadonlySet<string>;
+};
+
 /**
  * Validates an architecture model and resolves each code pointer through `readFile`.
  * Returns one line per problem, each naming the box or connection; an empty list means the model passes.
@@ -47,61 +52,82 @@ export function checkArchitectureModel(model: unknown, readFile: ArchitectureFil
   if (!isFields(model) || !Array.isArray(model.boxes) || !Array.isArray(model.connections)) {
     return ["the model is not an object with boxes and connections lists"];
   }
-  const problems: string[] = [];
   const boxes = (model.boxes as unknown[]).map((box) => (isFields(box) ? box : {}));
   const connections = (model.connections as unknown[]).map((connection) => (isFields(connection) ? connection : {}));
+  const index = indexBoxes(boxes);
+  const checkPointers = pointerChecker(readFile);
+  return [
+    ...checkIds(boxes, connections),
+    ...boxes.flatMap((box) => checkBox(box, index)),
+    ...connections.flatMap((connection) => checkConnection(connection, index)),
+    ...boxes.flatMap((box) => checkPointers(`box ${quoted(box.id)}`, box.pointers)),
+    ...connections.flatMap((connection) => checkPointers(`connection ${quoted(connection.id)}`, connection.pointers)),
+  ];
+}
 
-  const seenIds = new Set<string>();
-  const checkId = (where: string, id: unknown): void => {
-    if (typeof id !== "string" || !KEBAB_CASE.test(id)) problems.push(`${where} id ${quoted(id)} is not kebab-case`);
-    if (typeof id === "string") {
-      if (seenIds.has(id)) problems.push(`${where} id "${id}" is repeated`);
-      seenIds.add(id);
-    }
-  };
-  for (const box of boxes) checkId("box", box.id);
-  for (const connection of connections) checkId("connection", connection.id);
-
+function indexBoxes(boxes: readonly Fields[]): BoxIndex {
   const boxById = new Map<string, Fields>();
   const boxesWithParts = new Set<string>();
   for (const box of boxes) {
     if (typeof box.id === "string" && !boxById.has(box.id)) boxById.set(box.id, box);
     if (typeof box.parent === "string") boxesWithParts.add(box.parent);
   }
+  return { boxById, boxesWithParts };
+}
 
-  for (const box of boxes) {
-    const where = `box ${quoted(box.id)}`;
-    checkText(problems, where, "description", box.description, MAX_DESCRIPTION_LENGTH);
-    if (box.libraries !== undefined && box.kind !== "program") problems.push(`${where}: only a program lists libraries`);
-    if (!isBoxKind(box.kind)) {
-      problems.push(`${where}: kind ${quoted(box.kind)} is not one of ${Object.keys(PARENT_KIND_BY_BOX_KIND).join(", ")}`);
-      continue;
-    }
-    const neededParentKind = PARENT_KIND_BY_BOX_KIND[box.kind];
-    if (box.parent === null || box.parent === undefined) {
-      if (neededParentKind !== null) problems.push(`${where}: a ${box.kind} needs a parent of kind ${neededParentKind}`);
-      continue;
-    }
-    const parent = typeof box.parent === "string" ? boxById.get(box.parent) : undefined;
-    if (parent === undefined) problems.push(`${where}: parent ${quoted(box.parent)} does not exist`);
-    else if (neededParentKind === null) problems.push(`${where}: a ${box.kind} has no parent, but sits in ${quoted(box.parent)}`);
-    else if (parent.kind !== neededParentKind) {
-      problems.push(`${where}: a ${box.kind} needs a parent of kind ${neededParentKind}, not ${quoted(parent.kind)}`);
+function checkIds(boxes: readonly Fields[], connections: readonly Fields[]): string[] {
+  const problems: string[] = [];
+  const seenIds = new Set<string>();
+  const items = [...boxes.map((box) => ["box", box.id] as const), ...connections.map((connection) => ["connection", connection.id] as const)];
+  for (const [where, id] of items) {
+    if (typeof id !== "string" || !KEBAB_CASE.test(id)) problems.push(`${where} id ${quoted(id)} is not kebab-case`);
+    if (typeof id === "string") {
+      if (seenIds.has(id)) problems.push(`${where} id "${id}" is repeated`);
+      seenIds.add(id);
     }
   }
+  return problems;
+}
 
-  for (const connection of connections) {
-    const where = `connection ${quoted(connection.id)}`;
-    if (!(CONNECTION_KINDS as readonly unknown[]).includes(connection.kind)) {
-      problems.push(`${where}: kind ${quoted(connection.kind)} is not one of ${CONNECTION_KINDS.join(", ")}`);
-    }
-    checkText(problems, where, "label", connection.label, MAX_LABEL_LENGTH);
-    for (const end of [connection.from, connection.to]) {
-      if (typeof end !== "string" || !boxById.has(end)) problems.push(`${where}: end ${quoted(end)} does not exist`);
-      else if (boxesWithParts.has(end)) problems.push(`${where}: end "${end}" has parts, so the connection belongs on one of them`);
-    }
+function checkBox(box: Fields, index: BoxIndex): string[] {
+  const problems: string[] = [];
+  const where = `box ${quoted(box.id)}`;
+  checkText(problems, where, "description", box.description, MAX_DESCRIPTION_LENGTH);
+  if (box.libraries !== undefined && box.kind !== "program") problems.push(`${where}: only a program lists libraries`);
+  if (!isBoxKind(box.kind)) {
+    problems.push(`${where}: kind ${quoted(box.kind)} is not one of ${Object.keys(PARENT_KIND_BY_BOX_KIND).join(", ")}`);
+    return problems;
   }
+  const neededParentKind = PARENT_KIND_BY_BOX_KIND[box.kind];
+  if (box.parent === null || box.parent === undefined) {
+    if (neededParentKind !== null) problems.push(`${where}: a ${box.kind} needs a parent of kind ${neededParentKind}`);
+    return problems;
+  }
+  const parent = typeof box.parent === "string" ? index.boxById.get(box.parent) : undefined;
+  if (parent === undefined) problems.push(`${where}: parent ${quoted(box.parent)} does not exist`);
+  else if (neededParentKind === null) problems.push(`${where}: a ${box.kind} has no parent, but sits in ${quoted(box.parent)}`);
+  else if (parent.kind !== neededParentKind) {
+    problems.push(`${where}: a ${box.kind} needs a parent of kind ${neededParentKind}, not ${quoted(parent.kind)}`);
+  }
+  return problems;
+}
 
+function checkConnection(connection: Fields, index: BoxIndex): string[] {
+  const problems: string[] = [];
+  const where = `connection ${quoted(connection.id)}`;
+  if (!(CONNECTION_KINDS as readonly unknown[]).includes(connection.kind)) {
+    problems.push(`${where}: kind ${quoted(connection.kind)} is not one of ${CONNECTION_KINDS.join(", ")}`);
+  }
+  checkText(problems, where, "label", connection.label, MAX_LABEL_LENGTH);
+  for (const end of [connection.from, connection.to]) {
+    if (typeof end !== "string" || !index.boxById.has(end)) problems.push(`${where}: end ${quoted(end)} does not exist`);
+    else if (index.boxesWithParts.has(end)) problems.push(`${where}: end "${end}" has parts, so the connection belongs on one of them`);
+  }
+  return problems;
+}
+
+/** Returns a pointer check that reads each file once, with CRLF read as LF. */
+function pointerChecker(readFile: ArchitectureFileReader): (where: string, pointers: unknown) => string[] {
   const fileCache = new Map<string, string | undefined>();
   const readNormalized = (path: string): string | undefined => {
     if (!fileCache.has(path)) {
@@ -110,33 +136,22 @@ export function checkArchitectureModel(model: unknown, readFile: ArchitectureFil
     }
     return fileCache.get(path);
   };
-  const checkPointers = (where: string, pointers: unknown): void => {
-    if (!Array.isArray(pointers) || pointers.length === 0) {
-      problems.push(`${where}: has no code pointer`);
-      return;
-    }
-    for (const pointer of pointers as unknown[]) {
+  return (where, pointers) => {
+    if (!Array.isArray(pointers) || pointers.length === 0) return [`${where}: has no code pointer`];
+    return (pointers as unknown[]).flatMap((pointer): string[] => {
       const fields = isFields(pointer) ? pointer : {};
-      if (typeof fields.path !== "string" || fields.path.trim() === "") {
-        problems.push(`${where}: a pointer has no path`);
-        continue;
-      }
+      if (typeof fields.path !== "string" || fields.path.trim() === "") return [`${where}: a pointer has no path`];
       if (typeof fields.symbol !== "string" || fields.symbol.trim() === "") {
-        problems.push(`${where}: the pointer to ${fields.path} has an empty symbol`);
-        continue;
+        return [`${where}: the pointer to ${fields.path} has an empty symbol`];
       }
       const text = readNormalized(fields.path);
-      if (text === undefined) problems.push(`${where}: ${fields.path} does not exist`);
-      else if (!text.includes(normalizeLineEndings(fields.symbol))) {
-        problems.push(`${where}: ${fields.path} does not contain "${fields.symbol}"`);
-      }
-    }
+      if (text === undefined) return [`${where}: ${fields.path} does not exist`];
+      if (!text.includes(normalizeLineEndings(fields.symbol))) return [`${where}: ${fields.path} does not contain "${fields.symbol}"`];
+      return [];
+    });
   };
-  for (const box of boxes) checkPointers(`box ${quoted(box.id)}`, box.pointers);
-  for (const connection of connections) checkPointers(`connection ${quoted(connection.id)}`, connection.pointers);
-
-  return problems;
 }
+
 
 function checkText(problems: string[], where: string, field: string, value: unknown, maxLength: number): void {
   if (typeof value !== "string") problems.push(`${where}: has no ${field}`);

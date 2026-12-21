@@ -5,12 +5,12 @@ export type BoxKind = "person" | "system" | "outside-service" | "program" | "sto
 export type ConnectionKind = "http" | "websocket" | "socket" | "process" | "file" | "call";
 
 /** A repository path (forward slashes) plus text that must appear in that file. */
-export type CodePointer = {
+type CodePointer = {
   readonly path: string;
   readonly symbol: string;
 };
 
-export type ArchitectureBox = {
+type ArchitectureBox = {
   readonly id: string;
   readonly kind: BoxKind;
   readonly name: string;
@@ -23,7 +23,7 @@ export type ArchitectureBox = {
 };
 
 /** A runtime link, stored between the finest boxes it joins: neither end has parts. */
-export type ArchitectureConnection = {
+type ArchitectureConnection = {
   readonly id: string;
   readonly from: string;
   readonly to: string;
