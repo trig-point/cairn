@@ -1,4 +1,4 @@
-import { WINDOWS_ADD_TYPE_PRELUDE, deliverChildInput, ownerIsThisAccount, withPowerShellScript } from "@cairn/host-service";
+import { WINDOWS_ADD_TYPE_PRELUDE, deliverChildInput, ownerIsThisAccount, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
 import { execFile } from "node:child_process";
 import { dirname, relative, isAbsolute } from "node:path";
 import { windowsCorpusAccessIsPrivate, type WindowsCorpusDescriptorReading } from "./corpus-older-install.ts";
@@ -29,14 +29,19 @@ $success = $false
 $code = [CairnCorpusMove]::Move([string]$paths.source, [string]$paths.destination, [ref]$success)
 [Console]::Out.WriteLine('cairn-corpus-move:' + (ConvertTo-Json @{ success = $success; error = $code } -Compress))`;
 
-export const runWindowsCorpusMove: WindowsCorpusMoveRunner = (args, input, cwd) => new Promise((settle) => {
-  const child = execFile("powershell.exe", [...args], { cwd, encoding: "utf8", windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => {
-    void delivered.then((inputError) => settle(inputError === undefined
-      ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }
-      : { exitCode: 1, stdout: "", stderr: `PowerShell did not read its input: ${inputError.message}` }));
+export const runWindowsCorpusMove: WindowsCorpusMoveRunner = (args, input, cwd) => {
+  let program: string;
+  try { program = systemPowerShell(); }
+  catch (error) { return Promise.resolve({ exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); }
+  return new Promise((settle) => {
+    const child = execFile(program, [...args], { cwd, encoding: "utf8", windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => {
+      void delivered.then((inputError) => settle(inputError === undefined
+        ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }
+        : { exitCode: 1, stdout: "", stderr: `PowerShell did not read its input: ${inputError.message}` }));
+    });
+    const delivered = deliverChildInput(child.stdin, input);
   });
-  const delivered = deliverChildInput(child.stdin, input);
-});
+};
 
 export function windowsCorpusMoveScript(): string { return SCRIPT; }
 

@@ -19,6 +19,7 @@ import { runSetupSteps } from "../src/setup-runner.ts";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 async function sandbox(context: TestContext) {
@@ -318,4 +319,12 @@ void test("service captures reject when a tool closes stdin before reading its i
     assert.deepEqual([result.exitCode, result.stdout], [0, "input"]);
     await assert.rejects(capture(process.execPath, ["-e", "process.exit(0)"], undefined, "x".repeat(1024 * 1024)), OutsideCommandFailure);
   });
+});
+
+void test("a direct setup command named powershell.exe runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const local = await sandbox(context);
+  await withEmptyPath(context);
+  const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, PATH: process.env.Path } };
+  const result = await withOutsideCommands(local, () => createSetupCommandRunner(tool)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('ran')"]), { recordReceipt: false });
+  assert.deepEqual([result.exitCode, result.stdout], [0, "ran"]);
 });

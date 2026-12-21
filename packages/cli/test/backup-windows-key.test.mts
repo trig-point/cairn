@@ -12,6 +12,7 @@ import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { runBackupInit, type InitDependencies } from "../src/backup/init.ts";
 import { readWindowsKeyDescriptor } from "../src/backup/key-acl.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { makeSandbox, NODE_ID, REPOSITORY, type Sandbox } from "./support/backup-sandbox.mts";
 
 const WINDOWS_ONLY = process.platform === "win32" ? false : "Windows only: reads real Windows access control lists (run on a Windows host)";
@@ -209,4 +210,12 @@ void test("A7: a passphrase-protected key is refused as needing a passphrase, ag
   const open = makeKey(join(sandbox.root, "keys"), "open");
   icacls(open, "/inheritance:r", "/grant:r", `*${user}:F`);
   assert.equal(await init(sandbox, open), undefined);
+});
+
+void test("the key descriptor is read through the System32 Windows PowerShell even when PATH names no folder that holds it", options, async (context) => {
+  const sandbox = await makeSandbox();
+  const key = makeKey(join(sandbox.root, "keys"), "empty-path");
+  await withEmptyPath(context);
+  const reading = await readWindowsKeyDescriptor(key);
+  assert.equal(reading.kind, "read", JSON.stringify(reading));
 });
