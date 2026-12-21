@@ -557,6 +557,26 @@ void test("CLI-only uninstall replays only its own files and PATH edit", { skip:
   assert.deepEqual(await Promise.all([connector, config, profile].map(path => readFile(path, "utf8"))), ["connector", "{}", "keep\n"]);
 }));
 
+void test("uninstall after a CLI-only install followed by setup stops setup's services and removes its files", { skip: process.platform === "win32" ? "CLI-only install requires macOS" : false }, () => bareHome(async (root, home) => {
+  const output: string[] = [], launchctl = fixtureLaunchctl(join(root, "agents"));
+  const context = bareUninstall(root, home, output, { manager: launchctl.manager, discoverLaunchdLabels: (prefix) =>
+    Promise.resolve([...launchctl.loaded].filter((label) => typeof prefix === "string" ? label.startsWith(prefix) : prefix.test(label))) });
+  const tools = join(home, ".local/share/cairn/tools"), launcher = join(home, ".local/bin/cairn"), setupFile = join(home, ".local/bin/cairn-connector");
+  const labels = ["cairn.connector", "cairn.herdr", "cairn.sidecar"], plists = labels.map((label) => join(root, "agents", `${label}.plist`));
+  await put(launcher, "cli"); await put(setupFile, "connector");
+  await put(join(tools, "launcher.json"), JSON.stringify({ [launcher]: [sha256("cli")], [setupFile]: [sha256("connector")] }));
+  for (const [index, label] of labels.entries()) { await put(plists[index]!, "agent"); launchctl.loaded.add(label); }
+  const services = Object.fromEntries(labels.map((label, index) => [label, { target: { kind: "launchd", label }, adopted: false, appliedDigest: null, recorded: [{ path: plists[index], text: "agent" }], pending: null }]));
+  await put(resolveHostInstallPaths(context.environment, "").recordPath, JSON.stringify({ version: 1, services, pendingRestarts: [], tunnelDigest: null, receiptPath: receiptPath(context.environment, "darwin") }));
+  await writeReceipt(home, [{ kind: "begin", writer: "bootstrap-cli-only" },
+    ...[{ kind: "file", path: launcher }, { kind: "folder", path: tools }].map(entry => ({ ...entry, writer: "bootstrap-cli-only", ownership: "created" })),
+    { kind: "begin", writer: "setup", run: "setup-run" }, { kind: "file", path: setupFile, writer: "setup", run: "setup-run", ownership: "created" },
+    ...labels.map((label, index) => ({ kind: "launchd", label, plist: plists[index], writer: "setup", run: "setup-run", ownership: "created" }))]);
+  assert.equal(await runUninstallCommand(["--yes"], context), 0, output.join("\n"));
+  assert.deepEqual([...launchctl.loaded], [], output.join("\n"));
+  assert.deepEqual(await Promise.all([...plists, setupFile, launcher, tools].map(exists)), [false, false, false, false, false, false], output.join("\n"));
+}));
+
 const commandExtension = fixtureInstallPlatform === "win32" ? ".cmd" : "";
 for (const changed of ["neither", `cairn${commandExtension}`, "cairn.mjs", `cairn-connector${commandExtension}`, "no ownership record"]) {
   void test(`CAI-3269: the replay keeps a recorded launcher today's uninstall keeps by its digest, and names it (${changed})`, async () => bareHome(async (root, home) => {
