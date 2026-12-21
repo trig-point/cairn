@@ -79,7 +79,7 @@ void test("Windows CI gives ordinary and touched nightly-only tests independent 
   assert.equal(windows.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary["timeout-minutes"], 12);
-  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 7\b/u);
+  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 11\b/u);
   assert.equal(nightly["timeout-minutes"], 45);
   assert.match(nightly.run!, /--touched-nightly-only --budget-minutes 44\b/u);
   const route = "${{ needs.route.outputs.nightly_touched }}";
