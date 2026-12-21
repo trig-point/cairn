@@ -217,5 +217,8 @@ void test("the watcher's build check follows one release redirect to a GitHub as
     ["a downloads host redirect", host, toAsset, /redirect refused/u],
     ["a second redirect", RELEASE_DOWNLOADS, () => reply(302, asset), /redirected twice/u],
   ];
-  for (const [name, downloads, answer, message] of refused) assert.match(String((await check(downloads, answer)).rejected), message, name);
+  for (const [name, downloads, answer, message] of refused) {
+    const outcome = await check(downloads, answer);
+    assert.match("rejected" in outcome ? outcome.rejected : "resolved", message, name);
+  }
 });
