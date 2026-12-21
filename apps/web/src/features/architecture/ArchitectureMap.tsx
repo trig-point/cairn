@@ -36,7 +36,7 @@ function ConnectionList({ title, rows }: { readonly title: string; readonly rows
 function Details({ model, box }: { readonly model: ArchitectureModel; readonly box: Box }): React.JSX.Element {
   const { outgoing, incoming } = connectionsOf(model, box);
   return (
-    <aside aria-label="Details" className="grid min-w-0 content-start gap-3 rounded border border-border p-4">
+    <aside aria-label="Details" className="grid min-w-0 content-start gap-3 rounded border border-border p-4 lg:max-h-[70vh] lg:overflow-auto">
       <h2 className="m-0 text-step-1 font-semibold">{box.name}</h2>
       <div className="text-ink-2">{kindText(box)} · {box.technology}</div>
       <p className="m-0">{box.description}</p>
