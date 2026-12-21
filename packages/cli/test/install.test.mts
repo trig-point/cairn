@@ -4,7 +4,7 @@ import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { assertPrivateFixture, privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { spawnCairnBin as spawnSync } from "./support/installation-home-guard.mts";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
@@ -28,8 +28,9 @@ const HOST_ORIGIN = `https://cairn.${TEST_DOMAIN}`;
 const MEMBER_UPLINK = `wss://uplink.${TEST_DOMAIN}/connector`;
 const STATE_FEED_SOCKET_NAME = ["herdr", "sock"].join(".");
 const CLIENT_SOCKET_NAME = ["herdr-client", "sock"].join(".");
-// Windows sandboxes inherit the private ACL, saving a PowerShell start per sandbox.
-const windowsSandboxParent = process.platform === "win32" ? await privateTempDirectory(join(tmpdir(), "cairn-install-")) : undefined;
+// Windows sandboxes inherit the private ACL, saving a PowerShell start per sandbox. The long spelling matters: install
+// replaces HOME with its real path but keeps the XDG roots as given, so an 8.3 temp folder splits them (CAI-6407).
+const windowsSandboxParent = process.platform === "win32" ? await privateTempDirectory(join(realpathSync.native(tmpdir()), "cairn-install-")) : undefined;
 if (windowsSandboxParent !== undefined) test.after(() => rm(windowsSandboxParent, { recursive: true, force: true }));
 type Sandbox = Readonly<{
   root: string;
