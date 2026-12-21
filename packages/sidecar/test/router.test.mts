@@ -2692,7 +2692,7 @@ void test("a glossary lookup answers only a live operator, never holds the socke
     define(operator, "oversized", "x".repeat(GLOSSARY_TERM_MAX_CHARS + 1));
     await flushRouterDispatch();
     assert.deepEqual(replies(automation).map((reply) => reply.type === "error" && reply.code), ["unauthorized"]);
-    assert.deepEqual(replies(operator).map((reply) => reply.type === "error" ? reply.code : reply.requestId), ["fast-request", "validation-failed"]);
+    assert.deepEqual(replies(operator).map((reply) => reply.type === "glossary.definition" ? reply.requestId : reply.type === "error" && reply.code), ["fast-request", "validation-failed"]);
     assert.deepEqual(asked, ["slow", "fast"]);
     operator.close();
     held.get("slow-request")?.({ type: "glossary.definition", requestId: "slow-request", learnMoreUrl: "https://example.com/", learnMoreLabel: "Search the web" });

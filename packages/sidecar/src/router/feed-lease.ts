@@ -364,9 +364,7 @@ export class FeedLeaseRouterController {
       "fleet.health.get": { kind: "unsupported" },
       "tracked-work.page.get": { kind: "unsupported" },
       "tracked-work.summary.get": { kind: "unsupported" },
-      "glossary.define": this.glossary === undefined
-        ? { kind: "unsupported" }
-        : { kind: "handler", handle: (message, context) => this.defineGlossaryTerm(message, context) },
+      "glossary.define": this.glossaryDisposition(),
       "tracked-work.slice.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
@@ -1423,6 +1421,12 @@ export class FeedLeaseRouterController {
     void this.transcriptReader.read(message, context).then((response) => {
       if (this.requireCurrent(message.requestId, context, current())) context.send(response);
     }).catch(this.diagnostics);
+  }
+
+  private glossaryDisposition(): RouterDispositionTable["glossary.define"] {
+    return this.glossary === undefined
+      ? { kind: "unsupported" }
+      : { kind: "handler", handle: (message, context) => this.defineGlossaryTerm(message, context) };
   }
 
   // Not awaited, like the transcript read: a model call takes seconds and must not block this connection's input.

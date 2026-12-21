@@ -129,6 +129,7 @@ import { CorpusPublicationStore } from "./corpus-publication/store.ts";
 import {
   FeedLeaseRouterController,
   MessageRouter,
+  type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
 import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
@@ -1482,10 +1483,7 @@ export async function composeSidecar(
     paneRecentReader,
     sessionListReader,
     transcriptReader: transcripts.reader,
-    ...(config.connector === undefined ? {} : { glossary: createGlossary({
-      model: codexGlossaryModel(join(config.connector.paths.stateRoot, "codex-ingress-port")),
-      cachePath: join(cairnStateDirectory, "glossary-cache.json"), diagnostics,
-    }) }),
+    ...composedGlossary(config, cairnStateDirectory, diagnostics),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -2008,6 +2006,16 @@ function createSpawnDirectoryResolver(options: Readonly<{
       return { reason: "invalid" };
     },
   };
+}
+
+/** The glossary reaches a model only through the connector's Codex ingress, so a host without a connector has no glossary. */
+function composedGlossary(
+  config: CairnConfig, cairnStateDirectory: string, diagnostics: (message: unknown) => void,
+): Pick<FeedLeaseRouterControllerOptions, "glossary"> {
+  return config.connector === undefined ? {} : { glossary: createGlossary({
+    model: codexGlossaryModel(join(config.connector.paths.stateRoot, "codex-ingress-port")),
+    cachePath: join(cairnStateDirectory, "glossary-cache.json"), diagnostics,
+  }) };
 }
 
 function laneReservationPolicy(

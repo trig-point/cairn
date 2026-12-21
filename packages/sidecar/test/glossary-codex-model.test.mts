@@ -14,13 +14,13 @@ const ANSWER = "EBUSY is an error code meaning a resource is busy or in use.";
 const request = { instructions: "fixed instructions", userText: "{\"term\":\"EBUSY\",\"context\":\"\"}" };
 
 /** The event sequence a live Codex ingress streamed for a definition, trimmed to the fields the adapter reads. */
-const CODEX_STREAM = [
+const CODEX_STREAM = ([
   ["codex.keepalive", { type: "codex.keepalive" }],
   ["response.created", { type: "response.created", sequence_number: 0, response: { status: "in_progress", model: "gpt-6-luna", output: [] } }],
   ["response.output_text.delta", { type: "response.output_text.delta", sequence_number: 5, delta: "EBUSY is" }],
   ["response.output_text.done", { type: "response.output_text.done", sequence_number: 31, text: ANSWER }],
   ["response.completed", { type: "response.completed", sequence_number: 34, response: { status: "completed", model: "gpt-6-luna" } }],
-].map(([name, data]) => `event: ${String(name)}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+] as const satisfies readonly (readonly [string, object])[]).map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
 
 type Stub = Readonly<{ portPath: string; port: number; bodies: unknown[]; close: () => Promise<void> }>;
 
