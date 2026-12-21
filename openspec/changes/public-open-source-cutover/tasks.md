@@ -8,7 +8,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [x] 1.2 Add free nightly ephemeral install and uninstall check on GitHub-hosted `macos-latest` and `windows-latest`
 - [x] 1.3 Fix setup `cloudflared` download 403 when GitHub's anonymous API limit is exhausted on a shared IP
 - [ ] 1.4 Distinguish a gui-probe error from a missing gui domain and enforce per-stage time limits in the hosted install check
-- [ ] 1.5 Fix macOS `cairn uninstall` leaving setup services running after a `--cli-only` install followed by `cairn setup`
+- [x] 1.5 Fix macOS `cairn uninstall` leaving setup services running after a `--cli-only` install followed by `cairn setup`
 
 ## 2. Hosted CI speed and green `windows-latest`
 
@@ -34,8 +34,8 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.1 Re-home real-reboot and Cloudflare Tunnel replica install runs into private `trig-point/cairn-install-ops`
 - [x] 3.2 Parameterize install-run tooling with repository and workflow path inputs
 - [x] 3.3 Initialize private `trig-point/cairn-install-ops` with README and the three called install workflows
-- [ ] 3.4 Update replica install tooling to read builds from public GitHub Releases and run from a private repository
-- [ ] 3.5 Add the `installed-product` workflow to private `trig-point/cairn-install-ops`
+- [x] 3.4 Update replica install tooling to read builds from public GitHub Releases and run from a private repository
+- [x] 3.5 Add the `installed-product` workflow to private `trig-point/cairn-install-ops`
 - [ ] 3.6 Add the `install-runs` workflow to private `trig-point/cairn-install-ops`
 - [ ] 3.7 Add nightly replica jobs, route checks, and watcher silence check to private `trig-point/cairn-install-ops`
 - [ ] 3.8 Update the AWS Windows install stack and checker to use GitHub's immutable OIDC subject
