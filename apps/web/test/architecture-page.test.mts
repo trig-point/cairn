@@ -107,6 +107,19 @@ async function openPrograms(page: Page): Promise<void> {
     const fitted = (viewport: Element) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform);
     return sections.length > 0 && sections.every((section) => section.querySelector(".react-flow__node") !== null && [...section.querySelectorAll(".react-flow__viewport")].every(fitted));
   });
+  // The space between sections is set from the laid-out cards, so wait until the canvas height holds still.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
+    let last = -1;
+    let still = 0;
+    const tick = () => {
+      const height = canvas?.scrollHeight ?? 0;
+      still = height === last ? still + 1 : 0;
+      last = height;
+      if (still >= 20) resolve(); else requestAnimationFrame(tick);
+    };
+    tick();
+  }));
 }
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
@@ -138,6 +151,34 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     });
     assert.ok(widest > 0 && widest <= 12, `widest window-height stretch shows ${String(widest)} boxes`);
     await capture(page, "programs-sections-top");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("scrolling the programs level from top to bottom never passes a canvas-height stretch with no card", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const { longest, view, sections } = await page.evaluate(() => {
+      const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
+      if (canvas === null) throw new Error("no canvas");
+      const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      }).sort((first, second) => first.top - second.top);
+      let reach = spans[0]?.bottom ?? 0;
+      let widest = 0;
+      for (const span of spans.slice(1)) {
+        widest = Math.max(widest, span.top - reach);
+        reach = Math.max(reach, span.bottom);
+      }
+      return { longest: widest, view: canvas.clientHeight, sections: document.querySelectorAll("section[data-section]").length };
+    });
+    assert.equal(sections, PROGRAMS_SECTION_BOXES.length);
+    assert.ok(longest < view, `a stretch of ${String(Math.round(longest))} px has no card, and the canvas shows ${String(view)} px`);
   } finally {
     await context.close();
   }
@@ -198,14 +239,27 @@ void test("a section index button scrolls the canvas to its section and marks it
     await openPrograms(page);
     const index = page.getByRole("navigation", { name: "Sections" });
     assert.match(await index.locator('button[aria-current="location"]').textContent() ?? "", /^1\. Fleet control/u);
-    await index.getByRole("button", { name: /^3\. Corpus/u }).click();
-    const offsets = await page.evaluate(() => {
+    const headingOffsets = () => page.evaluate(() => {
       const frame = document.querySelector('[role="region"][aria-label="Architecture map"]')?.getBoundingClientRect().top ?? 0;
       return [...document.querySelectorAll("[data-section-head]")].map((heading) => Math.round(heading.getBoundingClientRect().top - frame));
     });
-    assert.ok(Math.abs(offsets[2] ?? Number.NaN) < 1, `the chosen section heading sits at the top of the canvas, offset ${String(offsets[2])}`);
-    await index.locator('button[aria-current="location"]').filter({ hasText: /^3\. Corpus/u }).waitFor();
-    await capture(page, "programs-sections-jumped");
+    const labels = [/^1\. Fleet control/u, /^2\. Agent sessions/u, /^3\. Corpus/u, /^4\. Commands/u, /^5\. Optional services/u];
+    for (const [position, label] of labels.entries()) {
+      await index.getByRole("button", { name: label }).click();
+      await index.locator('button[aria-current="location"]').filter({ hasText: label }).waitFor();
+      const offsets = await headingOffsets();
+      assert.ok(Math.abs(offsets[position] ?? Number.NaN) < 1, `the chosen section heading sits at the top of the canvas, offset ${String(offsets[position])}`);
+      await capture(page, `programs-jump-${String(position + 1)}`);
+    }
+    await page.getByRole("region", { name: "Architecture map" }).evaluate((canvas) => {
+      const spans = [...canvas.querySelectorAll("section[data-section]")].map((section) => [...section.querySelectorAll(".react-flow__node")].map((card) => card.getBoundingClientRect()));
+      const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
+      const end = Math.max(...(spans[0] ?? []).map((rect) => rect.bottom)) - origin;
+      const start = Math.min(...(spans[1] ?? []).map((rect) => rect.top)) - origin;
+      canvas.scrollTop = (end + start) / 2 - canvas.clientHeight / 2;
+    });
+    await index.locator('button[aria-current="location"]').filter({ hasText: /^[12]\./u }).waitFor();
+    await capture(page, "programs-boundary-1-2");
   } finally {
     await context.close();
   }

@@ -4,8 +4,16 @@ import type { ArchitectureModel } from "./model.ts";
 
 type Box = ArchitectureModel["boxes"][number];
 
-/** Cards tall enough for the title, three lines of description and the kind chip. */
-export const ARCHITECTURE_PRESET = { ...layeredPreset, nodeWidth: 300, nodeHeight: 112 };
+/**
+ * Cards tall enough for the title, four lines of description and the kind chip, and narrow enough, with
+ * tight layers, that a section of five layers still fits the canvas width at a readable zoom.
+ */
+export const ARCHITECTURE_PRESET = {
+  ...layeredPreset,
+  elkOptions: { ...layeredPreset.elkOptions, "elk.layered.spacing.nodeNodeBetweenLayers": "48" },
+  nodeWidth: 230,
+  nodeHeight: 120,
+};
 
 export const kindText = (box: Box) => box.kind.replace("-", " ");
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Diagram } from "../../shared/diagram/index.tsx";
 import { ARCHITECTURE_PRESET, toNode } from "./architectureDiagram.ts";
-import { sectionBreaks, type DrawnSection } from "./levels.ts";
+import { sectionGaps, type DrawnSection } from "./levels.ts";
 import type { ArchitectureModel } from "./model.ts";
 
 type SectionsProps = {
@@ -23,13 +23,13 @@ function SectionCanvas({ model, section, onOpen }: { readonly model: Architectur
 }
 
 /**
- * A level's groups stacked as sections on one scrolling canvas, with an index that jumps to each. A section
- * that would put more than a screen's boxes in one window sits a full window below the one before it.
+ * A level's groups stacked as sections on one scrolling canvas, with an index that jumps to each. Once a
+ * section's diagram has laid out, the space above each section is set from where its cards ended up.
  */
 export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(0);
-  const breaks = useMemo(() => sectionBreaks(sections.map(boxCount)), [sections]);
+  const [gaps, setGaps] = useState<readonly number[]>([]);
 
   // The diagram zooms on a wheel turn; here the wheel scrolls the canvas, and a pinch (ctrl) still zooms.
   useEffect(() => {
@@ -39,6 +39,36 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     canvas.addEventListener("wheel", keepScrolling, { capture: true, passive: true });
     return () => { canvas.removeEventListener("wheel", keepScrolling, { capture: true }); };
   }, []);
+
+  // The diagram gives no signal when it has laid out or fitted, so any change under the canvas, or to the window, measures again.
+  useEffect(() => {
+    const canvas = scroller.current;
+    if (canvas === null) return undefined;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const measured = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]")).map((section) => {
+        const top = section.getBoundingClientRect().top;
+        const spans = Array.from(section.querySelectorAll(".react-flow__node")).map((card) => {
+          const rect = card.getBoundingClientRect();
+          return { top: rect.top - top, bottom: rect.bottom - top };
+        });
+        return { height: section.getBoundingClientRect().height, spans };
+      });
+      const next = sectionGaps(measured, window.innerHeight).map(Math.round);
+      setGaps((previous) => (previous.length === next.length && previous.every((gap, position) => gap === next[position]) ? previous : next));
+    };
+    const schedule = () => { if (frame === 0) frame = requestAnimationFrame(measure); };
+    const observer = new MutationObserver(schedule);
+    observer.observe(canvas, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+    window.addEventListener("resize", schedule);
+    schedule();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      cancelAnimationFrame(frame);
+    };
+  }, [sections]);
 
   const headings = useCallback((): HTMLElement[] => Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-section-head]") ?? []), []);
   const track = useCallback(() => {
@@ -66,13 +96,13 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
           ))}
         </ol>
       </nav>
-      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} onScroll={track} className="min-w-0 overflow-y-auto">
+      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
         {sections.map((section, index) => (
-          <section key={section.name} data-section="" aria-labelledby={`section-${String(index)}`} style={breaks[index] === true ? { paddingTop: "100vh" } : undefined}>
-            <h2 id={`section-${String(index)}`} data-section-head="" className="m-0 flex items-baseline gap-2 py-1 text-step-0 font-semibold">
+          <section key={section.name} data-section="" aria-labelledby={`section-${String(index)}`} style={{ marginTop: gaps[index] ?? 0 }}>
+            <h2 id={`section-${String(index)}`} data-section-head="" className="m-0 flex h-8 items-center gap-2 text-step-0 font-semibold">
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
-            <div className="h-[calc(70vh-3rem)] min-h-64">
+            <div className="h-[calc(100cqh-2rem)] min-h-60">
               <SectionCanvas model={model} section={section} onOpen={onOpen} />
             </div>
           </section>

@@ -91,7 +91,7 @@ export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapPr
         </ol>
       </nav>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="h-[70vh] min-h-80 min-w-0">
+        <div className="h-[calc(100vh-10rem)] min-h-80 min-w-0">
           {layout.kind === "screen"
             ? <Diagram key={level?.id ?? "system"} nodes={nodes} edges={layout.drawn.lines} preset={ARCHITECTURE_PRESET} label="Architecture map" onOpen={open} />
             : <ArchitectureSections key={level?.id} model={model} sections={layout.sections} onOpen={open} />}

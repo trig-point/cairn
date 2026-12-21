@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { drawLevel, layoutLevel, openBox, searchOf, sectionBreaks, viewOf } from "../src/features/architecture/levels.ts";
+import { drawLevel, layoutLevel, openBox, searchOf, sectionGaps, viewOf } from "../src/features/architecture/levels.ts";
 import type { ArchitectureModel, GroupedArchitectureModel } from "../src/features/architecture/model.ts";
 
 const pointers = [{ path: "packages/sidecar/src/server.ts", symbol: "export async function handleUpgrade(" }];
@@ -112,9 +112,13 @@ void test("a level that draws 12 boxes or fewer stays one screen, and so does a 
   assert.equal(layoutLevel(GROUPED, null).kind, "screen");
 });
 
-void test("sections run together only while their boxes add up to one screen", () => {
-  assert.deepEqual(sectionBreaks([8, 9, 3, 3, 3, 5]), [false, true, false, true, false, false]);
-  assert.deepEqual(sectionBreaks([12, 12]), [false, true]);
-  assert.deepEqual(sectionBreaks([6, 6]), [false, false]);
-  assert.deepEqual(sectionBreaks([]), []);
+const cards = (tops: readonly number[]) => tops.map((top) => ({ top, bottom: top + 10 }));
+
+void test("each section is spaced just far enough from the ones above that no window-height stretch touches more than 12 cards", () => {
+  const twelve = { height: 120, spans: cards([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]) };
+  assert.deepEqual(sectionGaps([twelve, { height: 10, spans: cards([0]) }], 200), [0, 90]);
+  assert.deepEqual(sectionGaps([{ height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }, { height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }], 200), [0, 0]);
+  const [, second, third] = sectionGaps([twelve, twelve, { height: 10, spans: cards([0]) }], 200);
+  assert.deepEqual([second, third], [90, 90]);
+  assert.deepEqual(sectionGaps([], 200), []);
 });
