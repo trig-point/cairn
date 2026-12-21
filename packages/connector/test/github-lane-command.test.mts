@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { createHook } from "node:async_hooks";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -359,8 +359,7 @@ async function requireEmptyModuleCacheAbsent(laneEnv: NodeJS.ProcessEnv, launche
 async function requireRefusedInProcess(destinations: readonly string[][], options: Parameters<typeof runGitHubCli>[1]): Promise<void> {
   assert.equal(destinations.length, 15);
   let children = 0;
-  const count = () => { children++; };
-  subscribe("child_process", count);
+  const started = createHook({ init: (_id, type) => { if (type === "PROCESSWRAP") children++; } }).enable();
   try {
     for (const args of destinations) {
       const output = { stdout: new PassThrough(), stderr: new PassThrough() };
@@ -368,7 +367,7 @@ async function requireRefusedInProcess(destinations: readonly string[][], option
       assert.deepEqual({ status, stdout: String(output.stdout.read() ?? ""), stderr: String(output.stderr.read() ?? ""), children },
         { status: 1, stdout: "", stderr: `Cairn lanes reach ${GITHUB_HOST} only.\n`, children: 0 }, args.join(" "));
     }
-  } finally { unsubscribe("child_process", count); }
+  } finally { started.disable(); }
 }
 
 type GitResult = Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>;
