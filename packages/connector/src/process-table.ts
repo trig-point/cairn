@@ -5,6 +5,7 @@
  * This reader requires no built workspace packages, so `smoke/kill-report-probe.mts` can run it on a machine
  * that has Node and nothing built.
  */
+import { systemPowerShell } from "@cairn/host-service";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { uptime } from "node:os";
@@ -83,7 +84,10 @@ function processTableCommandFor(platform: ProcessTablePlatform): ProcessTableCom
 
 const runProcessTableCommand: CommandRunner = (command, limits) =>
   new Promise((resolveRun) => {
-    const child = execFile(command.executable, [...command.args], {
+    let executable: string;
+    try { executable = command.executable === "powershell.exe" ? systemPowerShell() : command.executable; }
+    catch (error) { resolveRun({ error: error instanceof Error ? error : new Error(String(error)), stdout: "", stderr: "" }); return; }
+    const child = execFile(executable, [...command.args], {
       encoding: "utf8",
       windowsHide: true,
       timeout: limits.timeoutMs,

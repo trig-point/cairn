@@ -104,7 +104,7 @@ export { connectWorkerChannel, type WorkerChannel } from "./windows-worker-chann
 export { windowsTaskHostAsset, type WindowsTaskHostAsset } from "./windows-task-host-asset.ts";
 export { taskHostFiles, type TaskHostFiles, type TaskHostWrite } from "./windows-task-host-file.ts";
 
-export { WINDOWS_ADD_TYPE_PRELUDE, preparePowerShellScript, withPowerShellScript, withSharedPowerShell, withWindowsScriptSignal, runScriptInvocation, startPowerShellScript, startWindowsScriptProcess, runToolProcess as runWindowsServiceTool } from "./windows-powershell.ts";
+export { WINDOWS_ADD_TYPE_PRELUDE, preparePowerShellScript, systemPowerShell, withPowerShellScript, withSharedPowerShell, withWindowsScriptSignal, runScriptInvocation, startPowerShellScript, startWindowsScriptProcess, runToolProcess as runWindowsServiceTool } from "./windows-powershell.ts";
 export { withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, type ServiceCommandPolicy } from "./command-policy.ts";
 
 export { ProfileConfirmations } from "./profile-confirmation.ts";

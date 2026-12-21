@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import test from "node:test";
@@ -8,6 +8,8 @@ import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { windowsDescriptor } from "./support/windows-descriptor.mts";
 import { exclusiveCorpusMove, requirePrivateFile } from "../src/corpus-files.ts";
 import { parseCorpusPending, readCorpusPending } from "../src/corpus-pending.ts";
+import { moveWindowsCorpus } from "../src/windows-corpus-files.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import * as preflight from "../src/corpus-preflight.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
@@ -88,4 +90,15 @@ void test("Windows SSH discovery pins System32 even with MSYS first and refuses 
   for (const SystemRoot of [undefined, "relative"]) await assert.rejects(preflight.discoverCorpusProgram({ ...environment, SystemRoot }, "ssh", "win32", check), /CORPUS_TOOL_UNAVAILABLE: ssh pin/u);
   await assert.rejects(preflight.discoverCorpusProgram(environment, "ssh", "win32", () => Promise.reject(new Error("absent"))), /CORPUS_TOOL_UNAVAILABLE: ssh pin/u);
   await assert.rejects(preflight.discoverCorpusProgram(environment, "ssh-keygen", "win32", () => Promise.reject(new Error("absent"))), /CORPUS_TOOL_UNAVAILABLE: ssh pin/u);
+});
+
+void test("a corpus move runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-corpus-move-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  await mkdir(source);
+  await writeFile(join(source, "note.md"), "moved\n");
+  await withEmptyPath(context);
+  await moveWindowsCorpus(source, join(root, "destination"));
+  assert.equal(readFileSync(join(root, "destination", "note.md"), "utf8"), "moved\n");
 });

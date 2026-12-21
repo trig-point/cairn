@@ -5,7 +5,8 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { connectToSupervisor, openWorkerChannel, runPipePath } from "../src/backup/windows-processes.ts";
+import { connectToSupervisor, openWorkerChannel, runPipePath, windowsSupervisorPorts } from "../src/backup/windows-processes.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import type { PipeMessage } from "../src/backup/windows-supervisor.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 
@@ -63,4 +64,17 @@ void test("the channel takes one connection: nothing a second connection sends i
 void test("a worker whose supervisor is not listening gets a failure, not a silent run", options, async () => {
   const pipe = await connectToSupervisor(await channelPath());
   assert.ok("failure" in pipe);
+});
+
+void test("a run-job script runs the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const ports = windowsSupervisorPorts({
+    wiring: { nodeProgram: process.execPath, nodeArguments: [], cliEntry: "unused" },
+    jobPath: join(tmpdir(), "unused-job.json"),
+    now: () => new Date(0),
+    print: () => undefined,
+    scheduleAfter: () => () => undefined,
+  });
+  await withEmptyPath(context);
+  const answer = await ports.startScript("count").finished;
+  assert.match(answer.kind === "failed" ? answer.failure.message : answer.kind, /^job Global\\cairn-backup-run-[0-9a-f]{32} does not exist$/u, "the script ran and answered for a job no run created");
 });

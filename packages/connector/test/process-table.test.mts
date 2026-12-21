@@ -8,6 +8,7 @@ import {
   readProcessTable,
   type CommandRunner,
 } from "../src/process-table.ts";
+import { withEmptyPath } from "../../../test-support/empty-path.mts";
 
 const macFixture = readFileSync(new URL("./fixtures/process-table-mac.txt", import.meta.url), "utf8");
 const windowsFixture = readFileSync(new URL("./fixtures/process-table-windows.json", import.meta.url), "utf8");
@@ -135,4 +136,19 @@ void test("the real table command runs on this machine and parses", { skip: proc
   const read = await readProcessTable({ platform: "posix", timeoutMs: 10_000, maxBufferBytes: 8 * 1024 * 1024 });
   assert.equal(read.kind, "ok");
   assert.ok(read.kind === "ok" && read.rows.some((row) => row.pid === process.pid && row.kind === "valid"));
+});
+
+void test("the Windows process table is read from the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  await withEmptyPath(context);
+  const read = await readProcessTable({ platform: "windows", timeoutMs: 120_000, maxBufferBytes: 64 * 1024 * 1024 });
+  assert.equal(read.kind === "failed" ? `${read.reason}: ${read.detail}` : read.kind, "ok");
+  assert.ok(read.kind === "ok" && read.rows.some((row) => row.pid === process.pid));
+});
+
+void test("the Windows process table read fails without starting PowerShell when the Windows system directory is unknown", { skip: process.platform !== "win32" }, async (context) => {
+  const systemRoot = process.env.SystemRoot;
+  context.after(() => { process.env.SystemRoot = systemRoot; });
+  delete process.env.SystemRoot;
+  const read = await readProcessTable({ platform: "windows", timeoutMs: 120_000, maxBufferBytes: 64 * 1024 * 1024 });
+  assert.deepEqual(read.kind === "failed" ? read.detail : read.kind, "Windows system directory unavailable");
 });

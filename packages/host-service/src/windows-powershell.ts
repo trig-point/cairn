@@ -266,14 +266,17 @@ export function readableError(stderr: string): string {
 }
 
 export function runToolProcess(executable: string, argumentList: readonly string[], environment?: NodeJS.ProcessEnv): Promise<ToolRun> {
+  let program: string;
+  try { program = executable === POWERSHELL ? systemPowerShell() : executable; }
+  catch (error) { return Promise.reject(error instanceof Error ? error : new Error(String(error))); }
+  // A service policy starts the program it is handed, so it must get the System32 path, not the bare name.
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture(executable, argumentList, environment);
+  if (policy !== undefined) return policy.capture(program, argumentList, environment);
   return new Promise((settle) => {
     const signal = currentWindowsScriptSignal();
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const program = executable === POWERSHELL ? windowsScriptExecutable(POWERSHELL) : executable;
     const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
@@ -332,6 +335,11 @@ export function windowsScriptExecutable(executable: string): string {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
+}
+
+/** The System32 Windows PowerShell; throws when the Windows system directory is unknown, never falls back to PATH. */
+export function systemPowerShell(): string {
+  return windowsScriptExecutable(POWERSHELL);
 }
 
 function startScriptProcess(executable: string, argumentList: readonly string[]): ScriptProcess {
