@@ -27,6 +27,20 @@ async function fixture(context: { after(callback: () => Promise<void>): void; di
   return root;
 }
 
+/** Gives the test its own home and state folder: narrowing a folder writes a record under the Cairn state home. */
+function useFixtureHome(context: { after(callback: () => void): void }, root: string): void {
+  // Set the keys in place: a plain copy of process.env loses Windows' case-insensitive lookup.
+  const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+  process.env.HOME = root;
+  process.env.XDG_STATE_HOME = join(root, "state-home");
+  context.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
 /** The member install's certificate step: make the folder private, then write the certificate into it. */
 async function saveCertificate(folder: string): Promise<void> {
   await securePrivateDirectory(folder);
@@ -41,7 +55,9 @@ void test("on Windows, the key is stored in a folder the certificate step create
 });
 
 void test("on Windows, a folder an earlier install left inheriting its access list is made private and the key is stored", windowsOnly, async (context) => {
-  const folder = join(await fixture(context), "model-gateway");
+  const root = await fixture(context);
+  useFixtureHome(context, root);
+  const folder = join(root, "model-gateway");
   await mkdir(folder);
   writeGatewayCaFile(join(folder, "fleet-claude-ca.pem"), { bundle: "-----BEGIN CERTIFICATE-----\n", gatewayNodeId: "gateway-node" });
   await saveCertificate(folder);
