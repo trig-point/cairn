@@ -1,6 +1,6 @@
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
-import type { ArchitectureModel } from "./model.ts";
+import type { ArchitectureModel, GroupedArchitectureModel } from "./model.ts";
 
 type Box = ArchitectureModel["boxes"][number];
 type Connection = ArchitectureModel["connections"][number];
@@ -15,7 +15,23 @@ export type DrawnLevel = {
   readonly lines: readonly { readonly id: string; readonly source: string; readonly target: string }[];
 };
 
+/** A group drawn as one section: its own boxes, the outside boxes its lines reach as stand-ins, and those lines. */
+export type DrawnSection = {
+  readonly name: string;
+  readonly own: readonly Box[];
+  readonly standIns: readonly Box[];
+  readonly lines: DrawnLevel["lines"];
+};
+
+/** One screen when the level draws no more boxes than a screen holds; otherwise one section per group. */
+export type LevelLayout =
+  | { readonly kind: "screen"; readonly drawn: DrawnLevel }
+  | { readonly kind: "sections"; readonly sections: readonly DrawnSection[] };
+
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
+
+/** The most boxes any window-height stretch of a level may show. */
+export const MAX_BOXES_PER_SCREEN = 12;
 
 export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
 
@@ -62,6 +78,41 @@ export function drawLevel(model: ArchitectureModel, level: Box | null): DrawnLev
   }
   const reached = new Set([...lines.values()].flatMap((line) => [line.source, line.target]));
   return { boxes: model.boxes.filter((box) => own.has(box.id) || reached.has(box.id)), lines: [...lines.values()] };
+}
+
+/**
+ * Draws a level as one screen when its drawn boxes fit, otherwise as its groups' sections. A level the model
+ * lists no groups for stays one screen, since there is nothing to split it by.
+ */
+export function layoutLevel(model: GroupedArchitectureModel, level: Box | null): LevelLayout {
+  const drawn = drawLevel(model, level);
+  const groups = model.levels.find((entry) => entry.level === (level?.id ?? null))?.groups ?? [];
+  if (drawn.boxes.length <= MAX_BOXES_PER_SCREEN || groups.length === 0) return { kind: "screen", drawn };
+  const sections = groups.map((group): DrawnSection => {
+    const own = new Set(group.boxes);
+    const lines = drawn.lines.filter((line) => own.has(line.source) || own.has(line.target));
+    const reached = new Set(lines.flatMap((line) => [line.source, line.target]));
+    return {
+      name: group.name,
+      own: group.boxes.flatMap((id) => boxById(model, id) ?? []),
+      standIns: drawn.boxes.filter((box) => !own.has(box.id) && reached.has(box.id)),
+      lines,
+    };
+  });
+  return { kind: "sections", sections };
+}
+
+/**
+ * For each section, whether it must start a full window below the one before it. Sections run together
+ * only while their boxes add up to one screen, so a window never reaches the boxes of two runs.
+ */
+export function sectionBreaks(boxCounts: readonly number[]): boolean[] {
+  let run = 0;
+  return boxCounts.map((count, index) => {
+    const breaks = index > 0 && run + count > MAX_BOXES_PER_SCREEN;
+    run = breaks ? count : run + count;
+    return breaks;
+  });
 }
 
 /** Reads the URL. A level must be a box with children and a selection a box drawn on it; anything else is the system level. */

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { drawLevel, openBox, searchOf, viewOf } from "../src/features/architecture/levels.ts";
-import type { ArchitectureModel } from "../src/features/architecture/model.ts";
+import { drawLevel, layoutLevel, openBox, searchOf, sectionBreaks, viewOf } from "../src/features/architecture/levels.ts";
+import type { ArchitectureModel, GroupedArchitectureModel } from "../src/features/architecture/model.ts";
 
 const pointers = [{ path: "packages/sidecar/src/server.ts", symbol: "export async function handleUpgrade(" }];
 const box = (id: string, kind: ArchitectureModel["boxes"][number]["kind"], parent: string | null) => ({ id, kind, name: id, technology: "TypeScript", description: id, parent, pointers });
@@ -75,4 +75,46 @@ void test("opening a box with children shows its level, and opening one without 
   assert.deepEqual(searchOf(programs), { level: "cairn" });
   assert.deepEqual(searchOf(openBox(MODEL, programs, "sidecar")), { level: "sidecar" });
   assert.deepEqual(searchOf(openBox(MODEL, programs, "web")), { level: "cairn", box: "web" });
+});
+
+const programs = Array.from({ length: 14 }, (_unused, index) => `p${String(index + 1)}`);
+const GROUPED: GroupedArchitectureModel = {
+  boxes: [
+    box("cairn", "system", null), box("gh", "outside-service", null), ...programs.map((id) => box(id, "program", "cairn")),
+  ].map((entry) => ({ ...entry, details: entry.id })),
+  connections: [link("c1", "p1", "p8"), link("c2", "p7", "gh"), link("c3", "p9", "gh"), link("c4", "p2", "p3"), link("c5", "p8", "gh")],
+  levels: [{ level: "cairn", groups: [{ name: "First", boxes: programs.slice(0, 7) }, { name: "Second", boxes: programs.slice(7) }] }],
+};
+const cairn = GROUPED.boxes.find((entry) => entry.id === "cairn") ?? assert.fail("no cairn");
+const sectionsOf = (model: GroupedArchitectureModel) => {
+  const layout = layoutLevel(model, cairn);
+  assert.equal(layout.kind, "sections");
+  return layout.kind === "sections" ? layout.sections.map((section) => ({
+    name: section.name,
+    own: section.own.map((entry) => entry.id),
+    standIns: section.standIns.map((entry) => entry.id),
+    pairs: section.lines.map((line) => `${line.source}>${line.target}`),
+  })) : [];
+};
+
+void test("a level that draws more than 12 boxes becomes one section per group, each with its own boxes, the outside boxes its lines reach as stand-ins, and only the lines that touch its own boxes", () => {
+  assert.deepEqual(sectionsOf(GROUPED), [
+    { name: "First", own: programs.slice(0, 7), standIns: ["gh", "p8"], pairs: ["p1>p8", "p7>gh", "p2>p3"] },
+    { name: "Second", own: programs.slice(7), standIns: ["gh", "p1"], pairs: ["p1>p8", "p9>gh", "p8>gh"] },
+  ]);
+});
+
+void test("a level that draws 12 boxes or fewer stays one screen, and so does a bigger level with no groups listed", () => {
+  const twelve = { ...GROUPED, boxes: GROUPED.boxes.filter((entry) => !["p12", "p13", "p14"].includes(entry.id)) };
+  assert.equal(drawLevel(twelve, cairn).boxes.length, 12);
+  assert.equal(layoutLevel(twelve, cairn).kind, "screen");
+  assert.equal(layoutLevel({ ...GROUPED, levels: [] }, cairn).kind, "screen");
+  assert.equal(layoutLevel(GROUPED, null).kind, "screen");
+});
+
+void test("sections run together only while their boxes add up to one screen", () => {
+  assert.deepEqual(sectionBreaks([8, 9, 3, 3, 3, 5]), [false, true, false, true, false, false]);
+  assert.deepEqual(sectionBreaks([12, 12]), [false, true]);
+  assert.deepEqual(sectionBreaks([6, 6]), [false, false]);
+  assert.deepEqual(sectionBreaks([]), []);
 });

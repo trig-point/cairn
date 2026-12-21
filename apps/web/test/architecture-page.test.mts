@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
@@ -26,7 +26,8 @@ async function mount(page: Page): Promise<void> {
   }, sharedWebTestServerUrl());
 }
 
-const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
+// A box on a sectioned level is drawn once per section that connects to it; the first is the one in its own section.
+const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`).first();
 const search = (page: Page) => Object.fromEntries(new URL(page.url()).searchParams);
 
 async function capture(page: Page, name: string): Promise<void> {
@@ -87,5 +88,141 @@ void test("the Architecture URL asks for a larger screen below 640 pixels", asyn
     assert.ok(mainText === "Open this page on a larger screen.", "Expected only the larger-screen line");
   } finally {
     await page.context().close();
+  }
+});
+
+const PROGRAMS_LEVEL = "/architecture?level=cairn";
+const WINDOW = { width: 1440, height: 900 };
+// Cairn's programs level draws its five groups as 12, 11, 7, 10 and 9 boxes, stand-ins included.
+const PROGRAMS_SECTION_BOXES = [12, 11, 7, 10, 9];
+const PROGRAMS_BOXES = 49;
+
+async function openPrograms(page: Page): Promise<void> {
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
+  await mount(page);
+  // Every section has laid out once all its cards exist and each canvas has fitted its cards into view.
+  await page.waitForFunction((count) => document.querySelectorAll(".react-flow__node").length === count
+    && [...document.querySelectorAll(".react-flow__viewport")].every((viewport) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform)), PROGRAMS_BOXES);
+}
+
+async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
+  const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };
+  return model.levels.find((entry) => entry.level === levelId)?.groups ?? assert.fail(`no groups for ${levelId}`);
+}
+
+void test("Cairn's programs level is drawn as its groups in order on one scrolling canvas with a section index, and no window-height stretch of it shows more than 12 boxes", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const groups = await groupsOf("cairn");
+    const index = page.getByRole("navigation", { name: "Sections" }).getByRole("button");
+    assert.deepEqual(await index.evaluateAll((buttons) => buttons.map((button) => button.textContent?.replace(/\s+/gu, " ").trim())), groups.map((group, position) => `${String(position + 1)}. ${group.name} ${String(PROGRAMS_SECTION_BOXES[position])} boxes`), "the index names the groups in order with their box counts");
+    assert.equal(await page.locator("section[data-section]").count(), groups.length);
+    const widest = await page.evaluate(() => {
+      const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
+      if (canvas === null) throw new Error("no canvas");
+      const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
+      const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { top: rect.top - origin, bottom: rect.bottom - origin };
+      });
+      const stretch = window.innerHeight;
+      const starts = spans.flatMap((span) => [span.top - stretch + 0.01, span.bottom - 0.01]);
+      return Math.max(...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + stretch).length));
+    });
+    assert.ok(widest > 0 && widest <= 12, `widest window-height stretch shows ${String(widest)} boxes`);
+    await capture(page, "programs-sections-top");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("an outside box stands in in each section that connects to it and in no other", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const groups = await groupsOf("cairn");
+    const sections = page.locator("section[data-section]");
+    // The operator reaches fleet control, agent sessions and the commands; the corpus and optional services never connect to it.
+    const operatorIn = await sections.evaluateAll((all) => all.map((section) => section.querySelectorAll('.react-flow__node[data-id="operator"]').length));
+    assert.deepEqual(Object.fromEntries(groups.map((group, position) => [group.name, operatorIn[position]])), {
+      "Fleet control": 1, "Agent sessions": 1, Corpus: 0, Commands: 1, "Optional services": 0,
+    });
+    const standIn = sections.nth(0).locator('.react-flow__node[data-id="operator"]');
+    assert.equal(await standIn.getAttribute("aria-label"), "Operator, person, outside this view");
+    assert.equal(await sections.nth(0).locator('.react-flow__node[data-id="sidecar"]').getAttribute("aria-label"), "Sidecar, program");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("every card on a sectioned level shows its whole description inside the card", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { boxes: { id: string; description: string }[] };
+    const cards = await page.locator(".react-flow__node").evaluateAll((all) => all.map((card) => {
+      const frame = card.querySelector(".diagram-card")?.getBoundingClientRect();
+      const description = card.querySelector(".diagram-card-description");
+      const chips = card.querySelector(".diagram-card-chips")?.getBoundingClientRect();
+      return {
+        id: card.getAttribute("data-id"),
+        description: description?.textContent ?? null,
+        cut: description === null ? true : description.scrollHeight > description.clientHeight,
+        chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
+      };
+    }));
+    assert.equal(cards.length, PROGRAMS_BOXES);
+    assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), []);
+    assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), []);
+  } finally {
+    await context.close();
+  }
+});
+
+void test("a section index button scrolls the canvas to its section and marks it as the current one", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const index = page.getByRole("navigation", { name: "Sections" });
+    assert.match(await index.locator('button[aria-current="location"]').textContent() ?? "", /^1\. Fleet control/u);
+    await index.getByRole("button", { name: /^3\. Corpus/u }).click();
+    const offsets = await page.evaluate(() => {
+      const frame = document.querySelector('[role="region"][aria-label="Architecture map"]')?.getBoundingClientRect().top ?? 0;
+      return [...document.querySelectorAll("[data-section-head]")].map((heading) => Math.round(heading.getBoundingClientRect().top - frame));
+    });
+    assert.ok(Math.abs(offsets[2] ?? Number.NaN) < 1, `the chosen section heading sits at the top of the canvas, offset ${String(offsets[2])}`);
+    await index.locator('button[aria-current="location"]').filter({ hasText: /^3\. Corpus/u }).waitFor();
+    await capture(page, "programs-sections-jumped");
+  } finally {
+    await context.close();
+  }
+});
+
+void test("the wheel over a section scrolls the canvas instead of zooming that section", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const box = await page.getByRole("region", { name: "Architecture map" }).boundingBox();
+    assert.ok(box !== null);
+    const transform = () => page.locator(".react-flow__viewport").first().evaluate((element) => (element as HTMLElement).style.transform);
+    const before = await transform();
+    await page.mouse.move(box.x + box.width / 2, box.y + 120);
+    await page.mouse.wheel(0, 300);
+    await page.waitForFunction(() => (document.querySelector('[role="region"][aria-label="Architecture map"]')?.scrollTop ?? 0) > 0);
+    assert.equal(await transform(), before);
+  } finally {
+    await context.close();
   }
 });
