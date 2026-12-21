@@ -3,8 +3,8 @@
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
- * it gives the run its own LOCALAPPDATA, keeps PowerShell's module cache under the original one, and puts the lane's
- * native Git first on PATH for local fixtures.
+ * it gives the run its own LOCALAPPDATA, keeps an inherited PowerShell module cache path (else uses the one under the
+ * original LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
