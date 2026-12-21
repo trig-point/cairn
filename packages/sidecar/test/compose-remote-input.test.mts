@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -46,6 +46,9 @@ import {
 } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 // These connectors send no harness report, so every compared field reads unknown, not reported (CAI-2440).
 
