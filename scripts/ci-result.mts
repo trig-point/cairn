@@ -118,6 +118,8 @@ export async function findFastChecks(
   throw new Error(`fast-ci: timed out waiting for Fast CI on the tested merge commit ${GITHUB_SHA}`);
 }
 
+const WINDOWS_JOB = /^windows(?: \(\d+\))?$/u;
+
 /** This run's Windows job conclusion, waited for because `ci-result` does not need it; touched nightly-only tests depend on it. */
 export async function findWindowsResult(
   env = process.env,
@@ -132,8 +134,12 @@ export async function findWindowsResult(
     const response = await request(url, { headers: { Authorization: `Bearer ${CI_ACTIONS_TOKEN}` }, signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`windows: job lookup failed (HTTP ${response.status})`);
     const { jobs } = await response.json() as { jobs: { name: string; status: string; conclusion: string | null }[] };
-    const windows = jobs.find(job => job.name === "windows");
-    if (windows?.status === "completed") return windows.conclusion ?? "missing";
+    // A shard matrix names its legs "windows (N)"; GitHub creates them together (run 50713375280: all six created at 02:19:00Z).
+    const legs = jobs.filter(job => WINDOWS_JOB.test(job.name));
+    if (legs.length > 0 && legs.every(leg => leg.status === "completed")) {
+      const unsuccessful = legs.find(leg => leg.conclusion !== "success");
+      return unsuccessful === undefined ? "success" : unsuccessful.conclusion ?? "missing";
+    }
     progress?.(Math.floor((now() - started) / 1_000));
     await wait(Math.max(0, Math.min(15_000, deadline - now())));
   }

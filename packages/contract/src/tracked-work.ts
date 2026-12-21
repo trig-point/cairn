@@ -96,7 +96,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -257,6 +257,18 @@ const keelSnapshotSchema = zod.object({
 /** The project's name and link, plus the OpenSpec change its Keel link names, or that the link does not name one; absent on reads stored before the link was read. */
 const projectSnapshotSchema = zod.object({ name: label(500), url: sourceUrl, keelSource: keelSourceSchema.nullable().optional(), keelLinkUnreadable: zod.literal(true).optional() }).strict();
 
+export const prStatusFields = zod.object({
+  state: zod.enum(["open", "closed", "merged"]),
+  draft: zod.boolean(),
+  checks: zod.enum(["pending", "failed", "passed", "none", "unknown"]),
+}).strict();
+const prStatusSnapshotSchema = prStatusFields.extend({
+  repositoryRef: externalRefSchema,
+  headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+  firstFailureAt: timestamp.optional(),
+}).strict();
+const openLinksSnapshotSchema = zod.object({ links: zod.array(linkInputSchema) }).strict().superRefine(checkLinks);
+
 /** What a reader hands the store. Completion identity and link generations are the store's to set, so they are absent here. */
 export const sourceSnapshotSchemas = {
   project: projectSnapshotSchema,
@@ -267,6 +279,8 @@ export const sourceSnapshotSchemas = {
   merge: storedMergeSchema,
   deploy: deploySnapshotSchema,
   keel: keelSnapshotSchema,
+  "open-links": openLinksSnapshotSchema,
+  "pr-status": prStatusSnapshotSchema,
 } as const;
 
 /** What the store holds and returns: membership members carry their completion observation and retained history, links their generation. */
@@ -282,6 +296,8 @@ export const storedSnapshotSchemas = {
   merge: storedMergeSchema,
   deploy: deploySnapshotSchema,
   keel: keelSnapshotSchema,
+  "open-links": openLinksSnapshotSchema,
+  "pr-status": prStatusSnapshotSchema,
 } as const;
 
 export type SourceSnapshot<Role extends EvidenceRole> = zod.output<(typeof sourceSnapshotSchemas)[Role]>;
@@ -331,6 +347,8 @@ const deployRevisionSchema = zod.object({ repositoryRef: externalRefSchema, revi
 export const refreshScopeSchema = zod.discriminatedUnion("role", [
   zod.object({ role: zod.literal("project") }).strict(),
   zod.object({ role: zod.literal("membership") }).strict(),
+  zod.object({ role: zod.literal("open-links") }).strict(),
+  zod.object({ role: zod.literal("pr-status") }).strict(),
   zod.object({ role: zod.literal("links"), completion: completionObservationSchema }).strict(),
   zod.object({
     role: zod.literal("merge"),

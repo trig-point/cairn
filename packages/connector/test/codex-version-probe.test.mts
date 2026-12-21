@@ -188,7 +188,7 @@ function hookTrustFixture(
     record: () => assert.fail(), relaunch: () => assert.fail(), forget: () => assert.fail(), newClaudeSessionId: () => assert.fail(),
     openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
     codexHookTrust: (launch, args, signal, budget, clock) => checkCodexHookTrust(launch, args, signal, budget, (config, invocation) => {
-      assert.equal(invocation.executable, realpathSync(executable));
+      assert.equal(invocation.executable, realpathSync.native(executable));
       assert.deepEqual([invocation.cwd, invocation.environment.CODEX_HOME, invocation.environment.HOME, invocation.environment.PATH],
         [cwd, cliHome, home, root].map(asPanePath));
       return appServer.startServer(config);

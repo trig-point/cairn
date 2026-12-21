@@ -156,3 +156,29 @@ void test("the Windows lookup waits for this run's Windows job and returns its c
   await assert.rejects(findWindowsResult(context, { now: () => clock, wait: (milliseconds) => { clock += milliseconds; return Promise.resolve(); },
     request: () => Promise.resolve(Response.json({ jobs: [{ name: "windows", status: "queued", conclusion: null }] })) }), /timed out/u);
 });
+
+void test("the Windows lookup waits for every shard leg and passes only when all of them succeeded", async () => {
+  const context = { CI_ACTIONS_TOKEN: "fixture", GITHUB_API_URL: "http://127.0.0.1", GITHUB_REPOSITORY: "example/cairn", GITHUB_RUN_ID: "7", GITHUB_RUN_ATTEMPT: "2" };
+  const legs = (status: (shard: number) => [string, string | null]) => [1, 2, 3, 4, 5, 6].map(shard => {
+    const [state, conclusion] = status(shard);
+    return { name: `windows (${String(shard)})`, status: state, conclusion };
+  });
+  const decoy = { name: "windows-guest", status: "queued", conclusion: null };
+  const allPassed = legs(() => ["completed", "success"]);
+  const cases: [string, unknown[][], string, number][] = [
+    ["six legs all success", [[decoy, ...allPassed]], "success", 1],
+    ["one failed leg", [legs(shard => ["completed", shard === 4 ? "failure" : "success"])], "failure", 1],
+    ["a pending leg", [legs(shard => shard === 6 ? ["in_progress", null] : ["completed", "success"]), allPassed], "success", 2],
+    ["no legs yet", [[{ name: "checks", status: "completed", conclusion: "success" }, decoy], allPassed], "success", 2],
+    ["the plain job name", [[{ name: "windows", status: "completed", conclusion: "success" }]], "success", 1],
+  ];
+  for (const [name, replies, expected, requests] of cases) {
+    let elapsed = 0;
+    let calls = 0;
+    const result = await findWindowsResult(context, {
+      now: () => elapsed, wait: (milliseconds) => { elapsed += milliseconds; return Promise.resolve(); },
+      request: () => { calls += 1; return Promise.resolve(Response.json({ jobs: replies[Math.min(calls, replies.length) - 1] })); },
+    });
+    assert.deepEqual([result, calls], [expected, requests], name);
+  }
+});
