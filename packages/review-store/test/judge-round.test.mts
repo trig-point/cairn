@@ -19,7 +19,8 @@ const judgeScoringSkip = process.platform === "win32" ? "judge scoring is refuse
 const targetRef = `main@${"a".repeat(40)}`;
 const input = { roundKey: JSON.stringify(["owner/repo", "round", targetRef]), repoRoot: join(tmpdir(), "absent-judge-checkout") };
 const run = (status: string, stale = false) =>
-  ({ judgeRunId: `${status}-run`, status, stale, costUsd: 0.5, costStatus: "known", costUnavailable: null, message: "done" });
+  ({ judgeRunId: `${status}-run`, status, stale, costUsd: 0.5, costStatus: "known", costUnavailable: null, message: "done",
+    ...(status === "failed" ? { failureCode: "transport_failed" } : {}) });
 const judge = (result: Extract<ReviewHistoryResult, { outcome: "judge-result" }>["result"]): ReviewHistoryResult =>
   ({ outcome: "judge-result", result });
 const unconfirmed: ReviewHistoryResult = { outcome: "delivery-unconfirmed" };

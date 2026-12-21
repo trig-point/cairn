@@ -151,7 +151,7 @@ function prepareJudgeRequest(io: RequestIO, input: JudgeArguments, invocationId:
   return { request, skip, subscription: !skip && credentialRef === undefined };
 }
 
-function writeUnavailableReply(io: RequestIO, reply: JudgeReply, invocationId: string): number | undefined {
+function writeUnavailableReply(io: RequestIO, reply: JudgeReply, invocationId: string, earlierSpend: boolean): number | undefined {
   if (reply.kind === "local-unavailable" && reply.reason === "request-too-large") {
     return writeJudgeFailure(io, "REQUEST_TOO_LARGE", "Judge request is too large", noJudgeSpend);
   }
@@ -165,9 +165,10 @@ function writeUnavailableReply(io: RequestIO, reply: JudgeReply, invocationId: s
     // The ID's first request may have run and spent.
     return writeJudgeFailure(io, "OPERATION_CONFLICT", "Judge invocation ID is in use", unknownJudgeCost, { operationId: invocationId });
   }
-  // The connector reports in-doubt once any claim or terminal write was sent, so every other reason sent none.
+  // The connector reports in-doubt once this request sent a claim or terminal write. Other reasons sent none, but a
+  // caller's paid operation ID may name an earlier run that spent.
   return writeJudgeFailure(io, `JUDGE_${reason.toUpperCase().replaceAll("-", "_")}`, unavailableAdvice[reason],
-    reason === "in-doubt" ? unknownJudgeCost : noJudgeSpend, { reason, operationId: invocationId });
+    reason === "in-doubt" || earlierSpend ? unknownJudgeCost : noJudgeSpend, { reason, operationId: invocationId });
 }
 
 async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): Promise<number> {
@@ -193,7 +194,9 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
       io.write(JSON.stringify(reply.kind === "judge" && reply.tier !== undefined ? { ...result, tier: reply.tier } : result));
       return result.status === "failed" ? 4 : 0;
     }
-    const exitCode = writeUnavailableReply(io, reply, invocationId) ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription);
+    const paid = !skip && !subscription;
+    const exitCode = writeUnavailableReply(io, reply, invocationId, paid && operation.operationId !== undefined)
+      ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, paid);
     if (exitCode !== undefined) return exitCode;
   } catch {
     return unconfirmed();

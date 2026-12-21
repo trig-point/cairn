@@ -329,9 +329,8 @@ void test("a paid retry answered from its settled run prints that outcome with i
 });
 
 void test("every paid reply without a settled cost prints unknown, and known 0 only where nothing was claimed", async () => {
-  const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-cost" });
-  const unavailable = (reason: string) => ({ kind: "judge-unavailable", invocationId: "paid-cost", reason });
-  const judged = (result: object) => ({ kind: "judge", invocationId: "paid-cost", result });
+  const unavailable = (reason: string) => ({ kind: "judge-unavailable", reason });
+  const judged = (result: object) => ({ kind: "judge", result });
   const cases = {
     "in doubt": unavailable("in-doubt"),
     conflict: unavailable("conflict"),
@@ -347,22 +346,29 @@ void test("every paid reply without a settled cost prints unknown, and known 0 o
     "round completed by its run": judged({ ok: true, status: "noop", runStatus: "completed", judgeRunId: "run", message: "Done", costUsd: 0.0123,
       costStatus: "known", published: 0, queued: 2, suppressRecommended: 0 }),
   } as const;
-  const observed: [string, unknown][] = [];
-  for (const [name, reply] of Object.entries(cases)) {
+  const printedCost = async (reply: object, operationId: string | undefined) => {
     const output: string[] = [];
     await runReviewRequest([], {
-      input: Readable.from([operation]), write: value => output.push(value), warn: () => undefined,
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+      write: value => output.push(value), warn: () => undefined,
       dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => assert.fail("A paid request checked enrollment"),
-      judgeCredentialRef: "seat-Fixt01", judge: () => Promise.resolve(reply) as never,
+      judgeCredentialRef: "seat-Fixt01", judge: request => Promise.resolve({ ...reply, invocationId: request.invocationId }) as never,
     });
     const printed = JSON.parse(output[0] ?? "{}") as { costUsd?: unknown; costStatus?: unknown };
-    observed.push([name, [printed.costUsd, printed.costStatus]]);
+    return [printed.costUsd, printed.costStatus];
+  };
+  const observed: [string, unknown][] = [];
+  for (const [name, reply] of Object.entries(cases)) {
+    observed.push([name, { callerId: await printedCost(reply, "paid-cost"), freshId: await printedCost(reply, undefined) }]);
   }
-  // Written from the contract: the connector reports in-doubt once any write was sent, so other refusals claimed nothing.
+  // Written from the contract: the connector reports in-doubt once this request sent a write, so other refusals sent none.
+  // A caller's operation ID may name an earlier run that spent; an ID this CLI minted names none.
+  const unknown = [null, "unknown"], none = [0, "known"];
+  const refusal = { callerId: unknown, freshId: none }, undecided = { callerId: unknown, freshId: unknown };
   assert.deepEqual(Object.fromEntries(observed), {
-    "in doubt": [null, "unknown"], conflict: [null, "unknown"], busy: [0, "known"], "deadline before any write": [0, "known"],
-    "control link lost before any write": [0, "known"], stopped: [0, "known"], "runner failed before any write": [0, "known"],
-    "round too large": [0, "known"], "credential unavailable": [0, "known"], "history unavailable": [null, "unknown"],
-    "run in progress": [null, "unknown"], "round completed by its run": [0.0123, "known"],
+    "in doubt": undecided, conflict: undecided, busy: refusal, "deadline before any write": refusal,
+    "control link lost before any write": refusal, stopped: refusal, "runner failed before any write": refusal,
+    "round too large": refusal, "credential unavailable": refusal, "history unavailable": undecided,
+    "run in progress": undecided, "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
   });
 });

@@ -801,7 +801,7 @@ void test("the connector runs a credentialRef judge request through its paid jud
   assert.deepEqual(verified, ["seat-Fixt01"], "the paid request never reached the paid judge's handoff check");
 });
 
-type PaidVariant = Readonly<{ complete?: true; dropTerminal?: true; stripFailureCode?: true; registryMissing?: true;
+type PaidVariant = Readonly<{ complete?: true; dropTerminal?: true; uncodedFailure?: true; registryMissing?: true;
   runsReply?: ReviewHistoryResult; claimReply?: ReviewHistoryResult }>;
 
 /**
@@ -826,11 +826,11 @@ async function paidStoreRound(context: TestContext, findingCount: number, varian
     if (variant.dropTerminal && (operation.name === "judge.complete" || operation.name === "judge.fail")) {
       return Promise.resolve({ outcome: "delivery-unconfirmed" } as ReviewHistoryResult);
     }
-    const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp)
-      .map(run => variant.stripFailureCode ? { ...run, failureCode: null } : run);
+    const runs = (key: string) => reader.queryJudgeRuns(key, seed.context.timestamp)
+      .map(run => variant.uncodedFailure ? { ...run, failureCode: null } : run);
     const result = operation.name === "judge.preflight" ? readJudgePreflight(writerOptions, credential.nodeId, operation.arguments)
-      : operation.name === "judge.runs" ? { ok: true, runs: runs() }
-        : operation.name === "judge.routing-counts" ? { ok: true, ...reader.queryJudgeRoutingCounts(roundKey) }
+      : operation.name === "judge.runs" ? { ok: true, runs: runs(operation.arguments.roundKey) }
+        : operation.name === "judge.routing-counts" ? { ok: true, ...reader.queryJudgeRoutingCounts(operation.arguments.roundKey) }
           : writer.writeJudge(credential.nodeId, operation);
     return Promise.resolve({ outcome: "judge-result", result } as ReviewHistoryResult);
   };
@@ -852,7 +852,12 @@ async function paidStoreRound(context: TestContext, findingCount: number, varian
   const request = (invocationId: string) => ({ ...judgeRequest, invocationId, credentialRef: `seat-Fixt${String(++references).padStart(2, "0")}`,
     arguments: { ...judgeRequest.arguments, roundKey } });
   const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp);
-  return { open, request, historyCalls, runs, advanceClock, admissions: () => admissions };
+  const recordAnotherRound = () => {
+    const another = writer.recordRound({ ...seed.input, findings, correlationId: "another-round" }, seed.context.timestamp);
+    assert.ok(another.ok, "the second fixture round was not recorded");
+    return another.roundKey;
+  };
+  return { open, request, historyCalls, runs, advanceClock, recordAnotherRound, admissions: () => admissions };
 }
 
 void privateFixtureTest("a paid round too large for the real paid admit is recorded as a budget_exhausted failure, not left claimed", options, async context => {
@@ -940,17 +945,6 @@ void privateFixtureTest("a paid run still claimed reports in progress with unkno
   await judge.stop();
 });
 
-void privateFixtureTest("a paid failure recorded without a code replays as in doubt, never under an invented code", options, async context => {
-  const round = await paidStoreRound(context, 44, { stripFailureCode: true });
-  let judge = round.open();
-  await judge.request(round.request("paid-uncoded"), context.signal);
-  await judge.stop();
-  judge = round.open();
-  assert.deepEqual(await judge.request(round.request("paid-uncoded"), context.signal), judgeUnavailable("in-doubt", "paid-uncoded"));
-  assert.equal(round.historyCalls.filter(name => name === "judge.claim").length, 1, "the retry claimed again");
-  await judge.stop();
-});
-
 void privateFixtureTest("every paid failure path reports a known cost only from a receipt or where nothing was claimed", options, async context => {
   const unconfirmed = { outcome: "delivery-unconfirmed" } as ReviewHistoryResult;
   const reported = (reply: LocalReviewJudgeReply | undefined) => reply?.kind === "judge"
@@ -973,15 +967,19 @@ void privateFixtureTest("every paid failure path reports a known cost only from 
   let judge = stale.round.open();
   observed["stale claim"] = reported(await judge.request(stale.round.request("paid-cost"), context.signal));
   await judge.stop();
-  const uncoded = await once({ stripFailureCode: true }, 44);
+  const uncoded = await once({ uncodedFailure: true }, 44);
   judge = uncoded.round.open();
-  observed["failed without a code"] = reported(await judge.request(uncoded.round.request("paid-cost"), context.signal));
+  observed["invalid history: a failed run without a code"] = reported(await judge.request(uncoded.round.request("paid-cost"), context.signal));
   await judge.stop();
-  const settled = await paidStoreRound(context, 44);
+  const settled = await paidStoreRound(context, 2, { complete: true });
   judge = settled.open();
   await judge.request(settled.request("paid-cost"), context.signal);
   const reused = settled.request("paid-cost");
-  observed.conflict = reported(await judge.request({ ...reused, arguments: { ...reused.arguments, roundKey: "another-round" } }, context.signal));
+  const anotherRound = { ...reused, arguments: { ...reused.arguments, roundKey: settled.recordAnotherRound() } };
+  observed.conflict = reported(await judge.request(anotherRound, context.signal));
+  await judge.stop();
+  judge = settled.open();
+  observed["conflict after a restart"] = reported(await judge.request(anotherRound, context.signal));
   await judge.stop();
   observed["refusal before claim"] = reported((await once({ registryMissing: true })).reply);
   observed["settled completion"] = reported((await once({ complete: true })).reply);
@@ -994,8 +992,9 @@ void privateFixtureTest("every paid failure path reports a known cost only from 
     "claim in doubt": { code: "JUDGE_CLAIM_IN_DOUBT", ...unknown },
     "terminal in doubt": { code: "JUDGE_TERMINAL_IN_DOUBT", ...unknown },
     "stale claim": { code: "JUDGE_RUN_STALE", ...unknown },
-    "failed without a code": { unavailable: "in-doubt" },
+    "invalid history: a failed run without a code": { code: "HISTORY_INVALID_REPLY", ...unknown },
     conflict: { unavailable: "conflict" },
+    "conflict after a restart": { code: "OPERATION_CONFLICT", ...unknown },
     "refusal before claim": { code: "registry_missing", costUsd: 0, costStatus: "known" },
     "settled completion": { code: "completed", costUsd: 0.0123, costStatus: "known" },
   });

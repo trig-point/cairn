@@ -45,18 +45,25 @@ export interface ReviewJudgeRoundOptions {
 const historyRetryDelays = [500, 1_000];
 const operatorSkipMessage = "operator requested validity judge skip; findings remain visible and unmodified";
 
-interface JudgeRun {
+interface JudgeRunFields {
   readonly judgeRunId: string;
-  readonly status: string;
   readonly stale: boolean;
   readonly costUsd: number;
   readonly costStatus: "known" | "unknown";
   readonly costUnavailable: string | null;
   readonly message: string;
   readonly recordedAt?: unknown;
-  readonly failureCode?: unknown;
   readonly model?: unknown;
   readonly effort?: unknown;
+}
+
+/** The store records only these statuses, and never a failed run without its code. */
+type JudgeRun = JudgeRunFields & ({ readonly status: "failed"; readonly failureCode: string }
+  | { readonly status: "claimed" | "completed" | "skipped"; readonly failureCode?: unknown });
+
+function judgeRunStatus(run: Record<string, unknown>): boolean {
+  return run.status === "failed" ? typeof run.failureCode === "string"
+    : run.status === "claimed" || run.status === "completed" || run.status === "skipped";
 }
 
 type Reply = { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -88,6 +95,11 @@ function unsettledJudgeCost(skip: boolean | undefined): JudgeReportedCost {
   return skip ? noJudgeSpend : unknownJudgeCost;
 }
 
+/** A refused claim claimed nothing, unless it conflicts with a claim this ID or run ID already made, which may have spent. */
+function refusedClaimCost(code: string, unsettledCost: JudgeReportedCost): JudgeReportedCost {
+  return code === "OPERATION_CONFLICT" || code === "JUDGE_RUN_CONFLICT" ? unsettledCost : noJudgeSpend;
+}
+
 const unrecordedCost: JudgeReportedCost = { status: "unknown", unavailable: "Judge cost was not recorded" };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -113,7 +125,7 @@ function judgeReply(result: ReviewHistoryResult): Reply {
 function judgeRuns(value: Record<string, unknown>): JudgeRun[] | undefined {
   const runs = value.runs;
   if (!Array.isArray(runs)) return undefined;
-  const valid = runs.every((run) => record(run) && typeof run.judgeRunId === "string" && typeof run.status === "string" &&
+  const valid = runs.every((run) => record(run) && typeof run.judgeRunId === "string" && judgeRunStatus(run) &&
     typeof run.stale === "boolean" && typeof run.costUsd === "number" && (run.costStatus === "known" || run.costStatus === "unknown") &&
     (run.costUnavailable === null || typeof run.costUnavailable === "string") && typeof run.message === "string");
   return valid ? runs as JudgeRun[] : undefined;
@@ -417,8 +429,7 @@ export async function runReviewJudgeRound(
     if (grant.status === "noop") return grant.roundKey === roundKey ? grant : undefined;
     return grant.judgeRunId === judgeRunId && grant.round.roundKey === roundKey && recordedJudgeRoundMatchesKey(grant.round) ? grant : undefined;
   }, options);
-  // The data host refused the claim, so this request claimed nothing.
-  if (reply.kind === "refused") return failed(reply.reply.code, reply.reply.message, null, noJudgeSpend);
+  if (reply.kind === "refused") return failed(reply.reply.code, reply.reply.message, null, refusedClaimCost(reply.reply.code, unsettledCost));
   const claimInDoubt = () => failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state",
     judgeRunId, unsettledCost);
   if (reply.kind === "unconfirmed") return claimInDoubt();
@@ -463,8 +474,7 @@ async function replayPaidRun(callHistory: JudgeHistoryCall, roundKey: string, ru
       : await existingResult(callHistory, roundKey, run) };
   }
   if (run.status === "failed") {
-    return typeof run.failureCode === "string"
-      ? { settled: true, result: failed(run.failureCode, run.message, run.judgeRunId, recordedCost(run)), ...recordedTier(run, environment) } : { settled: false };
+    return { settled: true, result: failed(run.failureCode, run.message, run.judgeRunId, recordedCost(run)), ...recordedTier(run, environment) };
   }
   if (run.status !== "completed") return { settled: false };
   const result = await existingResult(callHistory, roundKey, run);
@@ -650,8 +660,7 @@ export async function recoverSubscriptionJudgeRound(
   const stored = runs.ok && runs.runs.find(run => run.judgeRunId === judgeRunId && run.status === receipt.status);
   if (!stored) return;
   if (receipt.status === "failed") {
-    if (typeof stored.failureCode !== "string") return;
-    return { receipt, result: failed(stored.failureCode, stored.message, judgeRunId, recordedCost(stored)) };
+    return stored.status === "failed" ? { receipt, result: failed(stored.failureCode, stored.message, judgeRunId, recordedCost(stored)) } : undefined;
   }
   return completedSubscription(receipt, stored);
 }
