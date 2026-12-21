@@ -89,7 +89,7 @@
     {"id":"feed-source-herdr","from":"connector-feed-source","to":"herdr","kind":"socket","label":"Pane and agent events","pointers":[{"path":"packages/herdr-client/src/socket-source.ts","symbol":"private requestDaemonResponse("}]},
     {"id":"feed-source-to-core","from":"connector-feed-source","to":"connector-core","kind":"call","label":"Feed records","pointers":[{"path":"packages/connector/src/connector.ts","symbol":"this.feedUnsubscribe = this.options.feedSource.subscribe("}]},
     {"id":"spawn-socket-to-core","from":"connector-spawn-relay","to":"connector-core","kind":"call","label":"connector.agent.spawn up the uplink","pointers":[{"path":"packages/connector/src/spawn-relay.ts","symbol":"export class SpawnRelayRequester {"}]},
-    {"id":"corpus-socket-to-core","from":"connector-corpus-relay","to":"connector-core","kind":"call","label":"connector.corpus.read and write","pointers":[{"path":"packages/connector/src/corpus-relay/listener.ts","symbol":"const server = createServer("}]},
+    {"id":"corpus-socket-to-core","from":"connector-corpus-relay","to":"connector-core","kind":"call","label":"connector.corpus.read and write","pointers":[{"path":"packages/connector/src/corpus-relay/listener.ts","symbol":"export async function startCorpusRelayListener("}]},
     {"id":"core-to-reader","from":"connector-core","to":"connector-corpus-reader","kind":"call","label":"connector.corpus.serve","pointers":[{"path":"packages/connector/src/connector.ts","symbol":"case \"connector.corpus.serve\":"}]},
     {"id":"executor-to-publisher","from":"connector-executor","to":"connector-corpus-publisher","kind":"call","label":"corpus.write","pointers":[{"path":"packages/connector/src/actions/executor.ts","symbol":"case \"corpus.write\":"}]},
     {"id":"executor-to-transcripts","from":"connector-executor","to":"connector-transcripts","kind":"call","label":"transcript.read","pointers":[{"path":"packages/connector/src/actions/executor.ts","symbol":"case \"transcript.read\":"}]},
@@ -113,7 +113,7 @@
     {"id":"cli-review-seats","from":"cli","to":"agent-clis","kind":"process","label":"Starts review panel seats","pointers":[{"path":"packages/critic-harness/src/seat-cli-process.ts","symbol":"const child = spawn("}]},
     {"id":"owner-runs-cli","from":"critic-harness","to":"cli","kind":"process","label":"Runs cairn review-panel with credentials","pointers":[{"path":"packages/critic-harness/src/credential-owner.mts","symbol":"const child = spawn("}]},
     {"id":"relay-reads-state","from":"model-relay","to":"fleet-state","kind":"file","label":"Follows published revocations","pointers":[{"path":"packages/model-relay/src/registry-read.ts","symbol":"const text = readBytes ? await handle.readFile("}]},
-    {"id":"chat-to-notify","from":"chat-webhooks","to":"notify","kind":"http","label":"Message webhooks","pointers":[{"path":"packages/notify/src/listener.ts","symbol":"const server = createServer("}]},
+    {"id":"chat-to-notify","from":"chat-webhooks","to":"notify","kind":"http","label":"Message webhooks","pointers":[{"path":"packages/notify/src/listener.ts","symbol":"export async function startNotificationListener("}]},
     {"id":"notify-to-ntfy","from":"notify","to":"ntfy","kind":"http","label":"Push notifications","pointers":[{"path":"packages/notify/src/delivery.ts","symbol":"const response = await fetch("}]},
     {"id":"movement-copies","from":"movement","to":"agent-sessions","kind":"file","label":"Copies a session's files","pointers":[{"path":"packages/movement/src/movement.ts","symbol":"export async function exportSession("}]}
   ]

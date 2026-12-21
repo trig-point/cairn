@@ -1,3 +1,5 @@
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+
 import type { ArchitectureModel } from "./model.ts";
 
 type Box = ArchitectureModel["boxes"][number];
@@ -15,7 +17,7 @@ export type DrawnLevel = {
 
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
 
-export const GITHUB_MAIN = "https://github.com/trig-point/cairn/blob/main/";
+export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
 
 const childrenOf = (model: ArchitectureModel, parent: string | null) => model.boxes.filter((box) => box.parent === parent);
 

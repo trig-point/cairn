@@ -1,3 +1,7 @@
+/** GitHub's web origin, for links the browser opens. */
+export const GITHUB_WEB_ORIGIN = "https://github.com";
+/** The repository Cairn's own source lives in. */
+export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
