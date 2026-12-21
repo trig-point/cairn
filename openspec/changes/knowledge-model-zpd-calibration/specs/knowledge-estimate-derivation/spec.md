@@ -185,9 +185,10 @@ The term-familiarity lookup SHALL return its own reliability-weighted confidence
 observations disagree, its own conflict variant, computed from that term-in-topic's familiarity
 observations only. It MUST NOT take a confidence or a conflict from the topic's read.
 
-Without this, one mined "he used the word once" reads the same as an answered question, and the action
-policy's optimism then treats it as knowledge, which is the original failure re-entering through the
-derivation.
+Without this, weak admissible evidence, such as a read whose confidence a retained conflict lowered,
+reads the same as strong evidence, and the action policy's optimism then treats it as knowledge, which
+is the original failure re-entering through the derivation. The rule also guards any low-reliability
+source a later task adds.
 
 #### Scenario: One weak observation
 - **WHEN** a subject's only evidence is a single mined observation
@@ -382,8 +383,9 @@ from `NO_DATA`. Silence MUST NOT be read as ignorance.
 - **THEN** the result is `NO_DATA` and carries no level
 
 #### Scenario: Measured low level
-- **WHEN** a consumer reads a subject whose own observations demonstrate `new`
-- **THEN** the result carries `new` and is not `NO_DATA`
+- **WHEN** a consumer reads a subject whose own eligible observations demonstrate `new` and that
+  inherits no higher level
+- **THEN** the result carries `new`, is not marked inherited, and is not `NO_DATA`
 
 #### Scenario: Inherited new is not measured new
 - **WHEN** a term-in-topic has no own eligible subject-level observation and its topic derives `new`

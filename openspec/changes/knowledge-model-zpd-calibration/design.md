@@ -60,7 +60,7 @@ and gives the store a growth path that does not depend on guessing.
 find out is to ask, which is what the prior art does. What that prior art lacks, and what this adds,
 is that the answer is kept.
 
-**Conflicts are retained; the optimism lives in the action policy, above a confidence floor.** the operator's
+**Conflicts are retained; the optimism lives in the action policy, at or above a confidence floor.** the operator's
 preference for being talked over rather than condescended to is a policy about acting, so baking it
 into the stored belief destroys the record's ability to report a conflict. But an unbounded optimism
 bias re-creates the founding failure through weak evidence, so it governs depth and register only,
@@ -69,8 +69,9 @@ never whether a word is introduced bare, and below the confidence floor register
 the topic: `unknown` or conflicted is glossed, `known` at or above the floor is used bare, and
 `NO_DATA` or `known` below the floor applies the import test.
 
-**Confidence is reliability-weighted, not count-weighted.** Otherwise one mined "he used the word"
-reads like an answered question, and the action policy treats it as knowledge.
+**Confidence is reliability-weighted, not count-weighted.** Otherwise weak admissible evidence, such as
+a read whose confidence a retained conflict lowered, reads like strong evidence, and the action policy
+treats it as knowledge. The rule also guards any low-reliability source a later task adds.
 
 **A level never falls with time; only the operator's explicit statement lowers it.** Settled by the operator on
 Dec 20, 2026, replacing the August rule that recency outweighs age. Agents assume he is at the same
@@ -137,3 +138,9 @@ follow/apply split, and decay of accessibility rather than of competence.
 - What the confidence floor's scale and value are. The floor is defined once, in the
   estimate-derivation spec ("Confidence is reliability-weighted"), and task 2.2 sets it as a named
   constant for the same reason as the half-life.
+- How the higher-of rule for a term's level combines when the topic's read is a conflict and the term
+  also has its own eligible floor. Task 2.2 decides.
+- How the calibration transition and its exit observation commit together, for both exits (an
+  attestation and the first confirmed placement floor). The spec fixes only the order, transition
+  before append (observation-recording, "Per-topic calibration is stored forward-only control
+  state"); the task that builds the calibration control decides.

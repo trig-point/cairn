@@ -56,7 +56,8 @@ An explicit "I do not know" on either item type MUST be recorded as `answered-qu
 measured level and not absence of data.
 
 A declined placement or quiz, and a proposed observation the operator does not confirm, MUST append
-nothing. A topic with no confirmed placement answer stays `NO_DATA`.
+nothing. A topic with no confirmed placement answer, no other eligible measurement (such as an
+attestation) and no inherited level stays `NO_DATA`.
 
 The first confirmed placement floor on an uncalibrated topic, including `new`, is the topic's
 calibration exit, a demonstrated quiz floor. The calibration control MUST transition to `calibrated`
@@ -77,7 +78,8 @@ post-calibration. A topic that is already calibrated makes no second exit.
 - **WHEN** the answer given on either item type is an explicit "I do not know" and the operator
   confirms the proposed observation
 - **THEN** an observation with source `live` and event `answered-question` records `new`
-- **AND** the subject reads a measured `new`, not `NO_DATA`
+- **AND** the subject reads a measured `new`, not `NO_DATA`, when no higher floor is recorded
+- **AND** an earlier higher confirmed floor still stands, because floors never fall
 
 #### Scenario: An answer the operator does not confirm
 - **WHEN** the operator answers a placement item but does not confirm the proposed observation

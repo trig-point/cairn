@@ -125,9 +125,13 @@ register used for a working software engineer. When a word's term-familiarity re
 the consumer MUST gloss that word only if it is an **imported** term of art: a word carried in from
 another field's literature. Ordinary technical vocabulary is not glossed.
 
-Each clause keys on its own read. A read returns `NO_DATA` when it has no eligible observations, when
-its topic is uncalibrated, or when its only observations are ineligible, such as calibration-era or
-tombstoned records; each of these cases follows this requirement. A subject-level read below the
+Each clause keys on its own read. A subject-level read returns `NO_DATA` only when it has no eligible
+own observations and inherits no level from a calibrated containing topic; a subject in an
+uncalibrated topic, and one whose only observations are ineligible (such as calibration-era or
+tombstoned records) and that inherits nothing, both fall under this. A term-familiarity read is
+own-only and never inherits: it returns `NO_DATA` when the pair has no eligible familiarity
+observation, including when its topic is uncalibrated or its only records are ineligible. Each of
+these cases follows this requirement. A subject-level read below the
 confidence floor takes the register and depth of this requirement, and a `known` familiarity read
 below the floor takes its import test, while both reads still report their measured values.
 
