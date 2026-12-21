@@ -112,6 +112,11 @@ function failure(code: string, message: string, topicId: string | null = null) {
 	};
 }
 
+function hostReadRefusal(error: ReadError) {
+	const reason = error instanceof CorpusReadRefusedError ? error.reason : error.code;
+	return failure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
+}
+
 export function registerKnowledgeRecord(
 	server: McpServer,
 	resolveHostRoot: () => Promise<string>,
@@ -150,8 +155,7 @@ export function registerKnowledgeRecord(
 				};
 			}
 			if (error instanceof ReadError) {
-				const reason = error instanceof CorpusReadRefusedError ? error.reason : error.code;
-				return failure("corpus-write-refused", `Corpus host ${shortHostname()} refused the knowledge write (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was written.`);
+				return hostReadRefusal(error);
 			}
 			const detail = error instanceof Error ? error.message : String(error);
 			auditLog({

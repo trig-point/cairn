@@ -452,6 +452,21 @@ void test("a missing canonical hello capability keeps the knowledge frame off th
   }, "older host knowledge refusal");
 });
 
+void test("a member hello without knowledge capability is refused before any relay starts", async () => {
+  await withBoundedUplinkFixture((register) => world(register, {relay: false}, null), async ({memory, sidecar}) => {
+    const calls: ConnectorCorpusWriteFrame[] = [];
+    sidecar.server.useCorpusRelay({relay: (_nodeId, frame) => {
+      calls.push(frame);
+      return Promise.resolve({outcome: "knowledge-recorded", receipt: KNOWLEDGE_RECEIPT});
+    }});
+    const member = memberControl(memory);
+    member.send(relayFrame("older-member", {payload: KNOWLEDGE_REQUEST.payload}));
+    assert.deepEqual((await reply(member, "older-member")).result, {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: `Upgrade the connector on ${MEMBER.nodeId} to record knowledge. Nothing was sent.`});
+    assert.deepEqual(calls, []);
+  }, "older member knowledge refusal");
+});
+
 void test("a member connector's relayed write lands on the canonical connector, stamped with the member", async () => {
   await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
     const { connector, openFeed } = memberConnector(memory);
