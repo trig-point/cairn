@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runWindowsServiceTool } from "@cairn/host-service";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { createCredentialDirectory, credentialOwnerRoot, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
@@ -98,7 +99,8 @@ void test("Windows owner refuses a token inherited through PATH before spawning 
 
 void test("Windows consumer receives exactly the documented environment keys", windows, async context => {
   const env = Object.fromEntries(environmentKeys.map(key => [key, process.env[key] ?? "fixture"]));
-  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, TMPDIR: "forbidden", UNRELATED: "forbidden" });
+  // The owner's boot probe starts PowerShell, which rescans every module without the image's prebuilt cache path.
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...env, ...windowsChildVariables(process.env), TMPDIR: "forbidden", UNRELATED: "forbidden" });
   assert.equal(result.exitCode, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), environmentKeys.toSorted());
 });
