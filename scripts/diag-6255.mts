@@ -9,9 +9,24 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 
-function powershell(command: string): string {
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", windowsHide: true });
+function powershell(command: string, env: NodeJS.ProcessEnv = process.env): string {
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", env, windowsHide: true });
   return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+}
+
+// The test process guard points LOCALAPPDATA and PSModuleAnalysisCachePath at a fresh folder; this times PowerShell there.
+async function moduleCache(): Promise<void> {
+  console.log(`DIAG modules available: ${powershell("(Get-Module -ListAvailable).Count")}; PSModulePath: ${powershell("$env:PSModulePath")}`);
+  const fresh = mkdtempSync(join(tmpdir(), "diag-6255-lad-"));
+  const isolated = { ...process.env, LOCALAPPDATA: fresh, PSModuleAnalysisCachePath: join(fresh, "ModuleAnalysisCache") };
+  const scratch = mkdtempSync(join(tmpdir(), "diag-6255-acl-"));
+  for (const [label, env] of [["isolated", isolated], ["real", process.env]] as const) {
+    for (const round of [1, 2, 3]) await timed(`${label} powershell exit 0 #${String(round)}`, () => powershell("exit 0", env));
+    for (const round of [1, 2, 3]) await timed(`${label} powershell Get-Acl #${String(round)}`, () => powershell(`$null = Get-Acl -LiteralPath '${scratch}'`, env));
+  }
+  const { readdirSync, statSync } = await import("node:fs");
+  const cache = join(fresh, "ModuleAnalysisCache");
+  console.log(`DIAG isolated cache file: ${(() => { try { return `${String(statSync(cache).size)} bytes`; } catch { return "absent"; } })()}; folder: ${readdirSync(fresh).join(", ")}`);
 }
 
 function defender(): void {
@@ -193,6 +208,8 @@ if (mode === "defender") {
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "module-cache") {
+  await moduleCache();
 } else if (mode === "timing") {
   await timing();
 } else if (mode === "owner") {

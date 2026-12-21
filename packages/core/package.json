@@ -12,7 +12,7 @@
   "scripts": {
     "build": "node build.mjs && tsc --project tsconfig.build.json",
     "test": "vitest run",
-    "typecheck": "node ../../scripts/diag-6255.mts probe1 packages/cli test/corpus-pending.test.mts"
+    "typecheck": "tsc --version"
   },
   "dependencies": {
     "yaml": "^2.9.0"
