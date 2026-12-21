@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // DIAGNOSTIC ONLY (CAI-6255): removed before the fix is final.
-// usage: node diag-6255.mts defender | bench <label> | files <packageDir> <test file>...
+// usage: node diag-6255.mts defender | owner | bench <label> | files <packageDir> <test file>... | probe <packageDir> <test file> [name pattern]
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +56,52 @@ async function runAlone(packageDirectory: string, file: string): Promise<void> {
   console.log(`DIAG alone ${packageDirectory}/${file} exit=${String(code)} ms=${(performance.now() - started).toFixed(0)}`);
 }
 
+function processTree(rootPid: number): string {
+  return powershell(`$all = Get-CimInstance Win32_Process; $ids = @(${rootPid}); $more = $true; while ($more) { $next = @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }); if ($next.Count -eq 0) { $more = $false } else { $ids += $next } }; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { '{0} {1} parent={2} {3}' -f $_.ProcessId, $_.Name, $_.ParentProcessId, ([string]$_.CommandLine).Substring(0, [Math]::Min(300, ([string]$_.CommandLine).Length)) }`);
+}
+
+function testArguments(file: string, pattern: string | undefined): string[] {
+  return ["--import", "../../scripts/test-process-guard.mts", "--experimental-test-module-mocks", "--test", "--test-reporter=spec", "--test-concurrency=1", "--test-timeout=60000",
+    ...(pattern ? ["--test-name-pattern", pattern] : []), file];
+}
+
+// Elevated run: a hanging case times out at 60 s so later cases still report; the tree shows what it waits on.
+async function probeElevated(packageDirectory: string, file: string, pattern: string | undefined): Promise<void> {
+  const cwd = resolve(root, packageDirectory);
+  const started = performance.now();
+  const child = spawn(process.execPath, testArguments(file, pattern), { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  child.stdout.on("data", (chunk: Buffer) => process.stdout.write(chunk));
+  child.stderr.on("data", (chunk: Buffer) => process.stdout.write(chunk));
+  const watchdog = setTimeout(() => { console.log(`DIAG tree at 45s ${file}:\n${processTree(child.pid ?? 0)}`); }, 45_000);
+  const code = await new Promise<number | null>((done) => child.on("close", done));
+  clearTimeout(watchdog);
+  console.log(`DIAG elevated ${packageDirectory}/${file} pattern=${String(pattern)} exit=${String(code)} ms=${(performance.now() - started).toFixed(0)}`);
+}
+
+// Same run under a Safer basic-user token (Administrators deny-only), the family A control.
+async function probeLowToken(packageDirectory: string, file: string, pattern: string | undefined): Promise<void> {
+  const cwd = resolve(root, packageDirectory);
+  const scratch = mkdtempSync(join(tmpdir(), "diag-6255-low-"));
+  const out = join(scratch, "out.txt");
+  const marker = join(scratch, "done.txt");
+  const quoted = (value: string) => `"${value}"`;
+  const script = [
+    "@echo off", `cd /d ${quoted(cwd)}`,
+    `%SystemRoot%\\System32\\whoami.exe /groups | %SystemRoot%\\System32\\findstr.exe /i /c:"S-1-5-32-544" /c:"Mandatory Label" > ${quoted(out)}`,
+    `${quoted(process.execPath)} ${quoted(join(root, "scripts", "diag-6255.mts"))} owner >> ${quoted(out)} 2>&1`,
+    `${quoted(process.execPath)} ${testArguments(file, pattern).map((part) => part.includes(" ") ? quoted(part) : part).join(" ")} >> ${quoted(out)} 2>&1`,
+    `echo DIAG low exit=%ERRORLEVEL% >> ${quoted(out)}`, `echo done > ${quoted(marker)}`,
+  ].join("\r\n");
+  const cmd = join(scratch, "run.cmd");
+  writeFileSync(cmd, script);
+  const started = performance.now();
+  const launched = spawnSync("runas.exe", ["/trustlevel:0x20000", `cmd /c ${quoted(cmd)}`], { encoding: "utf8", windowsHide: true });
+  console.log(`DIAG runas status=${String(launched.status)} ${(launched.stdout ?? "").trim()} ${(launched.stderr ?? "").trim()}`);
+  const { existsSync, readFileSync } = await import("node:fs");
+  while (!existsSync(marker) && performance.now() - started < 200_000) await new Promise((done) => setTimeout(done, 2_000));
+  console.log(`DIAG low-token ${packageDirectory}/${file} pattern=${String(pattern)} finished=${String(existsSync(marker))} ms=${(performance.now() - started).toFixed(0)}\n${existsSync(out) ? readFileSync(out, "utf8") : "no output file"}`);
+}
+
 async function ownerProbe(): Promise<void> {
   const { inspectNativeFile, withNativeFileHelper } = await import("../packages/host-service/src/native-file.ts");
   const { mkdir, writeFile, realpath } = await import("node:fs/promises");
@@ -103,6 +149,12 @@ if (mode === "defender") {
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "owner") {
+  await ownerProbe().catch((error: unknown) => { console.log(`DIAG owner probe failed: ${String(error)}`); });
+} else if (mode === "probe") {
+  const [packageDirectory, file, pattern] = rest;
+  await probeElevated(packageDirectory!, file!, pattern);
+  await probeLowToken(packageDirectory!, file!, pattern);
 } else if (mode === "uninstall-logs") {
   await dumpUninstallLogs();
 } else if (mode === "bench") {

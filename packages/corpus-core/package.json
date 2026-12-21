@@ -72,7 +72,7 @@
   "scripts": {
     "build": "node build.mjs && tsc --project tsconfig.build.json",
     "test": "vitest run && vitest run --config eval/vitest.config.ts && node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout \"src/**/*.test.mts\"",
-    "typecheck": "node ../../scripts/diag-6255.mts files packages/cli test/herdr-signing-swap.test.mts",
+    "typecheck": "node ../../scripts/diag-6255.mts probe packages/cli test/herdr-signing-swap.test.mts",
     "eval": "tsx eval/cli.ts",
     "check-queries": "tsx eval/check-queries.ts",
     "labeling": "tsx eval/labeling.ts"

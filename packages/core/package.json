@@ -12,7 +12,7 @@
   "scripts": {
     "build": "node build.mjs && tsc --project tsconfig.build.json",
     "test": "vitest run",
-    "typecheck": "node ../../scripts/diag-6255.mts files packages/cli test/backup-windows-key.test.mts"
+    "typecheck": "node ../../scripts/diag-6255.mts probe packages/cli test/backup-windows-key.test.mts"
   },
   "dependencies": {
     "yaml": "^2.9.0"
