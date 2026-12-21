@@ -3,9 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INSTALL_NOT_STARTED, isSafeAccessCode } from "../packages/journeys/support/install-helper-diagnostic.mts";
 import { installStages, isInstallMachine, isReadyCheck, parseReceiptJson, parseStageReceipt, readInstallBundle, readReceiptFile, type InstallPlatform, type InstallStage, type ReadyCheck } from "../packages/journeys/support/install-stage-receipts.mts";
+import { REPOSITORY } from "../scripts/archive-names.mts";
+import { installRepository } from "./install-repository.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, unknownRead, type Command, type Read } from "./outside-read.mts";
 
-export const repository = "trig-point/cairn";
+/** Where the build is published: always this public repository. */
+export const buildRepository = REPOSITORY;
+/** Where Install runs are dispatched, found and downloaded. */
+export const runRepository = installRepository();
 export const workflow = "install-runs.yml";
 export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);
@@ -20,7 +25,7 @@ export type Evidence = Read<Result> & { lastStage?: InstallStage };
 
 export async function findSlotBuild(command: Command, start: number): Promise<string> {
   const query = new URLSearchParams({ sha: "main", until: new Date(start).toISOString(), per_page: "1" });
-  const [build, date] = (await command(["api", `repos/${repository}/commits?${query}`, "--jq", ".[0] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\t");
+  const [build, date] = (await command(["api", `repos/${buildRepository}/commits?${query}`, "--jq", ".[0] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\t");
   const committed = timestamp(date);
   if (!sha(build) || !Number.isFinite(committed) || committed > start) throw new Error("MAIN_REF_INVALID");
   return build;
@@ -49,7 +54,7 @@ export async function findInstallRun(command: Command, date: string, deadline: n
   { createdSince }: { createdSince?: string } = {}): Promise<Run | typeof confirmedAbsent> {
   const query = new URLSearchParams({ branch: "main", event: "workflow_dispatch", per_page: "100" });
   if (createdSince) query.set("created", `>=${createdSince}`);
-  const path = `repos/${repository}/actions/workflows/${workflow}/runs?${query}`;
+  const path = `repos/${runRepository}/actions/workflows/${workflow}/runs?${query}`;
   let earliest: { run: Run; number: number } | undefined;
   for (const row of await completeList(command, path, "workflow_runs")) {
     if (typeof row.display_title !== "string" || row.head_branch !== "main" || row.event !== "workflow_dispatch") throw new Error("GITHUB_RUN_INVALID");
@@ -64,14 +69,14 @@ export async function findInstallRun(command: Command, date: string, deadline: n
 }
 
 export async function listInstallArtifacts(command: Command, run: Run): Promise<Artifact[]> {
-  return (await completeList(command, `repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts")).map(row => {
+  return (await completeList(command, `repos/${runRepository}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts")).map(row => {
     const created = timestamp(row.created_at);
     if (typeof row.name !== "string" || !Number.isFinite(created)) throw new Error("GITHUB_ARTIFACT_INVALID");
     return { name: row.name, created };
   });
 }
 
-export async function downloadInstallJson(command: Command, run: Run, name: string, filename: string, repo = repository): Promise<unknown> {
+export async function downloadInstallJson(command: Command, run: Run, name: string, filename: string, repo = runRepository): Promise<unknown> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-install-artifact-"));
   try {
     await command(["run", "download", run.id, "--repo", repo, "--name", name, "--dir", directory]);

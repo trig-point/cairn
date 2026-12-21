@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   CONNECTOR_PROTOCOL_VERSION,
   FLEET_REFUSAL_HEADER,
@@ -18,7 +18,7 @@ import {
   serializeFrame,
 } from "@cairn/contract/fleet";
 import { WebSocket } from "ws";
-import { tryTakeRunLock } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, tryTakeRunLock } from "@cairn/host-service";
 import { fleetRegistryRows } from "../src/compose.ts";
 import { createSelfRevokeHandler } from "../src/connector-uplink/self-revoke.ts";
 import { machineSecretHash, MemoryRevocationStore, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -61,17 +61,34 @@ async function world(options: { nodeId?: string; gateway?: boolean; effects?: Fl
   } };
   const effects: FleetReloadEffects = options.effects ?? { removeMachine() {}, closeRevokedLegs() {}, addMachine() {} };
   const diagnostics: unknown[] = [];
+  const writeFailures: string[] = [];
   const reloader = new MachineRegistryReloader({ registry, store, effects, readCredential: async (path) => parseMachineCredential(JSON.parse(await readFile(path, "utf8")) as unknown), onDiagnostic: (message, error) => diagnostics.push([message, error]), ...(options.onPublished === undefined ? {} : { onPublished: options.onPublished }) });
   const rows = (value: Parameters<typeof fleetRegistryRows>[0]) => fleetRegistryRows(value, () => {});
   await reloader.reload([row]);
   const run = (changes: Partial<Parameters<typeof createSelfRevokeHandler>[0]> = {}) => createSelfRevokeHandler({
-    environment, registry, reloader, rows, seal() {}, diagnostic: (error) => diagnostics.push(error), ...changes,
+    environment, registry, reloader, rows, seal() {}, diagnostic: (error) => diagnostics.push(error), ...recordingWindowsWrites(writeFailures), ...changes,
   });
   const request = (changes: { generation?: number; reply?: (result: unknown) => void } = {}) => ({
     nodeId, credentialGeneration: changes.generation ?? registry.snapshot.admitted[0]!.credentialGeneration,
     recordCommit() {}, reply: changes.reply ?? (() => {}),
   });
-  return { root, nodeId, paths, row, environment, registry, reloader, run, request, diagnostics };
+  return { root, nodeId, paths, row, environment, registry, reloader, run, request, diagnostics, writeFailures };
+}
+
+/** On Windows, the writer the handler would make, keeping each failure's text so an assertion can say why a write refused. */
+function recordingWindowsWrites(failures: string[]): { writeOperations?: ConfigWriteOperations } {
+  if (process.platform !== "win32") return {};
+  const operations = createWindowsConfigWriteOperations();
+  const describe = (error: unknown): string => error instanceof Error ? `${error.message}${error.cause === undefined ? "" : ` (${describe(error.cause)})`}` : String(error);
+  return { writeOperations: Object.fromEntries(Object.entries(operations).map(([name, value]) => [name, typeof value !== "function" ? value
+    : async (...parameters: unknown[]) => {
+      try { return await (value as (...values: unknown[]) => Promise<unknown>).apply(operations, parameters); }
+      catch (error) { failures.push(`${name}: ${describe(error)}`); throw error; }
+    }])) as ConfigWriteOperations };
+}
+
+function whyRefused(root: { diagnostics: unknown[]; writeFailures: string[] }): string {
+  return JSON.stringify({ writeFailures: root.writeFailures, diagnostics: root.diagnostics.map(String) });
 }
 
 void test("self-revoke removes only the requester and replies after commit, unlock, then effects", async () => {
@@ -90,7 +107,7 @@ void test("self-revoke removes only the requester and replies after commit, unlo
       unlockProbe = tryTakeRunLock(root.paths.lockPath);
       throw new Error("reply send failed");
     } }));
-    assert.equal(root.diagnostics.some((entry) => String(entry).includes("reply send failed")), true);
+    assert.equal(root.diagnostics.some((entry) => String(entry).includes("reply send failed")), true, whyRefused(root));
     assert.ok(unlockProbe);
     const unlocked = await unlockProbe;
     assert.equal(unlocked.kind, "held");
@@ -150,7 +167,7 @@ void test("stale and pending requests do not write; indeterminate commit seals a
       let sealed = false;
       let unconfirmed: unknown;
       await failing.run({ seal: () => { sealed = true; } })(failing.request({ reply: (value) => { unconfirmed = value; } }));
-      assert.equal(sealed, true);
+      assert.equal(sealed, true, whyRefused(failing));
       assert.deepEqual(unconfirmed, { kind: "unconfirmed" });
       assert.equal((await readConfig(failing.paths.configPath)).sidecar.fleet.machines.length, 0);
     } finally { await rm(failing.root, { recursive: true, force: true }); }
@@ -208,7 +225,7 @@ void test("simultaneous self revokes serialize without restoring either removed 
     const first = root.request({ reply: (result) => replies.push(result) });
     const second = { ...first, nodeId: otherRow.nodeId, credentialGeneration: root.registry.snapshot.admitted.find((entry) => entry.nodeId === otherRow.nodeId)!.credentialGeneration };
     await Promise.all([root.run()(first), root.run()(second)]);
-    assert.deepEqual(replies, [{ kind: "committed", generation: 3 }, { kind: "committed", generation: 4 }]);
+    assert.deepEqual(replies, [{ kind: "committed", generation: 3 }, { kind: "committed", generation: 4 }], whyRefused(root));
     assert.equal(root.registry.snapshot.admitted.length, 0);
     assert.deepEqual((await readConfig(root.paths.configPath)).sidecar.fleet.machines, []);
   } finally { await rm(root.root, { recursive: true, force: true }); }
@@ -254,7 +271,7 @@ for (const close of ["replacement", "peer"] as const) void test(`self-revoke ret
     await waitForUplinkCondition(() => firstLeg.readyState === WebSocket.CLOSED, "the requesting leg has closed");
     legClosed.resolve();
     await awaitUplinkOperation(finished.promise, "the host finishes processing the revoke");
-    assert.equal(root.registry.resolve(SECRET).kind, "revoked");
+    assert.equal(root.registry.resolve(SECRET).kind, "revoked", `${whyRefused(root)} ${diagnostics.join(" | ")}`);
     const response = await rejectedDial(server.address().port, SECRET, "dropped-leg");
     assert.equal(response.statusCode, 403);
     assert.deepEqual(parseSelfRevokeReceipt(response.receipt)?.result, { kind: "committed", generation: 2 });

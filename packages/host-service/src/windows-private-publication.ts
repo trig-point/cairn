@@ -1,4 +1,4 @@
-import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, withPowerShellScript, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
+import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, withPowerShellScript, windowsScriptExecutable, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
@@ -10,13 +10,17 @@ import { tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
 import { ConfigPublicationError, retryWindowsFileReplace, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { serviceCommandPolicy, withServiceCommandIdentity } from "./command-policy.ts";
 import { deliverChildInput } from "./child-input.ts";
-import { durableReplaceFile, NativeMoveError, WINDOWS_NATIVE_FILE_API } from "./native-file.ts";
+import { ADMINISTRATORS_SID, durableReplaceFile, NativeMoveError, WINDOWS_NATIVE_FILE_API } from "./native-file.ts";
 
-const VERIFY_DESCRIPTOR = String.raw`function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $describe = $false) {
+// Only a pre-write check passes $administratorsOwner: the write then makes this user the owner, and the readback stays strict.
+const VERIFY_DESCRIPTOR = String.raw`function Test-PrivateOwner($owner, $user, $administratorsOwner) {
+  return $owner -eq $user -or ($administratorsOwner -and $owner -eq '${ADMINISTRATORS_SID}')
+}
+function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $describe = $false, $administratorsOwner = $false) {
   $descriptor = if ($null -eq $handle) { [CairnKeyDescriptor]::Read($path) } else { [CairnNativeFileApi]::Security($handle) }
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new([byte[]]$descriptor, 0)
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  if ($raw.Owner.Value -ne $user -or $null -eq $raw.DiscretionaryAcl -or ([int]$raw.ControlFlags -band 4) -eq 0) { throw "private ACL owner or DACL refused: $path" }
+  if (-not (Test-PrivateOwner $raw.Owner.Value $user $administratorsOwner) -or $null -eq $raw.DiscretionaryAcl -or ([int]$raw.ControlFlags -band 4) -eq 0) { throw "private ACL owner or DACL refused: $path" }
   foreach ($ace in $raw.DiscretionaryAcl) {
     if ($ace.AceType -ne 0 -or ([int]$ace.AceFlags -band (-bnot 19)) -ne 0 -or $ace.SecurityIdentifier.Value -notin @($user, 'S-1-5-18', 'S-1-5-32-544')) { throw "private ACL has an untrusted raw entry: $path" }
   }
@@ -34,6 +38,9 @@ const VERIFY_DESCRIPTOR = String.raw`function Assert-PrivateDescriptor($path, $s
   if ($strict -and !$exact) { throw "private ACL did not read back exactly: $path" }
   if ($describe) { return $exact }
 }`;
+
+/** Reads whether this process's token has Administrators enabled (CheckTokenMembership), for the pre-write owner checks. */
+const READ_ELEVATION = `$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))`;
 
 const RESULT_MARKER = "cairn-private-publication:";
 /** The folder under Cairn's state where each narrowing call records the existing folders it changed. */
@@ -58,11 +65,12 @@ const cancelledBeforeDispatch = { exitCode: 1, stdout: "", stderr: "Publication 
 
 const defaultRunner: WindowsPrivatePublicationProcess = (argumentsList, input, signal) => {
   if (signal?.aborted) return Promise.resolve(cancelledBeforeDispatch);
+  const program = windowsScriptExecutable("powershell.exe");
   const policy = serviceCommandPolicy();
-  if (policy !== undefined) return policy.capture("powershell.exe", argumentsList, undefined, input);
+  if (policy !== undefined) return policy.capture(program, argumentsList, undefined, input);
   return new Promise((resolve) => {
     const closed = Promise.withResolvers<void>();
-    const child = execFile("powershell.exe", [...argumentsList], { encoding: "utf8", timeout: 60_000, signal, windowsHide: true }, (error, stdout, stderr) => {
+    const child = execFile(program, [...argumentsList], { encoding: "utf8", timeout: 60_000, signal, windowsHide: true }, (error, stdout, stderr) => {
       // Undelivered input fails the run even on exit 0, and dropping stdout keeps a result frame from masking that.
       void Promise.all([delivered, closed.promise]).then(([inputError]) => resolve(inputError === undefined
         ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }
@@ -114,6 +122,7 @@ async function runNamedPrivateScript(operation: string, script: string, runner: 
 function scriptFor(directories: readonly string[]): string {
   return `${WINDOWS_ADD_TYPE_PRELUDE}$ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+${READ_ELEVATION}
 $directories = @(${directories.map(quote).join(", ")})
 $narrowed = [Collections.Generic.List[string]]::new()
 try {
@@ -144,8 +153,9 @@ ${VERIFY_DESCRIPTOR}
     $attributes = [IO.File]::GetAttributes($path)
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -eq 0) { throw "private directory is not a real directory: $path" }
     $acl = Get-Acl -LiteralPath $path
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user) { throw "private directory has a foreign owner: $path" }
-    Assert-PrivateDescriptor $path $false $true
+    $existingOwner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (-not (Test-PrivateOwner $existingOwner $user $elevated)) { throw "private directory has a foreign owner: $path" }
+    Assert-PrivateDescriptor $path $false $true $null $false $elevated
     $before = $acl.Sddl
     [IO.Directory]::SetAccessControl($path, $security)
     Assert-PrivateDescriptor $path $true $true
@@ -268,7 +278,7 @@ ${WINDOWS_SECURITY_DESCRIPTOR_TYPE}
 '@
 ${VERIFY_DESCRIPTOR}`;
 
-const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false) {
+const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false, $administratorsOwner = $false) {
   try { $handle = [CairnPrivateFile]::OpenData($path) }
   catch {
     $native = $_.Exception.GetBaseException()
@@ -278,7 +288,7 @@ const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false) {
   try {
     $info = [CairnNativeFileApi]::Information($handle)
     $identity = [CairnPrivateFile]::Identity($handle)
-    $strict = Assert-PrivateDescriptor $path $false $false $handle $true
+    $strict = Assert-PrivateDescriptor $path $false $false $handle $true $administratorsOwner
     $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
     $result = @{identity=$identity;strict=$strict;links=$info.Links}
     try {
@@ -342,10 +352,13 @@ function identityFrom(answer: FileAnswer): string {
   return answer.identity;
 }
 
-async function readPublicationFile(path: string, runner: WindowsPrivatePublicationProcess, capture = false): Promise<(FileReading & { bytes?: Buffer }) | null> {
+/** A `baseline` read comes before a write, so it accepts an Administrators owner when this process is elevated (CAI-6340). */
+async function readPublicationFile(path: string, runner: WindowsPrivatePublicationProcess, capture = false, baseline = false): Promise<(FileReading & { bytes?: Buffer }) | null> {
+  const elevation = baseline ? `${READ_ELEVATION}
+` : "";
   const answer = await privateFileCommand(`${READ_TYPES}
-$path = ${quote(path)}
-$reading = Read-PublicationFile $path ${capture ? "$true" : "$false"}
+${elevation}$path = ${quote(path)}
+$reading = Read-PublicationFile $path ${capture ? "$true" : "$false"}${baseline ? " $elevated" : ""}
 if ($null -eq $reading) { $reading = @{status='absent'} } else { $reading.status = 'secured' }
 [Console]::Out.WriteLine('${RESULT_MARKER}' + (ConvertTo-Json $reading -Compress))`, runner);
   if (answer.status === "absent") return null;
@@ -372,7 +385,8 @@ $staged = Read-PublicationFile ${quote(source)}
 if ($null -eq $staged -or $staged.identity -ne ${quote(staged.identity)} -or $staged.digest -ne ${quote(staged.digest)} -or !$staged.strict -or $staged.links -ne 1) { throw 'staging identity, bytes or ACL changed' }
 ${baseline === null ? "" : `
 $step = 'check baseline'
-$current = Read-PublicationFile ${quote(target)}
+${READ_ELEVATION}
+$current = Read-PublicationFile ${quote(target)} $false $elevated
 if ($null -eq $current -or $current.identity -ne ${quote(baseline.identity)} -or $current.digest -ne ${quote(baseline.digest)}) { throw 'destination identity or bytes changed' }`}
 `;
 }
@@ -529,7 +543,10 @@ async function publicationFailure(source: string | undefined, target: string, er
 type PublicationTiming = Pick<NonNullable<Parameters<typeof durableReplaceFile>[2]>, "now" | "after" | "deadline" | "timeoutSignal">;
 type PrivateWriterTiming = PublicationTiming & Readonly<{ wait?: (milliseconds: number) => Promise<void> }>;
 
-export function createWindowsConfigWriteOperations(runner: WindowsPrivatePublicationProcess = defaultRunner, timing: PrivateWriterTiming = {}): WindowsPrivateWriteOperations {
+/** With `standalone`, every script runs as its own process, never queued behind the shared PowerShell session. */
+export function createWindowsConfigWriteOperations(requested: WindowsPrivatePublicationProcess = defaultRunner, timing: PrivateWriterTiming = {}, standalone = false): WindowsPrivateWriteOperations {
+  // The shared session is used only for the default runner itself, so a wrapper around it runs standalone.
+  const runner: WindowsPrivatePublicationProcess = standalone ? (argumentsList, input, signal) => requested(argumentsList, input, signal) : requested;
   const now = timing.now ?? (() => performance.now());
   const after = timing.after ?? timing.wait;
   const owned = new Map<string, Exclude<ConfigFileBaseline, null>>();
@@ -551,7 +568,7 @@ export function createWindowsConfigWriteOperations(runner: WindowsPrivatePublica
         stillOwned: () => owned.get(source) === staged,
         publication: {
           ...(baseline === undefined ? {} : { baseline }),
-          snapshot: () => readPublicationFile(destination, runner).catch((error: unknown) => {
+          snapshot: () => readPublicationFile(destination, runner, false, true).catch((error: unknown) => {
             throw new NativeMoveError("confirmed-refused", "check baseline", errorMessage(error),
               error instanceof NativeMoveError ? error.nativeCode : undefined, { cause: error });
           }),
@@ -604,7 +621,7 @@ try {
     commitReplacing: (temporary, target, baseline) => commit(temporary, target, baseline),
     async readSnapshot(path, decode) {
       try {
-        const current = await readPublicationFile(resolve(path), runner, true);
+        const current = await readPublicationFile(resolve(path), runner, true, true);
         if (current === null) return { baseline: null, text: undefined, links: 0 };
         if (current.bytes === undefined) throw new Error("Private file bytes missing");
         const { identity, digest, links } = current;
