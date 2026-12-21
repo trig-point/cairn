@@ -62,7 +62,7 @@
   color: var(--diagram-chip-neutral);
   font-size: var(--step--1);
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
 }
 
 .diagram-card-chips {
