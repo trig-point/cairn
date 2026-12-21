@@ -65,9 +65,10 @@ records stamped `calibrationEra: true` unless an explicit diagnostic read reques
 A calibrated topic whose exit observation is absent from an intact log SHALL return `NO_DATA`
 with reason `exit-observation-missing`. This applies to both attestation and placement-floor exits
 and is distinct from the uncalibrated-topic reason.
-The exit observation is the first eligible topic-level observation in log order at or after the
-transition's `at`: `attested` for an attestation exit, or a confirmed placement floor for a
-placement-floor exit.
+For either exit kind, the witness is the first non-tombstoned observation in observation log
+append order for the topic itself on the `follow` axis, stamped `calibrationEra: false`. It
+MUST be an `attested` self-report, or a live `answered-question` or `prompted-elaboration` in
+a `calibration-run` context. The era stamp establishes order relative to the transition.
 
 Calibration control is a separate fact, not a derived level and not a reinterpretation of observation
 stamps. A transition that later makes a topic calibrated MUST NOT unsuppress or otherwise change the

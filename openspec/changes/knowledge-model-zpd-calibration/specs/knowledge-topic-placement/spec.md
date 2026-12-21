@@ -50,8 +50,9 @@ baseline for.
 Placement writes through the live path, so an observation is appended only after the operator
 confirms it, as the observation-recording contract requires ("Live observations require the
 operator's confirmation"). Every placement answer the operator confirms MUST append one observation
-with source kind `live` for the resolved subject. A recognition item's answer records the
-`answered-question` event; an actual elaboration on a generative item records `prompted-elaboration`.
+with source kind `live` and a `calibration-run` context for the resolved subject. A recognition
+item's answer records the `answered-question` event. An actual elaboration on a generative item
+records `prompted-elaboration`.
 An explicit "I do not know" on either item type MUST be recorded as `answered-question` at `new`, a
 measured level and not absence of data.
 
