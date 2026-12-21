@@ -6,6 +6,7 @@
 
 ## 2. Store
 
+- [ ] 2.0 Settle the five places where the spec text contradicts itself (which rule wins for NO_DATA and the confidence floor, whether an inherited level counts as an earlier floor, topic identity as an opaque id with a unique corpus slug, and the event a placement answer records), and keep the cancelled bootstrap spec from becoming active on archive, before the next task builds on them
 - [x] 2.1 Observation record and append-only write path: the closed set of observable events, the mandatory axis, the level scale, the reliability scale, the calibration-era flag, and tombstones. Done against the August contract only (PR #630 in aidb-standalone, four observable events). The spec moved ahead of the code in aidb-standalone #668; task 2.3 catches the code up before anything writes.
 - [ ] 2.2 Estimate derivation returning level, confidence, retrievability and conflict as separate fields, with confidence reliability-weighted. A level never falls with time: agents assume the operator is at the same level until he says otherwise, and only an explicit statement from him (for example "it's been a while, take it down a notch") lowers it. Waits for real observations in the AIDB log
 - [ ] 2.3 Catch the observation record up to the #668 contract (the seven observable events, including `attested`) before any first write
@@ -34,7 +35,7 @@ Task 6.1 (the importer over artifacts with a positive authorship signal) is remo
 
 ## Tickets
 
-The package and this change moved into trig-point/cairn in CAI-6317. Tasks 2.3, 2.4 and 2.5 get their tickets from it. Cancelled: CAI-1162 (6.1).
+The package and this change moved into trig-point/cairn in CAI-6317. Its follow-on tickets: CAI-6330 (2.0), CAI-6347 (2.3), CAI-6348 (2.4) and CAI-6349 (2.5). Cancelled: CAI-1162 (6.1).
 
 Cancelled in the re-cut: CAI-1161 (folded into 2.2), CAI-1163, CAI-1168, CAI-1169 (deferred post-V1).
 
@@ -63,11 +64,12 @@ guessed here.
     {"task": "1.1", "ticket": "CAI-1156", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "1.2", "ticket": "CAI-1157", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none"},
     {"task": "1.3", "ticket": "CAI-1158", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "2.0", "ticket": "CAI-6330", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "2.1", "ticket": "CAI-1159", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none"},
     {"task": "2.2", "ticket": "CAI-1160", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "none"},
-    {"task": "2.3", "ticket": null, "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none"},
-    {"task": "2.4", "ticket": null, "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none"},
-    {"task": "2.5", "ticket": null, "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.3", "ticket": "CAI-6347", "noPr": null, "dependsOn": ["2.0", "2.1"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.4", "ticket": "CAI-6348", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none"},
+    {"task": "2.5", "ticket": "CAI-6349", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "none"},
     {"task": "3.1", "ticket": "CAI-1171", "noPr": null, "dependsOn": ["2.2", "2.4"], "complexity": "standard", "gate": "none"},
     {"task": "4.1", "ticket": "CAI-1164", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none"},
     {"task": "4.2", "ticket": "CAI-1165", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none"},
