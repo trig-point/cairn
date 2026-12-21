@@ -102,3 +102,17 @@ void test("a corpus move runs the System32 Windows PowerShell even when PATH nam
   await moveWindowsCorpus(source, join(root, "destination"));
   assert.equal(readFileSync(join(root, "destination", "note.md"), "utf8"), "moved\n");
 });
+
+void test("a corpus move without a Windows system directory is reported unconfirmed, the same as any other failed start", { skip: process.platform !== "win32" }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-corpus-move-"));
+  const systemRoot = process.env.SystemRoot;
+  context.after(async () => {
+    if (systemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = systemRoot;
+    await rm(root, { recursive: true, force: true });
+  });
+  const source = join(root, "source");
+  await mkdir(source);
+  delete process.env.SystemRoot;
+  await assert.rejects(moveWindowsCorpus(source, join(root, "destination")), /CORPUS_MOVE_UNCONFIRMED/u);
+});

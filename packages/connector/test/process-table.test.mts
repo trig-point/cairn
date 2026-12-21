@@ -5,9 +5,11 @@ import {
   parsePosixProcessTable,
   parseWindowsProcessTable,
   processTablePlatformFor,
+  processTablePowerShell,
   readProcessTable,
   type CommandRunner,
 } from "../src/process-table.ts";
+import { systemPowerShell } from "@cairn/host-service";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 
 const macFixture = readFileSync(new URL("./fixtures/process-table-mac.txt", import.meta.url), "utf8");
@@ -147,8 +149,23 @@ void test("the Windows process table is read from the System32 Windows PowerShel
 
 void test("the Windows process table read fails without starting PowerShell when the Windows system directory is unknown", { skip: process.platform !== "win32" }, async (context) => {
   const systemRoot = process.env.SystemRoot;
-  context.after(() => { process.env.SystemRoot = systemRoot; });
+  context.after(() => {
+    if (systemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = systemRoot;
+  });
   delete process.env.SystemRoot;
   const read = await readProcessTable({ platform: "windows", timeoutMs: 120_000, maxBufferBytes: 64 * 1024 * 1024 });
   assert.deepEqual(read.kind === "failed" ? read.detail : read.kind, "Windows system directory unavailable");
+});
+
+void test("the process table's own PowerShell path is the one host-service resolves, with and without a Windows system directory", (context) => {
+  assert.equal(processTablePowerShell(), systemPowerShell());
+  const systemRoot = process.env.SystemRoot;
+  context.after(() => {
+    if (systemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = systemRoot;
+  });
+  delete process.env.SystemRoot;
+  const outcome = (resolve: () => string): string => { try { return resolve(); } catch (error) { return `threw ${String(error)}`; } };
+  assert.equal(outcome(processTablePowerShell), outcome(systemPowerShell));
 });

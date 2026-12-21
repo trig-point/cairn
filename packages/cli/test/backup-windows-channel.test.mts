@@ -78,3 +78,16 @@ void test("a run-job script runs the System32 Windows PowerShell even when PATH 
   const answer = await ports.startScript("count").finished;
   assert.match(answer.kind === "failed" ? answer.failure.message : answer.kind, /^job Global\\cairn-backup-run-[0-9a-f]{32} does not exist$/u, "the script ran and answered for a job no run created");
 });
+
+void test("the run launcher starts the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  const ports = windowsSupervisorPorts({
+    wiring: { nodeProgram: process.execPath, nodeArguments: [], cliEntry: "unused" },
+    jobPath: join(tmpdir(), "unused-job.json"),
+    now: () => new Date(0),
+    print: () => undefined,
+    scheduleAfter: () => () => undefined,
+    overrides: { launcherPauses: { beforeJoin: ["exit 7"] } },
+  });
+  await withEmptyPath(context);
+  assert.equal(await ports.startLauncher().exited, 7, "the launcher script ran and exited with the code it was given");
+});

@@ -1410,6 +1410,16 @@
       "arguments": "launch",
       "reason": "powershellPrivacy: a parameter reaches readWindowsFileDescriptor"
     },
+    "packages/connector/src/process-table.ts#processTablePowerShell": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "processTablePowerShell: hands out a PowerShell value"
+    },
     "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs": {
       "value": [
         ""
@@ -2731,8 +2741,8 @@
       "reason": "readSetupParts in runSetupCheck; recordCheckConfirmation in runSetupCheck; runSetupPlaneProbe in runSetupCheck"
     },
     "packages/cli/src/setup-command-runner.ts": {
-      "count": 13,
-      "reason": "a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runTool; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver; runTool in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; windowsAgentPowerShell in runTool (2)"
+      "count": 15,
+      "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runTool; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver; runTool in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runTool (2)"
     },
     "packages/cli/src/setup-command.ts": {
       "count": 53,
@@ -2891,12 +2901,12 @@
       "reason": "createWindowsAgentCliResolver in setWindowsCodexPath"
     },
     "packages/cli/src/windows-corpus-files.ts": {
-      "count": 5,
-      "reason": "a PowerShell string in runWindowsCorpusMove; runWindowsCorpusMove in moveWindowsCorpus (2); systemPowerShell in runWindowsCorpusMove; withPowerShellScript in moveWindowsCorpus"
+      "count": 6,
+      "reason": "a PowerShell string in runWindowsCorpusMove; runWindowsCorpusMove in moveWindowsCorpus (2); systemPowerShell in runWindowsCorpusMove (2); withPowerShellScript in moveWindowsCorpus"
     },
     "packages/cli/src/windows-host-install-smoke.mts": {
-      "count": 23,
-      "reason": "a PowerShell string in postMoveReadbackControl; createWindowsConfigWriteOperations in postMoveReadbackControl; createWindowsConfigWriteOperations in runPreW3Controls; heldOpenControl in runPreW3Controls; inspectExactResources in main (2); main in module scope; powershell in inspectExactResources; powershell in qualifyTaskXml; powershell in runPreW3Controls (2); powershell in verifyCurrentAccount; qualifyTaskXml in runPreW3Controls; runCorpusCommand in runPreW3Controls; runPreW3Controls in main; secureWindowsPrivateDirectories in runPreW3Controls; systemPowerShell in heldOpenControl; systemPowerShell in postMoveReadbackControl; systemPowerShell in powershell; windowsTaskXml in qualifyTaskXml; windowsUserEnvironment in compareHerdrSocketVariable; windowsUserEnvironment in main; withPowerShellScript in powershell"
+      "count": 24,
+      "reason": "a PowerShell string in postMoveReadbackControl; createWindowsConfigWriteOperations in postMoveReadbackControl; createWindowsConfigWriteOperations in runPreW3Controls; heldOpenControl in runPreW3Controls; inspectExactResources in main (2); main in module scope; powershell in inspectExactResources; powershell in qualifyTaskXml; powershell in runPreW3Controls (2); powershell in verifyCurrentAccount; qualifyTaskXml in runPreW3Controls; runCorpusCommand in runPreW3Controls; runPreW3Controls in main; secureWindowsPrivateDirectories in runPreW3Controls; systemPowerShell in heldOpenControl; systemPowerShell in postMoveReadbackControl (2); systemPowerShell in powershell; windowsTaskXml in qualifyTaskXml; windowsUserEnvironment in compareHerdrSocketVariable; windowsUserEnvironment in main; withPowerShellScript in powershell"
     },
     "packages/cli/src/windows-host-principal.ts": {
       "count": 10,
@@ -2991,8 +3001,8 @@
       "reason": "createWindowsConfigWriteOperations in writePrivateFile; readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
     },
     "packages/connector/src/process-table.ts": {
-      "count": 20,
-      "reason": "a PowerShell string in module scope; a PowerShell string in runProcessTableCommand; runProcessTableCommand in readPosixProcessStartedAtMs; runProcessTableCommand in readProcessTable; systemPowerShell in runProcessTableCommand (2); WINDOWS_PROCESS_TABLE_COMMAND in commandFailure (3); WINDOWS_PROCESS_TABLE_COMMAND in parsePosixProcessTable (2); WINDOWS_PROCESS_TABLE_COMMAND in readProcessTable (9)"
+      "count": 22,
+      "reason": "a PowerShell string in module scope; a PowerShell string in processTablePowerShell (2); a PowerShell string in runProcessTableCommand; processTablePowerShell in runProcessTableCommand (2); runProcessTableCommand in readPosixProcessStartedAtMs; runProcessTableCommand in readProcessTable; WINDOWS_PROCESS_TABLE_COMMAND in commandFailure (3); WINDOWS_PROCESS_TABLE_COMMAND in parsePosixProcessTable (2); WINDOWS_PROCESS_TABLE_COMMAND in readProcessTable (9)"
     },
     "packages/connector/src/restart.ts": {
       "count": 29,

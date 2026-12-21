@@ -202,8 +202,11 @@ export async function postMoveReadbackControl(scratchRoot: string): Promise<void
     let moved = false;
     const operation = createWindowsConfigWriteOperations((argumentsList, input, signal) => {
       if (moved) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "native post-move readback control" });
+      let program: string;
+      try { program = systemPowerShell(); }
+      catch (error) { return Promise.resolve({ exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); }
       return new Promise((settle) => {
-        const child = execFileCallback(systemPowerShell(), [...argumentsList], { encoding: "utf8", signal, windowsHide: true }, (error, stdout, stderr) => {
+        const child = execFileCallback(program, [...argumentsList], { encoding: "utf8", signal, windowsHide: true }, (error, stdout, stderr) => {
           void delivered.then((inputError) => {
             if (inputError === undefined && error === null && stdout.includes('"status":"moved"')) moved = true;
             settle(inputError === undefined ? { exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr }

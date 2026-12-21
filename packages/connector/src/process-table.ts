@@ -5,10 +5,10 @@
  * This reader requires no built workspace packages, so `smoke/kill-report-probe.mts` can run it on a machine
  * that has Node and nothing built.
  */
-import { systemPowerShell } from "@cairn/host-service";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { uptime } from "node:os";
+import { isAbsolute, join, sep, win32 } from "node:path";
 import { parseWindowsProcessTable, type ProcessTableRow } from "./process-table-rows.ts";
 
 export { parseWindowsProcessTable, type ProcessTableRow } from "./process-table-rows.ts";
@@ -82,10 +82,21 @@ function processTableCommandFor(platform: ProcessTablePlatform): ProcessTableCom
   return platform === "windows" ? WINDOWS_PROCESS_TABLE_COMMAND : POSIX_PROCESS_TABLE_COMMAND;
 }
 
+/**
+ * The System32 Windows PowerShell, never one found through PATH; the name unchanged off Windows. host-service's
+ * windowsScriptExecutable owns this rule; it is repeated here because this file must load with nothing built.
+ */
+export function processTablePowerShell(): string {
+  if (process.platform !== "win32" || sep !== win32.sep) return "powershell.exe";
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
+  return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
 const runProcessTableCommand: CommandRunner = (command, limits) =>
   new Promise((resolveRun) => {
     let executable: string;
-    try { executable = command.executable === "powershell.exe" ? systemPowerShell() : command.executable; }
+    try { executable = command.executable === "powershell.exe" ? processTablePowerShell() : command.executable; }
     catch (error) { resolveRun({ error: error instanceof Error ? error : new Error(String(error)), stdout: "", stderr: "" }); return; }
     const child = execFile(executable, [...command.args], {
       encoding: "utf8",

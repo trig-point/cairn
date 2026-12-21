@@ -8,7 +8,8 @@ export async function withEmptyPath(context: TestContext): Promise<void> {
   const empty = await mkdtemp(join(tmpdir(), "cairn-empty-path-"));
   const path = process.env.Path ?? process.env.PATH;
   context.after(async () => {
-    process.env.Path = path;
+    if (path === undefined) delete process.env.Path;
+    else process.env.Path = path;
     await rm(empty, { recursive: true, force: true });
   });
   process.env.Path = empty;
