@@ -111,6 +111,19 @@ async function prepareChildCommands(bin: string, options: CommandOptions): Promi
   return { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
 }
 
+/**
+ * The Windows-only part of gh's child environment: its own profile folders, plus an inherited PowerShell module cache path.
+ * Without that path, every PowerShell the lane's git starts rescans all modules, which takes about 12 s on Windows CI (CAI-6381).
+ */
+function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const moduleCache = environment.PSModuleAnalysisCachePath;
+  return {
+    USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
+    // Same rule as isolatedGitCredentials (test-support/isolated-git-credentials.mts).
+    ...(moduleCache === undefined || moduleCache === "" ? {} : { PSModuleAnalysisCachePath: moduleCache }),
+  };
+}
+
 export async function runGitHubCli(args: readonly string[], options: CommandOptions,
   environment = process.env, output: { stdout: Writable; stderr: Writable } = { stdout: process.stdout, stderr: process.stderr },
   clock: TokenReadClock = tokenReadClock,
@@ -133,9 +146,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       const token = await readToken(owner, options, output.stderr, clock);
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
-        ...(options.windows === undefined ? {} : {
-          USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
-        }),
+        ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
         LANG: environment.LANG, LC_ALL: environment.LC_ALL, LC_CTYPE: environment.LC_CTYPE, LC_MESSAGES: environment.LC_MESSAGES,
         TERM: environment.TERM, COLORTERM: environment.COLORTERM, NO_COLOR: environment.NO_COLOR,
         GH_HOST: GITHUB_HOST, GH_REPO: repo, GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", PAGER: "cat",
