@@ -14,6 +14,7 @@ import {
   resolveAgentIdentitiesPath,
   DispatchRosterReader,
   FleetConnector,
+  realActionTimer,
   clearDispatchRosterParent,
   laneEvidenceBody,
   laneEvidenceDigest,
@@ -54,7 +55,7 @@ import {
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -628,6 +629,26 @@ void test("the member socket reads bounded saved attempt pages from the composed
   });
 });
 
+// The fake daemon answers every readiness read with the same idle shell, so a sample wait can move
+// this clock on by its delay and fire next turn: the stable window still sees 1 s pass (CAI-6397).
+function steppedReadinessTime(): Required<Pick<FleetConnectorOptions, "actionClock" | "actionTimer">> {
+  let skippedMs = 0;
+  return {
+    actionClock: () => performance.now() + skippedMs,
+    actionTimer: (callback, delayMs) => {
+      if (delayMs !== READINESS_SAMPLE_INTERVAL_MS) return realActionTimer(callback, delayMs);
+      const immediate = setImmediate(() => { skippedMs += delayMs; callback(); });
+      return () => clearImmediate(immediate);
+    },
+  };
+}
+
+// The resume case closes its sidecar with a start held on purpose; it checks the restart, not the drain length.
+const drainOnNextTurn = (callback: () => void): () => void => {
+  const immediate = setImmediate(callback);
+  return () => clearImmediate(immediate);
+};
+
 function localActionConnector(
   world: LocalWorld,
   rosterPath: string,
@@ -667,6 +688,7 @@ function localActionConnector(
   });
   const connector = new FleetConnector({
     ...routing,
+    ...steppedReadinessTime(),
     harness: { current: () => ({ ...calibrationHarness, codex: { status: "read", value: { version: "3.0.0" } } }), refresh() {}, stop() {} },
     ...(holdStart === undefined && profile === undefined ? {} : { startAttemptStateRoot: world.root }),
     agentCliPresence: () => ({ claude: "present", codex: "present" }),
@@ -1788,7 +1810,7 @@ void test("managed resume recovery waits for a matching provider session across 
     const config = { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath }, daemon: { ...base.daemon, session: "compose" },
       paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
       fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 1 } } } };
-    let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true });
+    let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
     const restartConfig = { ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar.fleet,
       uplink: { ...config.sidecar.fleet.uplink!, port: world.lastUplinkPort } } } };
     const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
@@ -1877,7 +1899,7 @@ void test("managed resume recovery waits for a matching provider session across 
         sample.resolve(undefined);
         connector = connect();
       }
-      sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+      sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn, onDiagnostic: message => world.diagnostics.push(message) });
       if (loss === "daemon-reply") releaseReply();
       if (loss === "connector-reset") connector.start();
       browser = await openBrowser(sidecar.address.port, "resume-retry", protocols);
@@ -1908,7 +1930,7 @@ void test("managed resume recovery waits for a matching provider session across 
           assert.partialDeepStrictEqual(recovered, { status: "replay", result: { sessionId, cairnAgentId: keptId } });
           await browser.close();
           await sidecar.close();
-          sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true });
+          sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
           browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", protocols);
           await enroll(1);
           assert.equal(reading()?.launchCredits.length, 1);
