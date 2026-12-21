@@ -821,7 +821,6 @@
         "className": "hostname",
         "values": [
           "github\u002ecom",
-          "api\u002egithub\u002ecom",
           "claude\u002eai",
           "chatgpt\u002ecom"
         ],
@@ -836,7 +835,7 @@
         "className": "hostname",
         "values": [
           "github\u002ecom",
-          "api\u002egithub\u002ecom"
+          "cloudflared-darwin-arm64\u002etgz"
         ],
         "reason": "Test fixtures retain exact example values for boundary checks\u002e"
       }

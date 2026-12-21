@@ -9,7 +9,7 @@ import { OutsideCommandFailure, runOutsideCommand, withOutsideCommands } from ".
 
 class ToolDownloadRetry extends Error {}
 
-async function downloadBytes(context: SetupToolContext, url: string, sha256?: string): Promise<Buffer> {
+async function downloadBytes(context: SetupToolContext, url: string, sha256: string): Promise<Buffer> {
   const result = await runOutsideCommand(context, { tool: "download", arguments: [url], kind: "network",
     retry: (cause) => cause instanceof ToolDownloadRetry || cause instanceof TypeError,
     ...(context.downloadDelay === undefined ? {} : { wait: context.downloadDelay }),
@@ -33,7 +33,7 @@ async function downloadBytes(context: SetupToolContext, url: string, sha256?: st
       }
       const bytes = Buffer.concat(chunks);
       if (bytes.length === 0) throw new Error("Tool download empty");
-      if (sha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== sha256) throw new SetupToolConflict("Tool checksum differs");
+      if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new SetupToolConflict("Tool checksum differs");
       record({ exitCode: 0, stderr: "" });
       return bytes;
     } catch (cause) {
@@ -47,7 +47,7 @@ async function downloadBytes(context: SetupToolContext, url: string, sha256?: st
   return result.value;
 }
 
-async function download(context: SetupToolContext, url: string, path: string, sha256?: string): Promise<void> {
+async function download(context: SetupToolContext, url: string, path: string, sha256: string): Promise<void> {
   const bytes = await downloadBytes(context, url, sha256);
   await writeFile(path, bytes, { flag: "wx", mode: 0o700 });
 }
