@@ -1,0 +1,120 @@
+import {lstat, mkdtemp, realpath, rm, symlink, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore} from "@cairn/knowledge-model";
+import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
+import type {z} from "zod";
+
+import {shortHostname} from "./corpus-write-guard.ts";
+import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
+import {registerKnowledgeRecord} from "./knowledge-record.ts";
+
+const attestation = {
+	subject: {kind: "topic", topic: {name: "Raft", corpus_slug: "raft", new_topic_confirmed: true}},
+	event: "attested", level: "fluent", evidence: "I work with Raft.",
+	context: {kind: "conversation-session", reference: "codex:confirmed-session"},
+	operation_id: "record-first",
+};
+
+let scratch: string;
+let directory: string;
+let call: (input: unknown) => Promise<CallToolResult>;
+let accepts: (input: unknown) => boolean;
+
+beforeEach(async () => {
+	scratch = await realpath(await mkdtemp(join(tmpdir(), "cairn-knowledge-record-")));
+	directory = join(scratch, "_knowledge");
+	const configPath = join(scratch, "publisher.json");
+	await writeFile(configPath, JSON.stringify({
+		corpusHome: join(scratch, "corpus-home"), fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+		canonical: {host: shortHostname(), authoringRoot: scratch},
+	}));
+	vi.stubEnv("AIDB_CORPUS_CONFIG", configPath);
+	vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(scratch, "coordinator", "write-lock.sqlite"));
+	const server = {
+		registerTool(name: string, {inputSchema}: {inputSchema: z.ZodType}, callback: (validated: unknown) => Promise<CallToolResult>) {
+			expect(name).toBe("knowledge_record");
+			call = (input) => callback(inputSchema.parse(input));
+			accepts = (input) => inputSchema.safeParse(input).success;
+		},
+	} as unknown as McpServer;
+	registerKnowledgeRecord(server, () => Promise.resolve(scratch));
+});
+
+afterEach(async () => {
+	vi.unstubAllEnvs();
+	await rm(scratch, {recursive: true, force: true});
+});
+
+it("records a confirmed attestation in the three host logs", async () => {
+	const before = new Date().toISOString().slice(0, 10);
+	const result = await call({...attestation, axis: "follow", date: "2000-01-01"});
+	const after = new Date().toISOString().slice(0, 10);
+	expect(result.isError).toBeUndefined();
+	expect(result.structuredContent).toMatchObject({calibration: "exited", alreadyRecorded: false});
+	const identity = await new JsonLinesIdentityStore(join(directory, "identity.jsonl")).load();
+	expect([...identity.topics.values()]).toMatchObject([{id: result.structuredContent?.topicId, displayName: "Raft", corpusSlug: "raft"}]);
+	const calibration = await new JsonLinesCalibrationStore(join(directory, "calibration.jsonl")).load(identity);
+	expect([...calibration.entries()]).toMatchObject([[result.structuredContent?.topicId, {exit: "attested"}]]);
+	const observation = await new JsonLinesObservationStore(join(directory, "observations.jsonl")).load();
+	expect(observation.observations).toMatchObject([{
+		sourceId: result.structuredContent?.sourceId, event: "attested", sourceKind: "self-report", axis: "follow",
+		calibrationEra: false, context: attestation.context, evidence: attestation.evidence, observedLevel: "fluent",
+	}]);
+	expect([before, after]).toContain(observation.observations[0]?.date);
+});
+
+it("refuses a linked knowledge directory", async () => {
+	await symlink(scratch, directory, process.platform === "win32" ? "junction" : "dir");
+	const result = await call(attestation);
+	expect(result.structuredContent?.code).toBe("knowledge-log-unreadable");
+	expect(result.structuredContent?.message).toContain("symlink");
+	await expect(lstat(join(scratch, "identity.jsonl"))).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("refuses secret text before creating the knowledge directory", async () => {
+	const fakeCredential = "password=" + "R".repeat(20);
+	const result = await call({...attestation, evidence: fakeCredential});
+	expect(result.structuredContent).toMatchObject({code: "knowledge-text-refused"});
+	expect(JSON.stringify(result)).not.toContain(fakeCredential);
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("refuses oversized UTF-8 evidence before creating the knowledge directory", async () => {
+	const result = await call({...attestation, evidence: "\u00e9".repeat(9000)});
+	expect(result.structuredContent).toMatchObject({code: "knowledge-text-refused"});
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+});
+
+it("only accepts self-report events at the tool boundary", () => {
+	expect(accepts(attestation)).toBe(true);
+	expect(accepts({...attestation, event: "level-lowered"})).toBe(true);
+	for (const event of ["answered-question", "corrected-model", "asked-term-meaning", "authored-artifact",
+		"unprompted-reasoning", "prompted-elaboration", "assistant-judgment", "", undefined]) {
+		expect(accepts({...attestation, event}), String(event)).toBe(false);
+	}
+});
+
+it("names the lock refusal and allows a fresh submission after release", async () => {
+	const lock = await new NodeCorpusWriteLock().acquire("other-corpus-write");
+	try {
+		const result = await call(attestation);
+		expect(result.structuredContent?.code).toBe("knowledge-recorder-busy");
+		expect(result.structuredContent?.message).toContain("Nothing was written");
+		await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+	} finally {
+		await lock.release();
+	}
+	const retry = await call({...attestation, operation_id: "record-retry"});
+	expect(retry.structuredContent).toMatchObject({calibration: "exited"});
+});
+
+it("names an unavailable write lock without creating the knowledge directory", async () => {
+	vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", "");
+	const result = await call(attestation);
+	expect(result.structuredContent?.code).toBe("knowledge-recorder-unavailable");
+	expect(result.structuredContent?.message).toContain("Nothing was written");
+	await expect(lstat(directory)).rejects.toMatchObject({code: "ENOENT"});
+});

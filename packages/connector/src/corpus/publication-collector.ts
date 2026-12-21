@@ -16,6 +16,7 @@ import type {
   CorpusSyncJob,
 } from "@cairn/contract";
 import { corpusConfigPath, parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
+import { KNOWLEDGE_DIRECTORY } from "@cairn/corpus-core";
 import { inspectNativeFile } from "@cairn/host-service";
 import { validateCorpusAuthFile, corpusSshCommand, type CorpusSshIdentity } from "@cairn/corpus-core/publication";
 
@@ -23,7 +24,7 @@ import { corpusSyncReadRefusalReason } from "./publication-job.ts";
 
 const PUBLICATION_COLLECTION_TIMEOUT_MILLISECONDS = 45_000;
 const PUBLICATION_GIT_CALL_TIMEOUT_MILLISECONDS = 20_000;
-const INBOX_EXCLUSION = [".", ":(exclude)_inbox"] as const;
+const DOCUMENT_PATHSPEC = [".", ":(exclude)_inbox", `:(top,icase,exclude)${KNOWLEDGE_DIRECTORY}`];
 const REMOTE_BRANCH = "main";
 
 type GitOutcome =
@@ -200,7 +201,7 @@ async function readUncommitted(
   const output = await runGit(
     dependencies,
     root,
-    ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...INBOX_EXCLUSION],
+    ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...DOCUMENT_PATHSPEC],
     signal,
     { failed: "status-failed", timeout: "status-timeout" },
   );
@@ -287,7 +288,7 @@ async function readCommitHalf(dependencies: CollectorDependencies, root: string,
     const revisionSets = bases.length === 1 ? [[`${tip}...HEAD`]] : bases.map((base) => [base, "HEAD"]);
     const committed = new Set<string>();
     for (const revisions of revisionSets) {
-      const args = ["diff", "--name-only", "-z", ...revisions, "--", ...INBOX_EXCLUSION];
+      const args = ["diff", "--name-only", "-z", ...revisions, "--", ...DOCUMENT_PATHSPEC];
       for (const path of decodePathList(await runGit(dependencies, root, args, signal, history), "history-failed")) {
         if (path.length > 0) committed.add(path);
       }

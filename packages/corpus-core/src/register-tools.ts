@@ -1,5 +1,5 @@
 /*
- * The 17 AIDB corpus tools and the boot-time search self-test. The host creates
+ * The AIDB corpus tools and the boot-time search self-test. The host creates
  * the server and the transport; everything below is registration only.
  */
 import type {McpServer, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -13,6 +13,7 @@ import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {aidbUpdate} from "./update.ts";
 import {aidbProposeTopic} from "./propose-topic.ts";
 import {createHandoff} from "./handoff.ts";
+import {registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
 import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestLabels, type SnapshotCommit} from "./read.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
@@ -42,7 +43,7 @@ import {
 export interface CorpusToolDeps {
 	readonly buildHash: string;
 	readonly buildTime: string;
-	/** Sends the four write tools to the canonical machine; absent, every write runs here. */
+	/** Routes document writes to the canonical machine. */
 	readonly forwardWrite?: ForwardWrite;
 	readonly admitDirectPublish?: () => Promise<DirectPublishAdmission | undefined>;
 	readonly forwardRead?: (tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>) => Promise<
@@ -546,9 +547,8 @@ registerTool(
 	{
 		title: "Publish a handoff directly to the live AIDB tree",
 		description:
-			"Publish a session handoff DIRECTLY to the live AIDB tree: the ONLY write that bypasses the " +
-			"_inbox/ review quarantine (a handoff must be immediately readable by the resuming session). " +
-			"REJECTS any non-handoff doc with NOT_A_HANDOFF: use aidb_write for everything else. Pass " +
+			"Publish a session handoff directly to the live AIDB tree so the resuming session can read it immediately. " +
+			"REJECTS any non-handoff doc with NOT_A_HANDOFF. Use aidb_write for other documents. Pass " +
 			"`relative_path` as the dated handoff's live-tree path (…/handoffs/YYYY-MM-DD-<slug>-handoff.md), " +
 			"the full handoff `content` (banner frontmatter + body; the server stamps trust:trusted), the chain " +
 			"`scope` (e.g. topic:mcp-aws-deploy or subject:handoff-on-clear), and a one-line `summary`. It " +
@@ -613,6 +613,8 @@ registerTool(
 		}
 	},
 );
+
+registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root);
 
 const SUFFIX_VALUES = [
 	"plan",

@@ -82,6 +82,7 @@ const GUARDED_MUTATORS: readonly {key: string; needsDestinationGuard: boolean}[]
 	{key: "inbox-publisher.ts#remove", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeReplacing", needsDestinationGuard: true},
 	{key: "inbox-publisher.ts#writeTextNew", needsDestinationGuard: true},
+	{key: "knowledge-record.ts#recordOnHost", needsDestinationGuard: true},
 	{key: "stage-live.ts#publishToLive", needsDestinationGuard: true},
 	{key: "stage.ts#stageToInbox", needsDestinationGuard: true},
 ];
@@ -136,7 +137,7 @@ function sourceFilesUnder(directory: string, includeMts = false): string[] {
 	for (const name of readdirSync(directory).sort()) {
 		const absolute = join(directory, name);
 		if (statSync(absolute).isDirectory()) {
-			if (!SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute, includeMts));
+			if (includeMts || !SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute, includeMts));
 			continue;
 		}
 		if (!(name.endsWith(".ts") || (includeMts && name.endsWith(".mts")))) continue;
@@ -146,18 +147,20 @@ function sourceFilesUnder(directory: string, includeMts = false): string[] {
 	return found;
 }
 
-it("keeps the reserved knowledge folder name in the shared path helper", () => {
-	const sidecarReaders = join(SRC_DIR, "../../sidecar/src/corpus");
-	const sources = [...sourceFilesUnder(SRC_DIR, true), ...sourceFilesUnder(sidecarReaders, true)];
+it("keeps the reserved knowledge folder name in the shared helper and recorder", () => {
+	const roots = [SRC_DIR, join(SRC_DIR, "../../sidecar/src/corpus"), join(SRC_DIR, "../../connector/src")];
+	const sources = roots.flatMap((root) => sourceFilesUnder(root, true));
+	const namesFolder = (node: ts.Node): boolean =>
+		((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isRegularExpressionLiteral(node))
+			&& /(?:^|[^\w]|\\[bB])_knowledge(?=$|[^\w])/iu.test(node.text))
+		|| ts.forEachChild(node, namesFolder) === true;
 	const mentions = sources.filter((path) => {
 		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
-		const namesFolder = (node: ts.Node): boolean =>
-			((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isRegularExpressionLiteral(node))
-				&& /(?:^|[^\w])_knowledge(?=$|[^\w])/iu.test(node.text))
-			|| ts.forEachChild(node, namesFolder) === true;
 		return namesFolder(source);
 	});
-	expect(mentions).toEqual([join(SRC_DIR, "inbox/knowledge-path.ts")]);
+	expect(mentions).toEqual([join(SRC_DIR, "inbox/knowledge-path.ts"), join(SRC_DIR, "knowledge-record.ts")]);
+	const regexFixture = ts.createSourceFile("fixture.ts", String.raw`const path = /\b_knowledge\b/u;`, ts.ScriptTarget.ES2022, true);
+	expect(namesFolder(regexFixture)).toBe(true);
 });
 
 /** Local name to the name its module exported, for every import shape. */
@@ -248,12 +251,13 @@ export function collectMutatorSites(sourceRoot: string): MutatorSite[] {
 				const name = calleeName(node, bindings);
 				const owner = name === null ? null : enclosingFunctionName(node, source);
 				const key = `${relativeFile}#${owner ?? "<top-level>"}`;
+				const destinationGuard = key === "knowledge-record.ts#recordOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
 				if (name !== null && MUTATING_CALLS.has(name)) {
 					const existing = sites.get(key) ?? blankSite(key);
 					existing.firstMutationAt = Math.min(existing.firstMutationAt, node.getStart(source));
 					sites.set(key, existing);
 				}
-				if ((name === GUARD_CALL || name === DESTINATION_GUARD_CALL) && owner !== null) {
+				if ((name === GUARD_CALL || name === destinationGuard) && owner !== null) {
 					const existing = sites.get(key) ?? blankSite(key);
 					const at = node.getStart(source);
 					const bound = !resultIsDiscarded(node);
@@ -261,7 +265,7 @@ export function collectMutatorSites(sourceRoot: string): MutatorSite[] {
 						existing.guardAt = at;
 						existing.guardReturnBound = bound;
 					}
-					if (name === DESTINATION_GUARD_CALL && (existing.destinationGuardAt === null || at < existing.destinationGuardAt)) {
+					if (name === destinationGuard && (existing.destinationGuardAt === null || at < existing.destinationGuardAt)) {
 						existing.destinationGuardAt = at;
 						existing.destinationReturnBound = bound;
 					}
