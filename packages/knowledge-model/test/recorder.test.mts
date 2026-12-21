@@ -253,6 +253,7 @@ void test("the recorder refuses an unresolvable subject or an uncalibrated self-
   const raftId = await seedTopic(logs, "Raft", [], "distributed-systems");
   await seedTopic(logs, "Replicated logs", ["raft"], null);
   const before = await logs.read();
+  const raftTerm: RecordedSubject = {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"};
   const refusals: readonly {readonly name: string; readonly statement: KnowledgeStatement; readonly code: string}[] = [
     {name: "a name two topics share", statement: statement({subject: {kind: "topic", topic: {name: "RAFT"}}}), code: "ambiguous-topic"},
     {
@@ -260,33 +261,10 @@ void test("the recorder refuses an unresolvable subject or an uncalibrated self-
       statement: statement({subject: {kind: "topic", topic: {corpusSlug: "distributed-systems", name: "Replicated logs"}}}),
       code: "conflicting-topic-identity",
     },
-    {
-      name: "a lowering on a topic the store lacks",
-      statement: statement({event: "level-lowered", level: "encountered"}),
-      code: "unknown-topic",
-    },
-    {
-      name: "a new topic the operator did not confirm",
-      statement: statement({subject: {kind: "topic", topic: {name: "Gossip"}}}),
-      code: "new-topic-unconfirmed",
-    },
-    {
-      name: "a lowering on a term the topic lacks",
-      statement: statement({
-        subject: {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"},
-        event: "level-lowered",
-        level: "new",
-      }),
-      code: "unknown-term",
-    },
-    {
-      name: "a term attestation on an uncalibrated topic",
-      statement: statement({
-        subject: {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"},
-        level: "follows",
-      }),
-      code: "attestation-topic-uncalibrated",
-    },
+    {name: "a lowering on a topic the store lacks", statement: statement({event: "level-lowered", level: "encountered"}), code: "unknown-topic"},
+    {name: "a new topic the operator did not confirm", statement: statement({subject: {kind: "topic", topic: {name: "Gossip"}}}), code: "new-topic-unconfirmed"},
+    {name: "a lowering on a term the topic lacks", statement: statement({subject: raftTerm, event: "level-lowered", level: "new"}), code: "unknown-term"},
+    {name: "a term attestation on an uncalibrated topic", statement: statement({subject: raftTerm, level: "follows"}), code: "attestation-topic-uncalibrated"},
     {
       name: "a lowering on an uncalibrated topic",
       statement: statement({subject: {kind: "topic", topic: {topicId: raftId}}, event: "level-lowered", level: "new"}),
