@@ -2,7 +2,8 @@
 // DIAGNOSTIC ONLY (CAI-6255): removed before the fix is final.
 // usage: node diag-6255.mts defender | owner | bench <label> | files <packageDir> <test file>... | probe <packageDir> <test file> [name pattern]
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -60,6 +61,16 @@ function processTree(rootPid: number): string {
   return powershell(`$all = Get-CimInstance Win32_Process; $ids = @(${rootPid}); $more = $true; while ($more) { $next = @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }); if ($next.Count -eq 0) { $more = $false } else { $ids += $next } }; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { '{0} {1} parent={2} {3}' -f $_.ProcessId, $_.Name, $_.ParentProcessId, ([string]$_.CommandLine).Substring(0, [Math]::Min(300, ([string]$_.CommandLine).Length)) }`);
 }
 
+// Each Cairn script starts with "# cairn-operation: <name>", so a stuck script.ps1 names the operation a case waits on.
+function treeWithOperations(rootPid: number): string {
+  const tree = processTree(rootPid);
+  const operations = [...tree.matchAll(/-File (\S+script\.ps1)/gu)].map(([, path]) => {
+    try { return `  ${path}: ${readFileSync(path!, "utf8").split(/\r?\n/u).slice(0, 3).join(" | ").slice(0, 300)}`; }
+    catch (error) { return `  ${path}: unreadable ${String(error).slice(0, 80)}`; }
+  });
+  return [tree, ...operations].join("\n");
+}
+
 function testArguments(file: string, pattern: string | undefined): string[] {
   return ["--import", "../../scripts/test-process-guard.mts", "--experimental-test-module-mocks", "--test", "--test-reporter=spec", "--test-concurrency=1", "--test-timeout=60000",
     ...(pattern ? ["--test-name-pattern", pattern] : []), file];
@@ -72,9 +83,9 @@ async function probeElevated(packageDirectory: string, file: string, pattern: st
   const child = spawn(process.execPath, testArguments(file, pattern), { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   child.stdout.on("data", (chunk: Buffer) => process.stdout.write(chunk));
   child.stderr.on("data", (chunk: Buffer) => process.stdout.write(chunk));
-  const watchdog = setTimeout(() => { console.log(`DIAG tree at 45s ${file}:\n${processTree(child.pid ?? 0)}`); }, 45_000);
+  const watchdogs = [5, 20, 45].map((seconds) => setTimeout(() => { console.log(`DIAG tree at ${String(seconds)}s ${file}:\n${treeWithOperations(child.pid ?? 0)}`); }, seconds * 1_000));
   const code = await new Promise<number | null>((done) => child.on("close", done));
-  clearTimeout(watchdog);
+  for (const watchdog of watchdogs) clearTimeout(watchdog);
   console.log(`DIAG elevated ${packageDirectory}/${file} pattern=${String(pattern)} exit=${String(code)} ms=${(performance.now() - started).toFixed(0)}`);
 }
 
@@ -154,6 +165,8 @@ async function timing(): Promise<void> {
     "'translate=' + (Measure-Command { $null = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]) }).TotalMilliseconds",
   ].join("; ");
   console.log(`DIAG measure: ${powershell(measure)}`);
+  await timed("powershell Get-WinEvent boot event", () => powershell("$null = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; ID=12} -MaxEvents 1"));
+  await timed("readWindowsBootIdentity in a fresh process", () => spawnSync(process.execPath, ["--input-type=module", "-e", `import { readWindowsBootIdentity } from ${JSON.stringify(pathToFileURL(join(root, "packages/host-service/src/windows-powershell.ts")).href)}; console.log(readWindowsBootIdentity());`], { encoding: "utf8", windowsHide: true }));
   for (const round of [1, 2, 3]) await timed(`privateTempDirectory ${round}`, () => privateTempDirectory(join(tmpdir(), "diag-6255-ptd-")));
   for (const round of [1, 2]) await timed(`secureWindowsDirectories new ${round}`, () => secureWindowsDirectories([join(scratch, `secured-${round}`)]));
   for (const round of [1, 2]) await timed(`native helper start and one inspect ${round}`, () => withNativeFileHelper(() => inspectNativeFile(scratch, "directory")));
@@ -184,6 +197,9 @@ if (mode === "defender") {
   await timing();
 } else if (mode === "owner") {
   await ownerProbe().catch((error: unknown) => { console.log(`DIAG owner probe failed: ${String(error)}`); });
+} else if (mode === "probe1") {
+  const [packageDirectory, file, pattern] = rest;
+  await probeElevated(packageDirectory!, file!, pattern);
 } else if (mode === "probe") {
   const [packageDirectory, file, pattern] = rest;
   await probeElevated(packageDirectory!, file!, pattern);
