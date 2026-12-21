@@ -65,6 +65,9 @@ records stamped `calibrationEra: true` unless an explicit diagnostic read reques
 A calibrated topic whose exit observation is absent from an intact log SHALL return `NO_DATA`
 with reason `exit-observation-missing`. This applies to both attestation and placement-floor exits
 and is distinct from the uncalibrated-topic reason.
+The exit observation is the first eligible topic-level observation in log order at or after the
+transition's `at`: `attested` for an attestation exit, or a confirmed placement floor for a
+placement-floor exit.
 
 Calibration control is a separate fact, not a derived level and not a reinterpretation of observation
 stamps. A transition that later makes a topic calibrated MUST NOT unsuppress or otherwise change the
@@ -136,6 +139,7 @@ multiple turns or observations.
 #### Scenario: Two contexts define unprompted fluency
 - **WHEN** the same subject has eligible `unprompted-reasoning` observations with `follows` floors in
   two distinct contexts (different `kind` and `reference` pairs)
+- **AND** both observations come later in log order than any eligible lowering of that subject
 - **THEN** the derived level is `fluent`
 - **AND** the fold selects no winner between those observations because both are supporting evidence
 
@@ -148,6 +152,7 @@ multiple turns or observations.
 #### Scenario: One attestation can reach fluent
 - **WHEN** one eligible confirmed `attested` observation carries the `fluent` floor after its topic's
   calibration transition
+- **AND** the attestation comes later in log order than any eligible lowering of that subject
 - **THEN** the derived subject level is `fluent`
 
 #### Scenario: Prompted elaboration stops at follows
@@ -269,7 +274,7 @@ lowering still keeps the term below its topic.
 
 #### Scenario: A lowered term stays below its topic
 - **WHEN** a term inherits `fluent` and a confirmed `level-lowered` sets its ceiling to `follows`
-- **THEN** it reads `follows` from its own evidence
+- **THEN** it reads the lowered level, `follows`
 - **AND** eligible evidence later in log order that raises the term to `fluent` restores the usual inheritance rule
 
 #### Scenario: A tombstone retracts a term lowering
@@ -376,6 +381,10 @@ retraction and rule revision, not an admissible event that evidences regression.
 - **WHEN** a later observation carries a lower `SubjectLevel` than an earlier higher floor
 - **THEN** the derived level remains the highest compatible demonstrated floor
 - **AND** both observations remain readable
+
+#### Scenario: A ceiling alone supplies no floor
+- **WHEN** `level-lowered` is recorded for a subject with neither its own level nor an inherited level
+- **THEN** the read gains no measured floor from it
 
 #### Scenario: Retrievability changes separately
 - **WHEN** an old observation causes retrievability to become low

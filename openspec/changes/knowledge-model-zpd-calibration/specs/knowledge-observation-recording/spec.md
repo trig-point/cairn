@@ -28,7 +28,7 @@ identity parser does not have to understand observation events.
 ### Requirement: Observable event labels are closed claims
 Every observation MUST name one value from the closed `ObservableEvent` set: the operator answered a question,
 the operator corrected the assistant or another model, the operator asked what a term meant, the operator authored the artifact
-under discussion, the operator attested his own level, the operator applied the subject in unprompted reasoning, or the operator
+under discussion, the operator attested his own level, the operator applied the subject in unprompted reasoning, the operator
 elaborated after a prompt, or the operator explicitly lowered his level. The assistant's own assessment that the operator displayed competence is NOT an
 admissible event.
 
@@ -67,7 +67,7 @@ union is erased at runtime.
 - **AND** no observation is appended against the topic itself
 
 #### Scenario: The operator attests his own level
-- **WHEN** the operator states his level for a subject in a conversation and confirms the proposed observation
+- **WHEN** the operator states his level for a topic in a conversation and confirms the proposed observation
 - **THEN** an observation is appended with the `attested` event and `self-report` source kind
 - **AND** a topic-level attestation exits calibration when its topic is still uncalibrated
 
@@ -219,7 +219,7 @@ it is not the subject's current estimate.
 - **AND** it is not coerced to `new`, `encountered`, `follows`, or `fluent`
 
 #### Scenario: Evidence states a floor
-- **WHEN** a confirmed event is recorded with an `observedLevel`
+- **WHEN** a confirmed subject-level event other than `level-lowered` is recorded with an `observedLevel`
 - **THEN** that field records the floor the event demonstrates
 - **AND** it is not read as the subject's current state
 
