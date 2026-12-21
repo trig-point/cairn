@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -59,6 +60,9 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
+    const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+    const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
+    assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts")]);
     await capture(page, "part-details");
 
     await page.reload({ waitUntil: "load" });

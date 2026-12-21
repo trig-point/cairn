@@ -16,6 +16,18 @@ export interface ArchitectureMapProps {
 
 const kindText = (box: Box) => box.kind.replace("-", " ");
 
+function CodeLinks({ pointers }: { readonly pointers: Box["pointers"] }): React.JSX.Element {
+  return (
+    <ul className="m-0 grid list-none gap-1 p-0">
+      {pointers.map((pointer) => (
+        <li key={`${pointer.path} ${pointer.symbol}`} className="min-w-0 break-words">
+          <a href={`${GITHUB_MAIN}${pointer.path}`} target="_blank" rel="noreferrer" title={pointer.symbol}>{pointer.path}</a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ConnectionList({ title, rows }: { readonly title: string; readonly rows: readonly ListedConnection[] }): React.JSX.Element | null {
   if (rows.length === 0) return null;
   return (
@@ -26,6 +38,7 @@ function ConnectionList({ title, rows }: { readonly title: string; readonly rows
           <li key={connection.id}>
             <div>{from.name} → {to.name} <span className="text-ink-2">({connection.kind})</span></div>
             <div className="text-ink-2">{connection.label}</div>
+            <CodeLinks pointers={connection.pointers} />
           </li>
         ))}
       </ul>
@@ -45,13 +58,7 @@ function Details({ model, box }: { readonly model: ArchitectureModel; readonly b
       <ConnectionList title="In" rows={incoming} />
       <section aria-label="Code" className="grid gap-1">
         <h3 className="m-0 text-step-0 font-semibold">Code</h3>
-        <ul className="m-0 grid list-none gap-1 p-0">
-          {box.pointers.map((pointer) => (
-            <li key={`${pointer.path} ${pointer.symbol}`} className="min-w-0 break-words">
-              <a href={`${GITHUB_MAIN}${pointer.path}`} target="_blank" rel="noreferrer" title={pointer.symbol}>{pointer.path}</a>
-            </li>
-          ))}
-        </ul>
+        <CodeLinks pointers={box.pointers} />
       </section>
     </aside>
   );

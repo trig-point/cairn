@@ -36,7 +36,8 @@ function ancestry(model: ArchitectureModel, box: Box): Box[] {
 /** Boxes that can stand for a connection end on a level: the level's children, and the siblings of the level and of each box above it. */
 function standIns(model: ArchitectureModel, level: Box | null): Set<string> {
   const ids = new Set(childrenOf(model, null).map((box) => box.id));
-  for (const open of level === null ? [] : ancestry(model, level)) {
+  // Top down, so a deeper open box is removed after its parent adds it back as a child.
+  for (const open of level === null ? [] : ancestry(model, level).reverse()) {
     ids.delete(open.id);
     for (const child of childrenOf(model, open.id)) ids.add(child.id);
   }
@@ -76,7 +77,10 @@ export function searchOf(view: ArchitectureView): ArchitectureSearch {
   return { ...(view.level === null ? {} : { level: view.level.id }), ...(view.selected === null ? {} : { box: view.selected.id }) };
 }
 
-/** Keeps only the two string keys the page reads. */
+/**
+ * Types the route search as two optional strings. TanStack merges the root route's raw search over
+ * this result, so it does not gate the URL; viewOf is the check that falls back.
+ */
 export function validateArchitectureSearch(search: Record<string, unknown>): ArchitectureSearch {
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
   const level = text(search.level);

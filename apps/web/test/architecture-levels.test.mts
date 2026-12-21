@@ -48,6 +48,18 @@ void test("connections on the same pair of boxes, either way round, are drawn as
   assert.deepEqual(lines.filter((line) => [line.source, line.target].sort().join(" ") === "sidecar web").map((line) => line.id), ["web-server"]);
 });
 
+void test("a connection between two outside boxes is not drawn on the sidecar level", () => {
+  const withOutsideLine = { ...MODEL, connections: [...MODEL.connections, link("web-connector", "web", "connector")] };
+  const pairs = drawLevel(withOutsideLine, levelOf("sidecar")).lines.map((line) => `${line.source}>${line.target}`);
+  assert.deepEqual(pairs, drawn("sidecar").pairs);
+});
+
+void test("the open level's own box never stands in for a connection end", () => {
+  const toOpenBox = { ...MODEL, connections: [link("feed-sidecar", "sidecar-feed", "sidecar")] };
+  const level = drawLevel(toOpenBox, levelOf("sidecar"));
+  assert.deepEqual({ boxes: level.boxes.map((entry) => entry.id), lines: level.lines }, { boxes: ["sidecar-server", "sidecar-feed"], lines: [] });
+});
+
 void test("an unknown level or a box not drawn on the level falls back to the system level with nothing selected", () => {
   const system = { level: null, selected: null };
   assert.deepEqual(viewOf(MODEL, { level: "gone" }), system);
