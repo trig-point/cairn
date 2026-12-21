@@ -79,7 +79,7 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, refit, posi
   const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, preset), [nodes, edges, positions, preset]);
   const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
   // React Flow applies this once the pane has a size; a focused node is framed alone at the preset's reading zoom.
-  const fit = useMemo((): FitViewOptions => (focusId !== undefined && positions.has(focusId)
+  const fit = useMemo((): FitViewOptions<CardNode> => (focusId !== undefined && positions.has(focusId)
     ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
     : { padding: preset.fitPadding }), [focusId, positions, preset]);
   const flow = useRef<ReactFlowInstance<CardNode, Edge> | null>(null);
