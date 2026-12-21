@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { runGuidedSetup, setupPrompt } from "../ci/aws-windows-install-setup.mts";
 import { GITHUB_API_ORIGIN, GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 const account = "1234".repeat(3);
-const stack = "cairn-windows-install", document = "CairnWindowsInstallRunner", repo = "trig-point/cairn";
+const stack = "cairn-windows-install", document = "CairnWindowsInstallRunner", repo = "trig-point/cairn-install-ops";
 const subnet = "subnet-abcd1234", vpc = "vpc-abcd1234";
 const prefix = "CAIRN_AWS_WINDOWS_";
 const role = prefix + "INSTALL_ROLE_ARN", key = prefix + "RUNNER_APP_PRIVATE_KEY";
@@ -104,7 +104,7 @@ function fixture() {
       case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
         Principal: { Federated: "arn:aws:iam::" + account + ":oidc-provider/token.actions.githubusercontent.com" }, Condition: { StringEquals: {
         "token.actions.githubusercontent.com:aud": GITHUB_AWS_OIDC_AUDIENCE,
-        "token.actions.githubusercontent.com:sub": "repo:trig-point@7/cairn@31:ref:refs/heads/main" } } }] } } };
+        "token.actions.githubusercontent.com:sub": "repo:trig-point@7/cairn-install-ops@31:ref:refs/heads/main" } } }] } } };
       case "iam simulate-principal-policy": return { EvaluationResults: [{ EvalDecision: evaluate(args) }] };
       case "ssm describe-document":
         if (state.document) return { Document: { Name: document, DocumentVersion: state.document, Status: state.creating-- > 0 ? "Creating" : "Active" } };
@@ -182,6 +182,8 @@ void test("walks setup in order without printing the account or private key", as
   const { iss, iat, exp } = JSON.parse(Buffer.from(claims!, "base64url").toString()) as { iss: string; iat: number; exp: number };
   assert.deepEqual([iss, exp - iat], ["89", 120]);
   assert.equal(fake.lines.at(-1), "Route prerequisites ready.");
+  assert.ok(["Install it on cairn-install-ops only and save a private key locally.", "Only cairn-install-ops is selected.",
+    "Give cairn-install-ops access to the group."].every(line => fake.lines.includes(line)));
 });
 void test("create-stack carries the repository and owner IDs read from GitHub", async () => {
   const fake = fixture();

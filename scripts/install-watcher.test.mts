@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { findInstallRun, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
-import { runInstallTick, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
+import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
+import { RELEASE_DOWNLOADS } from "./archive-names.mts";
 const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
 const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
@@ -186,5 +188,37 @@ void test("the slot build stays on trig-point/cairn while Install runs come from
   } finally {
     if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
     else process.env.CAIRN_INSTALL_REPOSITORY = saved;
+  }
+});
+
+void test("the watcher's build check follows one release redirect to a GitHub asset host and refuses any other", async () => {
+  const keys = ["build-x/cairn-x.tar.gz", "build-x/cairn-x.tar.gz.sha256"], host = "https://localhost/downloads";
+  const asset = `https://${RELEASE_ASSET_HOSTS[0]!}/signed`;
+  const reply = (status: number, location?: string) => new Response(null, { status, headers: location ? { location } : {} });
+  const check = async (downloads: string, answer: (url: string) => Response) => {
+    const asked: string[] = [];
+    const outcome = await unpublishedBuildFile(downloads, keys, new AbortController().signal, "n1", input => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      asked.push(url);
+      return Promise.resolve(answer(url));
+    }).then(resolved => ({ resolved }), (error: unknown) => ({ rejected: (error as Error).message }));
+    return { ...outcome, asked };
+  };
+  const toAsset = (url: string) => url === asset ? reply(200) : reply(302, asset);
+  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: keys.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  // A 404 is a build not published yet; any other status is unreadable evidence, so it rejects.
+  assert.deepEqual(await check(host, () => reply(404)),
+    { resolved: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+  assert.deepEqual(await check(host, () => reply(500)),
+    { rejected: `Install build is not published: ${host}/${keys[0]} (HTTP 500)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+  const refused: [string, string, (url: string) => Response, RegExp][] = [
+    ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://localhost/signed"), /redirect refused/u],
+    ["plain HTTP", RELEASE_DOWNLOADS, () => reply(302, asset.replace("https:", "http:")), /redirect refused/u],
+    ["a downloads host redirect", host, toAsset, /redirect refused/u],
+    ["a second redirect", RELEASE_DOWNLOADS, () => reply(302, asset), /redirected twice/u],
+  ];
+  for (const [name, downloads, answer, message] of refused) {
+    const outcome = await check(downloads, answer);
+    assert.match("rejected" in outcome ? outcome.rejected : "resolved", message, name);
   }
 });

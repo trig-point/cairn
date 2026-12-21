@@ -356,7 +356,7 @@ export function readTargetArchive(target: string, api = gh): { asset: Asset } | 
   } catch (error) {
     const message = errorMessage(error);
     if (error instanceof UnavailableArchive || message.includes("(HTTP 404)")) {
-      return { problem: `build-${target} has no release archive. Pick one of the newest ${String(KEEP_NEWEST)} builds or a build pinned by a nightly run.` };
+      return { problem: `build-${target} has no release archive. Pick one of the newest ${String(KEEP_NEWEST)} builds.` };
     }
     return { problem: `Cannot verify build-${target}: ${message}` };
   }

@@ -70,6 +70,7 @@
       "project": [
         ".githooks/**/*.mts",
         "ci/install-stage-artifacts.mts",
+        "ci/install-repository.mts",
         "ci/install-watch-evidence.mts",
         "scripts/**/*.mts",
         "site/page-deploy/*.mts"
