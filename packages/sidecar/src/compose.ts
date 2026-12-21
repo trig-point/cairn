@@ -20,7 +20,7 @@ import { GeminiGatewayCapabilities } from "./connector-uplink/gemini-gateway-cap
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -123,11 +123,14 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
+import { createGlossary } from "./glossary/index.ts";
+import { codexGlossaryModel } from "./glossary/codex-model.ts";
 import { authoringFolderFor, createConfiguredCorpusReader, type CorpusReaderPort } from "./corpus/index.ts";
 import { CorpusPublicationStore } from "./corpus-publication/store.ts";
 import {
   FeedLeaseRouterController,
   MessageRouter,
+  type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
 import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
@@ -1482,6 +1485,7 @@ export async function composeSidecar(
     paneRecentReader,
     sessionListReader,
     transcriptReader: transcripts.reader,
+    ...composedGlossary(config, cairnStateDirectory, diagnostics),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -2004,6 +2008,16 @@ function createSpawnDirectoryResolver(options: Readonly<{
       return { reason: "invalid" };
     },
   };
+}
+
+/** The glossary reaches a model only through the connector's Codex ingress, so a host without a connector has no glossary. */
+function composedGlossary(
+  config: CairnConfig, cairnStateDirectory: string, diagnostics: (message: unknown) => void,
+): Pick<FeedLeaseRouterControllerOptions, "glossary"> {
+  return config.connector === undefined ? {} : { glossary: createGlossary({
+    model: codexGlossaryModel(join(config.connector.paths.stateRoot, "codex-ingress-port")),
+    cachePath: join(cairnStateDirectory, "glossary-cache.json"), diagnostics,
+  }) };
 }
 
 function laneReservationPolicy(

@@ -30,9 +30,11 @@
     "setImmediate"
   ],
   "serverAuthorityPackages": [
-    "@cairn/sidecar"
+    "@cairn/sidecar",
+    "@cairn/knowledge-model"
   ],
   "serverAuthoritySourcePaths": [
-    "packages/sidecar"
+    "packages/sidecar",
+    "packages/knowledge-model"
   ]
 }

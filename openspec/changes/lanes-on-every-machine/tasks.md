@@ -288,6 +288,8 @@ Lane GitHub access:
   - Standard. Found in the CAI-6306 R1 panel; same file as 4.34, so it waits for it.
 - [ ] 4.37 CAI-6310 A managed cairn lane start's named-parent search refuses at a machine whose feed reopened but whose roster has not arrived (depends on: 4.33)
   - Standard. Split from CAI-6305: the CLI cannot see roster completeness in the plane's current replies, so this needs a reply field that tells an incomplete roster from a completed empty one.
+- [ ] 4.38 CAI-6332 cairn lane start returns as soon as its start watch settles, instead of waiting up to 4 s for the composer to empty (depends on: 4.34)
+  - Standard. Follow-up from the CAI-6306 round 4 panel; same confirm loop as 4.34. Linear: CAI-6306 blocks CAI-6332.
 
 ## 5. Wave 5: after the prompt-handling tickets
 
@@ -492,6 +494,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "4.35", "ticket": "CAI-6308", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.36", "ticket": "CAI-6309", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
     { "task": "4.37", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["4.33"], "complexity": "standard", "gate": "none" },
+    { "task": "4.38", "ticket": "CAI-6332", "noPr": null, "dependsOn": ["4.34"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["1.3", "1.4", "2.1", "2.6", "4.9", "4.10", "4.11", "4.12", "4.13", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5407", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-6216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

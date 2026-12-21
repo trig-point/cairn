@@ -6,7 +6,7 @@ import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, OPERATOR_RULES_PATH, setViewDirectories } from "./approach-view.ts";
 import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
 import { captureSeatOutput, clearEmptyCodexCapture } from "./seat-cli-output.ts";
-import { reviewPreparation, runGatewayReview, runSeatCli, type CliSeatCapture, type CliSeatCommand, type SeatProcessGate, type SignedInReviewResult } from "./seat-cli-process.ts";
+import { reviewPreparation, runGatewayReview, runSeatCli, type CliSeatCapture, type CliSeatCommand, type SeatDrainClock, type SeatProcessGate, type SignedInReviewResult } from "./seat-cli-process.ts";
 import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch, type PatchChunk } from "./seat-snapshot.ts";
@@ -46,6 +46,8 @@ export interface SignedInReviewSeatInput {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly processGate?: SeatProcessGate;
+  /** Test seam: the clock the unwindowed drain waits on; tests step its deadline instead of waiting (CAI-6325). */
+  readonly drainClock?: SeatDrainClock;
   readonly preparationGate?: SeatProcessGate;
   readonly qualificationGate?: SeatProcessGate;
   readonly gateway?: { readonly route: CodexGatewayRoute; readonly roundDirectory: string };
@@ -357,7 +359,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
         marker => { codexStreamReset = marker; });
       const runGateway = () => { launcher.check(); return runGatewayReview(launch, signal, gateway!.gate, capture); };
       const launched = gateway ? await runGateway()
-        : await runLocalSeat({ ...launch, readProcessRows, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
+        : await runLocalSeat({ ...launch, readProcessRows, drainClock: input.drainClock, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
       preserveScratch ||= !launched.canRemoveScratch;
       return { ...launched, received, codexStreamReset };
     };

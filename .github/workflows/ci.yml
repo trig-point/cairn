@@ -703,9 +703,14 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.windows == 'true' }}
     needs: route
     runs-on: windows-latest
-    # Per-PR groups preserve queued checks from other pull requests.
+    # Each shard runs every selected package's share of test files; one shard alone exceeds the step limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    # Per-PR groups preserve queued checks from other pull requests; the shard keeps siblings from queuing.
     concurrency:
-      group: ci-windows-${{ github.event.pull_request.number || github.sha }}
+      group: ci-windows-${{ github.event.pull_request.number || github.sha }}-${{ matrix.shard }}
       cancel-in-progress: false
     timeout-minutes: 150
     env:
@@ -791,7 +796,9 @@ jobs:
         id: build
         run: pnpm turbo run build
 
+      # Typecheck and the touched nightly-only files do not shard, so only the first shard runs them.
       - name: Typecheck by package
+        if: ${{ matrix.shard == 1 }}
         id: typecheck
         timeout-minutes: 30
         env:
@@ -806,12 +813,13 @@ jobs:
         timeout-minutes: 12
         env:
           SELECTION_SCOPE: ${{ steps.selection.outputs.scope }}
+          CAIRN_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           $allowEmpty = @(if ($env:SELECTION_SCOPE -eq 'affected') { '--allow-empty' })
-          node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 7 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
+          node scripts/package-task-report.mts --task test --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --ceiling-minutes 11 --budget-minutes 11 --exclude '@cairn/web' --exclude '@cairn/journeys' @allowEmpty
 
       - name: Test touched nightly-only files
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]' }}
         id: touched_nightly
         timeout-minutes: 45
         env:
@@ -819,7 +827,7 @@ jobs:
         run: node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
 
       - name: Save Turbo build outputs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.turbo_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.turbo_cache.outputs.cache-hit != 'true' && matrix.shard == 1 }}
         uses: actions/cache/save@v4
         with:
           path: .turbo/cache
@@ -829,7 +837,7 @@ jobs:
         id: progress
         if: always()
         env:
-          CAIRN_TOUCHED_NIGHTLY_TESTS: ${{ needs.route.outputs.nightly_touched }}
+          CAIRN_TOUCHED_NIGHTLY_TESTS: ${{ matrix.shard == 1 && needs.route.outputs.nightly_touched || '[]' }}
         run: node scripts/test-file-progress.mts --selection "$env:RUNNER_TEMP\turbo-test-selection.json" --exclude '@cairn/journeys'
 
       - name: Windows results
@@ -841,17 +849,19 @@ jobs:
           TYPECHECK: ${{ steps.typecheck.outcome }}
           TESTS: ${{ steps.tests.outcome }}
           TOUCHED_NIGHTLY: ${{ steps.touched_nightly.outcome }}
-          TOUCHED_NIGHTLY_OK: ${{ steps.touched_nightly.outcome == ((needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]') && 'success' || 'skipped') }}
+          TOUCHED_NIGHTLY_OK: ${{ steps.touched_nightly.outcome == ((matrix.shard == 1 && needs.route.outputs.nightly_touched != '' && needs.route.outputs.nightly_touched != '[]') && 'success' || 'skipped') }}
+          TYPECHECK_OK: ${{ steps.typecheck.outcome == (matrix.shard == 1 && 'success' || 'skipped') }}
           PROGRESS: ${{ steps.progress.outcome }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
-          $line = "Windows: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, typecheck $env:TYPECHECK, tests $env:TESTS, touched nightly-only tests $env:TOUCHED_NIGHTLY, test files $env:PROGRESS"
+          $line = "Windows shard $env:SHARD: install $env:INSTALL, selection $env:SELECTION, build $env:BUILD, typecheck $env:TYPECHECK, tests $env:TESTS, touched nightly-only tests $env:TOUCHED_NIGHTLY, test files $env:PROGRESS"
           $line
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $line
-          if ($env:TOUCHED_NIGHTLY_OK -ne 'true') {
+          if ($env:TOUCHED_NIGHTLY_OK -ne 'true' -or $env:TYPECHECK_OK -ne 'true') {
             "::error title=Windows results::$line"
             exit 1
           }
-          foreach ($outcome in @($env:INSTALL, $env:SELECTION, $env:BUILD, $env:TYPECHECK, $env:TESTS, $env:PROGRESS)) {
+          foreach ($outcome in @($env:INSTALL, $env:SELECTION, $env:BUILD, $env:TESTS, $env:PROGRESS)) {
             if ($outcome -ne 'success') {
               "::error title=Windows results::$line"
               exit 1
