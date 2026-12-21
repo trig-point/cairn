@@ -22,6 +22,7 @@ const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<Card
     <div className="diagram-card" data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="diagram-card-title">{node.label}</div>
+      {node.description === undefined ? null : <p className="diagram-card-description">{node.description}</p>}
       {node.chips === undefined ? null : (
         <div className="diagram-card-chips">
           {node.chips.map((chip) => <span key={`${chip.tone}:${chip.text}`} className="diagram-chip" data-tone={chip.tone} title={chip.title}>{chip.text}</span>)}

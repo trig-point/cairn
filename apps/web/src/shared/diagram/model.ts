@@ -47,6 +47,8 @@ type ChipTone = "neutral" | "info" | "success" | "warning" | "critical";
 export type DiagramNode = {
   readonly id: string;
   readonly label: string;
+  /** Drawn under the title and clamped to two lines, so a preset that shows it needs a taller nodeHeight. */
+  readonly description?: string;
   readonly ariaLabel: string;
   readonly column?: number;
   readonly kind?: "card" | "group";
