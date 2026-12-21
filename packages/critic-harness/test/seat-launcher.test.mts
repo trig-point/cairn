@@ -24,12 +24,12 @@ import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } 
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
-import { createCredentialDirectory, credentialOwnerRoot, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { createCredentialDirectory, credentialOwnerRoot, judgeHandoffRoute, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS } from "../src/seat-credential.ts";
+import { credentialEndpoint, HANDOFF_LIFETIME_MS } from "../src/seat-credential.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
@@ -151,6 +151,29 @@ void test("judge handoff rejects a substituted root or descriptor", {
   renameSync(directory, join(root, "original"));
   renameSync(replacement, directory);
   assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, reference), { message: "Judge credential reference changed" });
+});
+
+void test("a judge handoff takes exactly one route whose endpoint passed its pin, Google included", () => {
+  const google = { endpoint: credentialEndpoint("direct", "https://generativelanguage.googleapis.com/v1beta/openai") };
+  assert.equal(judgeHandoffRoute(new Map([["direct", google]])), google);
+  for (const routes of [new Map([["direct", google], ["openrouter", google]] as const), new Map([["direct", null]] as const), new Map()]) {
+    assert.throws(() => judgeHandoffRoute(routes), { message: "Judge handoff requires one paid route" });
+  }
+});
+
+void test("the judge consumer accepts a Google handoff at the pinned endpoint and refuses any other Google endpoint", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  const stateRoot = mkdtempSync(join(realpathSync(tmpdir()), "judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  for (const [endpoint, accepted] of [["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", true],
+    ["https://example.com/v1beta/openai/chat/completions", false]] as const) {
+    const directory = createCredentialDirectory(root);
+    writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
+    if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)), { message: "Invalid seat provider URL" });
+  }
 });
 
 void test("approach stream requires a complete reply from the pinned model within its byte limit", () => {

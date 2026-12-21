@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { loadConfig } from "@cairn/contract/config";
 import { JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import {
-  createCredentialDirectory, credentialOwnerRoot, credentialToken, prepareOwnerCredential, sweepOwnerCredentials,
+  createCredentialDirectory, credentialOwnerRoot, credentialToken, judgeHandoffRoute, prepareOwnerCredential, sweepOwnerCredentials,
 } from "./credential-owner-files.ts";
 import { readFleetCredential, withFleetCredentialDirectory } from "./fleet-credential-source.ts";
 import { credentialEndpoint, directoryStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, type CredentialKind } from "./seat-credential.ts";
@@ -193,9 +193,7 @@ function routeCredential(kind: CredentialKind, environment: NodeJS.ProcessEnv, t
 }
 
 async function judgeStateRoot(routes: ReadonlyMap<CredentialKind, OwnerRoute | null>, environment: NodeJS.ProcessEnv): Promise<string> {
-  if (routes.size !== 1 || routes.has("direct") || !routes.values().next().value) {
-    throw new Error("Judge handoff requires one paid route");
-  }
+  judgeHandoffRoute(routes);
   const stateRoot = (await loadConfig({ environment })).connector?.paths.stateRoot;
   if (stateRoot === undefined) throw new Error("Judge connector is not configured");
   return stateRoot;

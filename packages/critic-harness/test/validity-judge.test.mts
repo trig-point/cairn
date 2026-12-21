@@ -359,3 +359,58 @@ void test("scores one finding at a time and stops on the first failed score", as
     assert.match(calls[1]!, /"id": "second"/u);
   }
 });
+
+const googleModel = "gemini-4-helium";
+const googleBase = "https://generativelanguage.googleapis.com/v1beta/openai";
+const googleCost = 0.000048225;
+
+function googleEnvironment(context: TestContext, billing: string, pool = "dollars") {
+  const directory = mkdtempSync(join(tmpdir(), "judge-registry-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "models.env");
+  writeFileSync(path, [`MODEL_JUDGE=${googleModel}`, "EFFORT_JUDGE=medium", `POOL_JUDGE=${pool}`, "BUDGET_JUDGE=0.1"].join("\n"));
+  return { MODELS_ENV: path, CRITIC_BILLING: billing,
+    CAIRN_REVIEW_GOOGLE_BASE_URL: googleBase, CAIRN_REVIEW_GOOGLE_HEADER_FILE: join(directory, "fixture-header") };
+}
+
+void test("the Google judge model scores over the direct Google route on the dollars pool at its own rate", { skip: judgeScoringSkip }, async context => {
+  for (const billing of ["", "personal"]) {
+    const round = resolveFixture(googleEnvironment(context, billing), route => {
+      assert.deepEqual({ kind: route.kind, baseUrl: route.baseUrl }, { kind: "direct", baseUrl: googleBase });
+      return request => {
+        if (typeof request.body !== "string") assert.fail("Judge request did not send JSON text");
+        assert.deepEqual(JSON.parse(request.body), { model: googleModel, messages: [{ role: "user", content: "evidence" }],
+          max_tokens: 2048, reasoning_effort: "medium", response_format: { type: "json_object" }, temperature: 0 });
+        return Promise.resolve(Response.json({ model: googleModel, choices: [{ message: { content: scoreContent } }], usage: billedUsage }));
+      };
+    });
+    assert.deepEqual(round.identity, { model: googleModel, effort: "medium", pool: "dollars" });
+    assert.deepEqual(await round.scorer.score("evidence", round.identity), { content: scoreContent, usage: normalizedUsage,
+      costUsd: googleCost, rateCardId: "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-4-helium",
+      costUnavailable: null });
+  }
+});
+
+void test("the Google judge refuses work billing, another pool and an unconfigured or unpinned Google route", { skip: judgeScoringSkip }, context => {
+  const neverOpen = () => assert.fail("Unexpected provider route");
+  assert.throws(() => resolveFixture(googleEnvironment(context, "work"), neverOpen),
+    (error: unknown) => error instanceof SeatRouteUnavailable && /CRITIC_BILLING=work/u.test(error.message));
+  assert.throws(() => resolveFixture(googleEnvironment(context, "", "gateway-budget"), neverOpen),
+    (error: unknown) => error instanceof SeatRouteUnavailable && /requires POOL_JUDGE=dollars/u.test(error.message));
+  const environment = googleEnvironment(context, "");
+  assert.throws(() => resolveFixture({ ...environment, CAIRN_REVIEW_GOOGLE_HEADER_FILE: "" }, neverOpen),
+    (error: unknown) => error instanceof SeatRouteUnavailable && /handoff is unavailable/u.test(error.message));
+  assert.throws(() => resolveJudgeScorer({ environment: { ...environment, CAIRN_REVIEW_GOOGLE_BASE_URL: "https://example.com/v1beta/openai" },
+    signal: new AbortController().signal }), (error: unknown) => error instanceof SeatRouteUnavailable &&
+      /does not match the configured route/u.test(error.message));
+});
+
+void test("a Google judge reply from another model or naming none is refused after its cost is counted", { skip: judgeScoringSkip }, async context => {
+  for (const [model, named] of [["gemini-4-hydrogen", "gemini-4-hydrogen"], [undefined, "an unnamed model"]] as const) {
+    const round = resolveFixture(googleEnvironment(context, ""), () => () =>
+      Promise.resolve(Response.json({ model, choices: [{ message: { content: scoreContent } }], usage: billedUsage })));
+    await assert.rejects(round.scorer.score("evidence", round.identity), (error: unknown) => error instanceof InvalidScorerOutputError &&
+      error.message === `Judge reply came from ${named}, not ${googleModel}`);
+    assert.equal(round.readCost().ratedCostUsd, googleCost);
+  }
+});

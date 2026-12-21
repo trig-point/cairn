@@ -11,6 +11,13 @@ import {
   type CredentialReceipt, verifyPrivateAccess,
 } from "./seat-credential.ts";
 
+/** A judge handoff carries exactly one route whose endpoint passed its pin: the gateway, OpenRouter or Google. */
+export function judgeHandoffRoute<Route>(routes: ReadonlyMap<CredentialKind, Route | null>): Route {
+  const [route] = routes.values();
+  if (routes.size !== 1 || !route) throw new Error("Judge handoff requires one paid route");
+  return route;
+}
+
 export function credentialToken(value: string | undefined): string | undefined {
   return value && value.length <= MAX_TOKEN_BYTES && /^[A-Za-z0-9._~+/-]+=*$/u.test(value) ? value : undefined;
 }

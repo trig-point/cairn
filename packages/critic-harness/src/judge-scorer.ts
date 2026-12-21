@@ -1,5 +1,6 @@
 import { resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
 import { budgetDifference, priceJudgeUsage, unitsToDollars, type JudgeUsage } from "./judge-pricing.ts";
+import { servedModelIdentity } from "./core/usage.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
 import { InvalidScorerOutputError, type JudgeIdentity, type JudgeModelScorer } from "./validity-judge.ts";
 import type { SeatProcessGate } from "./seat-cli-process.ts";
@@ -47,6 +48,7 @@ export class JudgeTransportError extends Error {
 }
 
 type ProviderEnvelope = {
+  model?: unknown;
   choices?: { message?: { content?: unknown }; finish_reason?: unknown }[];
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; prompt_tokens_details?: unknown };
 };
@@ -84,6 +86,13 @@ async function readEnvelope(response: Response): Promise<ProviderEnvelope> {
     throw new InvalidScorerOutputError("Judge response must be a JSON object");
   }
   return value;
+}
+
+function requireServedModel(envelope: ProviderEnvelope, requiredModel: string): void {
+  const served = servedModelIdentity(envelope.model);
+  if (served === requiredModel) return;
+  const named = served !== undefined && /^[\w.:/-]{1,128}$/u.test(served) ? served : "an unnamed model";
+  throw new InvalidScorerOutputError(`Judge reply came from ${named}, not ${requiredModel}`);
 }
 
 function requestBody(prompt: string, model: string, effort: string): string {
@@ -131,6 +140,8 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
   const route = resolveJudgeRoute(options.environment ?? process.env, tier);
   const request = openJudgeTransport(options, route);
   const personal = identity.pool === "dollars";
+  // Google names the model that answered, so a reply from any other model is refused after it is billed.
+  const requiredModel = route.kind === "direct" ? requestModel : undefined;
   const remaining = budgetDifference(budgetUsd);
   let ratedUnits = 0n;
   let costUnavailable: string | null = null;
@@ -184,6 +195,7 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
         throw error;
       }
       const price = recordUsageCost(usage);
+      if (requiredModel !== undefined) requireServedModel(envelope, requiredModel);
       if (content === undefined) {
         const reason = envelope.choices?.[0]?.finish_reason;
         const finishReason = typeof reason === "string" && /^[a-z0-9_-]{1,64}$/iu.test(reason) ? reason : "unknown";
