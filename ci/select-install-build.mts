@@ -14,7 +14,7 @@ export async function selectBuild(environment: NodeJS.ProcessEnv, request: typeo
   if (!DOWNLOADS_HOST) {
     // A slot or a capture names its build; only an unattended run may take the newest release.
     if (!REQUESTED_BUILD && INSTALL_SLOT) throw new Error(SCHEDULED_REVISION_REQUIRED);
-    if (!REQUESTED_BUILD && (environment.MAC_CAPTURE === "true" || product)) throw new Error(CAPTURE_BUILD_REQUIRED);
+    if (!REQUESTED_BUILD && environment.MAC_CAPTURE === "true") throw new Error(CAPTURE_BUILD_REQUIRED);
     const token = PUBLISHER_TOKEN || environment.GITHUB_TOKEN || undefined;
     const { build } = await selectHostedBuild(REQUESTED_BUILD || undefined, request, GITHUB_API_URL || undefined, token);
     return { build, downloads: RELEASE_DOWNLOADS };

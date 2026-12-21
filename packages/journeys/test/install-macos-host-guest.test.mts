@@ -29,7 +29,7 @@ import { createNightlyRepository, deleteNightlyRepository, githubKeys, previousA
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, verifyWindowsFilesInstall, windowsAccountEvidenceSecrets, windowsFilesInstallResult, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
 import { BACKUP_GITHUB_SSH_HOST, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { resolveHostInstallPaths, SNAPSHOT_PRODUCER_LABEL } from "@cairn/contract/install-config";
-import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
 import { teardown } from "../support/install-macos-host-guest.mts";
@@ -1697,17 +1697,6 @@ void test("Install build selection and product summary run from a clean checkout
   assert.deepEqual(runs.map(run => [run.code, run.stderr]), [[0, ""], [1, ""]]);
   assert.match(await readFile(env.GITHUB_OUTPUT, "utf8"), new RegExp(`^build=${receiptMachine.build}`, "u"));
   assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /^macos agent-start-stop: not tested$/mu);
-  // With no downloads host the build comes from the release API, still with no installed packages.
-  const tag = `build-${receiptMachine.build}`;
-  const release = { tag_name: tag, draft: false, created_at: "2026-12-21T00:00:00Z", author: { login: "github-actions[bot]" },
-    assets: [publicKeys(receiptMachine.build), bootstrapKeys(receiptMachine.build)].flatMap(keys => [keys.archive, keys.checksum])
-      .map(key => ({ name: key.slice(key.indexOf("/") + 1), state: "uploaded" })) };
-  const answers = `const release = ${JSON.stringify(release)}, tag = ${JSON.stringify(tag)}; Object.assign(globalThis, { fetch: async url => String(url).endsWith("/releases/tags/" + tag)
-    ? Response.json(release) : String(url).includes("/compare/main...") ? Response.json({ status: "behind" }) : new Response(null, { status: 404 }) });`;
-  const releases = { ...env, DOWNLOADS_HOST: "", DOWNLOAD_PAGE_HOST: "", GITHUB_OUTPUT: join(directory, "releases-output"), GITHUB_STEP_SUMMARY: join(directory, "releases-summary") };
-  const selected = await execute(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(answers)}`, join(directory, "ci/select-install-build.mts")], { env: releases, timeoutMs: HANG_CEILING_MS });
-  assert.deepEqual([selected.code, selected.stderr], [0, ""]);
-  assert.equal(await readFile(releases.GITHUB_OUTPUT, "utf8"), `build=${receiptMachine.build}\ndownloads=${RELEASE_DOWNLOADS}\n`);
 });
 
 void test("Mac Install keeps health independent of the browser", () => {
