@@ -20,6 +20,7 @@ import { isActionMutation } from "../connector-uplink/machine-authority.ts";
 import type {
   AuthorityOutcome,
   AuthorityCaller,
+  ControlReadiness,
   DispatchedSettlement,
   MachineAuthorityRegistry,
   PaneEvidence,
@@ -29,6 +30,7 @@ import {
   type FenceReadinessTimer,
 } from "../connector-uplink/fence-readiness.ts";
 import {
+  canaryStartBudget,
   dispatchForFailure,
   NOT_DISPATCHED,
   SpawnAdapterFailure,
@@ -210,11 +212,12 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       if (requester.recheckWorkspace !== undefined) await recheckSpawnWorkspace(requester.recheckWorkspace);
       return await this.withCreateTurn(async () => {
         type ReadyCreateOutcome =
-          | Readonly<{ kind: "dispatched"; marker: string; caller: AuthorityCaller; feedGeneration: number; needsReceipt: boolean; outcome: AuthorityOutcome<"workspace.create"> }>
+          | Readonly<{ kind: "dispatched"; marker: string; caller: AuthorityCaller; feedGeneration: number; readiness: ControlReadiness;
+            needsReceipt: boolean; outcome: AuthorityOutcome<"workspace.create"> }>
           | Readonly<{ kind: "retry-fence" }>
           | Readonly<{ kind: "timed-out" }>
           | Readonly<{ kind: "wait-rejected"; error: unknown }>;
-        const readinessDeadline = Deadline.after(this.#callDeadlineMs, this.#fenceReadinessClock);
+        const readinessDeadline = Deadline.after(canaryStartBudget(requester, this.#callDeadlineMs), this.#fenceReadinessClock);
         let sent = false;
         const dispatchWhenReady = () => withCurrentFenceReadiness<ReadyCreateOutcome | Promise<ReadyCreateOutcome>>({
           authority: this.#authority,
@@ -261,7 +264,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                 ...(reservation === undefined ? {} : { attemptId: reservation.id }),
               },
               {
-                deadline: this.callDeadline(), mutation: true, onSent: () => { sent = true; },
+                deadline: Deadline.after(canaryStartBudget(requester, this.#callDeadlineMs), this.#clock), mutation: true, onSent: () => { sent = true; },
                 beforeDispatch: () => {
                   requester.checkPlacement?.();
                   this.requireManagedRoute(nodeId, requester.expectedRoute);
@@ -280,7 +283,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
               },
             );
             if (outcome.kind === "refused") reservation?.createNotSent();
-            return { kind: "dispatched" as const, marker, caller, feedGeneration, outcome,
+            return { kind: "dispatched" as const, marker, caller, feedGeneration, readiness, outcome,
               needsReceipt: profile != null };
           },
           onTimedOut: () => ({ kind: "timed-out" }),
@@ -309,6 +312,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         if (result.provenance === "bound" && settlement.outcome === "refused") {
           throwKnownCreateRefusal(settlement.reason, dispatch, requester);
         }
+        throwCanaryCreateRefusal(requester, settlement, dispatch, readyOutcome.readiness, () => this.#authority.controlReadiness(nodeId));
         if (result.settlement.outcome !== "ok" || result.provenance !== "bound") {
           this.retainOrphan(nodeId, marker, undefined, creationFailure(result));
           throw new SpawnAdapterFailure(
@@ -786,7 +790,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       ? await withCurrentFenceReadiness({
         authority: this.#authority,
         nodeId: entry.nodeId,
-        deadline: closing ? deadline : Deadline.after(this.#callDeadlineMs, this.#fenceReadinessClock),
+        deadline: closing ? deadline : Deadline.after(
+          requester === undefined ? this.#callDeadlineMs : canaryStartBudget(requester, this.#callDeadlineMs), this.#fenceReadinessClock),
         timer: closing ? this.#timer : this.#fenceReadinessTimer,
         runReady,
         onTimedOut: () => {
@@ -797,7 +802,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         },
       })
       : runReady();
-    let settlement = await this.settleDispatch(entry, action, outcome, () => sent);
+    let settlement = await this.settleDispatch(entry, action, outcome, () => sent, requester);
     if ((action === "pane.readiness" || action === "pane.occupancy") && staleFenceReply(settlement)) {
       const retry = await withCurrentFenceReadiness({
         authority: this.#authority, nodeId: entry.nodeId, deadline, timer: this.#fenceReadinessTimer,
@@ -805,17 +810,18 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         onTimedOut: () => undefined,
         onWaitRejected: () => undefined,
       });
-      if (retry !== undefined) settlement = await this.settleDispatch(entry, action, retry, () => sent);
+      if (retry !== undefined) settlement = await this.settleDispatch(entry, action, retry, () => sent, requester);
     }
     return settlement;
   }
 
   private async settleDispatch<TAction extends UplinkActionName>(
-    entry: RemoteEntry, action: TAction, outcome: AuthorityOutcome<TAction>, sent: () => boolean,
+    entry: RemoteEntry, action: TAction, outcome: AuthorityOutcome<TAction>, sent: () => boolean, requester?: SpawnRequester,
   ) {
     if (outcome.kind === "refused") {
       throw new SpawnAdapterFailure(`${action} refused: ${outcome.reason}`,
-        { dispatch: "not dispatched", ...(outcome.reason === "source-held" ? { agentPresent: false } : {}) });
+        { dispatch: "not dispatched", ...(requester === undefined ? {} : startOnlyCode(requester, outcome.reason)),
+          ...(outcome.reason === "source-held" ? { agentPresent: false } : {}) });
     }
     const { settlement } = await outcome.settled;
     const dispatch = dispatchDetail(settlement, sent());
@@ -1192,6 +1198,17 @@ function dispatchDetail(settlement: DispatchedSettlement<UplinkActionName>, sent
 function actionRefusalCode(reason: unknown): string | undefined {
   return typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string"
     ? reason.code : undefined;
+}
+
+function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: DispatchedSettlement<"workspace.create">, dispatch: string,
+  before: ControlReadiness, readCurrent: () => ControlReadiness): void {
+  if (requester.startOnly === undefined || settlement.cause !== "reply" || (settlement.outcome !== "refused" && settlement.outcome !== "unsupported")) return;
+  const after = readCurrent();
+  if (before.leg !== after.leg || before.daemonGeneration !== after.daemonGeneration) return;
+  const code = actionRefusalCode(settlement.reason);
+  if (code !== undefined && ["internal", "not-connected", "transport-failed", "unsupported-action", "stale-fence"].includes(code)) {
+    throw new SpawnAdapterFailure(`workspace.create refused: ${code}`, { code, dispatch, agentPresent: false });
+  }
 }
 
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {

@@ -269,6 +269,10 @@ export class SpawnRelay {
     const { spawn, canarySpawnRoot } = this.#options;
     if (spawn.handleStartOnly === undefined || canarySpawnRoot === undefined) return startOnlyFailure("admission", "start-only-unavailable");
     if (source !== frame.nodeId || signal.aborted) return startOnlyFailure("admission", "start-only-local-control-required");
+    const deadline = frame.deadlineAt === undefined ? undefined
+      : performance.now() + Math.min(SPAWN_RELAY_TIMEOUT_MS, frame.deadlineAt - Date.now());
+    const remainingMs = deadline === undefined ? undefined : () => deadline - performance.now();
+    if (remainingMs !== undefined && remainingMs() <= 0) return startOnlyFailure("admission", "canary-timeout");
     const root = resolve(canarySpawnRoot);
     const folder = frame.workingDirectory;
     if (frame.name !== LANE_CANARY_NAME) return startOnlyFailure("workspace", "invalid-canary-name");
@@ -280,7 +284,7 @@ export class SpawnRelay {
     }, {
       ownerId: `node:${source}`, requestId: frame.requestId, isCurrent: () => !signal.aborted,
       profile: null, profileException: "unmanaged", recheckWorkspace: () => checkCanaryFolder(root, folder, false),
-      startOnly: { diagnose: async paneId => (await this.startupReason(frame.nodeId, paneId)).reasonCode },
+      startOnly: { remainingMs, diagnose: async (paneId, budget) => (await this.startupReason(frame.nodeId, paneId, budget)).reasonCode },
     });
   }
   private async startManaged(source: string, frame: Extract<ConnectorAgentSpawnFrame, { placement: unknown }>,
@@ -436,10 +440,10 @@ export class SpawnRelay {
     if (!sent || leaseLost.aborted || answer.type !== "prompt.accepted") return { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered" };
     return { ...facts, outcome: "started" };
   }
-  private async startupReason(nodeId: string, paneId: string): Promise<StartupDiagnosis> {
+  private async startupReason(nodeId: string, paneId: string, budget = STARTUP_READ_BUDGET_MS): Promise<StartupDiagnosis> {
     const observer = this.#options.observer;
-    if (observer === undefined) return { reasonCode: "pane-read-unavailable" };
-    const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(STARTUP_READ_BUDGET_MS);
+    if (observer === undefined || budget <= 0) return { reasonCode: "pane-read-unavailable" };
+    const deadline = (this.#options.timeoutSignal ?? AbortSignal.timeout)(Math.min(STARTUP_READ_BUDGET_MS, Math.floor(budget)));
     let expired = (): void => undefined;
     try {
       // Fixed public fields keep pane contents and read errors out of diagnostics.
