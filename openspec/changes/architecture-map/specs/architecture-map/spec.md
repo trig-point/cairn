@@ -83,7 +83,7 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 
 ### Requirement: The operator can move between levels
 
-Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. A box is opened through its open action (on the box and in the details panel); choosing a box selects it. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes, in either direction, SHALL be drawn as one line that keeps every connection's label. A level SHALL draw only the connections with at least one end on one of its own boxes; a connection between two outside boxes is not drawn. A breadcrumb SHALL return to any coarser level.
+Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. A box is opened through its open action (on the box and in the details panel); choosing a box selects it. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes, in either direction, SHALL be drawn as one line, and each connection's label stays listed in the details panel. A level SHALL draw only the connections with at least one end on one of its own boxes; a connection between two outside boxes is not drawn. A breadcrumb SHALL return to any coarser level.
 
 #### Scenario: Opening the sidecar's parts
 
@@ -101,7 +101,7 @@ Choosing any box SHALL select it. A details panel SHALL show the selected box, o
 
 #### Scenario: Selecting the connector's uplink part
 
-- **WHEN** the operator opens a part of the connector that has no children
+- **WHEN** the operator selects a part of the connector that has no children
 - **THEN** the panel's Connections tab lists that part's connections with labels and links each code pointer to the file on GitHub, and the summary stays above the tabs
 
 #### Scenario: Opening the sidecar's parts from the panel
@@ -130,7 +130,7 @@ The repository, the current level and the selected box SHALL be kept in the page
 
 ### Requirement: Each level is split into named groups of at most 12 boxes
 
-The model SHALL give each level an ordered list of named groups, each listing the ids of its boxes, and each box a Details text of three to five sentences. Every level SHALL be grouped, the system level and each program's parts level included. A group's size is its own boxes plus the distinct outside boxes they connect to, which the page draws in that group as stand-ins. The model check SHALL reject a group whose size is more than 12, a box in no group or in two groups on one level, a group naming a box the model does not have, and a Details text that is empty or longer than 600 characters.
+The model SHALL give each level an ordered list of named groups, each listing the ids of its boxes, and each box a Details text of three to five sentences. Every level SHALL be grouped, the system level and each program's parts level included. A group's size is its own boxes plus the distinct boxes outside the group they connect to, including boxes in other groups on the same level, which the page draws in that group as stand-ins. A level SHALL have as many groups as it needs to keep each at 12 or fewer. The model check SHALL reject a group whose size is more than 12, a box in no group or in two groups on one level, a group naming a box that is not one of that level's own boxes, and a Details text that is empty or longer than 600 characters.
 
 #### Scenario: A group grows past 12
 
@@ -171,7 +171,7 @@ A repository that is not onboarded SHALL offer an Onboard action. Onboard SHALL 
 
 ### Requirement: Each repository has its own layout setting
 
-Each repository SHALL have one layout setting, Layered or Force, defaulting to Layered, applied inside each section of its programs and parts levels. Changing it SHALL keep the same boxes, groups and connections.
+Each repository SHALL have one layout setting, Layered or Force, defaulting to Layered, applied to each section of its programs and parts levels, or to the whole level when it is one screen. Changing it SHALL keep the same boxes, groups and connections.
 
 #### Scenario: Switching a repository to Force
 
