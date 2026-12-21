@@ -71,11 +71,11 @@ export type LaunchModels = Readonly<Partial<Record<SupportedAgentKind, readonly 
  * reports beside the aliases. Offered, not enforced: the spawn model field stays free text.
  */
 export const BUILT_IN_LAUNCH_MODELS = {
-  claude: ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5", "claude-haiku-4-5"],
+  claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"],
   muse: ["muse-wonder-full-1.0", "muse-spark-1.3"],
   gemini: [],
 } as const satisfies Record<SupportedAgentKind, readonly string[]>;
 
 /** The aliases `claude --help` documents for `--model`; each resolves to that family's latest. */
-export const CLAUDE_MODEL_ALIASES = ["fable", "opus", "sonnet", "haiku"] as const;
+export const CLAUDE_MODEL_ALIASES = ["opus", "sonnet", "haiku"] as const;

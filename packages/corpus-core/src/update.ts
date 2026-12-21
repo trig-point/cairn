@@ -33,6 +33,7 @@ import {createHash} from "node:crypto";
 import {lstat, readFile, realpath} from "node:fs/promises";
 import {join, relative, resolve, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {CorpusWriteLockError, editDocSection, isPreTicketStatus, isValidSlug, matchDocKind, SectionNotFoundError, splitFrontmatter, validateDocConvention, WholeBodyReplaceError, type EditMode} from "@cairn/core";
 import {resolveAidbRoot} from "./aidb-root.ts";
@@ -289,7 +290,9 @@ async function readTargetDoc(root: string, cleanRel: string, inPlace: boolean): 
 	const fileReal = await realpath(abs);
 	const rootReal = await realpath(root);
 	const containReal = inPlace ? await realpath(join(rootReal, "_inbox")) : rootReal;
-	if (isAgentProfilePath(relative(rootReal, fileReal))) {
+	const resolvedRelativePath = relative(rootReal, fileReal);
+	if (isKnowledgePath(resolvedRelativePath)) throw new WriteError("INVALID_PATH", KNOWLEDGE_PATH_REFUSAL);
+	if (isAgentProfilePath(resolvedRelativePath)) {
 		throw new WriteError("NOT_FOUND", "no such corpus document");
 	}
 	if (fileReal !== containReal && !fileReal.startsWith(containReal + sep)) {

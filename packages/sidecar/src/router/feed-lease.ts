@@ -143,9 +143,9 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
   killHandler?: SessionKillHandler;
-  startRelease?: Pick<LaneReservations, "previewStartRelease" | "releaseStart"> | undefined;
+  startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
-  checkStartPane?: (nodeId: string, paneId: string) => Promise<"live" | "missing" | "unknown">;
+  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
   directoryListingPort?: DirectoryListingPort;
   directoryResolverPort?: DirectoryResolverPort;
@@ -1848,15 +1848,20 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const checkPane = requiresPaneProof || message.checkPane === true;
     const operator = context.operatorAccess?.email ?? `local:${context.ownerId}`;
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
-    const pane = checkPane && before?.paneId !== undefined
-      ? await this.checkStartPane?.(nodeId, before.paneId) ?? "unknown"
+    const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
+    if (confirmed && launch?.management === 1 && requiresPaneProof) {
+      context.send({ type: "error", requestId, code: "unauthorized", message: "Operator confirmation required" });
+      return;
+    }
+    const pane = before?.paneId !== undefined
+      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof, launch?.generation) ?? "unknown"
       : "unknown";
     if (!this.requireCurrent(requestId, context, current())) return;
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
-    if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)) {
+    if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)
+      || JSON.stringify(launch) !== JSON.stringify(this.startRelease?.launchForRelease?.(nodeId, startAttemptId))) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;
     }
@@ -1872,12 +1877,12 @@ export class FeedLeaseRouterController {
     const latestExpiry = now + START_RELEASE_CONFIRMATION_MS;
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
-      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, ...(checkPane ? [true] : [])])).digest("hex");
+      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
         reservation, confirmationToken: token, ...(requiresPaneProof ? { paneVerified: true } : {}),
-        message: startReleasePreviewMessage(checkPane, pane) });
+        message: pane === "missing" ? "Release this start?" : "Could not verify the pane" });
       return;
     }
     const supplied = Buffer.from(confirmationToken ?? "");
@@ -1887,11 +1892,15 @@ export class FeedLeaseRouterController {
       context.send({ type: "error", requestId, code: "unauthorized", message: "Preview the reservation again" });
       return;
     }
-    if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator) !== true) {
+    if (this.startRelease?.releaseStart(nodeId, startAttemptId, operator, {
+      paneId: reservation.paneId, pane, generation: launch?.generation, operatorConfirmed: isLiveOperator(context),
+    }) !== true) {
       context.send({ type: "error", requestId, code: "internal", message: "Reservation unavailable" });
       return;
     }
-    context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release" });
+    const held = this.startRelease?.launchForRelease?.(nodeId, startAttemptId)?.held === 1;
+    context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release",
+      ...(held ? { message: "Launch slot is still held" } : {}) });
   }
 
   private sendKillReport(context: RouterHandlerContext, message: AgentKillReportMessage): void {
@@ -2048,11 +2057,6 @@ function sendPaneError(
 }
 
 const START_RELEASE_CONFIRMATION_MS = 60_000;
-
-function startReleasePreviewMessage(checkPane: boolean, pane: "missing" | "unknown"): string {
-  if (!checkPane) return "A live start can exceed capacity";
-  return pane === "missing" ? "Release this start?" : "Could not verify the pane";
-}
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";

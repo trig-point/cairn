@@ -4,7 +4,10 @@ import { createHash } from "node:crypto";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 
 export const TAG_PREFIX = "build-";
+/** The repository every build comes from. */
 export const REPOSITORY = "trig-point/cairn";
+/** The private repository Install runs are dispatched in and read from. */
+export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
 /** Where public GitHub Releases serve each build's files, under the same `build-<sha>/<file>` keys as the downloads host. */
 export const RELEASE_DOWNLOADS = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/download`;
 

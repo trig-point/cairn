@@ -119,6 +119,20 @@ void test("a refused stdin admission keeps its fixed stdout and names the reason
     stderr: "cairn: host admission is qualified only on macOS and Windows; nothing was written\n" });
 });
 
+void test("stdin admission refuses management roles and member crews before any write", async () => {
+  const request = { nodeId: "member", reviewResearchHost: "research", secret: "fixture member credential" };
+  for (const [assignment, reason] of [
+    [{ role: "director", crew: "ops" }, "Only members can join"],
+    [{ role: "orchestrator", crew: "ops" }, "Only members can join"],
+    [{ crew: "ops" }, "Members cannot have a crew"],
+  ] as const) {
+    const input = await readAdmitInput(Readable.from([JSON.stringify({ ...request, ...assignment })]));
+    const result = await runAdmit(input, { get environment(): never { throw new Error("unexpected host access"); },
+      platform: "win32", repositoryRoot: tmpdir(), runningNodeVersion: process.version });
+    assert.deepEqual(result, { status: "refused", reason });
+  }
+});
+
 void test("admission stdout contains only the fixed public reason", async (testCases) => {
   const denied = { kind: "unreadable", protectedError: new ProtectedFileError("Unsafe protected file") } as const;
   const cases: [string, string | undefined, (state: Awaited<ReturnType<typeof fixture>>) => InstallContext["hostAdmission"] | Promise<InstallContext["hostAdmission"] | void>][] = [
@@ -278,6 +292,42 @@ void test("failed original baseline record publication cannot expose the credent
     assert.equal(JSON.stringify(result).includes(state.secret), false);
   });
 });
+
+void test("an interrupted stdin admission resumes only with the saved role and crew", () => sandbox(async (state) => {
+  const request = await readAdmitInput(Readable.from([JSON.stringify({ ...state.request, role: "member" })]));
+  const interrupted = await runAdmit(request, { ...state.context, writeOperations: { ...nodeConfigWriteOperations,
+    commitReplacing: async (temporary, target) => {
+      if (target === state.paths.configPath) throw new Error("interrupted config publication");
+      await nodeConfigWriteOperations.commitReplacing(temporary, target);
+    },
+  } });
+  assert.equal(interrupted.status, "refused");
+  const attempt = (await state.saved()).admissions?.[0];
+  assert.deepEqual([attempt?.phase, Reflect.get(attempt ?? {}, "role"), Reflect.get(attempt ?? {}, "crew")], ["credential", "member", undefined]);
+  const before = await treeBytes(state.root);
+  for (const assignment of [{ role: "director", crew: "ops" }, { crew: "ops" }] as const) {
+    const result = await runAdmit({ ...request, ...assignment }, state.context);
+    assert.equal(result.status, "refused");
+    assert.deepEqual(await treeBytes(state.root), before);
+  }
+  assert.equal((await runAdmit(request, state.context)).status, "admitted");
+  const config = JSON.parse(await readFile(state.paths.configPath, "utf8")) as typeof state.raw;
+  assert.deepEqual(config.sidecar.fleet?.machines.find(({ nodeId }) => nodeId === request.nodeId),
+    { nodeId: request.nodeId, credentialPath: state.paths.credentialPath });
+}));
+
+void test("a live role or crew binding refuses member admission before publication", () => sandbox(async (state) => {
+  state.raw.sidecar.fleet!.crews = [{ id: "ops", repositories: ["test/repository"] }];
+  state.raw.sidecar.fleet!.machines.push({ nodeId: state.request.nodeId, credentialPath: state.paths.credentialPath, role: "director", crew: "ops" });
+  await writeFile(state.paths.configPath, serializeConfig(state.raw, state.paths.configPath), { mode: 0o600 });
+  await writeFile(state.paths.credentialPath, JSON.stringify({ nodeId: state.request.nodeId, secret: state.secret }), { mode: 0o600 });
+  const snapshot = state.snapshot();
+  state.setSnapshot({ ...snapshot, admitted: [...snapshot.admitted, { nodeId: state.request.nodeId, secretHash: machineSecretHash(state.secret), credentialGeneration: 2, role: "director", crew: "ops" }] });
+  const before = await treeBytes(state.root);
+  assert.deepEqual(await runAdmit(state.request, state.context), { status: "refused", reason: "Revoke before changing role or crew" });
+  assert.deepEqual(await treeBytes(state.root), before);
+  assert.deepEqual(state.counts(), { reloads: 0, hellos: 0, rosters: 0 });
+}));
 
 for (const lost of ["hello", "roster", "committed-admission", "owned-pid", "reload effects", "completion record"] as const) void test(`ordinary admit cannot finish after losing ${lost} evidence`, async () => sandbox(async (state) => {
   if (lost === "reload effects") state.setReload("failed-effects");

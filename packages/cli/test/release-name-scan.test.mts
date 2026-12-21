@@ -2,7 +2,7 @@ import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +15,8 @@ import type { HostInstallRequest } from "../src/install-host.ts";
 import { runInstall, type InstallContext } from "./support/isolated-install-commands.mts";
 import { prepareHostFixture, fixtureInstallPlatform } from "./host-install-fixture.mts";
 import { releaseNameLeaks, textNamesRelease } from "./support/release-name-scan.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 const DOMAIN = ["example", "test"].join(".");
 const request: HostInstallRequest = { role: "host", nodeId: "host-node", browserOrigin: `https://browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`,
@@ -26,7 +28,7 @@ type Installed = Awaited<ReturnType<typeof prepareHostFixture>> & { root: string
 
 /** `linked` installs from a canonical folder under `%LOCALAPPDATA%\Cairn\tools\releases`, which turns link mode on. */
 const installedHost = (linked: boolean, body: (installed: Installed) => Promise<void>): Promise<void> => withSharedPowerShell(async () => {
-  const directory = await privateTempDirectory(join(tmpdir(), "cairn-release-scan-"));
+  const directory = await privateTempDirectory(join(scratchBase, "cairn-release-scan-"));
   const root = process.platform === "win32" ? directory : await realpath(directory);
   try {
     const localAppData = join(root, "local-app-data");
@@ -108,7 +110,7 @@ void test("an admit re-render is scanned the same way", () => installedHost(fals
 }));
 
 void test("a fixture folder is removed only as a whole path component, so a sibling with a longer name is still scanned", async () => {
-  const root = await privateTempDirectory(join(tmpdir(), "cairn-release-scan-folder-"));
+  const root = await privateTempDirectory(join(scratchBase, "cairn-release-scan-folder-"));
   try {
     const release = join(root, "releases", NAME);
     const note = join(root, "state", "note.txt");

@@ -1,6 +1,7 @@
 import { closeSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isJudgeCredentialReference } from "@cairn/contract/review-history-tools";
+import type { CredentialProviderRoute } from "./seat-transport.ts";
 import {
   credentialEndpoint, directoryStamp, HEADER_NAME, openCredentialHeader, privateCredentialDirectory, readCredentialReceipt,
   SeatRouteUnavailable, verifyCredentialAncestors,
@@ -12,7 +13,8 @@ export function judgeCredentialRoot(stateRoot: string): string {
   return join(stateRoot, "judge-handoff");
 }
 
-export function verifyJudgeCredentialHandoff(stateRoot: string, reference: string): void {
+/** Verifies the owner's handoff for one judge round and returns the route it carries, header opened from the handoff root. */
+export function verifyJudgeCredentialHandoff(stateRoot: string, reference: string): CredentialProviderRoute {
   if (process.platform === "win32") throw new SeatRouteUnavailable("Judge credentials are unavailable on Windows");
   if (!isJudgeCredentialReference(reference)) throw new SeatRouteUnavailable("Invalid judge credential reference");
   const root = judgeCredentialRoot(stateRoot);
@@ -28,9 +30,10 @@ export function verifyJudgeCredentialHandoff(stateRoot: string, reference: strin
   }
   const { kind, endpoint } = receipt;
   const base = endpoint.replace(/\/chat\/completions$/u, "");
-  if (credentialEndpoint(kind, base).href !== endpoint) {
-    throw new SeatRouteUnavailable("Invalid judge credential route");
-  }
+  let pinned: string;
+  try { pinned = credentialEndpoint(kind, base).href; }
+  catch { throw new SeatRouteUnavailable("Invalid judge credential route"); }
+  if (pinned !== endpoint) throw new SeatRouteUnavailable("Invalid judge credential route");
   const header = openCredentialHeader(join(directory, HEADER_NAME), kind, endpoint, JSON.stringify(receipt), root);
   if (header.kind !== "descriptor") throw new SeatRouteUnavailable("Judge credentials require a descriptor");
   const { descriptor } = header;
@@ -39,4 +42,5 @@ export function verifyJudgeCredentialHandoff(stateRoot: string, reference: strin
       throw new SeatRouteUnavailable("Judge credential root changed");
     }
   } finally { closeSync(descriptor); }
+  return { kind, baseUrl: base, credentialHeaderFile: join(directory, HEADER_NAME), credentialRoot: root };
 }

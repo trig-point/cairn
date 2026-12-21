@@ -41,6 +41,7 @@ import {
   SESSION_LIST_PROTOCOL_VERSION_MIN,
   RESTART_PROTOCOL_VERSION_MIN,
   PROMPT_ATTACHMENTS_CAPABILITY,
+  JOIN_ANSWER_ROLE_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
   TRACKED_WORK_SLICES_CAPABILITY,
   KILL_TAKEOVER_PROTOCOL_VERSION_MIN,
@@ -398,6 +399,7 @@ export function createLiveFleetSocketBridge(
   let negotiatedProtocolVersion: number | undefined;
   let sidecarOffersAttachments = false;
   let leaseControlsNegotiated = false;
+  let joinRoleNegotiated = false;
   // The terminal's own input, so a refusal of it shows Not sent until the operator types again.
   const terminalInputRequests = new Map<string, SendKey>();
   const pendingOccurrenceKeys = new Map<string, Readonly<{
@@ -533,6 +535,7 @@ export function createLiveFleetSocketBridge(
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
     leaseControlsNegotiated = false;
+    joinRoleNegotiated = false;
     source.setNegotiatedVersion(undefined);
     onNodeIdChange(undefined);
     resetConnectionLossSuppression();
@@ -566,6 +569,7 @@ export function createLiveFleetSocketBridge(
         negotiatedProtocolVersion = acknowledgement.protocolVersion;
         sidecarOffersAttachments = acknowledgement.capabilities.includes(PROMPT_ATTACHMENTS_CAPABILITY);
         leaseControlsNegotiated = acknowledgement.capabilities.includes(LEASE_RENEW_CAPABILITY);
+        joinRoleNegotiated = acknowledgement.capabilities.includes(JOIN_ANSWER_ROLE_CAPABILITY);
         source.setNegotiatedVersion(negotiatedProtocolVersion, acknowledgement.capabilities);
         const subscribed = send(JSON.stringify(subscribe));
         if (subscribed) {
@@ -822,6 +826,7 @@ export function createLiveFleetSocketBridge(
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
     leaseControlsNegotiated = false;
+    joinRoleNegotiated = false;
     source.setNegotiatedVersion(undefined);
     onNodeIdChange(undefined);
     if (!shouldMarkConnectionLost()) {
@@ -1665,7 +1670,10 @@ export function createLiveFleetSocketBridge(
     if (!authenticatedSocket) return false;
     const requestId = createClientRequestId("join-answer");
     if (!source.beginJoinAnswer(joinRequestId, requestId)) return false;
-    const message: FleetJoinAnswerMessage = { type: "fleet.join.answer", requestId, joinRequestId, decision };
+    const message: FleetJoinAnswerMessage = {
+      type: "fleet.join.answer", requestId, joinRequestId, decision,
+      ...(decision === "approve" && joinRoleNegotiated ? { role: "member" } : {}),
+    };
     try {
       if (refs.sendRef.current(JSON.stringify(message))) return true;
     } catch {

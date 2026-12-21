@@ -12,6 +12,9 @@ import test, { type TestContext } from "node:test";
 import { fetchDownload, parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout } from "./bootstrap-checkout.mts";
 import { archiveName, checksumLine } from "./archive-names.mts";
 import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
+
+// Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
+const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 import { installRecordPath } from "../packages/cli/src/release-link.ts";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
@@ -88,7 +91,8 @@ function fixture(binaryText = "console.log(JSON.stringify(process.argv.slice(2))
     run: async (command: string, argumentsList: string[], interactive = false, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => {
       calls.push([command, ...argumentsList]);
       if (interactive) assert.ok(argumentsList.includes("setup"));
-      if (command === "powershell.exe" && argumentsList.includes("-Command")) {
+      if (/powershell/iu.test(command) && argumentsList.includes("-Command")) {
+        assert.equal(command, SYSTEM_POWERSHELL, "the bootstrap starts the System32 Windows PowerShell");
         return { code: 0, output: [...argumentsList.at(-1)!.matchAll(/Get-Command ([\w.-]+)/gu)].map(([, name]) => commandPaths.get(name!) ?? join(dirname(paths.tools), "bin", name!)).join("\r\n") };
       }
       const release = argumentsList[2]?.replace(/^build-/u, "") ?? head;
@@ -805,7 +809,8 @@ void test("Windows launcher forwards setup while PATH commands stay inside the h
   const pathCommands: string[] = [];
   const stages: string[] = [];
   const run: typeof runtime.run = (command, argumentsList, interactive, timeout, cwd) => {
-    if (command === "powershell.exe") {
+    if (/powershell/iu.test(command)) {
+      assert.equal(command, SYSTEM_POWERSHELL, "the bootstrap starts the System32 Windows PowerShell");
       assert.equal(timeout, pathCommands.length === 0 ? 120_000 : 30_000);
       pathCommands.push(argumentsList.at(-1) as string);
       return Promise.resolve({ code: 0, output: argumentsList.at(-1)?.includes("Get-Command") === true ? `${launcher}\r\n${join(dirname(launcher), "cairn-connector.cmd")}` : "" });
@@ -918,7 +923,8 @@ void test("Windows PATH writes retain raw references and kind, handle empty valu
     await execute(`$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(${quote(key + "\\Environment")}); try{$key.SetValue('Path',[string]$fixture.raw,[Microsoft.Win32.RegistryValueKind]::ExpandString)}finally{$key.Dispose()}`);
     let broadcasts = 0;
     const run: typeof runtime.run = (command, argumentsList, interactive, timeout, cwd, environment) => {
-      if (command !== "powershell.exe") return runtime.run(command, argumentsList, interactive, timeout, cwd, environment);
+      if (!/powershell/iu.test(command)) return runtime.run(command, argumentsList, interactive, timeout, cwd, environment);
+      assert.equal(command, SYSTEM_POWERSHELL, "the bootstrap starts the System32 Windows PowerShell");
       const source = argumentsList.at(-1) as string;
       if (source.includes("Get-Command cairn.cmd")) return Promise.resolve({ code: 0, output: ["cairn.cmd", "cairn-connector.cmd"].map(name => join(bin, name)).join("\r\n") });
       if (source.includes("SendMessageTimeout")) { broadcasts += 1; if (scenario === "broadcast-failure") return Promise.resolve({ code: 1, output: "broadcast refused" }); }

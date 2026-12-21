@@ -5,7 +5,7 @@ import { isHerdrService, recordedSystemdHerdrRoot, type ServicePlan } from "./ho
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { redactCommandText } from "./command-redaction.ts";
-import type { HerdrChangeCause, InstallOutcome, InstallRecord } from "./install-shared-types.ts";
+import { HERDR_RESTORE_UNAVAILABLE_CODE, type HerdrChangeCause, type HerdrResumeIssue, type InstallOutcome, type InstallRecord } from "./install-shared-types.ts";
 import { herdrConsentCode, herdrConsentReason } from "./herdr-consent-text.ts";
 
 const SESSION_OPTION = "--session";
@@ -17,6 +17,25 @@ export type LegacyService = Readonly<{ name: string; present: boolean }>;
 
 function restartsHerdr(plan: ServicePlan): boolean {
   return plan.operation === "replace" && isHerdrService(serviceName(plan.spec.target));
+}
+
+export function missingHerdrRestoreHandler(plans: readonly ServicePlan[], consent: boolean, hasHandler: boolean): Extract<InstallOutcome, { status: "refused" }> | undefined {
+  if (hasHandler || !consent || !plans.some(restartsHerdr)) return;
+  return { status: "refused", reasonCode: { code: HERDR_RESTORE_UNAVAILABLE_CODE, cause: "missing-restore-handler" },
+    reason: "Herdr replacement requires a restore handler." };
+}
+
+export function withHerdrResume(outcome: InstallOutcome, issues: readonly HerdrResumeIssue[] | undefined): InstallOutcome {
+  if (issues === undefined || issues.length === 0) return outcome;
+  const byPane = new Map([...issues, ...(outcome.herdrResume ?? [])].map(issue => [issue.paneId, issue]));
+  return { ...outcome, herdrResume: [...byPane.values()] };
+}
+
+export function herdrResumeLines(issues: readonly HerdrResumeIssue[] | undefined): string[] {
+  return (issues ?? []).map(issue => {
+    const reason = redactCommandText(issue.reason).replace(/\s+/gu, " ").trim().replace(/\.$/u, "");
+    return `herdr-resume-${issue.status} (${issue.paneId}): ${issue.name}: ${reason}`;
+  });
 }
 
 /** The one refusal, shared by host and member, that a plan stopping or replacing Herdr gets without consent. */
@@ -63,7 +82,7 @@ export function herdrRerunHint(plans: readonly ServicePlan[], { pendingRestarts,
   }) ? " with --restart-herdr" : "";
 }
 
-export function herdrRestartCheck(manager: ServiceManager, consent: boolean, prepare?: (running: boolean) => Promise<string | undefined>) {
+export function herdrRestartCheck(manager: ServiceManager, consent: boolean, prepare?: (running: boolean, beforeStop: boolean) => Promise<string | undefined>) {
   return async (plans: readonly ServicePlan[], beforeStop = false): Promise<string | undefined> => {
     const restart = plans.find(restartsHerdr);
     if (restart === undefined) return;
@@ -78,13 +97,14 @@ export function herdrRestartCheck(manager: ServiceManager, consent: boolean, pre
       const service = await manager.inspect(restart.spec.target);
       if (service.status === "unreadable") throw new Error("Herdr service unreadable");
       const running = service.status === "present" && (service.running || service.jobHoldsProcesses === true);
-      if (!running) return beforeStop ? await prepare?.(false) : undefined;
-      if (kind === "systemd-user") checkout = recordedSystemdHerdrRoot(service.definitions);
-      if (herdrSession(service.definitions, kind) !== herdrSession(restart.definitions, kind)
-        || configHomeDefinition(service.definitions, kind) !== configHomeDefinition(restart.definitions, kind)) {
-        return refusal("Herdr session or config home would change. Stop Herdr and retry.");
+      if (running) {
+        if (kind === "systemd-user") checkout = recordedSystemdHerdrRoot(service.definitions);
+        if (herdrSession(service.definitions, kind) !== herdrSession(restart.definitions, kind)
+          || configHomeDefinition(service.definitions, kind) !== configHomeDefinition(restart.definitions, kind)) {
+          return refusal("Herdr session or config home would change. Stop Herdr and retry.");
+        }
       }
-      const problem = beforeStop ? await prepare?.(true) : undefined;
+      const problem = await prepare?.(running, beforeStop);
       return problem === undefined ? undefined : refusal(problem);
     } catch {
       return refusal("Cannot verify the running Herdr session. Stop Herdr and retry.");

@@ -69,7 +69,7 @@ const failJudge = (owner: JudgeOwner): Extract<JudgeWriteRequest, { name: "judge
   ({ name: "judge.fail", ...terminal(owner, { subscription: 1 as const, code: "evidence_failed" as const, message: "Fixture failure" }) });
 const skipJudge = (owner: JudgeOwner): JudgeWriteRequest =>
   ({ name: "judge.skip", ...terminal(owner, { message: "Fixture skip" }) });
-const sonnetVersion = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+const sonnetVersion = "judge:sha256:b42e018ca82eaedc3661ac8188fe5cf21e322c13686a19c45459b6f14df40e3d";
 const completeJudge = (owner: JudgeOwner, findingIds: string[], judgeVersion = sonnetVersion): Extract<JudgeWriteRequest, { name: "judge.complete" }> => {
   const recommendations = findingIds.map((findingId, index) => ({
     findingId, recommendedRoute: index === 0 ? "publish" as const : "queue" as const, judgeVersion, rulesetVersion: "validity-rules:v2",
@@ -410,9 +410,9 @@ void test("only the enabled host and exact live owner pass judge preflight", (co
   assert.equal(writer.writeJudge("member", claim({ ...judgeOwner, judgeRunId: "\0run" })).ok, false);
   assert.equal(writer.writeJudge("\0member", claim(judgeOwner)).ok, false);
   const setupError = { code: "registry_missing", message: "Fixture registry unavailable" };
-  assert.deepEqual(writer.writeJudge("member", { ...claim(judgeOwner), arguments: {
+  assert.deepEqual(writer.writeJudge("member", { ...claim(judgeOwner), operationId: "setup-claim", arguments: {
     roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, details: { skip: false, preflightFailure: setupError },
-  } }), { ok: false, code: "BAD_INPUT", message: "Legacy judge claims are disabled" });
+  } }), { ok: false, ...setupError });
   assert.equal(writer.writeJudge("member", claim(judgeOwner, true)).ok, true);
   assert.equal(readJudgePreflight(options, "member", judgeOwner).ok, false);
   advance(3_600_000);
@@ -1502,4 +1502,33 @@ void test("backfill preview handles typed refusal, malformed replies and cancell
     assert.match(JSON.stringify(result), new RegExp(message, "u"));
     assert.doesNotMatch(JSON.stringify(result), /raw banner/u);
   }
+});
+
+void test("a paid judge claim is granted and records the paid model and effort, as a subscription claim does", (context) => {
+  const { sql, writer } = judgeFixture(context);
+  const granted = writer.writeJudge("member", { ...claim(judgeOwner), arguments: {
+    roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, details: { skip: false, model: "gemini-helium", effort: "medium" },
+  } });
+  assert.equal(granted.ok && "status" in granted && granted.status, "claimed");
+  assert.deepEqual({ ...sql.prepare("SELECT model, effort, status FROM review_judge_run WHERE judge_run_id = ?").get(judgeOwner.judgeRunId) },
+    { model: "gemini-helium", effort: "medium", status: "claimed" });
+});
+
+void test("a paid claim accepts only its own completion or failure, and a skip claim only its skip", (context) => {
+  const { writer, advance } = judgeFixture(context);
+  const paidClaim = (owner: JudgeOwner): JudgeWriteRequest => ({ name: "judge.claim", operationId: owner.claimOperationId, arguments: {
+    roundKey: owner.roundKey, judgeRunId: owner.judgeRunId, details: { skip: false, model: "gemini-helium", effort: "medium" } } });
+  const paidFail = (owner: JudgeOwner, operationId: string): JudgeWriteRequest =>
+    ({ name: "judge.fail", ...terminal(owner, { code: "evidence_failed" as const, message: "Fixture failure" }), operationId });
+  const mismatch = { ok: false, code: "BAD_INPUT", message: "Judge write does not match its claim" };
+  const paid = { ...judgeOwner, judgeRunId: "paid-run", claimOperationId: "paid-claim" };
+  assert.equal(writer.writeJudge("member", paidClaim(paid)).ok, true);
+  assert.deepEqual(writer.writeJudge("member", { ...skipJudge(paid), operationId: "paid-skip" }), mismatch);
+  const failed = writer.writeJudge("member", paidFail(paid, "paid-fail"));
+  assert.ok(failed.ok && "status" in failed && failed.status === "failed", JSON.stringify(failed));
+  advance(1);
+  const skip = { ...judgeOwner, judgeRunId: "skip-run", claimOperationId: "skip-claim" };
+  assert.equal(writer.writeJudge("member", claim(skip, true)).ok, true);
+  assert.deepEqual(writer.writeJudge("member", paidFail(skip, "skip-fail")), mismatch);
+  assert.equal(writer.writeJudge("member", { ...skipJudge(skip), operationId: "skip-skip" }).ok, true);
 });

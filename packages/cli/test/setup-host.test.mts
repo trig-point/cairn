@@ -441,13 +441,15 @@ await test("setup sets the install's Herdr consent from its own option, keeps it
   const context = { answers: selected, environment: { HOME: tmpdir() }, platform: "win32" as const, repositoryRoot: tmpdir() };
   for (const consent of [true, false]) {
     const requests: Parameters<typeof runInstall>[0][] = [];
+    const lines: string[] = [];
     const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: () => undefined, printJoin: () => undefined, withoutCloudflare: true,
       ...(consent ? { restartHerdr: true } : {}),
-      runtime: (input) => createSetupHostRuntime({ ...input, docker: ABSENT_DOCKER }, () => undefined, { install: async (request, installation) => {
+      runtime: (input) => createSetupHostRuntime({ ...input, docker: ABSENT_DOCKER }, line => lines.push(line), { install: async (request, installation) => {
         requests.push(request);
         const deselected = await installation.host!.resolveCli!("claude");
         assert.equal(deselected.found === false && deselected.deselected === true, true, "setup resolves only its selected agent");
-        return consent ? { status: "written", configPath: "/fixture", role: "host", nodeId: "host" }
+        return consent ? { status: "written", configPath: "/fixture", role: "host", nodeId: "host",
+          herdrResume: [{ status: "defaulted", paneId: "w1:p1", name: "worker", reason: "bypass-denied" }] }
           : { status: "refused", reason: "Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.",
             reasonCode: { code: "herdr-change-needs-herdr-track", cause: "definition-changed" } };
       } }) });
@@ -459,6 +461,7 @@ await test("setup sets the install's Herdr consent from its own option, keeps it
         && error.message === "herdr-change-needs-herdr-track (definition-changed): Herdr would restart (definition changed), which ends its panes. Rerun cairn setup with --restart-herdr.");
     }
     assert.equal(requests[0]?.restartHerdr, consent ? true : undefined);
+    assert.deepEqual(lines, consent ? ["herdr-resume-defaulted (w1:p1): worker: bypass-denied"] : []);
   }
 });
 

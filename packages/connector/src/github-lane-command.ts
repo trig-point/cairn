@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { posixLaneGitScript } from "./github-lane-environment.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
@@ -111,17 +112,9 @@ async function prepareChildCommands(bin: string, options: CommandOptions): Promi
   return { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
 }
 
-/**
- * The Windows-only part of gh's child environment: its own profile folders, plus an inherited PowerShell module cache path.
- * Without that path, every PowerShell the lane's git starts rescans all modules, which takes about 12 s on Windows CI (CAI-6381).
- */
+/** The Windows-only part of gh's child environment: its own profile folders, plus an inherited PowerShell module cache path (CAI-6381). */
 function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const moduleCache = environment.PSModuleAnalysisCachePath;
-  return {
-    USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
-    // Same rule as isolatedGitCredentials (test-support/isolated-git-credentials.mts).
-    ...(moduleCache === undefined || moduleCache === "" ? {} : { PSModuleAnalysisCachePath: moduleCache }),
-  };
+  return { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home, ...inheritedModuleCachePath(environment) };
 }
 
 export async function runGitHubCli(args: readonly string[], options: CommandOptions,

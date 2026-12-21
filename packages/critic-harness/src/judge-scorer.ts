@@ -1,4 +1,4 @@
-import { resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
+import { checkJudgeRoute, resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
 import { budgetDifference, priceJudgeUsage, unitsToDollars, type JudgeUsage } from "./judge-pricing.ts";
 import { googleThinkingTokens, servedModelIdentity } from "./core/usage.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
@@ -33,6 +33,8 @@ export interface JudgeScorerOptions {
   readonly signal: AbortSignal;
   readonly environment?: NodeJS.ProcessEnv;
   readonly openTransport?: (route: CredentialProviderRoute, signal: AbortSignal) => JudgeRequest;
+  /** A route the caller already verified, such as the owner's judge handoff; it must match the tier's route kind. */
+  readonly route?: CredentialProviderRoute | undefined;
   readonly gate?: SeatProcessGate;
   readonly unverifiedDrain?: () => void;
 }
@@ -146,7 +148,7 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
   const { signal } = options;
   checkCancelled(signal);
   const { identity, requestModel, budgetUsd } = tier;
-  const route = resolveJudgeRoute(options.environment ?? process.env, tier);
+  const route = options.route === undefined ? resolveJudgeRoute(options.environment ?? process.env, tier) : checkJudgeRoute(options.route, tier);
   const request = openJudgeTransport(options, route);
   const personal = identity.pool === "dollars";
   const google = route.kind === "direct";

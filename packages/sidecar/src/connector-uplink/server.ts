@@ -1,10 +1,10 @@
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
-import { singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
+import { KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
 import { directLoopbackRequest } from "../lane-count-http.ts";
-import { gatewayHealthBinding } from "@cairn/connector";
+import { gatewayHealthBinding, startOnlyFailure } from "@cairn/connector";
 import { isReviewHistoryControl, isReviewHistoryPart, ReviewHistorySender } from "@cairn/contract/fleet";
 import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageEnvelope } from "@cairn/contract/fleet";
@@ -290,6 +290,10 @@ function relayError(code: CorpusRelayErrorCode, message: string): CorpusRelayRes
   return { outcome: "error", code, message };
 }
 
+function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame): boolean {
+  return frame.payload.kind !== "knowledge-record" || leg.knowledgeRecord === true;
+}
+
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
@@ -371,6 +375,7 @@ function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): Gateway
 }
 
 type AdmittedLeg = {
+  knowledgeRecord: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -1243,6 +1248,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg !== undefined;
   }
 
+  public supportsKnowledgeRecord(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.knowledgeRecord === true;
+  }
+
   public controlProtocolFor(nodeId: string): number | undefined {
     return this.connections.get(nodeId)?.leg.protocolVersion;
   }
@@ -1521,6 +1530,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       socket,
       role: "unassigned",
       helloAccepted: false,
+      knowledgeRecord: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1586,6 +1596,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.startLaunchProof = frame.startLaunchProof;
     if (frame.directWriteReceipts === true) leg.directWriteReceipts = true;
     else delete leg.directWriteReceipts;
+    leg.knowledgeRecord = frame.knowledgeRecord === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1668,11 +1679,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       geminiRelay: true,
       claudeResumeRelay: true,
       resumeParentMachine: true,
+      startOnlyRelay: true,
       ...(this.readLaneAttempts === undefined ? {} : { laneAttemptsRead: true as const }),
       ...(leg.geminiKind === true ? { geminiKind: true as const } : {}),
       ...(leg.directorRole === true ? { directorRole: true as const } : {}),
       ...(leg.startLaunchProof === true ? { startLaunchProof: true as const } : {}),
       ...(leg.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+      ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,
@@ -2018,23 +2031,31 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private relaySpawn(leg: AdmittedLeg, frame: ConnectorAgentSpawnFrame): void {
-    if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) { this.refuse(leg, "spawn requires the current control leg"); return; }
     const answer = (result: SpawnRelayReply): void => { if (!leg.closed) this.sendOn(leg, {
       type: "connector.agent.spawn.reply",
       requestId: frame.requestId, result: spawnReplyForPeer(result, leg) }); };
+    const current = leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
+    if (frame.startOnly === true) {
+      if (!current || this.localNodeId === undefined || leg.nodeId !== this.localNodeId || frame.nodeId !== leg.nodeId) {
+        answer(startOnlyFailure("admission", "start-only-local-control-required")); return;
+      }
+    } else if (!current) { this.refuse(leg, "spawn requires the current control leg"); return; }
+    const refuse = (code: string): void => answer(frame.startOnly === true ? startOnlyFailure("admission", code) : { relay: 1, outcome: "refused", code });
     if ("placement" in frame && leg.managedPlacement !== 1) {
       answer({ relay: 1, outcome: "refused", code: "managed-placement-unsupported" });
       return;
     }
-    if (leg.spawnRelays.has(frame.requestId)) { answer({ relay: 1, outcome: "refused", code: "duplicate-request" }); return; }
-    if (leg.spawnRelays.size >= 4) { answer({ relay: 1, outcome: "refused", code: "input-overloaded" }); return; }
+    if (leg.spawnRelays.has(frame.requestId)) { refuse("duplicate-request"); return; }
+    if (leg.spawnRelays.size >= 4) { refuse("input-overloaded"); return; }
     const port = this.spawnRelay;
-    if (port === undefined) { answer({ relay: 1, outcome: "refused", code: "spawn-unavailable" }); return; }
-    this.onDiagnostic(JSON.stringify({ action: "spawn-relay", source: leg.nodeId, target: "placement" in frame ? undefined : frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default",
+    if (port === undefined) { refuse("spawn-unavailable"); return; }
+    this.onDiagnostic(JSON.stringify({ action: "spawn-relay", source: leg.nodeId, target: "placement" in frame ? undefined : frame.nodeId, kind: frame.kind,
+      permissionMode: frame.startOnly === true ? "default" : frame.permissionMode ?? "default",
       ...(isUnmanagedRelayStart(frame) ? { profile: "unmanaged" } : {}) }));
     const controller = new AbortController();
     leg.spawnRelays.set(frame.requestId, controller);
-    void port.relay(leg.nodeId, frame, controller.signal).catch((): SpawnRelayReply => ({ relay: 1, outcome: "delivery-unconfirmed" }))
+    void port.relay(leg.nodeId, frame, controller.signal).catch((): SpawnRelayReply => frame.startOnly === true
+      ? startOnlyFailure("relay", "relay-unconfirmed", "dispatch unconfirmed") : { relay: 1, outcome: "delivery-unconfirmed" })
       .then(answer).finally(() => leg.spawnRelays.delete(frame.requestId));
   }
 
@@ -2082,6 +2103,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       answer(relayError("machine-not-connected", "This machine's link to the host is not ready. Nothing was sent."));
       return;
     }
+    if (!acceptsCorpusWrite(leg, frame)) {
+      answer(relayError(KNOWLEDGE_RECORD_UPGRADE_REQUIRED, `Upgrade the connector on ${leg.nodeId} to record knowledge. Nothing was sent.`));
+      return;
+    }
     if (leg.corpusRelays.size >= this.maxCorpusRelaysPerLeg) {
       answer(relayError("input-overloaded", "Too many corpus writes in flight from this machine. Nothing was sent."));
       return;
@@ -2095,7 +2120,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       this.onDiagnostic(`connector ${leg.nodeId} corpus write ${frame.requestId} failed in the host`, error);
       return relayError(
         "delivery-unconfirmed",
-        "The host lost track of this corpus write; the document may have been written. Check it before sending the change under a new operation ID.",
+        frame.payload.kind === "knowledge-record" ? "The corpus host did not confirm the knowledge record."
+          : "The host lost track of this corpus write; the document may have been written. Check it before sending the change under a new operation ID.",
       );
     }).then((result) => {
       leg.corpusRelays.delete(frame.requestId);

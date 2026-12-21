@@ -20,6 +20,10 @@
       "types": "./dist/windows-powershell.d.ts",
       "import": "./dist/windows-powershell.js"
     },
+    "./windows-child-environment": {
+      "types": "./dist/windows-child-environment.d.ts",
+      "import": "./dist/windows-child-environment.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

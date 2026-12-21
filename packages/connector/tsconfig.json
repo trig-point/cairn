@@ -13,6 +13,7 @@
       "@cairn/herdr-client": ["../herdr-client/src/index.ts"],
       "@cairn/model-relay": ["../model-relay/src/index.ts"],
       "@cairn/corpus-core/aidb-root": ["../corpus-core/src/aidb-root.ts"],
+      "@cairn/corpus-core/knowledge-path": ["../corpus-core/src/inbox/knowledge-path.ts"],
       "@cairn/contract": ["../contract/src/index.ts"],
       "@cairn/contract/config": ["../contract/src/config.ts"],
       "@cairn/contract/fleet": ["../contract/src/fleet.ts"],

@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isCorpusOperationId } from "@cairn/contract";
-import {  type CorpusWriteToolName } from "@cairn/corpus-core";
 import { createForwardWrite } from "../src/forward/forward-write.ts";
 import type { CorpusRelayLocalRequest } from "@cairn/contract/fleet";
 import type { ExchangeResult } from "../src/forward/relay-client.ts";
 
 const target = { socketPath: "/unused/corpus-relay.sock", canonicalNodeId: "canonical", replyTimeoutMilliseconds: 5_000 };
 const tools = ["aidb_write", "aidb_update", "create_handoff", "aidb_propose_topic"] as const;
-const toolArguments: Record<CorpusWriteToolName, Record<string, unknown>> = {
+const toolArguments: Record<(typeof tools)[number], Record<string, unknown>> = {
   aidb_write: { relative_path: "_global/personal/cairn/notes.md", content: "notes" },
   aidb_update: { relative_path: "_global/personal/cairn/notes.md", mode: "append_section", section: "Summary", content: "notes" },
   create_handoff: { relative_path: "_global/personal/cairn/handoffs/notes.md", content: "notes", scope: "repo", summary: "notes" },

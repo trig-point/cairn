@@ -54,6 +54,7 @@ function connectorOn(
     feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (_event, lifecycle) => { lifecycle?.open?.(1); return () => undefined; } },
     reconnectInitialDelayMs: 60_000,
     reconnectMaxDelayMs: 60_000,
+    corpusRelay: {readinessWaitMs: CONNECTOR_TEST_HANG_CEILING_MS, replyTimeoutMs: CONNECTOR_TEST_HANG_CEILING_MS},
     onDiagnostic: (message, error) => { diagnostics.push(message); diagnosticError?.(error); },
     socketFactory: socketFactory ?? (() => socket),
     observationFactory: fakeObservations().factory,
@@ -96,6 +97,57 @@ const NOT_OFFERED_HERE: readonly string[] = [
   ...FILE_READ_ACTIONS,
 ];
 
+void test("a sidecar hello ack without knowledge capability leaves the knowledge request unsent", async () => {
+  const socket = fakeSocket();
+  const connector = connectorOn({...socket, send: text => {
+    socket.send(text);
+    if (parseConnectorFrame(text).type === "connector.corpus.write") socket.remoteClose("unsupported frame", 1002);
+  }}, []);
+  try {
+    connector.start();
+    socket.open();
+    assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRecord: true});
+    socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      nodeId: CREDENTIAL.nodeId, fence: 0}));
+    const result = await connector.relayCorpusWrite({relay: 1, operationId: "knowledge:older-sidecar", canonicalNodeId: "canonical", payload: {
+      kind: "knowledge-record", statement: {subject: {kind: "topic", topic: {name: "Consensus"}}, event: "attested",
+        level: "follows", evidence: "I can follow it.", context: {kind: "conversation-session", reference: "codex:session-id"}},
+    }});
+    assert.partialDeepStrictEqual(result, {sent: false, result: {outcome: "error", code: "knowledge-record-upgrade-required",
+      message: "Upgrade the sidecar to record knowledge. Nothing was sent."}});
+    assert.deepEqual(socket.sent.map(text => parseConnectorFrame(text)).filter(frame => frame.type === "connector.corpus.write"), []);
+  } finally { await connector.stop(); }
+});
+
+void test("start-only checks the host capability before sending the caller request ID", async () => {
+  const socket = fakeSocket();
+  const request = { relay: 1, startOnly: true, requestId: "caller-canary", nodeId: CREDENTIAL.nodeId,
+    name: "cairn-lane-canary", kind: "claude", workingDirectory: "/work/.cairn-lane-canary", keepOpen: false } as const;
+  const frames: unknown[] = [];
+  const reply = { relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "request=start", paneId: "pane", occurrenceId: "new" } as const;
+  const connector = connectorOn({ ...socket, send: (text: string) => {
+    socket.send(text);
+    const frame = parseConnectorFrame(text);
+    if (frame.type !== "connector.agent.spawn") return;
+    frames.push(frame);
+    socket.receive(serializeFrame({ type: "connector.agent.spawn.reply", requestId: frame.requestId, result: reply }));
+  } }, []);
+  const ack = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 };
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(JSON.stringify(ack));
+    assert.partialDeepStrictEqual(await connector.relaySpawn(request), { outcome: "start-only", code: "start-only-unsupported",
+      message: "Upgrade Cairn on the host", dispatch: "not dispatched", closed: true });
+    assert.deepEqual(frames, []);
+    socket.receive(JSON.stringify({ ...ack, startOnlyRelay: true }));
+    assert.deepEqual(await connector.relaySpawn(request), reply);
+    const { relay, ...fields } = request;
+    void relay;
+    assert.deepEqual(frames, [{ ...fields, type: "connector.agent.spawn" }]);
+  } finally { await connector.stop(); }
+});
+
 void test("Muse and Gemini report missing relay support only after hello acknowledgement", async () => {
   const socket = fakeSocket();
   const connector = connectorOn(socket, []);
@@ -122,7 +174,7 @@ void test("Claude resume keeps an older host connected and sends only to a suppo
     const connector = connectorOn({ ...socket, send: (text: string) => {
       socket.send(text);
       const frame = parseConnectorFrame(text);
-      if (frame.type !== "connector.agent.spawn") return;
+      if (frame.type !== "connector.agent.spawn" || frame.startOnly === true) return;
       spawnFrames.push(frame);
       if (!supported && frame.kind === "claude" && frame.resumeSessionId !== undefined) {
         socket.closedWith = "invalid spawn frame";
@@ -159,7 +211,7 @@ void test("qualified resume keeps an older host connected and sends only to a su
     const connector = connectorOn({ ...socket, send: (text: string) => {
       socket.send(text);
       const frame = parseConnectorFrame(text);
-      if (frame.type !== "connector.agent.spawn") return;
+      if (frame.type !== "connector.agent.spawn" || frame.startOnly === true) return;
       frames.push(frame);
       if (!supported && frame.parentNode !== undefined) {
         socket.closedWith = "malformed connector frame";

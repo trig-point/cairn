@@ -142,7 +142,7 @@ void test("sends the client hello with the contract protocol range", () => {
     requestId: helloPayload.requestId,
     protocolVersions: clientVersions,
     // Test contract corrected because: CAI-2351 has the browser offer prompt images in its hello.
-    capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "agent.kind.gemini", LEASE_RENEW_CAPABILITY],
+    capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role", "agent.kind.gemini", LEASE_RENEW_CAPABILITY],
   });
   assert.deepEqual(harness.failures, []);
   assert.deepEqual(harness.closeCount(), 0);
