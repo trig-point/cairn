@@ -141,9 +141,10 @@ observation it records a `TermFamiliarity` value.
 The context reference MUST name something with an identity of its own, independent of the observation:
 a conversation session, pull request, tracker issue, meeting, document, or calibration run. The `kind`
 MUST be one of the closed set `conversation-session`, `pull-request`, `tracker-issue`, `meeting`,
-`document` and `calibration-run`, and the `reference` MUST be a non-empty string. A context is
+`document` and `calibration-run`, and the `reference` MUST be a non-empty string with no leading or trailing whitespace. A context is
 identified by the pair of `kind` and `reference`, and a reference is scoped to its issuer: a session
-id within its tool, a pull request within its repository, an issue within its tracker. An opaque
+id within its tool, a pull request within its repository, an issue within its tracker, so a reference carries its issuer, such as a repository with a pull
+request number. An opaque
 value minted by the writer at will is not an acceptable reference, because that lets the writer decide
 what counts as a distinct context and moves the self-assessment problem down one level. A conversation
 is a valid context without a ticket or pull request: its session identifies the context, two turns in
@@ -164,6 +165,11 @@ earlier shape.
 
 #### Scenario: Context is required
 - **WHEN** a record is submitted without its `context`, `kind`, or `reference`
+- **THEN** the write is rejected and no record is appended
+
+#### Scenario: A blank or padded reference
+- **WHEN** a record's context reference is empty, only whitespace, or has leading or trailing
+  whitespace
 - **THEN** the write is rejected and no record is appended
 
 #### Scenario: A context reference has independent identity
