@@ -13,6 +13,7 @@ import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
+import { decide } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, selfRollbackProblem, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
@@ -32,7 +33,7 @@ const goFields = () => ({
   runnerSha256: "d".repeat(64), track: "herdr",
 });
 const encode = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
-const canaryHelp = "  cairn tracked-work restore <backup folder> --if-unchanged\n  cairn lane canary --kind claude|codex --json\n";
+const canaryHelp = "  cairn tracked-work restore <backup folder> --if-unchanged\n  cairn lane canary --kind claude|codex --json [--deadline-at <unix-ms>]\n";
 const scratch = (context: { after: (done: () => void) => void }): string => {
   const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -594,10 +595,16 @@ for (const [key, disposition] of Object.entries(expectedCanaryFailures)) {
   });
 }
 
+void test("an undispatched not-connected refusal leaves the canary uncertain", () => {
+  assert.equal(runner.classifyCanaryFailure({ stage: "agent.start", code: "not-connected", dispatch: "not dispatched", closed: true }), "uncertain");
+});
+
+type CanaryCase = { stage: string; code?: string; outcome: string; dispatch?: string; closed?: boolean; timedOut?: boolean;
+  leaked?: boolean; cleanupUnreadable?: boolean; retry?: boolean; exhaust?: boolean; rollback?: "failed" | "unavailable" | "succeeded" };
+
 void test("the runner canary orders the checks and only confirmed internal failures attempt rollback", async (context) => {
-  const cases = [
+  const cases: CanaryCase[] = [
     { stage: "agent.start", code: "claude-signed-out", outcome: "EXTERNAL-OUTAGE" },
-    { stage: "agent.start", code: "internal", outcome: "ROLLED-BACK" },
     { stage: "relay", code: "relay-unconfirmed", outcome: "ROLLBACK-UNSAFE" },
     { stage: "agent.start", code: "unlisted", outcome: "ROLLBACK-UNSAFE" },
     { stage: "agent.start", code: "internal", outcome: "ROLLBACK-UNSAFE", dispatch: "dispatch unconfirmed" },
@@ -608,7 +615,13 @@ void test("the runner canary orders the checks and only confirmed internal failu
     { stage: "complete", outcome: "DONE", retry: true },
     { stage: "relay", code: "machine-not-connected", outcome: "ROLLBACK-UNSAFE", exhaust: true },
   ];
-  for (const fixture of cases) {
+  const rollbackCases = [
+    { stage: "agent.start", code: "internal", rollback: "failed", outcome: "FAILED", watchdog: "keep", calls: 1 },
+    { stage: "agent.start", code: "internal", rollback: "unavailable", outcome: "FAILED", watchdog: "keep", calls: 0 },
+    { stage: "agent.start", code: "internal", rollback: "succeeded", outcome: "ROLLED-BACK", watchdog: "restore", calls: 1 },
+  ] as const;
+  const rollbackResults = [];
+  for (const fixture of cases.concat(rollbackCases)) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
     const configPath = join(paths.root, "config.json");
     const workingDirectory = win32.join(paths.root, ".cairn-lane-canary");
@@ -650,17 +663,40 @@ void test("the runner canary orders the checks and only confirmed internal failu
         nodeId: run.go.nodeId, name: "cairn-lane-canary", kind: "claude", requestId, workingDirectory,
       }) });
     } });
-    steps.rollBack = () => { rollbacks += 1; return Promise.resolve(); };
-    assert.equal(await runGo(paths, steps), fixture.outcome === "DONE" ? 0 : 1, fixture.outcome);
-    assert.equal(receiptOf(paths).outcome, fixture.outcome);
+    const { rollback } = fixture;
+    if (rollback === "unavailable") {
+      const unpackTarget = steps.unpack;
+      steps.unpack = async (...args) => {
+        const staged = await unpackTarget(...args);
+        args[0].receipt.selfRollback = "unavailable: fixture";
+        return staged;
+      };
+    }
+    steps.rollBack = (run) => {
+      rollbacks += 1;
+      if (rollback !== "failed") return Promise.resolve();
+      run.step("rollback-install");
+      return Promise.reject(new Error("rollback installer failed"));
+    };
+    const exit = await runGo(paths, steps);
+    const receipt = receiptOf(paths);
+    if (rollback === undefined) {
+      assert.equal(exit, fixture.outcome === "DONE" ? 0 : 1, fixture.outcome);
+      assert.equal(receipt.outcome, fixture.outcome);
+      assert.equal(rollbacks, 0);
+    } else {
+      rollbackResults.push({ rollback, outcome: receipt.outcome, watchdog: decide("run", "receipt", "confirmed", receipt.outcome, 0).watchdog,
+        exit, calls: rollbacks });
+      if (rollback === "failed") assert.partialDeepStrictEqual(receipt, { rollbackFailure: { step: "rollback-install" } });
+    }
     assert.equal(cleanups, 1);
-    assert.equal(rollbacks, Number(fixture.outcome === "ROLLED-BACK"));
     assert.equal(requests.size, fixture.retry ? 3 : 1);
     assert.equal(deadlines.size, 1);
     const written = stepsIn(paths.receipts.run);
     assert.ok(written.indexOf("review-history-read") < written.indexOf("canary"));
     if (fixture.outcome === "DONE") assert.ok(written.indexOf("canary") < written.indexOf("herdr-check"));
   }
+  assert.deepEqual(rollbackResults, rollbackCases.map(({ rollback, outcome, watchdog, calls }) => ({ rollback, outcome, watchdog, exit: 1, calls })));
 });
 
 void test("the target help requires both the canary and the guarded restore", () => {
@@ -1604,6 +1640,7 @@ void test("unpack refuses a target without the consent flag or the store backup 
   for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
     ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
     ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
+    ["canary help without a deadline", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores.replace(" [--deadline-at <unix-ms>]", "")}`, "target lacks canary deadline"],
     ["no store backup in --help", "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work restore <backup folder>\n", "target cannot back up and restore the tracked work store"]] as const) {
     const root = scratch(context), releases = join(root, "releases"), owned = join(root, "private");
     mkdirSync(owned);

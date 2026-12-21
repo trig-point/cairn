@@ -33,6 +33,7 @@ export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
 const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
 const CANARY_KIND = "claude";
+// Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
 const CANARY_NAME = "cairn-lane-canary";
 const DISK_MARGIN_BYTES = 2 * 1024 ** 3;
 const SYSTEM_SID = "S-1-5-18";
@@ -378,7 +379,9 @@ export function storeCommandProblem(help: { code: number | null; stdout: string 
   if (help.code !== 0 || !listed) return "target cannot back up and restore the tracked work store";
   const lines = help.stdout.split(/\r?\n/u).map(line => line.trim());
   if (!lines.some(line => line.startsWith("cairn tracked-work restore <") && line.endsWith(" --if-unchanged"))) return "target lacks guarded restore";
-  if (!lines.some(line => line.startsWith("cairn lane canary "))) return "target lacks lane canary";
+  const canaryHelp = lines.find(line => line.startsWith("cairn lane canary "));
+  if (canaryHelp === undefined) return "target lacks lane canary";
+  if (!/(?:\s|\[)--deadline-at(?=\s|=|\]|$)/u.test(canaryHelp)) return "target lacks canary deadline";
   return undefined;
 }
 
@@ -1415,10 +1418,10 @@ class CanaryFailure extends Error {
   }
 }
 
-function canaryOutcome(error: unknown, outcome?: ReceiptOutcome): ReceiptOutcome | undefined {
-  if (!(error instanceof CanaryFailure)) return outcome;
+function canaryHoldOutcome(error: unknown): ReceiptOutcome | undefined {
+  if (!(error instanceof CanaryFailure) || error.disposition === "rollback") return undefined;
   if (error.disposition === "external") return "EXTERNAL-OUTAGE";
-  return error.disposition !== "rollback" || outcome === "FAILED" ? "ROLLBACK-UNSAFE" : outcome;
+  return "ROLLBACK-UNSAFE";
 }
 
 type CanaryAttempt = { requestId: string; kind: string; name: string; workingDirectory: string };
@@ -1584,7 +1587,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
     ...(track === undefined ? {} : { track }) };
   const { step, finish } = receiptWriter(paths, digest, mode, receipt);
   const finishFailure = async (error: unknown): Promise<number> => {
-    const held = canaryOutcome(error);
+    const held = canaryHoldOutcome(error);
     if (held !== undefined) return finish(held, message(error));
     const parts = [message(error)];
     if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
@@ -1612,7 +1615,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       }
     }
     if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
-    return finish(canaryOutcome(error, outcome) ?? outcome, parts.filter(Boolean).join("; "));
+    return finish(outcome, parts.filter(Boolean).join("; "));
   };
   try {
     const go = parseGo(bytes, started);
