@@ -198,8 +198,9 @@ void test("the watcher's build check follows one release redirect to a GitHub as
   const check = async (downloads: string, answer: (url: string) => Response) => {
     const asked: string[] = [];
     const result = await unpublishedBuildFile(downloads, keys, AbortSignal.timeout(60_000), "n1", input => {
-      asked.push(String(input));
-      return Promise.resolve(answer(String(input)));
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      asked.push(url);
+      return Promise.resolve(answer(url));
     }).catch((error: unknown) => (error as Error).message);
     return { result, asked };
   };
