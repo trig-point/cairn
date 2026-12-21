@@ -107,7 +107,7 @@ The two-context rule is definitional, not a psychometric threshold. This contrac
 calibration in three places, and research found single-learner thresholds ungroundable. Cross-context
 cannot be satisfied by one context, just as idempotency cannot be observed with one call, so two is the
 minimum that follows from the meaning of `cross-context`. The fold MUST decide distinctness by comparing
-the durable context references, never by having the assistant judge whether two situations felt
+durable contexts, each identified by its `kind` and `reference` together, never by having the assistant judge whether two situations felt
 different. A single context cannot produce `fluent` through unprompted reasoning even when it contains
 multiple turns or observations.
 
@@ -128,7 +128,7 @@ multiple turns or observations.
 
 #### Scenario: Two contexts define unprompted fluency
 - **WHEN** the same subject has eligible `unprompted-reasoning` observations with `follows` floors in
-  two distinct context references
+  two distinct contexts (different `kind` and `reference` pairs)
 - **THEN** the derived level is `fluent`
 - **AND** the fold selects no winner between those observations because both are supporting evidence
 
