@@ -28,8 +28,7 @@ const identityState = foldIdentityEvents([
 ]);
 
 function transition(overrides: Partial<Record<string, unknown>> = {}): TopicCalibratedEvent {
-  return {type: "topic-calibrated", topicId, exit: "attested", at: "2026-08-25T09:00:00.000Z", ...overrides} as
-    TopicCalibratedEvent;
+  return {type: "topic-calibrated", topicId, exit: "attested", at: "2026-08-25T09:00:00.000Z", ...overrides};
 }
 
 async function createStore(): Promise<{readonly filePath: string; readonly store: JsonLinesCalibrationStore}> {
