@@ -14,7 +14,7 @@ import { ADMINISTRATORS_SID, durableReplaceFile, NativeMoveError, WINDOWS_NATIVE
 
 // Only a pre-write check passes $administratorsOwner: the write then makes this user the owner, and the readback stays strict.
 const VERIFY_DESCRIPTOR = String.raw`function Test-PrivateOwner($owner, $user, $administratorsOwner) {
-  return $owner -eq $user
+  return $owner -eq $user -or ($administratorsOwner -and $owner -eq '${ADMINISTRATORS_SID}')
 }
 function Assert-PrivateDescriptor($path, $strict, $directory, $handle = $null, $describe = $false, $administratorsOwner = $false) {
   $descriptor = if ($null -eq $handle) { [CairnKeyDescriptor]::Read($path) } else { [CairnNativeFileApi]::Security($handle) }

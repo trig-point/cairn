@@ -553,7 +553,7 @@ export function isPrivateNativeReading(reading: NativeFileReading, path: string,
  * makes that group the owner of files and folders it creates, so an Administrators owner counts only when elevated.
  */
 export function ownerIsThisAccount(reading: Readonly<{ owner: string; user: string; elevated?: boolean }>): boolean {
-  return reading.owner === reading.user;
+  return reading.owner === reading.user || (reading.elevated === true && reading.owner === ADMINISTRATORS_SID);
 }
 
 export type NativeFileMeasurements = {
