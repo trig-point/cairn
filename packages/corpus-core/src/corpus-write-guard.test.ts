@@ -149,7 +149,7 @@ describe("assertWriteAuthorized", () => {
 describe("condition 1: canonical write allowed, non-canonical write refused", () => {
 	it("stages into the authoring root on the canonical host", async () => {
 		const result = await stageToInbox("_global/personal/proj/new.md", "# new\n", authoringRoot);
-		expect(result.absolutePath).toContain(join(authoringRoot, "_inbox"));
+		expect(result.absolutePath).toContain(join(await realpath(authoringRoot), "_inbox"));
 	});
 
 	it("refuses stageToInbox against a snapshot root with zero filesystem mutation", async () => {

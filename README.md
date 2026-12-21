@@ -47,7 +47,7 @@ Install these before you clone or run Cairn for development. For a standard inst
 - Node `22.23.4`, which `.nvmrc` pins.
 - pnpm `11.2.2`, through Corepack.
 - Herdr `0.9.5`.
-- cloudflared, current release.
+- cloudflared `2026.12.2`.
 - Claude Code (`claude`), Codex (`codex`) or both, current release, on every machine that runs agents.
 - Docker on the gateway machine, if you use one.
 

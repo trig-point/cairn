@@ -12,7 +12,38 @@ import { CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN } from "../p
 import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract/src/protocol.ts";
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
-import { REQUIRED_FILES, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pageStep, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { stageBootstrap } from "./archive-bootstrap.mts";
+import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { pageStep } from "./build-release-rules.mts";
+
+void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
+  const out = mkdtempSync(join(tmpdir(), "bootstrap-downloads-"));
+  context.after(() => rmSync(out, { recursive: true, force: true }));
+  const checkout = fileURLToPath(new URL("..", import.meta.url));
+  for (const host of [{}, { CAIRN_DOWNLOADS_HOST: "" }]) {
+    for (const [override, repository] of [[{}, "trig-point/cairn"], [{ GITHUB_REPOSITORY: "example/fork" }, "example/fork"]] as const) {
+      const { url, source } = bootstrapDownloads({ ...host, ...override });
+      const { stage } = stageBootstrap(checkout, "a".repeat(40), out, url);
+      assert.equal(readFileSync(join(stage, "scripts/bootstrap-downloads-url.txt"), "utf8"), `https://${GITHUB_HOST}/${repository}/releases/download\n`);
+      assert.equal(source, `GitHub Releases for ${repository}`);
+    }
+  }
+});
+
+void test("bootstrap stages the configured downloads host", context => {
+  const out = mkdtempSync(join(tmpdir(), "bootstrap-downloads-"));
+  context.after(() => rmSync(out, { recursive: true, force: true }));
+  const { url, source } = bootstrapDownloads({ CAIRN_DOWNLOADS_HOST: "downloads" });
+  const { stage } = stageBootstrap(fileURLToPath(new URL("..", import.meta.url)), "a".repeat(40), out, url);
+  assert.equal(readFileSync(join(stage, "scripts/bootstrap-downloads-url.txt"), "utf8"), "https://downloads\n");
+  assert.equal(source, "downloads");
+});
+
+void test("bootstrap refuses malformed GITHUB_REPOSITORY values", () => {
+  for (const GITHUB_REPOSITORY of ["", "bare", "example/fork/extra", "example/..", "example/fork?query", "example/fork\n"]) {
+    assert.throws(() => bootstrapDownloads({ GITHUB_REPOSITORY }), /GITHUB_REPOSITORY must be owner\/name/u);
+  }
+});
 
 const ROOT = "cairn-0123456789abcdef0123456789abcdef01234567";
 const listing = (files: readonly string[]) => [`${ROOT}/`, ...files.map(file => `${ROOT}/${file}`), `${ROOT}/node_modules/ws/package.json`];

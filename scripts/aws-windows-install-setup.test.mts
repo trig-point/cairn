@@ -36,7 +36,9 @@ function evaluate(args: string[]) {
   return "allowed";
 }
 function fixture() {
-  const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0 };
+  // Made-up repository IDs; a case replaces them to test a malformed GitHub reply.
+  const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0,
+    repository: { id: 31, owner: { id: 7 } } as unknown, created: [] as string[] };
   const stackOutputs: Record<string, string> = { ...output };
   const vars = new Map<string, string>(), secrets = new Map<string, string>();
   const lines: string[] = [], writes: string[] = [], reads: string[] = [], answers: string[] = [];
@@ -66,6 +68,7 @@ function fixture() {
       case "cloudformation create-stack":
         if (state.stack || state.broken === "write") throw awsError(state.stack ? "AlreadyExistsException" : "AccessDenied", "CreateStack", outputArn);
         writes.push(operation + " " + args.find(arg => arg.startsWith("ParameterKey=CreateGitHubOidcProvider")));
+        state.created = args;
         state.provider = true;
         state.stack = "CREATE_IN_PROGRESS";
         return { StackId: stackId };
@@ -76,6 +79,10 @@ function fixture() {
         state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
         if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
         return undefined;
+      case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+        Principal: { Federated: "arn:aws:iam::" + account + ":oidc-provider/token.actions.githubusercontent.com" }, Condition: { StringEquals: {
+        "token.actions.githubusercontent.com:aud": GITHUB_AWS_OIDC_AUDIENCE,
+        "token.actions.githubusercontent.com:sub": "repo:trig-point@7/cairn@31:ref:refs/heads/main" } } }] } } };
       case "iam simulate-principal-policy": return { EvaluationResults: [{ EvalDecision: evaluate(args) }] };
       case "ssm describe-document":
         if (state.document) return { Document: { Name: document, DocumentVersion: state.document, Status: state.creating-- > 0 ? "Creating" : "Active" } };
@@ -90,6 +97,7 @@ function fixture() {
     const secretRows = [...secrets].map(([name, value]) => ({ name, updated_at: value === "stale" ? "2026-01-01T00:00:00Z" : "2026-01-03T00:00:00Z" }));
     if (args[0] === "api") {
       const path = args.at(-1) ?? "";
+      if (path === "repos/" + repo) return state.repository;
       if (path.startsWith("apps/")) return { id: 89, owner: { login: "trig-point" } };
       if (path.startsWith("user/memberships/")) return { state: "active", role: "admin" };
       if (path.startsWith("user/installations/") && state.scope === "denied") throw new Error("Scope unavailable");
@@ -152,6 +160,28 @@ void test("walks setup in order without printing the account or private key", as
   const { iss, iat, exp } = JSON.parse(Buffer.from(claims!, "base64url").toString()) as { iss: string; iat: number; exp: number };
   assert.deepEqual([iss, exp - iat], ["89", 120]);
   assert.equal(fake.lines.at(-1), "Route prerequisites ready.");
+});
+void test("create-stack carries the repository and owner IDs read from GitHub", async () => {
+  const fake = fixture();
+  fake.answers.push("go", "no");
+  assert.equal(await fake.run(), 0);
+  assert.deepEqual(fake.state.created.filter(arg => arg.startsWith("ParameterKey=GitHub")),
+    ["ParameterKey=GitHubOwnerId,ParameterValue=7", "ParameterKey=GitHubRepositoryId,ParameterValue=31"]);
+  const preview = fake.lines.find(line => line.startsWith("aws cloudformation create-stack")) ?? "";
+  assert.match(preview, /ParameterKey=GitHubOwnerId,ParameterValue="\$GITHUB_OWNER_ID" ParameterKey=GitHubRepositoryId,ParameterValue="\$GITHUB_REPOSITORY_ID"/u);
+});
+void test("a missing or malformed repository ID stops before create-stack, naming the field", async () => {
+  const cases: [unknown, string][] = [
+    [{ owner: { id: 7 } }, "id"], [{ id: 0, owner: { id: 7 } }, "id"], [{ id: 31 }, "owner.id"], [{ id: 31, owner: { id: "7" } }, "owner.id"],
+    [{ id: 31, owner: { id: 7.5 } }, "owner.id"],
+  ];
+  for (const [repository, field] of cases) {
+    const fake = fixture();
+    fake.state.repository = repository;
+    assert.equal(await fake.run({}, () => Promise.resolve("go")), 1);
+    assert.equal(fake.lines.at(-1), "Missing or invalid repository " + field + ".");
+    assert.deepEqual(fake.writes, []);
+  }
 });
 void test("declining or closing input stops without a write", async () => {
   for (const eof of [false, true]) {

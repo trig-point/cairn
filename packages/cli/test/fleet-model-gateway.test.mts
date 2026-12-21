@@ -250,6 +250,10 @@ function connectorPrivacy(createdPrivately: readonly (readonly string[])[]): Win
       return true;
     },
     fileIsPrivate: () => Promise.resolve(true),
+    writePrivateFile: async (path, text) => {
+      await writeFile(path, text, { flag: "wx" });
+      return true;
+    },
   };
 }
 
