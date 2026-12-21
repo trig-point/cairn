@@ -9,7 +9,7 @@ import nodePath from "node:path";
 
 import {NO_CORPUS_CONFIGURED_MESSAGE} from "@cairn/contract";
 
-export {CorpusWriteRefusedError, WriteError, type CorpusWriteRefusalCode, type WriteErrorCode} from "./inbox/inbox-actions.ts";
+export {CorpusWriteRefusedError, WriteError, type CorpusWriteRefusalCode, type WriteErrorCode} from "./inbox/write-errors.ts";
 
 type PathModule = Pick<typeof nodePath, "relative" | "sep">;
 
