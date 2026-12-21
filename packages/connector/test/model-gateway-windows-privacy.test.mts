@@ -32,7 +32,7 @@ function reading(overrides: Partial<Extract<KeyDescriptorReading, { kind: "read"
   };
 }
 
-void test("a key file is private only when this user owns it and no other account outside SYSTEM and Administrators is allowed in", () => {
+void test("a key file is private only when its owner counts as this account and no other account outside SYSTEM and Administrators is allowed in", () => {
   assert.equal(judgePrivateFile(reading()), true);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: USER, mask: 2032127 }, { type: 0, flags: 0, sid: SYSTEM, mask: 2032127 }, { type: 0, flags: 0, sid: ADMINISTRATORS, mask: 2032127 }] })), true);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: USER, mask: 2032127 }, { type: 1, flags: 0, sid: EVERYONE, mask: 1 }] })), true);

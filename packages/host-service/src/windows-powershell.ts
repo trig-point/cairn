@@ -273,7 +273,8 @@ export function runToolProcess(executable: string, argumentList: readonly string
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+    const program = executable === POWERSHELL ? windowsScriptExecutable(POWERSHELL) : executable;
+    const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
       if (signal === undefined) settle(result);

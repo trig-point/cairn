@@ -139,6 +139,17 @@ for (const row of elevationReadings) {
   });
 }
 
+void test("the inspection script reads elevation from this process's token and reports it beside the owner", async () => {
+  const scripts: string[] = [];
+  const runTool: typeof runToolProcess = (_executable, argumentList) => {
+    scripts.push(readFileSync(argumentList.at(-1)!, "utf8"));
+    return Promise.resolve(toolRun(readAnswer()));
+  };
+  await inspectNativeFile("C:\\scratch\\test\\file", "file", { platform: "win32", runTool });
+  assert.ok(scripts[0]!.includes("$elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+  assert.ok(scripts[0]!.includes("user = [string]$user.User.Value; elevated = [bool]$elevated"));
+});
+
 void test("the Windows inspection reports elevation that matches who Windows made the owner of a new folder", { skip: process.platform !== "win32" }, async (context) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-elevation-")));
   context.after(() => rm(root, { recursive: true, force: true }));

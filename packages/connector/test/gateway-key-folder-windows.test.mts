@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { securePrivateDirectory } from "@cairn/host-service";
+import { inspectNativeFile, securePrivateDirectory } from "@cairn/host-service";
 import { writeGatewayCaFile } from "../src/gateway-ca.ts";
 import { writeClientKey } from "../src/model-gateway/key-file.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -38,6 +38,14 @@ void test("on Windows, the key is stored in a folder the certificate step create
   const folder = join(await fixture(context), "state", "model-gateway");
   await saveCertificate(folder);
   assert.equal(await writeClientKey(join(folder, "client-key"), KEY, { platform: "win32", windowsPrivacy: powershellPrivacy() }), true);
+});
+
+void test("on Windows, the stored key is owned by this user, even in an elevated process", windowsOnly, async (context) => {
+  const folder = join(await fixture(context), "state", "model-gateway");
+  await saveCertificate(folder);
+  assert.equal(await writeClientKey(join(folder, "client-key"), KEY, { platform: "win32", windowsPrivacy: powershellPrivacy() }), true);
+  const reading = await inspectNativeFile(join(folder, "client-key"), "file");
+  assert.equal(reading.kind === "read" && reading.owner === reading.user, true, JSON.stringify(reading));
 });
 
 void test("on Windows, a folder an earlier install left inheriting its access list is made private and the key is stored", windowsOnly, async (context) => {

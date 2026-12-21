@@ -62,7 +62,8 @@ export function describeAccessEntry(entry: NativeAccessEntry): string {
 export function planPrivateDirectory(reading: NativeFileReading, userOnly = false): PrivateDirectoryPlan {
   if (reading.kind !== "read") return refuse(`cannot read its access list (${reading.reason})`, "unreadable");
   if (reading.reparse) return refuse("it is a reparse point");
-  if (!ownerIsThisAccount(reading)) return refuse(`it is owned by ${reading.owner}, not this account`);
+  // A user-only folder grants Administrators nothing, so it must be owned by the user even when elevated.
+  if (userOnly ? reading.owner !== reading.user : !ownerIsThisAccount(reading)) return refuse(`it is owned by ${reading.owner}, not this account`);
   const list = reading.accessList;
   if (list === undefined) return refuse("the inspection did not report its access list", "unreadable");
   if (!list.present) return refuse("it has no access list, which grants every account");

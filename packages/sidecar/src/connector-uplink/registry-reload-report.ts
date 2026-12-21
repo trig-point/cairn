@@ -44,7 +44,7 @@ type RequestRead =
 
 /**
  * The host platform and the Windows owner and access-list reader. Windows has no owner uid or mode
- * bits, so there a file is trusted when it is owned by this user, private, reached by no reparse
+ * bits, so there a file is trusted when its owner counts as this account (`ownerIsThisAccount`), private, reached by no reparse
  * point, and the file the read holds open.
  */
 export type ReloadFileHost = Readonly<{ platform?: NodeJS.Platform; inspect?: typeof inspectNativeFile }>;

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readKeyDescriptor } from "../src/windows-key-acl.ts";
+import { keyDescriptorInvocation, readKeyDescriptor } from "../src/windows-key-acl.ts";
 
 const USER_SID = "S-1-5-21-1-2-3-1001";
 const PLAIN_ENTRY = { type: 0, flags: 0, sid: USER_SID, mask: 0x12_0089 };
@@ -86,4 +86,10 @@ void test("elevation reads only as a boolean the reader sent; absent stays absen
   const absent = readKeyDescriptor(answer([PLAIN_ENTRY]));
   assert.equal(absent.kind === "read" && "elevated" in absent.descriptor, false);
   for (const shape of ["true", 1, null]) assert.equal(withElevated(shape).kind, "unreadable", JSON.stringify(shape));
+});
+
+void test("the key descriptor script reads elevation from this process's token", () => {
+  const invocation = keyDescriptorInvocation("C:\\scratch\\gateway-client-key");
+  assert.ok("script" in invocation);
+  assert.ok(invocation.script.includes("elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
 });

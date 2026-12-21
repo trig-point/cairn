@@ -122,7 +122,7 @@ export type NativeAccessEntry = Readonly<{ type: number; flags: number; sid: str
 export type NativeAccessList = Readonly<{ present: boolean; protected: boolean; entries: readonly NativeAccessEntry[] }>;
 
 const SYSTEM_SID = "S-1-5-18";
-const ADMINISTRATORS_SID = "S-1-5-32-544";
+export const ADMINISTRATORS_SID = "S-1-5-32-544";
 const TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 /** List, read EA, traverse, read attributes, read control, synchronize, generic execute and generic read. */
 const READ_AND_TRAVERSE_MASK = 0x1 | 0x8 | 0x20 | 0x80 | 0x2_0000 | 0x10_0000 | 0x2000_0000 | 0x8000_0000;
@@ -263,7 +263,7 @@ function windowsFileInspection(timed = false): string {
     $identity = @{ volume = ('{0:X8}' -f $before.VolumeSerial); fileId = ('{0:X8}{1:X8}' -f $before.FileIndexHigh, $before.FileIndexLow) }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent()
     # CheckTokenMembership on this process's token: false when Administrators is deny-only (a UAC-filtered token).
-    $elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    $elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
     $owner = ''
     $private = $false
     $entries = @()

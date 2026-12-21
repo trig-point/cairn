@@ -5,6 +5,7 @@
  * Every DACL entry and every mandatory label entry is reported as its raw type code, flags, SID and mask.
  */
 import type { ToolRun, ToolRunner } from "./launchd.ts";
+import { ADMINISTRATORS_SID } from "./native-file.ts";
 import { quote, readScriptResult, runScript, scriptInvocation, type ScriptInvocation, type ScriptOutcome } from "./windows-powershell.ts";
 
 export async function readWindowsFileDescriptor(path: string, runTool?: ToolRunner, standalone = false): Promise<KeyDescriptorReading> {
@@ -104,7 +105,7 @@ ${WINDOWS_SECURITY_DESCRIPTOR_TYPE}
   Emit @{ status = 'read'; reparse = $false; directory = $false; readable = $readable; openFailure = $openFailure
     daclPresent = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)
     daclNull = ($null -eq $raw.DiscretionaryAcl); owner = [string]$raw.Owner.Value; user = [string]$identity.User.Value
-    elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
     groups = @($identity.Groups | ForEach-Object { [string]$_.Value }); entries = @($entries); label = $label }
 } catch {
   Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }

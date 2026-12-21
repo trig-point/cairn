@@ -152,6 +152,12 @@ for (const row of elevationRows) {
   });
 }
 
+void test("a user-only folder owned by Administrators is refused even in an elevated process", async () => {
+  const plan = planPrivateDirectory(await reading([fullControl(USER, 0x03)], { owner: ADMINISTRATORS, elevated: true, daclProtected: true }), true);
+  assert.match(plan.kind === "refuse" ? plan.reason : "", /owned by S-1-5-32-544, not this account/u);
+  assert.equal(planPrivateDirectory(await reading([fullControl(USER, 0x03)], { owner: USER, elevated: true, daclProtected: true }), true).kind, "unchanged");
+});
+
 void test("protecting an Administrators-owned folder in an elevated process checks that the owner it read is unchanged", async () => {
   const before = await reading(inheritedTrusted, { owner: ADMINISTRATORS, elevated: true });
   const after = await reading(protectedAccessEntries(USER), { owner: ADMINISTRATORS, elevated: true, daclProtected: true });
