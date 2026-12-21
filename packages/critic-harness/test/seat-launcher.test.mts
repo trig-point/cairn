@@ -24,7 +24,7 @@ import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } 
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
-import { createCredentialDirectory, credentialOwnerRoot, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { createCredentialDirectory, credentialOwnerRoot, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
@@ -151,6 +151,36 @@ void test("judge handoff rejects a substituted root or descriptor", {
   renameSync(directory, join(root, "original"));
   renameSync(replacement, directory);
   assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, reference), { message: "Judge credential reference changed" });
+});
+
+void test("the owner's judge handoff takes exactly one route that passed its pin, Google included, before it reads the connector config", async context => {
+  const configHome = mkdtempSync(join(realpathSync(tmpdir()), "owner-config-"));
+  context.after(() => rmSync(configHome, { recursive: true, force: true }));
+  const environment = { XDG_CONFIG_HOME: configHome };
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const openrouter = `https://${["openrouter", "ai"].join(".")}/api/v1`;
+  // One pinned Google route passes the route check and reaches the connector config, which this empty folder lacks.
+  await assert.rejects(ownerRoutes(["--google", google], environment, false, true), { message: /^Unable to read Cairn config file/u });
+  for (const routes of [["--google", google, "--openrouter", openrouter], ["--google", "https://127.0.0.1/v1beta/openai"]]) {
+    await assert.rejects(ownerRoutes(routes, environment, false, true), { message: "Judge handoff requires one paid route" });
+  }
+  const seats = await ownerRoutes(["--google", google, "--openrouter", openrouter], environment, false, false);
+  assert.deepEqual([...seats.routes.keys()], ["direct", "openrouter"]);
+});
+
+void test("the judge consumer accepts a Google handoff at the pinned endpoint and refuses any other Google endpoint", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  const stateRoot = mkdtempSync(join(realpathSync(tmpdir()), "judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai/chat/completions`;
+  for (const [endpoint, accepted] of [[google, true], ["https://127.0.0.1/v1beta/openai/chat/completions", false]] as const) {
+    const directory = createCredentialDirectory(root);
+    writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
+    if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)), { message: "Invalid seat provider URL" });
+  }
 });
 
 void test("approach stream requires a complete reply from the pinned model within its byte limit", () => {
