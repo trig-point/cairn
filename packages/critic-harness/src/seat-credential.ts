@@ -10,6 +10,13 @@ import { openWindowsCredentialFile, strictWindowsDescendant, windowsCredentialDi
   windowsCredentialRoot } from "./credential-windows.ts";
 
 export type CredentialKind = "gateway" | "direct" | "openrouter";
+
+/** The environment variables that carry each route's base URL and private header file to a consumer. */
+export const credentialRouteVariables: Readonly<Record<CredentialKind, { readonly base: string; readonly header: string }>> = {
+  gateway: { base: "CAIRN_REVIEW_GATEWAY_BASE_URL", header: "CAIRN_REVIEW_GATEWAY_HEADER_FILE" },
+  direct: { base: "CAIRN_REVIEW_GOOGLE_BASE_URL", header: "CAIRN_REVIEW_GOOGLE_HEADER_FILE" },
+  openrouter: { base: "CAIRN_REVIEW_OPENROUTER_BASE_URL", header: "CAIRN_REVIEW_OPENROUTER_HEADER_FILE" },
+};
 export const HEADER_NAME = "authorization.header";
 export const RECEIPT_NAME = "route.json";
 const MAX_CREDENTIAL_AGE_MS = 60 * 60 * 1000;

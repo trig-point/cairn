@@ -260,7 +260,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
     ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
-    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
   const launchTable = new LaunchRouteTable(undefined);
   const settings = new ClaudeSettingsFiles({ routeDirectory: directory });

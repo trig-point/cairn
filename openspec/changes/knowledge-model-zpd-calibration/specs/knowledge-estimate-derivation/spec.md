@@ -17,9 +17,9 @@ The previous revision compared levels in five requirements without ever defining
 ### Requirement: The estimate is derived, never stored
 The estimate SHALL be computed from the observation log at read time, per subject and per axis, by a
 versioned fold over confirmed observations. No mutable level may be persisted as the authority. Each
-observation's `observedLevel` is a demonstrated floor, not a verdict about the subject's current state.
-When the floors are compatible, the derived level is the highest floor demonstrated by the confirmed
-observations. The fold rule MUST carry a version. When a revised fold is shipped, the next read applies
+observation's `observedLevel` is a demonstrated floor except for `level-lowered`, which states a ceiling.
+When the floors are compatible, the fold keeps the highest floor subject to the ordered lowering
+rule below. The fold rule MUST carry a version. When a revised fold is shipped, the next read applies
 the active fold version to the existing observation log; no migration or separate update step rewrites
 the observations. This is load-bearing: the log is append-only and its records are otherwise permanent,
 so storing a level would make every rung boundary permanent too. A versioned fold keeps every boundary
@@ -62,6 +62,12 @@ The read path SHALL consult the stored forward-only calibration control for the 
 folding observations. An `uncalibrated` topic MUST return `NO_DATA` for an ordinary read, even when its
 observation log contains records. A `calibrated` topic MAY use only eligible observations, excluding
 records stamped `calibrationEra: true` unless an explicit diagnostic read requests them.
+A calibrated topic whose exit observation is absent from an intact log SHALL return `NO_DATA`
+with reason `exit-observation-missing`. This applies to both attestation and placement-floor exits
+and is distinct from the uncalibrated-topic reason.
+The exit observation is the first eligible topic-level observation in log order at or after the
+transition's `at`: `attested` for an attestation exit, or a confirmed placement floor for a
+placement-floor exit.
 
 Calibration control is a separate fact, not a derived level and not a reinterpretation of observation
 stamps. A transition that later makes a topic calibrated MUST NOT unsuppress or otherwise change the
@@ -73,6 +79,10 @@ retroactive exception to let attestation reach `fluent`.
 - **WHEN** a caller reads a topic whose stored calibration control is `uncalibrated`
 - **THEN** the read returns `NO_DATA` with an uncalibrated-topic reason
 - **AND** it does not derive a level from the topic's existing observations
+
+#### Scenario: The transition exists and its observation is missing
+- **WHEN** a topic has a stored calibration transition and its exit observation is absent from an intact log
+- **THEN** the read returns `NO_DATA` with reason `exit-observation-missing`
 
 #### Scenario: A calibrated read excludes calibration-era records
 - **WHEN** a caller reads a calibrated topic without an explicit diagnostic request
@@ -96,8 +106,8 @@ of evidence, because authorship and unprompted reasoning are generative while co
 repeated corrections therefore do not become `fluent` by accumulation. One eligible
 `unprompted-reasoning` observation has a ceiling of `follows`. The same subject reaches `fluent` from
 unprompted reasoning only when such observations exist in at least two distinct contexts. One eligible
-`attested` observation can reach `fluent` directly. The attestation is the calibration exit, and the
-write ordering makes it post-calibration before the fold sees it. A `prompted-elaboration` observation
+`attested` observation can reach `fluent` directly. A topic-level attestation exits calibration for
+an uncalibrated topic and reaches the fold as post-calibration evidence. A `prompted-elaboration` observation
 can demonstrate `follows`, but cannot reach `fluent`; this is what makes a generative quiz answer
 representable without making quiz completion a top-rung shortcut. No universal observation count is
 provided, because published sample-size guidance fits parameters across learners rather than
@@ -107,7 +117,7 @@ The two-context rule is definitional, not a psychometric threshold. This contrac
 calibration in three places, and research found single-learner thresholds ungroundable. Cross-context
 cannot be satisfied by one context, just as idempotency cannot be observed with one call, so two is the
 minimum that follows from the meaning of `cross-context`. The fold MUST decide distinctness by comparing
-the durable context references, never by having the assistant judge whether two situations felt
+durable contexts, each identified by its `kind` and `reference` together, never by having the assistant judge whether two situations felt
 different. A single context cannot produce `fluent` through unprompted reasoning even when it contains
 multiple turns or observations.
 
@@ -128,7 +138,8 @@ multiple turns or observations.
 
 #### Scenario: Two contexts define unprompted fluency
 - **WHEN** the same subject has eligible `unprompted-reasoning` observations with `follows` floors in
-  two distinct context references
+  two distinct contexts (different `kind` and `reference` pairs)
+- **AND** both observations come later in log order than any eligible lowering of that subject
 - **THEN** the derived level is `fluent`
 - **AND** the fold selects no winner between those observations because both are supporting evidence
 
@@ -141,6 +152,7 @@ multiple turns or observations.
 #### Scenario: One attestation can reach fluent
 - **WHEN** one eligible confirmed `attested` observation carries the `fluent` floor after its topic's
   calibration transition
+- **AND** the attestation comes later in log order than any eligible lowering of that subject
 - **THEN** the derived subject level is `fluent`
 
 #### Scenario: Prompted elaboration stops at follows
@@ -173,9 +185,22 @@ their count. A subject whose only evidence is weak MUST NOT read as confidently 
 Reliability weights contribute to confidence only. They MUST NOT become promotion currency, a level
 threshold, or an accumulator.
 
-Without this, one mined "he used the word once" reads the same as an answered question, and the action
-policy's optimism then treats it as knowledge, which is the original failure re-entering through the
-derivation.
+The estimate SHALL define one named **confidence floor**, a threshold on a read's confidence, and this
+is the only place it is defined; every consumer that refers to the floor or to low confidence refers to
+this one. A confidence at or above the floor meets it; a confidence below it does not. Its scale and
+value are left to task 2.2. The floor MUST NOT change the derived level: a read below the floor still
+returns its level, confidence, retrievability and conflict, and it is not `NO_DATA`. A read that rests
+on an eligible `attested` observation or on `level-lowered` MUST NOT be below
+the floor.
+
+The term-familiarity lookup SHALL return its own reliability-weighted confidence and, when its
+observations disagree, its own conflict variant, computed from that term-in-topic's familiarity
+observations only. It MUST NOT take a confidence or a conflict from the topic's read.
+
+Without this, weak admissible evidence, such as a read whose confidence a retained conflict lowered,
+reads the same as strong evidence, and the action policy's optimism then treats it as knowledge, which
+is the original failure re-entering through the derivation. The rule also guards any low-reliability
+source a later task adds.
 
 #### Scenario: One weak observation
 - **WHEN** a subject's only evidence is a single mined observation
@@ -184,6 +209,27 @@ derivation.
 #### Scenario: Bulk weak evidence does not become strong
 - **WHEN** many weak observations agree on one subject
 - **THEN** confidence stays below what a single high-reliability observation would produce
+
+#### Scenario: Equality meets the floor
+- **WHEN** a read's confidence equals the confidence floor
+- **THEN** the read meets the floor
+
+#### Scenario: The floor does not change the level
+- **WHEN** a read's confidence is below the floor
+- **THEN** the read returns the same derived level, retrievability and conflict it would return above
+  the floor
+- **AND** it is distinguishable from `NO_DATA`
+
+#### Scenario: An attestation is never below the floor
+- **WHEN** a subject's derived level rests on an eligible `attested` observation or
+  `level-lowered`
+- **THEN** its confidence is at or above the floor
+
+#### Scenario: Familiarity carries its own confidence
+- **WHEN** a caller looks up a term-in-topic's familiarity in a topic whose subject read has high
+  confidence
+- **THEN** the lookup returns a confidence computed from that pair's familiarity observations only
+- **AND** it does not report the topic's confidence or conflict
 
 ### Requirement: Conflicting observations are retained, never resolved into a winner
 When confirmed observations for the same subject and axis contain incompatible claims, the derivation
@@ -211,14 +257,39 @@ with its own evidence preserves the information needed for a later decision.
 - **AND** the result has no selected reading or winner field
 
 #### Scenario: No data is not a conflict
-- **WHEN** a subject has no eligible observations
+- **WHEN** a subject has no eligible observations and inherits no level from a containing topic
 - **THEN** the result is `NO_DATA`
 - **AND** it is not represented as a conflict with an empty or missing winning reading
 
 ### Requirement: A term inherits its containing topic's subject level
-A term-in-topic's `SubjectLevel` estimate SHALL inherit the derived subject level of its containing topic
-when the term has no own subject-level observation. A term-specific subject-level observation overrides
-that inherited value. If the containing topic has no eligible level, the inherited result is `NO_DATA`.
+A term-in-topic's `SubjectLevel` estimate SHALL be the higher of its containing topic's derived subject
+level and the term's own eligible subject-level floor. An eligible `level-lowered` uses the level
+in force for the term at its position in the log,
+including a level inherited from its topic. While the resulting level is below the topic's,
+the read uses the term's level and evidence. Eligible term evidence later in log order can raise
+that level. Inheritance resumes under the higher-of rule when the term reaches or exceeds
+the topic's level, or the topic falls to or below the term's level. If a tombstone retracts the
+lowering, recompute from the remaining events and apply the higher-of rule unless another eligible
+lowering still keeps the term below its topic.
+
+#### Scenario: A lowered term stays below its topic
+- **WHEN** a term inherits `fluent` and a confirmed `level-lowered` sets its ceiling to `follows`
+- **THEN** it reads the lowered level, `follows`
+- **AND** eligible evidence later in log order that raises the term to `fluent` restores the usual inheritance rule
+
+#### Scenario: A tombstone retracts a term lowering
+- **WHEN** the only lowering keeping a term below its topic is tombstoned
+- **THEN** the fold restores the higher-of rule for the term
+
+The calibration gate and the eligibility rules run before inheritance. An uncalibrated topic returns
+`NO_DATA` for its terms as for itself. "Own" means eligible: a term's own floor comes only from its
+eligible subject-level observations, and term-familiarity observations never supply a level. When
+neither the topic nor the term has an eligible level, the result is `NO_DATA`.
+
+A result supplied by the topic MUST be marked inherited and carries the topic's confidence,
+retrievability and conflict, so a conflict in the topic's read propagates to the term. A result
+supplied by the term's own floor carries the fields of the term's own evidence. When the two levels
+tie, the direct evidence supplies the fields and the result is not marked inherited.
 
 This inheritance does not conflict with the identity contract's `NO_DATA` rule. That rule forbids a
 term's binary familiarity from bleeding across topics. Inheriting a `SubjectLevel` from the containing
@@ -230,10 +301,33 @@ is the flow from the concept to its terms; it does not create a second subject a
 - **WHEN** a containing topic has a derived `SubjectLevel` and the term-in-topic has no own subject-level
   observation
 - **THEN** the term-in-topic uses the containing topic's level
+- **AND** the result is marked inherited and carries the topic's confidence, retrievability and conflict
 
-#### Scenario: A term observation overrides inheritance
-- **WHEN** a term-in-topic has its own subject-level observation
-- **THEN** its derived `SubjectLevel` uses that observation rather than the containing topic's level
+#### Scenario: A lower own floor does not lower an inherited level
+- **WHEN** a term-in-topic inherits `fluent` from its topic and then gains its first own eligible
+  observation, with a `follows` floor
+- **THEN** its derived `SubjectLevel` stays `fluent`, marked inherited
+- **AND** the `follows` observation remains readable
+
+#### Scenario: An own floor above the topic raises the term
+- **WHEN** a containing topic derives `encountered` and the term-in-topic has an own eligible `follows`
+  floor
+- **THEN** the term's derived `SubjectLevel` is `follows`
+- **AND** the result carries the term's own confidence, retrievability and conflict and is not marked
+  inherited
+
+#### Scenario: A tie takes the direct evidence
+- **WHEN** the term's own eligible floor equals the containing topic's derived level
+- **THEN** the term's own evidence supplies the confidence, retrievability and conflict
+- **AND** the result is not marked inherited
+
+#### Scenario: Familiarity observations supply no level
+- **WHEN** a term-in-topic's only own observations are term-familiarity observations
+- **THEN** its derived `SubjectLevel` is the inherited topic level, or `NO_DATA` when the topic has none
+
+#### Scenario: The calibration gate runs first
+- **WHEN** a term-in-topic has own subject-level observations and its topic is uncalibrated
+- **THEN** the term's read returns `NO_DATA` with the uncalibrated-topic reason
 
 #### Scenario: Familiarity remains scoped to the topic
 - **WHEN** a term has `known` familiarity in one topic and no familiarity observation in another topic
@@ -263,14 +357,21 @@ plus one subordinate lookup represents the founding case without creating a new 
 - **THEN** it may perform the topic-scoped `unknown` or `known` lookup for that surface form
 - **AND** the lookup does not invite comparison against the subject level
 
-### Requirement: Subject levels never fall from the admissible events
+### Requirement: Only an explicit lowering can demote a subject
 The derived `SubjectLevel` MUST NOT fall because a later admissible event carries a lower floor or
-because time has passed. The admissible events evidence floors only: a lower floor remains readable
+because time has passed. A lower demonstrated floor remains readable
 without demoting a higher demonstrated floor, and asking what a term meant never writes the subject.
+The same holds for a term-in-topic: an own floor below the level it inherits from its topic does not
+lower it.
 Agents assume the operator is at the same level until he says otherwise. Only an explicit statement from him
-(for example "it's been a while, take it down a notch") lowers a level. It is recorded through the
-AIDB write path as a new event type, not as a new interpretation of the existing events; the AIDB
-knowledge log task's own approach gate defines that event's name and shape.
+lowers a level. The recorder appends `level-lowered` with the operator's stated absolute
+`SubjectLevel`, at most `follows`. Fold eligible records in append order. At the lowering's
+position, the level becomes the lower of the level in force and the stated ceiling. The level
+in force includes a term's inherited level. A ceiling alone supplies no measured floor for a
+subject with neither its own level nor an inherited level. Each later lowering acts on the level
+then in force. Eligible floors later in log order can raise the level again, while earlier floors
+remain in the log and cannot raise it past the lowering. If a tombstone retracts a lowering,
+recompute in the same order without it.
 
 A source tombstone may retract invalid evidence, and a revised fold version may change the derived
 result when the next read applies the active fold version to the existing log. Those are evidence
@@ -281,20 +382,24 @@ retraction and rule revision, not an admissible event that evidences regression.
 - **THEN** the derived level remains the highest compatible demonstrated floor
 - **AND** both observations remain readable
 
+#### Scenario: A ceiling alone supplies no floor
+- **WHEN** `level-lowered` is recorded for a subject with neither its own level nor an inherited level
+- **THEN** the read gains no measured floor from it
+
 #### Scenario: Retrievability changes separately
 - **WHEN** an old observation causes retrievability to become low
 - **THEN** the derived level remains unchanged
 - **AND** retrievability changes without lowering the register
 
-#### Scenario: Regression needs a new event
+#### Scenario: A confirmed lowering uses its own event
 - **WHEN** a caller needs to record that a subject is no longer known
-- **THEN** none of the seven admissible events is reinterpreted as regression
-- **AND** a new event type is required before a level can fall for that reason
+- **THEN** none of the seven other events lowers that level
+- **AND** the recorder uses `level-lowered` for the operator's confirmed lowering
 
 #### Scenario: Only the operator's explicit statement lowers a level
 - **WHEN** a subject's last evidence is old and the operator has said nothing about it since
 - **THEN** the derived level is unchanged
-- **AND** the level falls only after the operator explicitly says to lower it, recorded as the new lowering event
+- **AND** the level falls only after the operator explicitly says to lower it, recorded as `level-lowered`
 
 #### Scenario: A tombstone retracts support rather than evidencing regression
 - **WHEN** a source tombstone removes the only evidence for a previously derived floor
@@ -302,15 +407,24 @@ retraction and rule revision, not an admissible event that evidences regression.
 - **AND** the result is not described as a regression event
 
 ### Requirement: Absence is a distinct state
-The estimate type MUST represent "no eligible observations for this subject" as a `NO_DATA` state
-distinguishable by type from every measured `SubjectLevel`, including `new`. `NO_DATA` is not a rung:
-it means the store has not observed the subject, which is different from a confirmed observation that
-demonstrates `new`. Silence MUST NOT be read as ignorance.
+The estimate type MUST represent "no eligible observations for this subject, and no level inherited
+from a containing topic" as a `NO_DATA` state distinguishable by type from every measured
+`SubjectLevel`, including `new`. `NO_DATA` is not a rung: it means the store has not observed the
+subject, which is different from a confirmed observation that demonstrates `new`. An inherited level is
+neither: it is marked inherited, so a consumer can tell it apart from the term's own measured level and
+from `NO_DATA`. Silence MUST NOT be read as ignorance.
 
 #### Scenario: Unmeasured subject
-- **WHEN** a consumer reads a subject with no observations
+- **WHEN** a consumer reads a subject with no eligible observations and no inherited level
 - **THEN** the result is `NO_DATA` and carries no level
 
 #### Scenario: Measured low level
-- **WHEN** a consumer reads a subject whose observations demonstrate `new`
-- **THEN** the result carries `new` and is not `NO_DATA`
+- **WHEN** a consumer reads a subject whose own eligible observations demonstrate `new` and that
+  inherits no higher level
+- **THEN** the result carries `new`, is not marked inherited, and is not `NO_DATA`
+
+#### Scenario: Inherited new is not measured new
+- **WHEN** a term-in-topic has no own eligible subject-level observation and its topic derives `new`
+- **THEN** the result carries `new` marked inherited
+- **AND** it is distinguishable both from a term whose own observations demonstrate `new` and from
+  `NO_DATA`
