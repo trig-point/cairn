@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { securePrivateDirectory } from "@cairn/host-service";
@@ -17,9 +17,13 @@ const windowsOnly = {
 };
 const posixOnly = { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" ? "POSIX modes do not apply on Windows" : false };
 
-async function fixture(context: { after(callback: () => Promise<void>): void; diagnostic(message: string): void }): Promise<string> {
+type FixtureContext = { after(callback: () => void | Promise<void>): void; diagnostic(message: string): void };
+
+async function fixture(context: FixtureContext, ownHome = false): Promise<string> {
   const root = await makePrivateFixtureDirectory("cairn-key-folder-", profileScratchParent());
   context.diagnostic(`created private fixture: ${root}`);
+  // Hooks run in order; if one throws, the rest are skipped, so the environment is restored before removing the folder.
+  if (ownHome) useFixtureHome(context, root);
   context.after(async () => {
     await rm(root, { recursive: true, force: true });
     assert.ok(!existsSync(root), `private fixture still present: ${root}`);
@@ -28,7 +32,7 @@ async function fixture(context: { after(callback: () => Promise<void>): void; di
 }
 
 /** Gives the test its own home and state folder: narrowing a folder writes a record under the Cairn state home. */
-function useFixtureHome(context: { after(callback: () => void): void }, root: string): void {
+function useFixtureHome(context: FixtureContext, root: string): void {
   // Set the keys in place: a plain copy of process.env loses Windows' case-insensitive lookup.
   const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
   process.env.HOME = root;
@@ -55,12 +59,13 @@ void test("on Windows, the key is stored in a folder the certificate step create
 });
 
 void test("on Windows, a folder an earlier install left inheriting its access list is made private and the key is stored", windowsOnly, async (context) => {
-  const root = await fixture(context);
-  useFixtureHome(context, root);
+  const root = await fixture(context, true);
   const folder = join(root, "model-gateway");
   await mkdir(folder);
   writeGatewayCaFile(join(folder, "fleet-claude-ca.pem"), { bundle: "-----BEGIN CERTIFICATE-----\n", gatewayNodeId: "gateway-node" });
   await saveCertificate(folder);
+  // The narrowed-folder record lands in this test's state home ("narrowed-folders" is host-service's record folder name).
+  assert.equal(readdirSync(join(root, "state-home", "cairn", "narrowed-folders")).length, 1);
   assert.equal(await writeClientKey(join(folder, "client-key"), KEY, { platform: "win32", windowsPrivacy: powershellPrivacy() }), true);
 });
 
