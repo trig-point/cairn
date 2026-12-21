@@ -74,19 +74,32 @@ function installGuard(): { directory: string; created: boolean } {
     prependPath(directory);
   }
   process.env[DIRECTORY_VARIABLE] = directory;
-  const localAppData = isolatedLocalAppData(process.platform, directory);
-  if (localAppData !== undefined) {
-    mkdirSync(localAppData, { recursive: true });
+  const variables = isolatedWindowsVariables(process.platform, directory, process.env["LOCALAPPDATA"]);
+  if (variables !== undefined) {
+    mkdirSync(variables.LOCALAPPDATA, { recursive: true });
     // Playwright finds its installed browsers under the real LOCALAPPDATA unless told where they are.
     if (process.env["LOCALAPPDATA"] !== undefined) process.env["PLAYWRIGHT_BROWSERS_PATH"] ??= join(process.env["LOCALAPPDATA"], "ms-playwright");
-    // A shared PowerShell helper that outlives this folder otherwise writes its module cache into the test's working directory.
-    Object.assign(process.env, { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(localAppData, "ModuleAnalysisCache") });
+    Object.assign(process.env, variables);
   }
   return { directory, created: true };
 }
 /** Windows keeps the install receipt under LOCALAPPDATA, so a test run gets its own and never the machine's (CAI-3789). */
 export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: string): string | undefined {
   return platform === "win32" ? join(guardDirectory, "AppData", "Local") : undefined;
+}
+
+/**
+ * A Windows test run's own LOCALAPPDATA, and PowerShell's module cache kept at the machine's default under the original one.
+ * A fresh cache makes every PowerShell that autoloads a module rescan all of them: about 19 s per Get-Acl on windows-latest
+ * (CAI-6365). The cache path is set either way, so a shared PowerShell helper never writes it into the test's working directory.
+ */
+export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, originalLocalAppData: string | undefined): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
+  const localAppData = isolatedLocalAppData(platform, guardDirectory);
+  if (localAppData === undefined) return undefined;
+  const moduleCache = originalLocalAppData === undefined || originalLocalAppData === ""
+    ? join(localAppData, "ModuleAnalysisCache")
+    : join(originalLocalAppData, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache");
+  return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: moduleCache };
 }
 
 const fixtureGitDirectory = process.env.CAIRN_TEST_GIT_DIRECTORY;
