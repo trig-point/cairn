@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
-import { RELEASE_ASSET_HOSTS, captureCommandOutput, fetchPublished, publishedCli } from "../support/install-download.mts";
+import { captureCommandOutput, fetchPublished, publishedCli } from "../support/install-download.mts";
 
 const build = "a".repeat(40), selected = { build, downloads: "https://localhost/downloads" }, bundle = Buffer.from("published bundle bytes");
 const sum = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -68,15 +68,16 @@ void test("a release download follows one redirect to a GitHub asset host and no
     const body = files.get(new URL(address).pathname.slice(1));
     return Promise.resolve(body === undefined ? new Response(null, { status: 404 }) : new Response(body));
   };
+  const assetHosts = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
   const toAssets = (host: string) => redirecting(file => `https://${host}/${file}`);
   unpacked.length = 0;
-  for (const host of RELEASE_ASSET_HOSTS) {
+  for (const host of assetHosts) {
     assert.equal(await fetchPublished("bootstrap", release, directory, toAssets(host), unpackRoot(`cairn-bootstrap-${build}`)), join(directory, `bootstrap-${build}`, `cairn-bootstrap-${build}`));
   }
-  assert.deepEqual(unpacked, RELEASE_ASSET_HOSTS.map(() => bundle));
+  assert.deepEqual(unpacked, [bundle, bundle]);
   await assert.rejects(fetchPublished("bootstrap", release, directory, toAssets("assets.localhost")), new RegExp(`redirect refused: ${RELEASE_DOWNLOADS}/${key}.sha256 \\(HTTP 302\\)`, "u"));
-  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `http://${RELEASE_ASSET_HOSTS[0]}/${file}`)), /redirect refused/u);
-  await assert.rejects(fetchPublished("bootstrap", selected, directory, toAssets(RELEASE_ASSET_HOSTS[0]!)), new RegExp(`redirect refused: ${selected.downloads}/${key}.sha256`, "u"));
-  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `https://${RELEASE_ASSET_HOSTS[0]}/${file}`, () => moved(`https://${RELEASE_ASSET_HOSTS[0]}/again`))),
+  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `http://${assetHosts[0]}/${file}`)), /redirect refused/u);
+  await assert.rejects(fetchPublished("bootstrap", selected, directory, toAssets(assetHosts[0]!)), new RegExp(`redirect refused: ${selected.downloads}/${key}.sha256`, "u"));
+  await assert.rejects(fetchPublished("bootstrap", release, directory, redirecting(file => `https://${assetHosts[0]}/${file}`, () => moved(`https://${assetHosts[0]}/again`))),
     /redirected twice: .*\.sha256 \(HTTP 302\)/u);
 });

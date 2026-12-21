@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import { requireProductDispatch } from "./installed-product.mts";
-import { selectInstallBuild } from "../packages/journeys/support/install-build.mts";
+import { selectHostedBuild } from "./select-hosted-build.mts";
+import { CAPTURE_BUILD_REQUIRED, SCHEDULED_REVISION_REQUIRED, selectInstallBuild } from "../packages/journeys/support/install-build.mts";
 import { RELEASE_DOWNLOADS, REPOSITORY } from "../scripts/archive-names.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 
@@ -11,8 +12,9 @@ export async function selectBuild(environment: NodeJS.ProcessEnv, request: typeo
   const product = environment.PRODUCT_BROWSER_FAILURE !== undefined;
   if (product) requireProductDispatch(environment);
   if (!DOWNLOADS_HOST) {
-    // Loaded here because its imports need the workspace's packages; the downloads-host path runs from a bare checkout.
-    const { selectHostedBuild } = await import("./select-hosted-build.mts");
+    // A slot or a capture names its build; only an unattended run may take the newest release.
+    if (!REQUESTED_BUILD && INSTALL_SLOT) throw new Error(SCHEDULED_REVISION_REQUIRED);
+    if (!REQUESTED_BUILD && (environment.MAC_CAPTURE === "true" || product)) throw new Error(CAPTURE_BUILD_REQUIRED);
     const token = PUBLISHER_TOKEN || environment.GITHUB_TOKEN || undefined;
     const { build } = await selectHostedBuild(REQUESTED_BUILD || undefined, request, GITHUB_API_URL || undefined, token);
     return { build, downloads: RELEASE_DOWNLOADS };

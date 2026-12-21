@@ -48,3 +48,9 @@ void test("with a downloads host the scheduled publisher check names this reposi
   const publisher = urls.filter(url => url.startsWith(api));
   assert.ok(publisher.length > 0 && publisher.every(url => url.startsWith(`${api}/repos/trig-point/cairn/actions/`)), publisher.join("\n"));
 });
+
+void test("on the releases path a slot or a Mac capture must name its build, and a cron run takes the newest release", async () => {
+  await assert.rejects(selectBuild({ INSTALL_SLOT: "2026-12-21", GITHUB_API_URL: api }, releases([])), /^Error: Scheduled install requires the workflow revision$/u);
+  await assert.rejects(selectBuild({ MAC_CAPTURE: "true", GITHUB_API_URL: api }, releases([])), /^Error: Mac capture requires an explicit published build$/u);
+  assert.deepEqual(await selectBuild({ GITHUB_EVENT_NAME: "schedule", GITHUB_API_URL: api }, releases([])), { build, downloads: `${GITHUB_WEB_ORIGIN}/trig-point/cairn/releases/download` });
+});

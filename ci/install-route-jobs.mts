@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
@@ -115,12 +115,12 @@ export function checkRoute(name: string, route: Route, read: (file: string) => s
 
 const LINTED_WORKFLOWS = ["build-archive", "install-runs", "install-stage-result", "install-windows", "install-windows-member", "installed-product", "install-route-guard"];
 
-/** The `.yml` workflow files in a directory, refused when the directory is missing or holds none. */
+/** The `.yml` and `.yaml` workflow files in a directory, refused when the directory is missing or holds none. */
 export function installWorkflowFiles(directory: string): string[] {
   let names: string[];
-  try { names = readdirSync(directory).filter(name => name.endsWith(".yml")).sort(); }
+  try { names = readdirSync(directory).filter(name => /\.ya?ml$/u.test(name)).sort(); }
   catch (error) { throw new Error(`Install workflow directory ${directory} cannot be read`, { cause: error }); }
-  if (!names.length) throw new Error(`Install workflow directory ${directory} holds no .yml file`);
+  if (!names.length) throw new Error(`Install workflow directory ${directory} holds no .yml or .yaml file`);
   return names;
 }
 
@@ -128,8 +128,20 @@ export function installWorkflowFiles(directory: string): string[] {
 export function lintTargets(environment: NodeJS.ProcessEnv = process.env): { paths: string[]; config: string; repository?: string } {
   const configured = configuredWorkflowDirectory(environment);
   if (!configured) return { paths: LINTED_WORKFLOWS.map(name => `.github/workflows/${name}.yml`), config: ".github/actionlint.yaml" };
-  const directory = resolve(configured);
-  return { paths: installWorkflowFiles(directory).map(name => join(directory, name)), config: resolve(directory, "..", "actionlint.yaml"), repository: directory };
+  const names = installWorkflowFiles(resolve(configured));
+  // git reports real paths, so a directory reached through a link must be compared by its real path.
+  const directory = realpathSync(resolve(configured));
+  return { paths: names.map(name => join(directory, name)), config: resolve(directory, "..", "actionlint.yaml"), repository: directory };
+}
+
+/** Changed files as git names them from its top level, resolved to absolute paths to compare with the targets. */
+export function changedTargets(listed: string, top: string): string[] {
+  return listed.split("\n").filter(Boolean).map(file => resolve(top, file));
+}
+
+/** The actionlint arguments; a configured directory brings its own config, which actionlint would not find from this checkout. */
+export function actionlintArgs(selected: string[], config: string, repository?: string): string[] {
+  return ["-shellcheck=", "-pyflakes=", ...repository ? ["-config-file", config] : [], ...selected];
 }
 
 /** The targets a pull request changed, or all of them when the lint config changed or nothing names a diff. */
@@ -139,11 +151,8 @@ export function lintSelection(paths: string[], config: string, changed: string[]
 
 function changedFiles(paths: string[], config: string, repository?: string): string[] {
   const git = (args: string[]) => execFileSync("git", repository ? ["-C", repository, ...args] : args, { encoding: "utf8", windowsHide: true }).trim();
-  const listed = git(["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...paths, config]).split("\n");
-  if (!repository) return listed;
-  // git names files from its top level, so resolve them to compare with the absolute targets.
-  const top = git(["rev-parse", "--show-toplevel"]);
-  return listed.filter(Boolean).map(file => resolve(top, file));
+  const listed = git(["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD", "--", ...paths, config]);
+  return repository ? changedTargets(listed, realpathSync(git(["rev-parse", "--show-toplevel"]))) : listed.split("\n");
 }
 
 async function lintWorkflows() {
@@ -163,7 +172,7 @@ async function lintWorkflows() {
   const bundle = Buffer.from(await response.arrayBuffer());
   if (createHash("sha256").update(bundle).digest("hex") !== checksum) throw new Error("actionlint checksum mismatch");
   execFileSync("tar", ["-xzf", "-", "-C", process.env.RUNNER_TEMP, "actionlint"], { input: bundle, windowsHide: true });
-  execFileSync(join(process.env.RUNNER_TEMP, "actionlint"), ["-shellcheck=", "-pyflakes=", ...selected], { stdio: "inherit", windowsHide: true });
+  execFileSync(join(process.env.RUNNER_TEMP, "actionlint"), actionlintArgs(selected, config, repository), { stdio: "inherit", windowsHide: true });
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
