@@ -94,6 +94,7 @@ const MODULE_CACHE_FILE = "ModuleAnalysisCache";
 /**
  * On Windows, the test run's own LOCALAPPDATA and a PowerShell module cache path: PowerShell's default under the original
  * LOCALAPPDATA, or the run's own folder when there is no original. The path is always set, never left to PowerShell (CAI-6365).
+ * A cold module-analysis cache forces PowerShell to rescan all modules on every start (about 19 s each on Windows CI).
  */
 export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, originalLocalAppData: string | undefined): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
   const localAppData = isolatedLocalAppData(platform, guardDirectory);
