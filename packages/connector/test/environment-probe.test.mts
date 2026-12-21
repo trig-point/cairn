@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -535,7 +535,8 @@ const windowsOnly = { skip: process.platform !== "win32", timeout: CONNECTOR_TES
 const versionOne = { status: "read", value: { version: "1.2.3" } } as const;
 
 function windowsWorld(context: TestContext, overrides: Partial<WindowsHarnessPort> = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "cairn windows harness "));
+  // PowerShell reports a CLI by its long path, so an 8.3 short TEMP spelling would not match the expected paths.
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn windows harness ")));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const pane = join(directory, "pane");
   const service = join(directory, "service");
