@@ -478,8 +478,8 @@ function replaceFile(path: string, body: string | Buffer): void {
   renameSync(temporary, path);
 }
 
-type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string };
-type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string };
+type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string; restartRequired?: true };
+type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string; receipt?: unknown };
 const heldPath = (statePath: string): string => `${statePath}.held.json`;
 
 export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
@@ -487,7 +487,11 @@ export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveReco
   if (plan.watchdog === "restore") replaceFile(statePath, originalState);
   if (plan.watchdog === "alert-only") {
     if (!isHeldOutcome(outcome)) throw new Error("Missing held deploy outcome");
-    const hold: HeldDeploy = { outcome, target, digest, beforePath: join(folder, "watchdog-before.json"), receiptDir };
+    const receipt = record(files.receipt);
+    const restartRequired = outcome === "ROLLBACK-UNSAFE" && receipt?.outcome === outcome
+      && record(receipt.rollbackFailure)?.step === "rollback-restore" && receipt.rollbackRestart === undefined;
+    const hold: HeldDeploy = { outcome, target, digest, beforePath: join(folder, "watchdog-before.json"), receiptDir,
+      ...(restartRequired ? { restartRequired: true } : {}) };
     try { replaceFile(heldPath(statePath), `${JSON.stringify(hold, null, 2)}\n`); }
     finally {
       // A metadata write failure must still disarm the watchdog rollback.
@@ -495,9 +499,9 @@ export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveReco
     }
   }
   if (plan.watchdog !== "live") return undefined;
-  const record = liveRecord();
-  replaceFile(statePath, record);
-  return record;
+  const live = liveRecord();
+  replaceFile(statePath, live);
+  return live;
 }
 
 function readHeldDeploy(statePath: string, expected: string): HeldDeploy | undefined {
@@ -509,14 +513,17 @@ function readHeldDeploy(statePath: string, expected: string): HeldDeploy | undef
     || typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest)
     || typeof fields.beforePath !== "string" || !isAbsolute(fields.beforePath) || basename(fields.beforePath) !== "watchdog-before.json"
     || typeof fields.receiptDir !== "string" || basename(fields.receiptDir) !== fields.receiptDir || !fields.receiptDir) return undefined;
-  return { outcome: fields.outcome, target: expected, digest: fields.digest, beforePath: fields.beforePath, receiptDir: fields.receiptDir };
+  return { outcome: fields.outcome, target: expected, digest: fields.digest, beforePath: fields.beforePath, receiptDir: fields.receiptDir,
+    ...(fields.restartRequired === true ? { restartRequired: true } : {}) };
 }
 
 function requireLiveDeploy(statePath: string, watchdog: WatchdogState): WatchdogDeploy {
   if (watchdog.deploy !== null) return watchdog.deploy;
   const hold = readHeldDeploy(statePath, watchdog.expected);
   if (hold === undefined) throw new Error("Watchdog has no live deploy");
-  throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}`);
+  const recovery = hold.restartRequired
+    ? `\nVerify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${hold.digest}.` : "";
+  throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}${recovery}`);
 }
 
 type StageFile = { name: string; sha256: string; host: unknown };
@@ -619,6 +626,7 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
     || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
   replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, hold.receiptDir, Date.now(), digest));
+  rmSync(heldPath(statePath), { force: true });
 }
 
 function livePublicationReadback(live: WatchdogDeploy | null, expected: string, digest: string, reading: Record<string, unknown>): boolean {
@@ -800,7 +808,7 @@ async function main(): Promise<number> {
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired): Promise<number> => {
     const plan = decide(mode, step, reading, outcome, checked.problems.length);
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
-    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receiptDir: basename(kit) },
+    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receiptDir: basename(kit), receipt },
       () => record("live", Date.now()));
     const publication = await releasePublication(mode, plan.exitCode, outcome, () => {
       if (liveRecord === undefined) throw new Error("Publication requires the live watchdog record");

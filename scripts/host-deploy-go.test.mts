@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -542,6 +542,30 @@ void test("a held outcome clears watchdog rollback in run mode and never publish
   }
 });
 
+void test("a held restore with stopped tasks names the recovery steps", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "deploy-restore-hold-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "state.json");
+  const originalState = Buffer.from(JSON.stringify(watchdog));
+  const outcome = "ROLLBACK-UNSAFE";
+  const details = { statePath, originalState, outcome, target, digest, folder, receiptDir: "kit",
+    receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
+  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
+  const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog-state", statePath];
+  const recovery = `Verify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${digest}.`;
+  assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
+    assert.match(error.message, new RegExp(`${recovery}$`, "u"));
+    return true;
+  });
+  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), {
+    ...details, receipt: { ...details.receipt, rollbackRestart: { healthy: false } },
+  }, () => assert.fail("unexpected live record"));
+  assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
+    assert.ok(!error.message.includes(recovery), error.message);
+    return true;
+  });
+});
+
 void test("adopt-held requires the pinned receipt and served build and leaves publication disabled", (context) => {
   const folder = mkdtempSync(join(tmpdir(), "deploy-adopt-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -568,10 +592,12 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
     { ...reading, receipt: { ...receipt, outcome: "DONE" } }, { ...reading, taskState: "Running" }]) {
     assert.throws(() => hostDeploy.adoptHeld(statePath, held, goDigest, () => wrong), /matching held receipt/u);
     assert.deepEqual(readFileSync(statePath), held);
+    assert.equal(existsSync(`${statePath}.held.json`), true);
   }
   hostDeploy.adoptHeld(statePath, held, goDigest, () => reading);
   const adopted = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
   assert.deepEqual([adopted.expected, adopted.deploy?.previous, adopted.deploy?.mode], [target, live, "live"]);
+  assert.equal(existsSync(`${statePath}.held.json`), false);
   assert.throws(() => hostDeploy.retryDeployPublication(adopted, goDigest, reading, () => assert.fail("unexpected publication")), /live deploy receipt/u);
 });
 
