@@ -2693,4 +2693,8 @@ void test("the owner failure line names the step and the error, one line, with e
     "Review credential owner failed at sweep expired credentials: Error: Seat credential boot could not be verified <- Error: Windows boot identity unavailable <- Error ETIMEDOUT: spawnSync powershell.exe ETIMEDOUT");
   assert.equal(ownerFailure("start", new Error("outer", { cause: "secret-one" }), ["secret-one"]), "Review credential owner failed at start: Error: outer <- a value that is not an error");
   assert.equal(ownerFailure("start", new Error("x".repeat(900)), []).length, 400);
+  const straddling = "straddling-credential-value-0123456789";
+  const capped = ownerFailure("start", new Error("y".repeat(340) + straddling), [straddling]);
+  assert.equal(capped.includes("straddl"), false);
+  assert.ok(capped.endsWith("[credential]") && capped.length <= 400);
 });

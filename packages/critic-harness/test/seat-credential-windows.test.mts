@@ -76,9 +76,9 @@ void test("Credential receipts reject the other platform's boot pattern", { skip
   assert.throws(() => readCredentialReceipt(directory), /credential metadata is invalid/u);
 });
 
-function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string) {
+function invokeOwner(context: TestContext, options: string[], env: NodeJS.ProcessEnv, child?: string, scriptName = "consumer.mjs") {
   const home = isolatedHome(context);
-  const script = join(home, "consumer.mjs");
+  const script = join(home, scriptName);
   writeFileSync(script, "console.log(JSON.stringify(Object.keys(process.env).sort()));");
   const shim = "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; const account = os.userInfo(); os.userInfo = () => ({ ...account, homedir: " + JSON.stringify(home) + " }); syncBuiltinESMExports();";
   return runWindowsServiceTool(process.execPath,
@@ -109,6 +109,13 @@ void test("Windows owner failure names its step and error instead of a generic l
   const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, join(scratchBase, "absent", "node" + ".exe"));
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr.trim(), /^Review credential owner failed at run consumer: Error ENOENT: spawn .*node\.exe ENOENT$/u);
+  assert.equal(result.stderr.includes(token), false);
+});
+
+void test("Windows owner failure names the launch check when the consumer path holds a credential", windows, async context => {
+  const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token }, undefined, token + ".mjs");
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr.trim(), /^Review credential owner failed at check launch data: /u);
   assert.equal(result.stderr.includes(token), false);
 });
 

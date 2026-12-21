@@ -68,8 +68,9 @@ export function ownerFailure(step: string, error: unknown, tokens: readonly stri
     chain.push(describeError(link));
     if (!(link instanceof Error) || link.cause === undefined) break;
   }
-  const line = `Review credential owner failed at ${step}: ${chain.join(" <- ")}`.slice(0, 400);
-  return tokens.reduce((text, token) => text.replaceAll(token, "[credential]"), line);
+  // Replace before capping: a credential cut by the cap would no longer match and its prefix would print.
+  const line = `Review credential owner failed at ${step}: ${chain.join(" <- ")}`;
+  return tokens.reduce((text, token) => text.replaceAll(token, "[credential]"), line).slice(0, 400);
 }
 
 export function prepareOwnerCredential(

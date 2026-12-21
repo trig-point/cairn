@@ -225,9 +225,12 @@ async function ownerLaunch(arguments_: string[], environment: NodeJS.ProcessEnv,
 async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fleet: boolean, tokens: string[]): Promise<number> {
   ownerStep = "read routes";
   const { command, childArgs, routes, stateRoot } = await ownerLaunch(arguments_, environment, fleet);
+  ownerStep = "check consumer environment";
   if (windows) windowsConsumerEnvironment(tokens);
+  ownerStep = "read fleet credential";
   const fleetToken = fleet ? readFleetCredential() : undefined;
   if (fleetToken) tokens.push(fleetToken);
+  ownerStep = "check launch data";
   const argv = [command, ...childArgs];
   verifyLaunchData(argv, tokens);
   const handoffEnv: NodeJS.ProcessEnv = {};
@@ -268,11 +271,13 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
     sweepOwnerCredentials(root);
     for (const [kind, route] of routes) {
       if (!route || (fleet && kind === "gateway")) continue;
+      ownerStep = "read route credential";
       const token = routeCredential(kind, environment, tokens, stateRoot !== undefined);
       if (!token) continue;
       tokens.push(token);
       prepare(kind, route, token);
     }
+    ownerStep = "check launch data";
     const childEnv = windows ? handoffEnv : { ...credentialFreeValues(consumerEnvironment(environment), tokens), ...handoffEnv };
     verifyLaunchData([...argv, ...Object.keys(childEnv), ...Object.values(childEnv)], tokens);
     await setImmediate();
