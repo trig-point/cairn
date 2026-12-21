@@ -13,7 +13,7 @@ import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
-import { runGitHubCli } from "../src/github-lane-command.ts";
+import { runGitHubCli, windowsGitHubCliVariables } from "../src/github-lane-command.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
@@ -26,6 +26,16 @@ void test("Git Bash paths require a Windows drive root and preserve spaces and q
   assert.ok(githubLaneSetup(windowsPathToGitBash("C:/a's files")).endsWith(String.raw`export PATH='/c/a'\''s files':"$PATH"`));
   for (const path of ["", "relative", "C:relative", String.raw`\rooted`, String.raw`\\server\share`]) {
     assert.throws(() => windowsPathToGitBash(path), { message: "Expected a drive-absolute Windows path" });
+  }
+});
+
+void test("CAI-6381: gh's Windows environment keeps an inherited PowerShell module cache path and adds none when unset", () => {
+  const home = "D:\\Temp\\cairn-gh-x";
+  const profile = { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home };
+  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
+  assert.deepEqual(windowsGitHubCliVariables(home, { PSModuleAnalysisCachePath: imageCache, PSModulePath: "D:\\Modules" }), { ...profile, PSModuleAnalysisCachePath: imageCache });
+  for (const unset of [undefined, ""]) {
+    assert.deepEqual(windowsGitHubCliVariables(home, { PSModuleAnalysisCachePath: unset }), profile, String(unset));
   }
 });
 
@@ -324,6 +334,7 @@ void test("gh uses only the connector executable and its own environment for all
     const missing = await run(root, ["pr", "view"], signal);
     const disabled = windows ? "false.exe" : "/usr/bin/false";
     const expected = [GITHUB_HOST, "first/repo", true, [], true, true, "1", "1", "cat", "cat", ...Array<string>(3).fill(disabled)];
+    requireOk(allowed, "the first lane gh call failed");
     assert.deepEqual([allowed, quiet, api, prose, link].map(result => result.ok && result.stdout.toString().trim()), [
       expected, expected, expected, [...expected, body], [...expected, "--body=" + linkUrl],
     ].map((value, index) => JSON.stringify(value) + (index === 2 ? "\n[redacted] [redacted]" : "")));
@@ -344,6 +355,10 @@ async function initLaneCheckout(root: string, git: ReturnType<typeof systemGitRu
   for (const [key, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["core.longpaths", "true"]] as const) {
     assert.ok((await git(root, ["config", "--local", key, value], signal)).ok);
   }
+}
+
+function requireOk(result: Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>, label: string): void {
+  if (!result.ok) assert.fail(`${label}: ${result.detail}`);
 }
 
 async function checkLaneOrigins(runFromOrigin: (origin: string) => ReturnType<ReturnType<typeof systemGitRunner>>,
