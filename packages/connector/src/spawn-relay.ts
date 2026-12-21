@@ -6,7 +6,7 @@ import { localGitHubTokenRequestSchema, localLaneAttemptsRequestSchema, type Git
 import { MAX_SPAWN_RELAY_BYTES, SPAWN_RELAY_TIMEOUT_MS, parseSpawnRelayRequest, parseSpawnRelayReply, spawnProfileRefusal, spawnRelayReplyForLegacyPeer,
   type SpawnRelayRequest, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { authenticateLocalClient, closeServer, listenOwnerOnly, prepareOwnerOnlySocket, readLocalLine } from "./local-socket.ts";
-import { startOnlyFailure, withSpawnRelayConnection } from "./spawn-relay-client.ts";
+import { SPAWN_READINESS_REQUEST, startOnlyFailure, withSpawnRelayConnection, type SpawnReadiness } from "./spawn-relay-client.ts";
 import { LOCAL_RESUME_READY, parseLocalResume, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "./local-resume.ts";
 import { startWindowsPrivatePipe } from "./windows-private-pipe.ts";
 export { loadSpawnRelayKey, withSpawnRelayConnection } from "./spawn-relay-client.ts";
@@ -75,6 +75,7 @@ export async function startSpawnRelayListener(options: Readonly<{
   resumeInPane?: ResumeInPane;
   resumeReady?: () => boolean;
   startOnlyReady?: StartOnlyReadiness;
+  checkSpawnReadiness?: () => Promise<SpawnReadiness>;
   readGitHubToken?: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
   readLaneAttempts?: (after: number, signal: AbortSignal) => Promise<LaneAttemptsResult>;
   deadlineSignal?: DeadlineSignal;
@@ -99,11 +100,13 @@ export async function startSpawnRelayListener(options: Readonly<{
       const resume = parseLocalResume(value);
       const tokenRequest = localGitHubTokenRequestSchema.safeParse(value);
       const laneAttempts = localLaneAttemptsRequestSchema.safeParse(value);
-      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | { ready: boolean } | ResumeReply;
+      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | { ready: boolean } | SpawnReadiness | ResumeReply;
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
       } else if (typeof value === "object" && value !== null && "type" in value && value.type === LOCAL_RESUME_READY && Object.keys(value).length === 1) {
         reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
+      } else if (typeof value === "object" && value !== null && "type" in value && value.type === SPAWN_READINESS_REQUEST && Object.keys(value).length === 1) {
+        reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest.success) {
         if (!canAccessPrivateRequests || options.readGitHubToken === undefined) { socket.destroy(); return; }
         reply = await options.readGitHubToken(tokenRequest.data.githubOwner, signal);

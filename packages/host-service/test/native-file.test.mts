@@ -15,7 +15,7 @@ import {
   type NativeFileMeasurements,
 } from "../src/native-file.ts";
 import * as nativeFile from "../src/native-file.ts";
-import { runToolProcess } from "../src/windows-powershell.ts";
+import { quote, runToolProcess } from "../src/windows-powershell.ts";
 import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -127,6 +127,12 @@ const elevationReadings: ReadonlyArray<Readonly<{ name: string; answer: Record<s
   { name: "a SYSTEM owner in an elevated process is not private", answer: { owner: "S-1-5-18", elevated: true }, private: false },
   { name: "this user's own folder in an elevated process is private", answer: { elevated: true }, private: true },
 ];
+
+void test("an empty long path keeps only the exact match", () => {
+  const reading = readNativeFileReading(toolRun(readAnswer({ inspectedPath: "C:\\SCRATC~1\\test\\file", longPath: "" })));
+  assert.equal(nativeFile.isPrivateNativeReading(reading, "C:\\SCRATC~1\\test\\file"), false, "the short spelling with no long path");
+  assert.equal(nativeFile.isPrivateNativeReading(reading, "C:\\scratch\\test\\file"), true, "the exact final path");
+});
 
 for (const row of elevationReadings) {
   void test(`Windows owner rule: ${row.name}`, () => {
@@ -383,9 +389,12 @@ void test("a private folder is accepted under its 8.3 short spelling and its lon
   await secureWindowsDirectories([parent, folder, other]);
   await symlink(parent, junction, "junction");
   const spelling = await runToolProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('${folder}').ShortPath; $fso.GetFolder('${junction}').ShortPath`]);
-  const [short, junctionShort] = spelling.stdout.trim().split(/\r?\n/u);
-  if (short === undefined || junctionShort === undefined || short.toLowerCase() === folder.toLowerCase()) {
+    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder(${quote(folder)}).ShortPath; $fso.GetFolder(${quote(junction)}).ShortPath`]);
+  assert.equal(spelling.exitCode, 0, `the short-path probe failed: ${spelling.stderr}`);
+  const paths = spelling.stdout.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
+  assert.equal(paths.length, 2, `the short-path probe returned ${JSON.stringify(paths)}`);
+  const [short = "", junctionShort = ""] = paths;
+  if (short.toLowerCase() === folder.toLowerCase()) {
     context.skip("this volume keeps no 8.3 short names, so a folder has only its long spelling");
     return;
   }
@@ -394,5 +403,8 @@ void test("a private folder is accepted under its 8.3 short spelling and its lon
   assert.equal(await accepted(short), true, `the short spelling ${short}`);
   assert.equal(await accepted(short, other), false, "a different private folder read under this folder's spelling");
   const throughJunction = join(junctionShort, "private-folder-with-a-long-name");
-  assert.equal(await accepted(throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
+  const [direct, viaJunction] = [await inspectNativeFile(folder, "directory"), await inspectNativeFile(throughJunction, "directory")];
+  assert.ok(direct.kind === "read" && viaJunction.kind === "read", `the folder read through the junction: ${JSON.stringify(viaJunction)}`);
+  assert.deepEqual(viaJunction.identity, direct.identity, "the junction path reaches the same folder");
+  assert.equal(nativeFile.isPrivateNativeReading(viaJunction, throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
 });

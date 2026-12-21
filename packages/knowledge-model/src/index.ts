@@ -112,3 +112,17 @@ export {
   type TopicCalibratedEvent,
   type TopicCalibration,
 } from "./calibration-store.ts";
+
+export {
+  KnowledgeRecorderError,
+  recordKnowledgeStatement,
+  type CalibrationOutcome,
+  type KnowledgeRecorderDependencies,
+  type KnowledgeRecorderErrorCode,
+  type KnowledgeStatement,
+  type QuizAnswerStatement,
+  type RecordedStatement,
+  type RecordedSubject,
+  type RecordedTopic,
+  type SelfReportStatement,
+} from "./recorder.ts";

@@ -3,7 +3,7 @@ import { ConfigResolutionError } from "@cairn/contract/config";
 import { CorpusHomePolicyError } from "@cairn/contract/corpus-home-policy";
 import { SetupToolConflict } from "./setup-tool-spec.ts";
 import { OutsideCommandFailure, outsideCommandLogReason } from "./outside-command.ts";
-import type { InstallReasonCode } from "./install-shared-types.ts";
+import { HERDR_CONSENT_CODE, type InstallReasonCode } from "./install-shared-types.ts";
 import { codedReason, setupConsentReason } from "./herdr-consent-text.ts";
 
 export type SetupCheck = Readonly<{ state: "done-and-ours" | "absent" }>
@@ -20,7 +20,7 @@ export class SetupStepFailed extends Error {}
 export class SetupInstallRefused extends SetupStepFailed {
   public readonly reasonCode: InstallReasonCode;
   public constructor(reasonCode: InstallReasonCode, reason: string, command?: string) {
-    super(codedReason(reasonCode, setupConsentReason(reason, command)));
+    super(codedReason(reasonCode, reasonCode.code === HERDR_CONSENT_CODE ? setupConsentReason(reason, command) : reason));
     this.name = "SetupInstallRefused";
     this.reasonCode = reasonCode;
   }
