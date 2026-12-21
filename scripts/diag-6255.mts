@@ -128,6 +128,37 @@ async function ownerProbe(): Promise<void> {
   });
 }
 
+async function timed(label: string, work: () => Promise<unknown> | unknown): Promise<void> {
+  const started = performance.now();
+  try {
+    await work();
+    console.log(`DIAG time ${label}: ${(performance.now() - started).toFixed(0)} ms`);
+  } catch (error) {
+    console.log(`DIAG time ${label}: failed after ${(performance.now() - started).toFixed(0)} ms: ${String(error).slice(0, 200)}`);
+  }
+}
+
+// Splits the per-case cost of the privacy fixtures into the PowerShell start, each ACL call and the helpers.
+async function timing(): Promise<void> {
+  const { privateTempDirectory } = await import("../test-support/private-directory.mts");
+  const { inspectNativeFile, withNativeFileHelper } = await import("../packages/host-service/src/native-file.ts");
+  const { secureWindowsDirectories } = await import("../packages/host-service/src/windows-private-publication.ts");
+  const scratch = mkdtempSync(join(tmpdir(), "diag-6255-time-"));
+  await timed("powershell exit 0", () => powershell("exit 0"));
+  await timed("powershell Get-Acl", () => powershell(`$null = Get-Acl -LiteralPath '${scratch}'`));
+  await timed("powershell GetCurrent", () => powershell("$null = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value"));
+  await timed("powershell NTAccount translate", () => powershell("$null = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount])"));
+  const measure = [
+    `'get-acl=' + (Measure-Command { $null = Get-Acl -LiteralPath '${scratch}' }).TotalMilliseconds`,
+    `'set-acl=' + (Measure-Command { $a = Get-Acl -LiteralPath '${scratch}'; Set-Acl -LiteralPath '${scratch}' -AclObject $a }).TotalMilliseconds`,
+    "'translate=' + (Measure-Command { $null = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]) }).TotalMilliseconds",
+  ].join("; ");
+  console.log(`DIAG measure: ${powershell(measure)}`);
+  for (const round of [1, 2, 3]) await timed(`privateTempDirectory ${round}`, () => privateTempDirectory(join(tmpdir(), "diag-6255-ptd-")));
+  for (const round of [1, 2]) await timed(`secureWindowsDirectories new ${round}`, () => secureWindowsDirectories([join(scratch, `secured-${round}`)]));
+  for (const round of [1, 2]) await timed(`native helper start and one inspect ${round}`, () => withNativeFileHelper(() => inspectNativeFile(scratch, "directory")));
+}
+
 async function dumpUninstallLogs(): Promise<void> {
   const { readdir, readFile, stat } = await import("node:fs/promises");
   const names = (await readdir(tmpdir())).filter((name) => name.startsWith("cairn-uninstall-") && name.endsWith(".jsonl"));
@@ -149,6 +180,8 @@ if (mode === "defender") {
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "timing") {
+  await timing();
 } else if (mode === "owner") {
   await ownerProbe().catch((error: unknown) => { console.log(`DIAG owner probe failed: ${String(error)}`); });
 } else if (mode === "probe") {
