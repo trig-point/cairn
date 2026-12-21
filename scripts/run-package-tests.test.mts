@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { defaultTestConcurrency, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -15,6 +18,24 @@ void test("the default cap never exceeds one less than the CPU count", () => {
   for (const [cap, parallelism, expected] of [[4, 32, 4], [4, 5, 4], [4, 4, 3], [4, 2, 1], [4, 1, 1], [2, 4, 2], [2, 2, 1]] as const) {
     assert.equal(defaultTestConcurrency(cap, parallelism), expected, `cap ${cap} on ${parallelism} CPUs`);
   }
+});
+
+void test("the CI test budget keeps package tasks times files at the CPU count", () => {
+  for (const [cpus, packages, filesPerPackage] of [[1, 1, 1], [2, 2, 1], [3, 3, 1], [4, 2, 2], [5, 2, 2], [7, 2, 3], [8, 2, 4], [16, 4, 4], [32, 8, 4]] as const) {
+    assert.deepEqual(ciTestBudget(cpus, {}), { packages, filesPerPackage }, `${cpus} CPUs`);
+  }
+});
+
+void test("the CI test budget never plans more package tasks than the run tests, and a lone package keeps the usual default", () => {
+  for (const [cpus, packageCount, packages, filesPerPackage] of [[4, 1, 1, 3], [32, 1, 1, 4], [2, 1, 1, 1], [32, 2, 2, 4], [32, 16, 8, 4]] as const) {
+    assert.deepEqual(ciTestBudget(cpus, {}, packageCount), { packages, filesPerPackage }, `${packageCount} packages on ${cpus} CPUs`);
+  }
+});
+
+void test("the CI test budget keeps a set CAIRN_TEST_CONCURRENCY and fits the package count around it", () => {
+  assert.deepEqual(ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "1" }), { packages: 4, filesPerPackage: 1 });
+  assert.deepEqual(ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "8" }), { packages: 1, filesPerPackage: 8 });
+  assert.throws(() => ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "0" }), /CAIRN_TEST_CONCURRENCY must be a positive integer, got "0"/u);
 });
 
 void test("an explicit --test-concurrency keeps the caller's value", () => {
@@ -38,4 +59,41 @@ void test("a malformed concurrency override refuses and names the variable", () 
     assert.throws(() => readTestConcurrency({ CAIRN_TEST_CONCURRENCY: value }), new RegExp(`^Error: CAIRN_TEST_CONCURRENCY must be a positive integer, got "${value}"$`, "u"));
     assert.throws(() => readTestConcurrency({ CAIRN_WEB_TEST_CONCURRENCY: value }, webVariables, 2), /^Error: CAIRN_WEB_TEST_CONCURRENCY must be a positive integer/u);
   }
+});
+
+void test("a shard runs only its share of the package's files, and a shard with none of them says so and runs nothing", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-shard-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const marks = join(root, "marks");
+  for (const name of ["first", "second"]) {
+    const source = [
+      'import { writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'import test from "node:test";',
+      `void test("${name}", () => { writeFileSync(join(process.env.SHARD_FIXTURE_MARKS ?? "", "${name}"), ""); });`,
+    ].join("\n");
+    writeFileSync(join(root, `${name}.test.mts`), `${source}\n`);
+  }
+  const environment: NodeJS.ProcessEnv = { ...process.env, SHARD_FIXTURE_MARKS: marks, RUNNER_TEMP: join(root, "runner"), npm_package_name: "@cairn/shard-fixture" };
+  delete environment.NODE_TEST_CONTEXT;
+  context.mock.property(process, "env", environment);
+  const written: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return write(chunk); });
+  const pattern = `${root.replaceAll("\\", "/")}/*.test.mts`;
+  const runShard = (shard: string) => {
+    rmSync(marks, { recursive: true, force: true });
+    mkdirSync(marks);
+    written.length = 0;
+    const exit = main(["--test", "--test-reporter=dot", pattern], { ...environment, CAIRN_TEST_SHARD: shard });
+    return { exit, ran: readdirSync(marks).sort(), printed: written.join("") };
+  };
+  const first = runShard("1/2");
+  assert.deepEqual([first.exit, first.ran], [0, ["first"]]);
+  const second = runShard("2/2");
+  assert.deepEqual([second.exit, second.ran], [0, ["second"]]);
+  const empty = runShard("3/3");
+  assert.deepEqual([empty.exit, empty.ran], [0, []]);
+  assert.match(empty.printed, /^CAIRN_TEST_SHARD_EMPTY 3\/3$/mu);
+  assert.doesNotMatch(first.printed + second.printed, /CAIRN_TEST_SHARD_EMPTY/u);
 });

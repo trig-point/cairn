@@ -21,7 +21,7 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
   mkdirSync(join(fixtureRoot, "ci"));
   writeFileSync(join(fixtureRoot, "ci/nightly-only.json"), "[]\n");
   writeFileSync(join(fixtureRoot, "ci/targets.json"), '{"testTimeoutMs":150000}\n');
-  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
+  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts", "ci-test-shard.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
   for (const [relativePath, fileContents] of Object.entries(files)) {
     const fixtureFilePath = join(fixtureScriptsDirectory, relativePath);
     mkdirSync(dirname(fixtureFilePath), { recursive: true });
