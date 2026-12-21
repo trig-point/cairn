@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
-import { inspectNativeFile, type NativeAccessEntry, type NativeFileReading } from "../src/native-file.ts";
+import { inspectNativeFile, WINDOWS_NATIVE_FILE_API, type NativeAccessEntry, type NativeFileReading } from "../src/native-file.ts";
 import {
   childControlRefusal, inheritsForeignWriteAccess, planPrivateDirectory, protectedAccessEntries, protectPrivateDirectory, PrivateDirectoryRefusal,
 } from "../src/private-directory.ts";
@@ -202,4 +202,14 @@ void test("a script that reports success without a protected read-back is refuse
     runTool: () => Promise.resolve(toolRun({ status: "protected" })) }).catch((error: unknown) => error);
   assert.ok(failure instanceof PrivateDirectoryRefusal);
   assert.match(failure.message, /did not read back protected and private/u);
+});
+
+void test("the protect step reads the access list with the same security information as the inspection its plan came from", async () => {
+  const readings = [await reading(inheritedTrusted), await reading(protectedAccessEntries(USER), { daclProtected: true })];
+  const scripts: string[] = [];
+  await protectPrivateDirectory(PATH, { platform: "win32", inspect: () => Promise.resolve(readings.shift()!),
+    runTool: (_executable, argumentList) => { scripts.push(scriptText(argumentList)); return Promise.resolve(toolRun({ status: "protected" })); } });
+  const read = /GetSecurityInfo\(handle, 1, (0x[0-9a-f]+), out owner/u;
+  assert.equal(read.exec(scripts[0]!)?.[1], read.exec(WINDOWS_NATIVE_FILE_API)?.[1]);
+  assert.equal(read.exec(WINDOWS_NATIVE_FILE_API)?.[1], "0x15");
 });

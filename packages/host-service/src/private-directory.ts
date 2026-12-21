@@ -179,7 +179,8 @@ public static class CairnProtectDirectoryApi {
   }
   public static byte[] Security(SafeFileHandle handle) {
     IntPtr owner, group, dacl, sacl, descriptor;
-    uint result = GetSecurityInfo(handle, 1, 0x5, out owner, out group, out dacl, out sacl, out descriptor);
+    // Owner, DACL and label, as the inspection reads them: elevated, a 0x5 read reports the same entries as inherited.
+    uint result = GetSecurityInfo(handle, 1, 0x15, out owner, out group, out dacl, out sacl, out descriptor);
     if (result != 0u) throw new Win32Exception((int)result);
     try {
       byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)];
