@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { defaultTestConcurrency, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, packageTestOptions, readTestConcurrency } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -15,6 +15,24 @@ void test("the default cap never exceeds one less than the CPU count", () => {
   for (const [cap, parallelism, expected] of [[4, 32, 4], [4, 5, 4], [4, 4, 3], [4, 2, 1], [4, 1, 1], [2, 4, 2], [2, 2, 1]] as const) {
     assert.equal(defaultTestConcurrency(cap, parallelism), expected, `cap ${cap} on ${parallelism} CPUs`);
   }
+});
+
+void test("the CI test budget keeps package tasks times files at the CPU count", () => {
+  for (const [cpus, packages, filesPerPackage] of [[1, 1, 1], [2, 2, 1], [3, 3, 1], [4, 2, 2], [5, 2, 2], [7, 2, 3], [8, 2, 4], [16, 4, 4], [32, 8, 4]] as const) {
+    assert.deepEqual(ciTestBudget(cpus, {}), { packages, filesPerPackage }, `${cpus} CPUs`);
+  }
+});
+
+void test("the CI test budget never plans more package tasks than the run tests, and a lone package keeps the usual default", () => {
+  for (const [cpus, packageCount, packages, filesPerPackage] of [[4, 1, 1, 3], [32, 1, 1, 4], [2, 1, 1, 1], [32, 2, 2, 4], [32, 16, 8, 4]] as const) {
+    assert.deepEqual(ciTestBudget(cpus, {}, packageCount), { packages, filesPerPackage }, `${packageCount} packages on ${cpus} CPUs`);
+  }
+});
+
+void test("the CI test budget keeps a set CAIRN_TEST_CONCURRENCY and fits the package count around it", () => {
+  assert.deepEqual(ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "1" }), { packages: 4, filesPerPackage: 1 });
+  assert.deepEqual(ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "8" }), { packages: 1, filesPerPackage: 8 });
+  assert.throws(() => ciTestBudget(4, { CAIRN_TEST_CONCURRENCY: "0" }), /CAIRN_TEST_CONCURRENCY must be a positive integer, got "0"/u);
 });
 
 void test("an explicit --test-concurrency keeps the caller's value", () => {
