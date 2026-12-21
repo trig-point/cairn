@@ -1390,7 +1390,7 @@ void test("Install route guard runs on scoped pull requests and nightly", async 
     [["node ci/install-route-jobs.mts", undefined], ["node ci/install-route-jobs.mts --lint", undefined]]);
 });
 
-async function inWorkflowDirectory(work: () => void) {
+async function inWorkflowDirectory(work: (root: string) => void) {
   const root = await mkdtemp(join(tmpdir(), "install-workflow-dir-")), original = process.cwd();
   const saved = [process.env.CAIRN_INSTALL_WORKFLOW_DIR, process.env.CI_RUNNER_WORKFLOW_DIR] as const;
   try {
@@ -1399,7 +1399,7 @@ async function inWorkflowDirectory(work: () => void) {
     process.chdir(root);
     process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
     delete process.env.CI_RUNNER_WORKFLOW_DIR;
-    work();
+    work(root);
   } finally {
     process.chdir(original);
     for (const [name, value] of [["CAIRN_INSTALL_WORKFLOW_DIR", saved[0]], ["CI_RUNNER_WORKFLOW_DIR", saved[1]]] as const) {
@@ -1417,5 +1417,10 @@ void test("the CI_RUNNER_WORKFLOW_DIR test override wins over the configured Ins
   assert.throws(() => readInstallWorkflow("install-runs.yml"), /ENOENT.*missing/u);
 }));
 void test("Install workflow inputs are collected from the configured directory", () => inWorkflowDirectory(() => {
+  assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
+}));
+void test("Install workflow inputs read an absolute configured directory as given", () => inWorkflowDirectory(root => {
+  process.env.CAIRN_INSTALL_WORKFLOW_DIR = join(root, "ops", "workflows");
+  process.chdir(tmpdir());
   assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
 }));
