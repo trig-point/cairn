@@ -127,6 +127,42 @@ for (const refusal of refusals) {
   });
 }
 
+const ADMINISTRATORS = "S-1-5-32-544";
+const elevationRows: ReadonlyArray<Readonly<{ name: string; owner: string; elevated: unknown; refusal: RegExp | undefined }>> = [
+  { name: "an Administrators owner in an elevated process", owner: ADMINISTRATORS, elevated: true, refusal: undefined },
+  { name: "an Administrators owner in a process that is not elevated", owner: ADMINISTRATORS, elevated: false, refusal: /owned by S-1-5-32-544, not this account/u },
+  { name: "an Administrators owner from an inspection that reports no elevation", owner: ADMINISTRATORS, elevated: undefined, refusal: /owned by S-1-5-32-544, not this account/u },
+  { name: "an Administrators owner with elevation reported as the string true", owner: ADMINISTRATORS, elevated: "true", refusal: /WINDOWS_NATIVE_FILE_MALFORMED/u },
+  { name: "an Administrators owner with elevation reported as 1", owner: ADMINISTRATORS, elevated: 1, refusal: /WINDOWS_NATIVE_FILE_MALFORMED/u },
+  { name: "a SYSTEM owner in an elevated process", owner: "S-1-5-18", elevated: true, refusal: /owned by S-1-5-18, not this account/u },
+  { name: "another user's owner in an elevated process", owner: OTHER_USER, elevated: true, refusal: new RegExp(`owned by ${OTHER_USER}, not this account`, "u") },
+];
+
+for (const row of elevationRows) {
+  void test(`the protect plan and the scratch folder check judge ${row.name}`, async () => {
+    const before = await reading(inheritedTrusted, { owner: row.owner, elevated: row.elevated });
+    const plan = planPrivateDirectory(before);
+    if (row.refusal === undefined) {
+      assert.deepEqual(plan, { kind: "protect" });
+      assert.equal(childControlRefusal(before), undefined);
+    } else {
+      assert.match(plan.kind === "refuse" ? plan.reason : "", row.refusal);
+      assert.match(childControlRefusal(before) ?? "", row.refusal);
+    }
+  });
+}
+
+void test("protecting an Administrators-owned folder in an elevated process checks that the owner it read is unchanged", async () => {
+  const before = await reading(inheritedTrusted, { owner: ADMINISTRATORS, elevated: true });
+  const after = await reading(protectedAccessEntries(USER), { owner: ADMINISTRATORS, elevated: true, daclProtected: true });
+  const readings = [before, after];
+  const scripts: string[] = [];
+  const outcome = await protectPrivateDirectory(PATH, { platform: "win32", inspect: () => Promise.resolve(readings.shift()!),
+    runTool: (_executable, argumentList) => { scripts.push(scriptText(argumentList)); return Promise.resolve(toolRun({ status: "protected" })); } });
+  assert.equal(outcome, "protected");
+  assert.ok(scripts[0]!.includes(`if ([string]$raw.Owner.Value -ne '${ADMINISTRATORS}') { throw 'OWNER_CHANGED' }`));
+});
+
 void test("protect writes once with a compare-and-set key and proves the result by reading it back", async () => {
   const readings = [await reading([...sandboxGrants, ...inheritedTrusted]), await reading(protectedAccessEntries(USER), { daclProtected: true })];
   const scripts: string[] = [];

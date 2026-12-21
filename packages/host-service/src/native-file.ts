@@ -69,6 +69,8 @@ export type NativeFileReading =
       reparse: boolean;
       private: boolean;
       realPath: string;
+      /** Windows only: Administrators is enabled, not deny-only, in this process's token. Absent means not elevated. */
+      elevated?: boolean;
       /** Other accounts can only read and traverse it. Absence is unproven, never safe. */
       othersReadOnly?: boolean;
       /** Effective foreign grants on an opened ancestor allow at most reading, traversal and adding subdirectories. */
@@ -105,6 +107,7 @@ type WindowsNativeFileAnswer = Readonly<{
   reparse: boolean;
   private: boolean;
   realPath: string;
+  elevated?: boolean;
   daclPresent?: boolean;
   labelProven?: boolean;
   ancestorLabelProven?: boolean;
@@ -259,6 +262,8 @@ function windowsFileInspection(timed = false): string {
     if ($actualDirectory -ne $expectedDirectory) { throw 'WRONG_KIND' }
     $identity = @{ volume = ('{0:X8}' -f $before.VolumeSerial); fileId = ('{0:X8}{1:X8}' -f $before.FileIndexHigh, $before.FileIndexLow) }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent()
+    # CheckTokenMembership on this process's token: false when Administrators is deny-only (a UAC-filtered token).
+    $elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
     $owner = ''
     $private = $false
     $entries = @()
@@ -288,7 +293,8 @@ function windowsFileInspection(timed = false): string {
       $daclProtected = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
       $labelProven = $true
       $ancestorLabelProven = $true
-      $private = $daclPresent -and $owner -eq [string]$user.User.Value
+      # The owner half of private is ownerIsThisAccount, applied when the answer is parsed.
+      $private = $daclPresent
       foreach ($entry in $entries) {
         if ($entry.type -ne 0 -or $entry.sid -notin $allowedSids -or ($entry.flags -band 0xE0) -ne 0) { $private = $false }
       }
@@ -312,7 +318,7 @@ function windowsFileInspection(timed = false): string {
       $after = [CairnNativeFileApi]::Information($checkHandle)
       if ($after.VolumeSerial -ne $before.VolumeSerial -or $after.FileIndexHigh -ne $before.FileIndexHigh -or $after.FileIndexLow -ne $before.FileIndexLow) { throw 'PATH_IDENTITY_CHANGED' }
     } finally { $checkHandle.Dispose() }
-    $answer = @{ status = 'read'; volume = $identity.volume; fileId = $identity.fileId; owner = $owner; user = [string]$user.User.Value
+    $answer = @{ status = 'read'; volume = $identity.volume; fileId = $identity.fileId; owner = $owner; user = [string]$user.User.Value; elevated = [bool]$elevated
       reparse = $reparse; private = $private; realPath = $realPath; daclPresent = $daclPresent; labelProven = $labelProven; entries = @($entries); ancestorLabelProven = $ancestorLabelProven; daclProtected = $daclProtected
       ${timed ? "nativeTiming = $(if ($null -ne $typeClock -and $null -ne $readClock) { @{ typeInitializationMilliseconds = $typeClock.Elapsed.TotalMilliseconds; readMilliseconds = $readClock.Elapsed.TotalMilliseconds } })" : ""} }
   } finally { $handle.Dispose() }
@@ -534,12 +540,20 @@ export function isSafeAncestorNativeReading(reading: NativeFileReading, path: st
 }
 
 /**
- * Owned by this user, granting only this user, SYSTEM and Administrators, and reached by no reparse
+ * Owned by this account (`ownerIsThisAccount`), granting only this user, SYSTEM and Administrators, and reached by no reparse
  * point. With `identity`, the inspected file must also be the one the caller holds open.
  */
 export function isPrivateNativeReading(reading: NativeFileReading, path: string, identity?: NativeFileIdentity): boolean {
   if (reading.kind !== "read" || identity !== undefined && (reading.identity.volume !== identity.volume || reading.identity.fileId !== identity.fileId)) return false;
-  return reading.private && !reading.reparse && reading.owner === reading.user && reading.realPath.toLowerCase() === path.toLowerCase();
+  return reading.private && !reading.reparse && ownerIsThisAccount(reading) && reading.realPath.toLowerCase() === path.toLowerCase();
+}
+
+/**
+ * Whether a file's owner counts as this account. An elevated Windows process has Administrators enabled, and Windows
+ * makes that group the owner of files and folders it creates, so an Administrators owner counts only when elevated.
+ */
+export function ownerIsThisAccount(reading: Readonly<{ owner: string; user: string; elevated?: boolean }>): boolean {
+  return reading.owner === reading.user || (reading.elevated === true && reading.owner === ADMINISTRATORS_SID);
 }
 
 export type NativeFileMeasurements = {
@@ -953,9 +967,10 @@ function parseNativeFileAnswer(answer: Record<string, unknown>): NativeFileReadi
     owner: answer.owner,
     user: answer.user,
     reparse: answer.reparse,
-    private: answer.private && !answer.reparse && answer.owner === answer.user
+    private: answer.private && !answer.reparse && ownerIsThisAccount(answer)
       && (answer.entries === undefined || answer.daclPresent === true && isPrivateAccessEntries(answer.entries, answer.user)),
     realPath: normalizeWindowsFinalPath(answer.realPath),
+    ...(answer.elevated === undefined ? {} : { elevated: answer.elevated }),
     ...(answer.entries === undefined ? {} : {
       othersReadOnly: answer.daclPresent === true && answer.labelProven === true && othersCanOnlyRead(answer.entries, answer.user),
       ancestorAccessSafe: answer.daclPresent === true && answer.ancestorLabelProven === true && safeAncestorEntries(answer.entries, answer.user),
@@ -1014,7 +1029,7 @@ function isNativeFileAnswer(answer: Record<string, unknown>): answer is WindowsN
     && typeof answer.fileId === "string" && /^[0-9A-F]{16}$/iu.test(answer.fileId)
     && isWindowsSid(answer.owner) && isWindowsSid(answer.user) && typeof answer.reparse === "boolean"
     && typeof answer.private === "boolean" && isNonEmptyText(answer.realPath) && win32.isAbsolute(answer.realPath)
-    && ["daclPresent", "daclProtected", "labelProven", "ancestorLabelProven"].every((key) => answer[key] === undefined || typeof answer[key] === "boolean")
+    && ["elevated", "daclPresent", "daclProtected", "labelProven", "ancestorLabelProven"].every((key) => answer[key] === undefined || typeof answer[key] === "boolean")
     && (answer.entries === undefined || (Array.isArray(answer.entries) && answer.entries.every(isAccessEntry)));
 }
 

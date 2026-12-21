@@ -74,3 +74,16 @@ void test("the label reads as no entries for \"none\" and as its raw entries oth
     assert.equal(reading.kind, "unreadable", what);
   }
 });
+
+void test("elevation reads only as a boolean the reader sent; absent stays absent and any other shape makes the descriptor unreadable", () => {
+  const withElevated = (elevated: unknown) => {
+    const framed = JSON.parse(answer([PLAIN_ENTRY]).stdout.slice("cairn-task-result:".length)) as Record<string, unknown>;
+    framed.elevated = elevated;
+    return readKeyDescriptor({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" });
+  };
+  const elevated = withElevated(true);
+  assert.equal(elevated.kind === "read" ? elevated.descriptor.elevated : "unreadable", true);
+  const absent = readKeyDescriptor(answer([PLAIN_ENTRY]));
+  assert.equal(absent.kind === "read" && "elevated" in absent.descriptor, false);
+  for (const shape of ["true", 1, null]) assert.equal(withElevated(shape).kind, "unreadable", JSON.stringify(shape));
+});

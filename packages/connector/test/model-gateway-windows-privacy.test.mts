@@ -40,6 +40,10 @@ void test("a key file is private only when this user owns it and no other accoun
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 0, flags: 0, sid: EVERYONE, mask: 1179785 }] })), false);
   assert.equal(judgePrivateFile(reading({ entries: [{ type: 9, flags: 0, sid: USER, mask: 1 }] })), false);
   assert.equal(judgePrivateFile(reading({ owner: OTHER })), false);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS, elevated: true })), true);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS, elevated: false })), false);
+  assert.equal(judgePrivateFile(reading({ owner: ADMINISTRATORS })), false);
+  assert.equal(judgePrivateFile(reading({ owner: OTHER, elevated: true })), false);
   assert.equal(judgePrivateFile(reading({ daclNull: true })), false);
   assert.equal(judgePrivateFile(reading({ daclPresent: false })), false);
   assert.equal(judgePrivateFile(reading({ readable: false })), false);

@@ -1,4 +1,5 @@
 import {
+  ownerIsThisAccount,
   quote,
   readWindowsFileDescriptor,
   runScript,
@@ -29,7 +30,7 @@ export type WindowsPrivacy = Readonly<{
 export function judgePrivateFile(reading: KeyDescriptorReading): boolean {
   if (reading.kind !== "read") return false;
   const descriptor = reading.descriptor;
-  if (descriptor.owner !== descriptor.user || !descriptor.daclPresent || descriptor.daclNull || !descriptor.readable) return false;
+  if (!ownerIsThisAccount(descriptor) || !descriptor.daclPresent || descriptor.daclNull || !descriptor.readable) return false;
   return descriptor.entries.every((entry) => entry.type === ACCESS_DENIED_ACE
     || (entry.type === ACCESS_ALLOWED_ACE && (entry.sid === descriptor.user || TRUSTED_SIDS.includes(entry.sid))));
 }
