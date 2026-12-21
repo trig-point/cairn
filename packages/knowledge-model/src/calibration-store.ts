@@ -2,7 +2,7 @@ import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
 import {parseTopicId, type IdentityState, type TopicId} from "./identity.ts";
-import {appendSynced} from "./synced-append.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 import {
   assertExactFields,
   ContractValidationError,
@@ -34,6 +34,8 @@ export interface TopicCalibratedEvent extends TopicCalibration {
 export interface CalibrationStore {
   load(identityState: IdentityState): Promise<CalibrationState>;
   append(event: TopicCalibratedEvent, identityState: IdentityState): Promise<void>;
+  /** Flushes the control, so a transition read back from it is durable before a record depends on it. */
+  sync(): Promise<void>;
 }
 
 export class CalibrationStoreReadError extends Error {
@@ -191,5 +193,9 @@ export class JsonLinesCalibrationStore implements CalibrationStore {
     } catch (error: unknown) {
       throw new CalibrationStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

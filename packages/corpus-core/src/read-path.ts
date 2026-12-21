@@ -16,6 +16,7 @@
  */
 import {detectDocSuffix} from "@cairn/core";
 import {ReadError} from "./errors.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 
 export const corpusDocumentKind: (relativePath: string) => string = detectDocSuffix;
 
@@ -67,6 +68,7 @@ export function sanitizeReadPath(input: string, allowHtml = false): string {
 	// Strip a leading `./`, then NFC-normalize so visually-identical Unicode
 	// sequences can't fork past the segment regexes.
 	const cleaned = input.replace(/^\.\/+/, "").normalize("NFC");
+	if (isKnowledgePath(cleaned)) throw new ReadError("IS_KNOWLEDGE", KNOWLEDGE_PATH_REFUSAL);
 	const segments = cleaned.split("/");
 	for (const seg of segments) {
 		if (seg === "" || seg === "." || seg === "..") {

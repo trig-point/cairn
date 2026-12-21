@@ -1,4 +1,4 @@
-import { createAgentCliResolver, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
+import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 import type { SetupToolContext } from "./setup-tool-spec.ts";
@@ -19,7 +19,8 @@ async function captureServiceCommand(context: SetupToolContext, program: string,
   if (context.platform === "win32" && environment.PATH !== undefined) environment = withWindowsAgentPath(environment, environment.PATH);
   // macOS sudo validates the timestamp from the caller's terminal.
   const sudoTerminal = context.platform === "darwin" && program === "/usr/bin/sudo" ? { detached: false } : {};
-  try { return await captureLoggedToolProcess({ ...context, platform: process.platform }, program, argumentsList, environment,
+  // Script runners hand over the bare name, which the logged runner would find through PATH.
+  try { return await captureLoggedToolProcess({ ...context, platform: process.platform }, program === "powershell.exe" ? systemPowerShell() : program, argumentsList, environment,
     { ...(input === undefined ? { closeStdin: process.platform === "win32" } : { input }), ...sudoTerminal,
       identity: serviceCommandIdentity(), reading: serviceCommandReading }); }
   catch (error) {

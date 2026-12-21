@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { MachineCredential } from "@cairn/contract/fleet";
+import { PendingJoinStore } from "../src/connector-uplink/pending-joins.ts";
 import {
   MemoryRevocationStore,
   RevocableMachineRegistry,
@@ -111,10 +112,12 @@ for (const role of ["director", "orchestrator"] as const) {
   });
 }
 
-void test("a role or crew change on an unchanged secret is refused, and a new secret may carry it", async () => {
+void test("a role or crew change requires revoke, reprovision and approval", async () => {
   const store = new MemoryRevocationStore();
-  const credentials = { ...TWO_MACHINE_CREDENTIALS, "/credentials/b2.json": { nodeId: "node-b", secret: B_SECOND_SECRET } };
-  const reloader = reloaderFor({ credentials, store, allowManagementRoles: true });
+  const freshRow = { nodeId: "node-b", credentialPath: "/fresh-credentials/b.json", role: "member" } as const;
+  const credentials = { ...TWO_MACHINE_CREDENTIALS, [freshRow.credentialPath]: { nodeId: "node-b", secret: B_SECOND_SECRET } };
+  const registry = new RevocableMachineRegistry();
+  const reloader = reloaderFor({ credentials, registry, store, allowManagementRoles: true });
   assert.equal((await reloader.reload([A_ROW, { ...B_ROW, role: "director", crew: "ops" }])).kind, "applied");
   const admitted = await store.read();
   for (const [label, changed] of [
@@ -123,12 +126,32 @@ void test("a role or crew change on an unchanged secret is refused, and a new se
     ["back to member", B_ROW],
   ] as const) {
     assert.deepEqual(await reloader.reload([A_ROW, changed]),
-      { kind: "refused", cause: "validation", reason: "fleet row node-b changes role or crew without a new secret" }, label);
+      { kind: "refused", cause: "validation", reason: "fleet row node-b must be revoked before changing role or crew" }, label);
     assert.deepEqual(await store.read(), admitted, label);
   }
-  const rotated = await reloader.reload([A_ROW, { nodeId: "node-b", credentialPath: "/credentials/b2.json", role: "orchestrator", crew: "build" }]);
-  assert.equal(rotated.kind, "applied");
-  assert.equal((await store.read()).admitted.find(({ nodeId }) => nodeId === "node-b")?.role, "orchestrator");
+  assert.deepEqual(await reloader.reload([A_ROW, freshRow]),
+    { kind: "refused", cause: "validation", reason: "fleet row node-b must be revoked before changing role or crew" });
+  assert.deepEqual(await store.read(), admitted);
+  assert.equal((await reloader.reload([A_ROW])).kind, "applied");
+  const join = new PendingJoinStore(registry, undefined, undefined, async (request) => {
+    assert.equal(request.nodeId, freshRow.nodeId);
+    assert.equal((await reloader.reload([A_ROW, freshRow])).kind, "applied");
+    return { status: "admitted" };
+  });
+  const frame = { type: "connector.join", protocolVersion: 29, nodeId: "node-b", machineName: "Node B", os: "linux" } as const;
+  const oldHash = machineSecretHash(B_SECRET);
+  const freshHash = machineSecretHash(B_SECOND_SECRET);
+  assert.deepEqual(await join.submit(oldHash, frame), { kind: "join-refused" });
+  const request = await join.submit(freshHash, frame);
+  assert.equal(request.kind, "pending");
+  assert.equal(registry.resolveHash(freshHash).kind, "unknown");
+  assert.ok("request" in request);
+  assert.deepEqual(await join.answer(request.request.requestId, "approve"), { status: "approved" });
+  assert.equal((await join.submit(freshHash, frame)).kind, "approved");
+  await join.admit(request.request.requestId, B_SECOND_SECRET);
+  const fresh = (await store.read()).admitted.find(({ nodeId }) => nodeId === frame.nodeId);
+  assert.deepEqual(fresh, { nodeId: frame.nodeId, secretHash: freshHash, credentialGeneration: admitted.generation + 2 });
+  assert.equal(registry.resolveHash(oldHash).kind, "revoked");
 });
 
 void test("A queued rename refuses a host credential revoked by the preceding reload", async () => {

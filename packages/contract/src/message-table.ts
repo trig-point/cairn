@@ -3,6 +3,7 @@ import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, 
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
 import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN } from "./slash-commands.ts";
 import { machineNamePattern } from "./fleet/join.ts";
+import { FLEET_NODE_ROLES } from "./fleet/registry-role.ts";
 import { LIVE_PERMISSION_MODES } from "./fleet/feed-types.ts";
 import { LANE_TICKET_PATTERN } from "./fleet/lane-ticket.ts";
 import { CLAUDE_RESUME_PROFILE_STATUSES } from "./fleet/claude-resume.ts";
@@ -1323,6 +1324,8 @@ export const wireMessageTable = {
       requestId: requestIdField,
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" },
       decision: { kind: "enum", values: ["approve", "deny"] },
+      role: { kind: "enum", values: FLEET_NODE_ROLES, optional: true },
+      crew: { kind: "string", minLength: 1, pattern: "\\S", optional: true },
     },
   },
   "fleet.join.result": {
@@ -1343,6 +1346,8 @@ export const wireMessageTable = {
           "Admission timed out",
           "Admission unconfirmed",
           "Host setup unconfirmed",
+          "Only members can join",
+          "Members cannot have a crew",
           "Invalid admission request",
         ],
         optional: true,
@@ -2006,6 +2011,7 @@ export const wireMessageTable = {
           "corpus-unavailable",
           "no-corpus",
           "corpus-write-refused",
+          "knowledge-record-upgrade-required",
           "operation-conflict",
           "operation-capacity-exhausted",
           "not-canonical-machine",

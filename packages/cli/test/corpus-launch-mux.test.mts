@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +18,11 @@ import { McpStdioClient } from "./support/corpus-launch-client.mts";
 
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS,
   skip: process.platform !== "darwin" || process.arch !== "arm64" ? "Pinned mux is qualified only on darwin/arm64" : false };
+/** Must name a file on disk: with SIP off, dyld loads this into /usr/bin/env and aborts it if the path is missing (CAI-6411). libSystem is in the dyld shared cache, not on disk. */
+const DYLD_POISON_LIBRARY = "/usr/lib/libffi-trampolines.dylib";
+void test("CAI-6411 the DYLD poison names a file that exists, so an unrestricted first hop is not killed by dyld", { skip: process.platform !== "darwin" }, () => {
+  assert.ok(existsSync(DYLD_POISON_LIBRARY), `${DYLD_POISON_LIBRARY} is missing: dyld aborts any non-SIP-restricted process that inherits it`);
+});
 void test("E2 real pinned mux: poisoned first daemon, second isolated owner, replacement and separate install", options, async (context) => {
   const fixture = await launchFixture();
   fixture.inputs = { ...fixture.inputs, probeNodeVersion: realNodeProbe(context.signal) };
@@ -48,7 +54,7 @@ void test("E2 real pinned mux: poisoned first daemon, second isolated owner, rep
       AIDB_UNKNOWN: "poison", CAIRN_UNKNOWN: "poison", MCPMUX_UNKNOWN: "poison", MCP_MUX_UNKNOWN: "poison", AWS_SECRET_ACCESS_KEY: "fixture-only" };
     const outer = { ...poison, HTTPS_PROXY: "poison", ALL_PROXY: "poison", MCP_MUX_DAEMON: "/poison", MCP_MUX_NO_DAEMON: "1",
       MCPMUX_ACTIVE_ENGINE_FILE: "/poison", MCPMUX_LAUNCHER_OWNS_DAEMON: "1", MCPMUX_ENGINE: "0", MCPMUX_DISABLE_LAUNCHER: "0",
-      NODE_EXTRA_CA_CERTS: "/poison", DYLD_INSERT_LIBRARIES: "/poison", NPM_CONFIG_USERCONFIG: "/poison", OPENAI_API_KEY: "fixture-only" };
+      NODE_EXTRA_CA_CERTS: "/poison", DYLD_INSERT_LIBRARIES: DYLD_POISON_LIBRARY, NPM_CONFIG_USERCONFIG: "/poison", OPENAI_API_KEY: "fixture-only" };
     const first = new McpStdioClient(definition.registration, fixture.home, outer, context.signal); clients.push(first);
     await first.initialize();
     const initialDaemon = await recordDaemon(definition);

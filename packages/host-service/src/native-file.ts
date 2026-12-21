@@ -69,6 +69,9 @@ export type NativeFileReading =
       reparse: boolean;
       private: boolean;
       realPath: string;
+      /** Windows only: the path that was inspected, and that path with its 8.3 short names expanded ("" when it could not be). */
+      inspectedPath?: string;
+      longPath?: string;
       /** Windows only: Administrators is enabled, not deny-only, in this process's token. Absent means not elevated. */
       elevated?: boolean;
       /** Other accounts can only read and traverse it. Absence is unproven, never safe. */
@@ -107,6 +110,8 @@ type WindowsNativeFileAnswer = Readonly<{
   reparse: boolean;
   private: boolean;
   realPath: string;
+  inspectedPath?: string;
+  longPath?: string;
   elevated?: boolean;
   daclPresent?: boolean;
   labelProven?: boolean;
@@ -140,6 +145,8 @@ using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 using System.Security.AccessControl;
 public static class CairnNativeFileApi {
+  // The longest path Windows returns, in UTF-16 units, for both final and long path reads.
+  const int PathBufferSize = 32768;
   [StructLayout(LayoutKind.Sequential)] public struct FileTime { public uint Low; public uint High; }
   [StructLayout(LayoutKind.Sequential)] public struct FileInformation {
     public uint Attributes; public FileTime CreationTime; public FileTime LastAccessTime; public FileTime LastWriteTime;
@@ -155,6 +162,8 @@ public static class CairnNativeFileApi {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint size);
   [DllImport("advapi32.dll")]
   static extern uint GetSecurityInfo(SafeFileHandle handle, int objectType, int information, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
   [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
@@ -187,10 +196,16 @@ public static class CairnNativeFileApi {
     return info;
   }
   public static string FinalPath(SafeFileHandle handle) {
-    StringBuilder path = new StringBuilder(32768);
+    StringBuilder path = new StringBuilder(PathBufferSize);
     uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0u);
     if (length == 0u || length >= path.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
     return path.ToString();
+  }
+  // Expands 8.3 short names only; a junction keeps its own name. Empty when the path cannot be expanded.
+  public static string LongPath(string path) {
+    StringBuilder longPath = new StringBuilder(PathBufferSize);
+    uint length = GetLongPathNameW(path, longPath, (uint)longPath.Capacity);
+    return length == 0u || length >= longPath.Capacity ? "" : longPath.ToString();
   }
   public static byte[] Security(SafeFileHandle handle) {
     IntPtr owner, group, dacl, sacl, descriptor;
@@ -257,6 +272,7 @@ function windowsFileInspection(timed = false): string {
   try {
     $before = [CairnNativeFileApi]::Information($handle)
     $realPath = [CairnNativeFileApi]::FinalPath($handle)
+    $longPath = [CairnNativeFileApi]::LongPath($path)
     $reparse = (($before.Attributes -band 0x400) -ne 0)
     $actualDirectory = (($before.Attributes -band 0x10) -ne 0)
     if ($actualDirectory -ne $expectedDirectory) { throw 'WRONG_KIND' }
@@ -319,7 +335,7 @@ function windowsFileInspection(timed = false): string {
       if ($after.VolumeSerial -ne $before.VolumeSerial -or $after.FileIndexHigh -ne $before.FileIndexHigh -or $after.FileIndexLow -ne $before.FileIndexLow) { throw 'PATH_IDENTITY_CHANGED' }
     } finally { $checkHandle.Dispose() }
     $answer = @{ status = 'read'; volume = $identity.volume; fileId = $identity.fileId; owner = $owner; user = [string]$user.User.Value; elevated = [bool]$elevated
-      reparse = $reparse; private = $private; realPath = $realPath; daclPresent = $daclPresent; labelProven = $labelProven; entries = @($entries); ancestorLabelProven = $ancestorLabelProven; daclProtected = $daclProtected
+      reparse = $reparse; private = $private; realPath = $realPath; inspectedPath = [string]$path; longPath = $longPath; daclPresent = $daclPresent; labelProven = $labelProven; entries = @($entries); ancestorLabelProven = $ancestorLabelProven; daclProtected = $daclProtected
       ${timed ? "nativeTiming = $(if ($null -ne $typeClock -and $null -ne $readClock) { @{ typeInitializationMilliseconds = $typeClock.Elapsed.TotalMilliseconds; readMilliseconds = $readClock.Elapsed.TotalMilliseconds } })" : ""} }
   } finally { $handle.Dispose() }
 `;
@@ -536,7 +552,7 @@ export function isSafeAncestorNativeReading(reading: NativeFileReading, path: st
   if (reading.kind !== "read" || reading.reparse) return false;
   const safeAccess = reading.ancestorAccessSafe ?? (reading.othersReadOnly === true);
   return safeAccess && [reading.user, SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID].includes(reading.owner)
-    && reading.realPath.toLowerCase() === path.toLowerCase();
+    && readsAtPath(reading, path);
 }
 
 /**
@@ -545,7 +561,18 @@ export function isSafeAncestorNativeReading(reading: NativeFileReading, path: st
  */
 export function isPrivateNativeReading(reading: NativeFileReading, path: string, identity?: NativeFileIdentity): boolean {
   if (reading.kind !== "read" || identity !== undefined && (reading.identity.volume !== identity.volume || reading.identity.fileId !== identity.fileId)) return false;
-  return reading.private && !reading.reparse && ownerIsThisAccount(reading) && reading.realPath.toLowerCase() === path.toLowerCase();
+  return reading.private && !reading.reparse && ownerIsThisAccount(reading) && readsAtPath(reading, path);
+}
+
+/**
+ * Whether the inspected object's final path is `path`, so no junction in an ancestor led elsewhere. An 8.3 short
+ * spelling counts only for the path that was inspected and only when expanding its short names alone gives the final path.
+ */
+function readsAtPath(reading: Readonly<{ realPath: string; inspectedPath?: string; longPath?: string }>, path: string): boolean {
+  const realPath = reading.realPath.toLowerCase();
+  if (realPath === path.toLowerCase()) return true;
+  return reading.inspectedPath?.toLowerCase() === path.toLowerCase() && reading.longPath !== undefined && reading.longPath !== ""
+    && normalizeWindowsFinalPath(reading.longPath).toLowerCase() === realPath;
 }
 
 /**
@@ -970,6 +997,8 @@ function parseNativeFileAnswer(answer: Record<string, unknown>): NativeFileReadi
     private: answer.private && !answer.reparse && ownerIsThisAccount(answer)
       && (answer.entries === undefined || answer.daclPresent === true && isPrivateAccessEntries(answer.entries, answer.user)),
     realPath: normalizeWindowsFinalPath(answer.realPath),
+    ...(answer.inspectedPath === undefined ? {} : { inspectedPath: answer.inspectedPath }),
+    ...(answer.longPath === undefined ? {} : { longPath: answer.longPath }),
     ...(answer.elevated === undefined ? {} : { elevated: answer.elevated }),
     ...(answer.entries === undefined ? {} : {
       othersReadOnly: answer.daclPresent === true && answer.labelProven === true && othersCanOnlyRead(answer.entries, answer.user),
@@ -1029,6 +1058,7 @@ function isNativeFileAnswer(answer: Record<string, unknown>): answer is WindowsN
     && typeof answer.fileId === "string" && /^[0-9A-F]{16}$/iu.test(answer.fileId)
     && isWindowsSid(answer.owner) && isWindowsSid(answer.user) && typeof answer.reparse === "boolean"
     && typeof answer.private === "boolean" && isNonEmptyText(answer.realPath) && win32.isAbsolute(answer.realPath)
+    && ["inspectedPath", "longPath"].every((key) => answer[key] === undefined || typeof answer[key] === "string")
     && ["elevated", "daclPresent", "daclProtected", "labelProven", "ancestorLabelProven"].every((key) => answer[key] === undefined || typeof answer[key] === "boolean")
     && (answer.entries === undefined || (Array.isArray(answer.entries) && answer.entries.every(isAccessEntry)));
 }

@@ -1,4 +1,4 @@
-import { enabledTaskDefinitions, withPowerShellScript } from "@cairn/host-service";
+import { enabledTaskDefinitions, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
 import { connect as netConnect, type Socket } from "node:net";
 import { TextDecoder } from "node:util";
 import { execFile } from "node:child_process";
@@ -14,7 +14,10 @@ export async function checkWindowsInstallerToken(runTool: ToolRunner = runTokenP
 }
 
 const runTokenProbe: ToolRunner = (program, argumentsList) => new Promise((resolve) => {
-  execFile(program, [...argumentsList], { encoding: "utf8", windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ exitCode: error === null ? 0 : 1, stdout, stderr }));
+  let executable: string;
+  try { executable = program === "powershell.exe" ? systemPowerShell() : program; }
+  catch (error) { resolve({ exitCode: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); return; }
+  execFile(executable, [...argumentsList], { encoding: "utf8", windowsHide: true, timeout: 60_000 }, (error, stdout, stderr) => resolve({ exitCode: error === null ? 0 : 1, stdout, stderr }));
 });
 
 type PrincipalInputs = Readonly<{

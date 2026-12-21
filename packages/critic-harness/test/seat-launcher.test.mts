@@ -25,12 +25,12 @@ import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } 
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
-import { createCredentialDirectory, credentialOwnerRoot, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS } from "../src/seat-credential.ts";
+import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
@@ -38,6 +38,16 @@ import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatReque
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
+import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
+import { signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+
+// Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
+void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
+  assert.equal(signedInReviewSeatPins.sonnet.model, "claude-sonnet-5-6");
+  assert.equal(signedInReviewSeatPins.conventions.model, "claude-sonnet-5-6");
+  assert.equal(approachSeats.find(seat => seat.id === "claude-opus")?.model, "claude-opus-5-6");
+  assert.equal(subscriptionJudgeIdentity.model, "claude-sonnet-5-6");
+});
 
 /** A drain clock that jumps to each scheduled poll, reaching a drain deadline without waiting in real time. */
 function steppedDrainClock(): SeatDrainClock {
@@ -227,8 +237,27 @@ void test("the judge consumer accepts a Google handoff at the pinned endpoint an
     const directory = createCredentialDirectory(root);
     writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
     if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));
-    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)), { message: "Invalid seat provider URL" });
+    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)),
+      (error: unknown) => error instanceof SeatRouteUnavailable && error.message === "Invalid judge credential route");
   }
+});
+
+void test("a verified Google judge handoff yields a route the seat transport opens from the handoff root, and only from there", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  // A connector's state folder is outside the temp location, so the transport must be told the handoff root.
+  const stateRoot = mkdtempSync(join(realpathSync(process.cwd()), ".judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  const directory = createCredentialDirectory(root);
+  const base = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const endpoint = new URL(`${base}/chat/completions`);
+  writeOwnerCredential(directory, "direct", endpoint, "fixture-only", undefined, basename(directory));
+  const route = verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+  assert.deepEqual(route, { kind: "direct", baseUrl: base, credentialHeaderFile: join(directory, HEADER_NAME), credentialRoot: root });
+  assert.equal(typeof openSeatTransport(route, endpoint, context.signal), "function");
+  assert.throws(() => openSeatTransport({ ...route, credentialRoot: undefined }, endpoint, context.signal),
+    { message: "Seat credential directory is outside the verified temp location" });
 });
 
 void test("approach stream requires a complete reply from the pinned model within its byte limit", () => {
@@ -628,7 +657,7 @@ process.stdin.on("end", async () => {
     emit({${claudeInitFixture}});
     const focus = prompt.includes("patterns already used for the same job") && prompt.includes("comparable code that predates the change") ? " Pattern focus." : "";
     const review = prompt.includes("follows-pattern fixture") ? "No findings." : "The review text can cite the words Not logged in and API error 429 without becoming a failure." + focus;
-    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-5":{inputTokens:15,outputTokens:20}}}));
+    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-6":{inputTokens:15,outputTokens:20}}}));
   };
   if (prompt.includes("detached fixture")) {
     const fs = require("node:fs");
@@ -2248,7 +2277,7 @@ void test("review credentials use the required store and Windows reports contain
   assert.equal(codex("win32")?.platform, "supported");
 });
 
-const subscriptionModel = "claude-sonnet-5-5";
+const subscriptionModel = "claude-sonnet-5-6";
 const scoreInit = { type: "system", subtype: "init", model: subscriptionModel, tools: [], mcp_servers: [], plugins: [], skills: [] };
 const scoreMessage = { model: subscriptionModel, content: [{ type: "text", text: "score" }] };
 const scoreResult = { type: "result", subtype: "success", is_error: false, modelUsage: { [subscriptionModel]: {} }, result: '{"reasoning":"ok","confidence":1,"producer":null,"subject":"product"}', total_cost_usd: 123 };
@@ -2510,7 +2539,7 @@ require("node:fs").watch(__dirname, () => {});
   const rejected = await execute("gate-timeout", 2);
   assert.deepEqual([!rejected.result.ok && rejected.result.code, attempt, released.length, rejected.scores],
     ["budget_exhausted", 17, 16, 0]);
-  const expected = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+  const expected = "judge:sha256:b42e018ca82eaedc3661ac8188fe5cf21e322c13686a19c45459b6f14df40e3d";
   const priorApiKey = process.env.ANTHROPIC_API_KEY;
   const priorEndpoint = process.env.ANTHROPIC_BASE_URL;
   process.env.ANTHROPIC_API_KEY = "fixture-inherited-key";
@@ -2525,7 +2554,7 @@ require("node:fs").watch(__dirname, () => {});
   assert.equal(result.result.decision.judgeVersion, expected);
   assert.deepEqual([result.result.cost.costUsd, result.scores, result.result.decision.judgments.length], [null, 2, 2]);
   for (const row of result.rows.slice(2)) {
-    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-5", "--effort", "high", "--permission-mode", "plan",
+    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-6", "--effort", "high", "--permission-mode", "plan",
       "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--disable-slash-commands", "--settings", JSON.stringify({
         disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
@@ -2668,7 +2697,7 @@ void test("native judge refuses a drifting registry or launcher before releasing
   fs.copyFileSync(realpathSync(process.execPath), command);
   chmodSync(command, 0o700);
   const registryPath = join(root, "models.env");
-  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-5\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
+  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-6\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
   const fingerprint = reviewLauncherFingerprint(command);
   const work = { executeUntil: 105_000, drainUntil: 119_000, launchUntil: () => 2_000, now: () => 0, signal: context.signal,
     schedule: () => () => {}, gate: () => assert.fail("Started a child"), unverifiedDrain: () => assert.fail("No child to drain") };
@@ -2680,4 +2709,23 @@ void test("native judge refuses a drifting registry or launcher before releasing
     await assert.rejects(withNativeSubscriptionSeat(work, { command, fingerprint: digest, registryPath, profile: root }, 1,
       () => assert.fail("Released the judge before readiness")), { message });
   }
+});
+
+void test("the owner failure line names the step and the error, one line, with every credential value replaced", () => {
+  const spawnFailure = Object.assign(new Error("spawn C:\\work\\node.exe ENOENT\nsecond line"), { code: "ENOENT" });
+  assert.equal(ownerFailure("run consumer", spawnFailure, []), "Review credential owner failed at run consumer: Error ENOENT: spawn C:\\work\\node.exe ENOENT");
+  assert.equal(ownerFailure("publish credentials", new TypeError("bad value secret-one and secret-two"), ["secret-one", "secret-two"]),
+    "Review credential owner failed at publish credentials: TypeError: bad value [credential] and [credential]");
+  assert.equal(ownerFailure("start", "text", []), "Review credential owner failed at start: a value that is not an error");
+  const probe = new Error("Windows boot identity unavailable", { cause: Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+  assert.equal(ownerFailure("sweep expired credentials", new Error("Seat credential boot could not be verified", { cause: probe }), []),
+    "Review credential owner failed at sweep expired credentials: Error: Seat credential boot could not be verified <- Error: Windows boot identity unavailable <- Error ETIMEDOUT: spawnSync powershell.exe ETIMEDOUT");
+  assert.equal(ownerFailure("start", new Error("outer", { cause: "secret-one" }), ["secret-one"]), "Review credential owner failed at start: Error: outer <- a value that is not an error");
+  assert.equal(ownerFailure("start", new Error("x".repeat(900)), []).length, 400);
+  const straddling = "straddling-credential-value-0123456789";
+  const capped = ownerFailure("start", new Error("y".repeat(340) + straddling), [straddling]);
+  assert.equal(capped.includes("straddl"), false);
+  assert.ok(capped.endsWith("[credential]") && capped.length <= 400);
+  assert.equal(ownerFailure("start", new Error("rejected secret-longer-tail twice"), ["secret", "secret-longer-tail", "secret"]),
+    "Review credential owner failed at start: Error: rejected [credential] twice");
 });

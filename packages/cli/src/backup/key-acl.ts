@@ -1,4 +1,4 @@
-import { runScriptInvocation } from "@cairn/host-service";
+import { runScriptInvocation, systemPowerShell } from "@cairn/host-service";
 import { execFile, spawn, type ExecFileException } from "node:child_process";
 import { ACCESS_ALLOWED_ACE_TYPE, keyDescriptorInvocation, readKeyDescriptor, type AccessEntry, type KeyDescriptor, type KeyDescriptorReading } from "@cairn/host-service";
 import { firstLine, isolatedGitEnvironment } from "./git.ts";
@@ -139,7 +139,10 @@ type DescriptorProcess = (
 ) => void;
 
 const runDescriptorProcess: DescriptorProcess = (executable, argumentList, finished) => {
-  execFile(executable, [...argumentList], { encoding: "utf8", windowsHide: true, timeout: DESCRIPTOR_READ_CEILING_MILLISECONDS }, finished);
+  let program: string;
+  try { program = executable === "powershell.exe" ? systemPowerShell() : executable; }
+  catch (error) { finished(Object.assign(new Error("PowerShell not started"), { code: 1 }), "", error instanceof Error ? error.message : String(error)); return; }
+  execFile(program, [...argumentList], { encoding: "utf8", windowsHide: true, timeout: DESCRIPTOR_READ_CEILING_MILLISECONDS }, finished);
 };
 
 // Keep process errors short enough that the refusal's repair remains visible.

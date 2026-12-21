@@ -7,6 +7,7 @@ import test from "node:test";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import type { prepareWindowsToolJob as prepare } from "../src/setup-tool-windows-job.ts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 void test("packaged Windows job launcher native proof", { skip: process.platform !== "win32", timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-job-package-"));
@@ -26,8 +27,8 @@ void test("packaged Windows job launcher native proof", { skip: process.platform
   const asset = await assetModule.windowsAtomicAsset();
   assert.ok(fileURLToPath(asset.url).startsWith(host));
   const helper = fileURLToPath(new URL("./support/setup-windows-job-helper.mts", import.meta.url));
-  const environment: NodeJS.ProcessEnv = {};
-  for (const name of ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP", "USERPROFILE", "ProgramData"]) {
+  const environment: NodeJS.ProcessEnv = windowsChildVariables(process.env);
+  for (const name of ["WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP", "USERPROFILE", "ProgramData"]) {
     if (process.env[name] !== undefined) environment[name] = process.env[name];
   }
   const canonical = (values: NodeJS.ProcessEnv) => Object.fromEntries(Object.entries(values)

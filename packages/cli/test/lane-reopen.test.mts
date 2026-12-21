@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,13 +16,15 @@ import { runLaneRecentCommand, type LiveHerdrAgents } from "../src/lane-recent.t
 import { resolveLaneReopen } from "../src/lane-reopen.ts";
 import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 const sessionId = "50000000-0000-4000-8000-000000000001";
 const otherSession = "50000000-0000-4000-8000-000000000002";
 const noLiveAgents = (): Promise<LiveHerdrAgents> => Promise.resolve({ sessionIds: new Set(), terminalIds: new Set() });
 
 async function makeSandbox(context: test.TestContext, role: "host" | "member" = "host") {
-  const root = await mkdtemp(join(tmpdir(), "cairn-lane-reopen-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-lane-reopen-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "xdg-state") };
   const configPath = resolveConfigFilePath(environment);
@@ -295,7 +298,7 @@ void test("every producer row the ended predicate calls ended is listed by recen
 });
 
 async function relaySandbox(context: test.TestContext) {
-  const root = await realpath(await privateTempDirectory(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "c5924-")));
+  const root = await realpath(await privateTempDirectory(join(process.platform === "darwin" ? "/tmp" : scratchBase, "c5924-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment: NodeJS.ProcessEnv = { ...process.env, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   delete environment.HERDR_PANE_ID;
