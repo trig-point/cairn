@@ -10,7 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   CONNECTOR_PROTOCOL_VERSION, encodeReviewHistoryReply, reviewHistoryDeliveryFailure, ReviewHistorySender, isReviewHistoryPart, parseReviewHistoryControl, MAX_LOCAL_JUDGE_REPLY_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, serializeFrame,
   parseLocalReviewJudgeReply,
-  type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
+  type LocalReviewJudgeReply, type LocalReviewJudgeRequest, type ReviewHistoryOperation, type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { JudgeSeatFailure, type SubscriptionRound } from "@cairn/critic-harness/judge-execution";
 import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
@@ -18,9 +18,10 @@ import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, read
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall } from "@cairn/review-store/judge-round";
 import type { ReviewRoundInput } from "@cairn/review-store/round";
 import { requestLocalReviewHistory, startLocalReviewHistoryListener, type LocalReviewHistoryResult } from "../src/index.ts";
+import { allowsPaidJudgeOperation } from "../src/connector.ts";
 import { localReviewAuthDomain, localReviewSocketPath } from "../src/local-review-history.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "../src/local-review-frame.ts";
-import { LocalReviewJudge, localJudgeBudgetMs } from "../src/local-review-judge.ts";
+import { LocalJudgeRefusal, LocalReviewJudge, paidJudgeResponseMs } from "../src/local-review-judge.ts";
 import { createSubscriptionJudge } from "../src/subscription-judge.ts";
 import { authenticateLocalServer, readLocalLine } from "../src/local-socket.ts";
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
@@ -276,18 +277,26 @@ async function authenticatedReply(paths: { stateRoot: string }, request: unknown
   } finally { socket.destroy(); key.fill(0); }
 }
 
-void privateFixtureTest("refuses untagged non-skip before history or judge dispatch", options, async context => {
+void privateFixtureTest("forwards paid and untagged judge requests to the judge, and refuses them as invalid where no judge runs", options, async context => {
   const paths = await fixture(context);
   const unexpected = context.mock.fn(() => assert.fail("Unexpected dispatch or history lookup"));
-  for (const judge of [undefined, unexpected]) {
-    const listener = await startLocalReviewHistoryListener(paths, credential, unexpected, judge ? { judge, historyBusy: unexpected } : { historyBusy: unexpected });
+  const forwarded: (string | null)[] = [];
+  const judge = (request: LocalReviewJudgeRequest) => {
+    forwarded.push(request.credentialRef ?? null);
+    return Promise.resolve(judgeUnavailable("credential-unavailable", request.invocationId) as LocalReviewJudgeReply);
+  };
+  for (const withJudge of [false, true]) {
+    const listener = await startLocalReviewHistoryListener(paths, credential, unexpected, withJudge ? { judge, historyBusy: unexpected } : { historyBusy: unexpected });
     try {
-      for (const [request, byte] of [
-        [judgeRequest, 4], [{ ...judgeRequest, credentialRef: "seat-Fixt01" }, 4],
-        [{ name: "judge.claim", arguments: { roundKey: "round", judgeRunId: "raw", details: { subscription: 1, skip: false } }, operationId: "raw" }, 2],
-      ] as const) assert.deepEqual(await authenticatedReply(paths, request, context.signal), Buffer.of(byte));
+      for (const request of [judgeRequest, { ...judgeRequest, credentialRef: "seat-Fixt01" }]) {
+        if (!withJudge) assert.deepEqual(await authenticatedReply(paths, request, context.signal), Buffer.of(2));
+        else assert.deepEqual(await requestLocalReviewHistory(paths, request), judgeUnavailable("credential-unavailable"));
+      }
+      const rawClaim = { name: "judge.claim", arguments: { roundKey: "round", judgeRunId: "raw", details: { subscription: 1, skip: false } }, operationId: "raw" };
+      assert.deepEqual(await authenticatedReply(paths, rawClaim, context.signal), Buffer.of(2));
     } finally { await listener.close(); assert.equal(unexpected.mock.callCount(), 0); }
   }
+  assert.deepEqual(forwarded, [null, "seat-Fixt01"]);
 });
 
 void test("a judge deadline keeps the execution slot held until the runner settles", options, async context => {
@@ -310,8 +319,8 @@ void test("a judge deadline keeps the execution slot held until the runner settl
   const withoutReference = judge.request(judgeRequest, context.signal);
   assert.deepEqual(await Promise.race([withoutReference, nextTurn(undefined, { signal: context.signal })]), judgeUnavailable("conflict"));
   const duplicate = judge.request(paidRequest, context.signal);
-  assert.equal(timer.countDelay(localJudgeBudgetMs), 1);
-  timer.runDelay(localJudgeBudgetMs);
+  assert.equal(timer.countDelay(paidJudgeResponseMs), 1);
+  timer.runDelay(paidJudgeResponseMs);
   assert.deepEqual(await original, judgeUnavailable("in-doubt"));
   assert.deepEqual(await duplicate, judgeUnavailable("in-doubt"));
   assert.equal(signal.aborted, true);
@@ -709,4 +718,61 @@ void test("control ownership loss and shutdown cancel the active judge history r
     assert.equal(socket.closedWith, "connector stopping");
     assert.deepEqual(await pending, judgeUnavailable(reason));
   }
+});
+
+const completedRound = { ok: true, status: "completed", judgeRunId: "paid-run", costUsd: 0.01, costStatus: "known", costUnavailable: null,
+  judgments: 36, routings: 36, published: 36, queued: 0, suppressRecommended: 0 } as const;
+const paidTier = { model: "gemini-helium", effort: "medium", pool: "dollars", route: "direct" } as const;
+
+void test("a paid round plans 36 findings inside the paid budget and names a round too large to fit, logging it once", options, async context => {
+  const lines: string[] = [];
+  const timer = Object.assign(new ManualTimer(), { now: () => 1_000_000 });
+  const judge = new LocalReviewJudge(() => testControl, () => false, (request, _link, _signal, window) => {
+    assert.equal(window.paid, true);
+    window.budget.plan(Number(request.arguments.roundKey));
+    return Promise.resolve({ result: completedRound, tier: paidTier });
+  }, timer, line => { lines.push(line); });
+  const paid = (findings: number) => ({ ...judgeRequest, invocationId: `paid-${findings}`, credentialRef: "seat-Fixt01",
+    arguments: { ...judgeRequest.arguments, roundKey: String(findings) } });
+  assert.deepEqual(await judge.request(paid(36), context.signal), { kind: "judge", invocationId: "paid-36", result: completedRound, tier: paidTier });
+  assert.deepEqual(await judge.request(paid(44), context.signal), judgeUnavailable("round-too-large", "paid-44"));
+  assert.deepEqual(lines, ["Review judge paid-44: refused (round-too-large): A round of 44 findings needs 904000 ms, over the 900000 ms ceiling"]);
+  await judge.stop();
+});
+
+void test("a refused or failed judge request gets a named reason and one connector log line", options, async context => {
+  const lines: string[] = [];
+  const outcomes: (Error | typeof refusal)[] = [
+    new LocalJudgeRefusal("credential-unavailable", "Judge credential handoff could not be verified: Invalid judge credential route"), refusal,
+  ];
+  const judge = new LocalReviewJudge(() => testControl, () => false, () => {
+    const next = outcomes.shift() ?? assert.fail("Unexpected judge run");
+    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+  }, Object.assign(new ManualTimer(), { now: () => 1_000_000 }), line => { lines.push(line); });
+  assert.deepEqual(await judge.request({ ...judgeRequest, invocationId: "refused" }, context.signal), judgeUnavailable("credential-unavailable", "refused"));
+  assert.deepEqual(await judge.request({ ...judgeRequest, invocationId: "failed" }, context.signal), { kind: "judge", invocationId: "failed", result: refusal });
+  assert.deepEqual(lines, [
+    "Review judge refused: refused (credential-unavailable): Judge credential handoff could not be verified: Invalid judge credential route",
+    "Review judge failed: failed (JUDGE_CLAIM_UNAVAILABLE)",
+  ]);
+  await judge.stop();
+});
+
+void test("a paid round may claim, check its lease and write its completion or failure, and nothing a skip or subscription round writes", () => {
+  const owner = { roundKey: "round", judgeRunId: "run", claimOperationId: "claim" };
+  const allowed = (operation: Record<string, unknown>) => allowsPaidJudgeOperation(operation as ReviewHistoryOperation);
+  assert.deepEqual([
+    { name: "judge.runs", arguments: { roundKey: "round" } },
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: false, model: "gemini-helium", effort: "medium" } } },
+    { name: "judge.preflight", arguments: owner },
+    { name: "judge.complete", operationId: "done", arguments: { judgeRunId: "run", details: { roundKey: "round" } } },
+    { name: "judge.fail", operationId: "fail", arguments: { judgeRunId: "run", details: { roundKey: "round" } } },
+  ].map(allowed), [true, true, true, true, true]);
+  assert.deepEqual([
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: true, model: "operator-skip", effort: "none" } } },
+    { name: "judge.claim", operationId: "claim", arguments: { ...owner, details: { skip: false, subscription: 1 } } },
+    { name: "judge.preflight", arguments: { ...owner, subscription: 1, check: "grant" } },
+    { name: "judge.complete", operationId: "done", arguments: { judgeRunId: "run", details: { subscription: 1 } } },
+    { name: "judge.skip", operationId: "skip", arguments: { judgeRunId: "run", details: {} } },
+  ].map(allowed), [false, false, false, false, false]);
 });

@@ -10,6 +10,7 @@ import { localReviewSeatPath, startLocalReviewSeat } from "./local-review-seat.t
 import { deriveLaneStartKey } from "./local-socket.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createSubscriptionJudge } from "./subscription-judge.ts";
+import { createPaidJudge } from "./paid-judge.ts";
 import { installedReviewAdmissionService, readReviewCredentials, type ReviewAdmissionService } from "@cairn/critic-harness";
 import { installedReviewCapacityPublisher } from "./uplink/review-capacity-publisher.ts";
 import { openTeamClaudeUsage } from "./uplink/teamclaude-usage.ts";
@@ -510,6 +511,7 @@ export async function buildConnector(
     reviewCredentials: () => reviewCapacity === undefined
       ? readReviewCredentials(admissionService.directory) : reviewCapacity.credentials?.(),
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
+    paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     ...(config.reviewHistory?.subscriptionJudge && {
       subscriptionJudge: createSubscriptionJudge(config.reviewHistory.subscriptionJudge, admissionService, { diagnostic: onDiagnostic }),
     }),

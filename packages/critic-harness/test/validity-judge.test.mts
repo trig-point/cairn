@@ -437,3 +437,9 @@ void test("a Google judge prices its thinking tokens as output, refuses usage th
   await assert.rejects(capped.scorer.score("evidence", capped.identity), JudgeBudgetExhaustedError);
   assert.equal(capped.readCost().ratedCostUsd, googleCost);
 });
+
+void test("a verified handoff route of another kind than the judge tier is refused before any request", { skip: judgeScoringSkip }, context => {
+  const route = { kind: "openrouter" as const, baseUrl: `https://${["openrouter", "ai"].join(".")}/api/v1`, credentialHeaderFile: "/fixture/header" };
+  assert.throws(() => resolveJudgeScorer({ environment: googleEnvironment(context, ""), signal: new AbortController().signal, route }),
+    (error: unknown) => error instanceof SeatRouteUnavailable && /does not match the judge tier/u.test(error.message));
+});

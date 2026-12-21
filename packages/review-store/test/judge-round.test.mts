@@ -8,6 +8,7 @@ import ts from "typescript";
 import type { ReviewHistoryOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
 import type { JudgeClaimReply, JudgeTerminalReceipt } from "@cairn/contract/judge-history";
 import { provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
+import { JudgeRoundTooLargeError, type JudgeTier } from "@cairn/critic-harness/judge-execution";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight } from "../src/index.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type ReviewJudgeRoundOptions, type SubscriptionJudgeAdmission } from "../src/judge-round.ts";
@@ -286,3 +287,34 @@ void test("subscription replay waits for cleanup committed by a refused paid req
     await recoverSubscriptionJudgeRound(request, call, { ...settings, admission: admit });
     assert.equal(failures, 1);
   });
+
+void test("a paid round runs inside its admission with the claimed finding count, names its tier, and hands back the receipt", { skip: judgeScoringSkip }, async context => {
+  const options = executionOptions(context);
+  const admitted: [string, number][] = [];
+  const receipts: string[] = [];
+  let tier: JudgeTier | undefined;
+  const { result } = await execute({ ...options, onTier: resolved => { tier = resolved; },
+    onTerminalReceipt: verified => { receipts.push(verified.status); },
+    admitExecution: (judgeRunId, findings, run) => { admitted.push([judgeRunId, findings]); return run(options.execution!); },
+  }, [noRuns, grant(), preflight, receipt("completed")]);
+  assert.equal(result.status, "completed");
+  assert.deepEqual(admitted, [["id-1", 1]]);
+  assert.deepEqual(receipts, ["completed"]);
+  assert.deepEqual(tier && { ...tier.identity, route: tier.route }, { model: "deepseek/deepseek-v4-flash-0731", effort: "default", pool: "dollars", route: "openrouter" });
+});
+
+void test("a paid round its admission refuses is recorded as a named failure, never left claimed", async context => {
+  for (const [error, code, costStatus] of [
+    [new JudgeRoundTooLargeError("A round of 1 findings needs 939000 ms, over the 900000 ms ceiling"), "budget_exhausted", "known"],
+    [new Error("Paid review admission is full"), "transport_failed", "unknown"],
+  ] as const) {
+    const receipts: string[] = [];
+    const { result, operations } = await execute({ ...executionOptions(context), onTerminalReceipt: verified => { receipts.push(verified.status); },
+      admitExecution: () => Promise.reject(error) }, [noRuns, grant(), preflight, receipt("failed")]);
+    assert.equal(operations[3]?.name, "judge.fail");
+    assert.deepEqual(operations[3]?.name === "judge.fail" && [operations[3].arguments.details.code, operations[3].arguments.details.message],
+      [code, error.message]);
+    assert.deepEqual(result.ok === false && result.status === "failed" && [result.code, result.costStatus], [code, costStatus]);
+    assert.deepEqual(receipts, ["failed"]);
+  }
+});

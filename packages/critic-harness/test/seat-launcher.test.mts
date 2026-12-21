@@ -29,7 +29,7 @@ import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
 import type { UsageRecord } from "../src/core/usage.ts";
 import { assembleStreamedResponse } from "../src/core/stream-response.ts";
-import { HANDOFF_LIFETIME_MS } from "../src/seat-credential.ts";
+import { HANDOFF_LIFETIME_MS, HEADER_NAME, SeatRouteUnavailable } from "../src/seat-credential.ts";
 import { captureSeatOutput } from "../src/seat-cli-output.ts";
 import { prepareCli, qualifyCli, qualifyCodexGateway, reviewCliQualification, reviewCodexStore, SeatUnavailable } from "../src/seat-cli-profile.ts";
 import { createReviewSnapshot, ReviewContextOverflow, reviewDigest, snapshotGitEnvironment, splitReviewPatch } from "../src/seat-snapshot.ts";
@@ -179,8 +179,27 @@ void test("the judge consumer accepts a Google handoff at the pinned endpoint an
     const directory = createCredentialDirectory(root);
     writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
     if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));
-    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)), { message: "Invalid seat provider URL" });
+    else assert.throws(() => verifyJudgeCredentialHandoff(stateRoot, basename(directory)),
+      (error: unknown) => error instanceof SeatRouteUnavailable && error.message === "Invalid judge credential route");
   }
+});
+
+void test("a verified Google judge handoff yields a route the seat transport opens from the handoff root, and only from there", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, context => {
+  // A connector's state folder is outside the temp location, so the transport must be told the handoff root.
+  const stateRoot = mkdtempSync(join(realpathSync(process.cwd()), ".judge-handoff-"));
+  context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
+  const root = credentialOwnerRoot(undefined, stateRoot);
+  const directory = createCredentialDirectory(root);
+  const base = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const endpoint = new URL(`${base}/chat/completions`);
+  writeOwnerCredential(directory, "direct", endpoint, "fixture-only", undefined, basename(directory));
+  const route = verifyJudgeCredentialHandoff(stateRoot, basename(directory));
+  assert.deepEqual(route, { kind: "direct", baseUrl: base, credentialHeaderFile: join(directory, HEADER_NAME), credentialRoot: root });
+  assert.equal(typeof openSeatTransport(route, endpoint, context.signal), "function");
+  assert.throws(() => openSeatTransport({ ...route, credentialRoot: undefined }, endpoint, context.signal),
+    { message: "Seat credential directory is outside the verified temp location" });
 });
 
 void test("approach stream requires a complete reply from the pinned model within its byte limit", () => {

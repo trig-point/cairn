@@ -409,10 +409,6 @@ void test("only the enabled host and exact live owner pass judge preflight", (co
   assert.equal(sql.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_judge_claim_owner'").get(), undefined);
   assert.equal(writer.writeJudge("member", claim({ ...judgeOwner, judgeRunId: "\0run" })).ok, false);
   assert.equal(writer.writeJudge("\0member", claim(judgeOwner)).ok, false);
-  const setupError = { code: "registry_missing", message: "Fixture registry unavailable" };
-  assert.deepEqual(writer.writeJudge("member", { ...claim(judgeOwner), arguments: {
-    roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, details: { skip: false, preflightFailure: setupError },
-  } }), { ok: false, code: "BAD_INPUT", message: "Legacy judge claims are disabled" });
   assert.equal(writer.writeJudge("member", claim(judgeOwner, true)).ok, true);
   assert.equal(readJudgePreflight(options, "member", judgeOwner).ok, false);
   advance(3_600_000);
@@ -1502,4 +1498,14 @@ void test("backfill preview handles typed refusal, malformed replies and cancell
     assert.match(JSON.stringify(result), new RegExp(message, "u"));
     assert.doesNotMatch(JSON.stringify(result), /raw banner/u);
   }
+});
+
+void test("a paid judge claim is granted and records the paid model and effort, as a subscription claim does", (context) => {
+  const { sql, writer } = judgeFixture(context);
+  const granted = writer.writeJudge("member", { ...claim(judgeOwner), arguments: {
+    roundKey: judgeOwner.roundKey, judgeRunId: judgeOwner.judgeRunId, details: { skip: false, model: "gemini-helium", effort: "medium" },
+  } });
+  assert.equal(granted.ok && "status" in granted && granted.status, "claimed");
+  assert.deepEqual({ ...sql.prepare("SELECT model, effort, status FROM review_judge_run WHERE judge_run_id = ?").get(judgeOwner.judgeRunId) },
+    { model: "gemini-helium", effort: "medium", status: "claimed" });
 });

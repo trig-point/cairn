@@ -33,6 +33,8 @@ export interface JudgeScorerOptions {
   readonly signal: AbortSignal;
   readonly environment?: NodeJS.ProcessEnv;
   readonly openTransport?: (route: CredentialProviderRoute, signal: AbortSignal) => JudgeRequest;
+  /** A route the caller already verified, such as the owner's judge handoff; it must match the tier's route kind. */
+  readonly route?: CredentialProviderRoute | undefined;
   readonly gate?: SeatProcessGate;
   readonly unverifiedDrain?: () => void;
 }
@@ -146,7 +148,8 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
   const { signal } = options;
   checkCancelled(signal);
   const { identity, requestModel, budgetUsd } = tier;
-  const route = resolveJudgeRoute(options.environment ?? process.env, tier);
+  const route = options.route ?? resolveJudgeRoute(options.environment ?? process.env, tier);
+  if (route.kind !== tier.route) throw new SeatRouteUnavailable("Judge credential handoff does not match the judge tier");
   const request = openJudgeTransport(options, route);
   const personal = identity.pool === "dollars";
   const google = route.kind === "direct";

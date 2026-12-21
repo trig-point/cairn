@@ -198,7 +198,7 @@ void test("a judge-unavailable reply names its reason and exits four", async () 
   })));
 });
 
-void test("a member without subscriptionJudge fails JUDGE_NOT_ENROLLED without sending", async () => {
+void test("a member without a judge handoff or subscriptionJudge fails JUDGE_CREDENTIAL_UNAVAILABLE without sending, naming the command", async () => {
   const output: string[] = [], warnings: string[] = [];
   const exitCode = await runReviewRequest([], {
     input: Readable.from([JSON.stringify({
@@ -210,8 +210,9 @@ void test("a member without subscriptionJudge fails JUDGE_NOT_ENROLLED without s
     judgeUnenrolled: () => Promise.resolve(true),
   });
   assert.deepEqual({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) }, {
-    exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code: "JUDGE_NOT_ENROLLED",
-      message: "This machine has no reviewHistory.subscriptionJudge; enroll one to judge rounds here",
+    exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
+      message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. Run review_judge_round under the "
+        + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
       judgeRunId: null, costUsd: 0, costStatus: "known" }],
   });
 });
@@ -242,4 +243,38 @@ void test("only a member without subscriptionJudge is unenrolled", () => {
     memberWith: isUnenrolledMember({ dataHostNodeId: "host", subscriptionJudge }, "member"),
     dataHost: isUnenrolledMember({ dataHostNodeId: "host" }, "host"),
   }, { memberWithout: true, memberWith: false, dataHost: false });
+});
+
+void test("a judge handoff sends a paid request and prints its tier, an enrolled member without one sends the subscription request, and an invalid handoff sends nothing", async () => {
+  const completed = { ok: true, status: "completed", judgeRunId: "run", costUsd: 0.01, costStatus: "known", costUnavailable: null,
+    judgments: 1, routings: 1, published: 1, queued: 0, suppressRecommended: 0 } as const;
+  const receipt = { ok: true, status: "completed", operationId: "complete", judgeRunId: "run", roundKey: "round",
+    judgments: 1, routings: 1, published: 1, queued: 0, suppressRecommended: 0 } as const;
+  const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "caller-judge" });
+  for (const [credentialRef, tier] of [
+    ["seat-Fixt01", { model: "gemini-helium", effort: "medium", pool: "dollars", route: "direct" }],
+    [undefined, { model: "claude-sonnet-5-5", effort: "high", pool: "claude-cap", route: "subscription" }],
+  ] as const) {
+    const sent: unknown[] = [], output: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([operation]), write: value => output.push(value), warn: () => undefined,
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false), judgeCredentialRef: credentialRef,
+      judge: request => {
+        sent.push([request.credentialRef, request.subscription]);
+        return Promise.resolve({ kind: "judge", invocationId: request.invocationId, result: completed,
+          receipt: credentialRef === undefined ? { ...receipt, subscription: 1 } : receipt, tier });
+      },
+    });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(sent, [credentialRef === undefined ? [undefined, 1] : [credentialRef, undefined]]);
+    assert.deepEqual(output.map(line => JSON.parse(line) as unknown), [{ ...completed, tier }]);
+  }
+  const output: string[] = [];
+  const exitCode = await runReviewRequest([], {
+    input: Readable.from([operation]), write: value => output.push(value), warn: () => undefined,
+    dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+    judgeCredentialRef: "not a reference", judge: () => assert.fail("An invalid handoff was sent"),
+  });
+  assert.equal(exitCode, 4);
+  assert.equal((JSON.parse(output[0] ?? "{}") as { code?: string }).code, "JUDGE_CREDENTIAL_UNAVAILABLE");
 });

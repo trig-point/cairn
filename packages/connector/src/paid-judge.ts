@@ -1,0 +1,43 @@
+import { ReviewAdmission, verifyJudgeCredentialHandoff, type ReviewAdmissionService } from "@cairn/critic-harness";
+import type { JudgeRoundBudget, JudgeTier } from "@cairn/critic-harness/judge-execution";
+import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
+import type { LocalReviewJudgeTier } from "@cairn/contract/fleet";
+import type { ReviewJudgeRoundOptions } from "@cairn/review-store/judge-round";
+import { LocalJudgeRefusal } from "./local-review-judge.ts";
+
+type JudgeRoute = ReturnType<typeof verifyJudgeCredentialHandoff>;
+type AdmitExecution = NonNullable<ReviewJudgeRoundOptions["admitExecution"]>;
+
+/** What a paid judge round needs on this machine: the owner's verified handoff and a paid admission for its processes. */
+export type PaidJudge = Readonly<{
+  verify: (reference: string) => JudgeRoute;
+  admit: (signal: AbortSignal, budget: JudgeRoundBudget, route: JudgeRoute) => AdmitExecution;
+}>;
+
+export function createPaidJudge(stateRoot: string, service: ReviewAdmissionService): PaidJudge {
+  return {
+    verify: reference => {
+      try {
+        return verifyJudgeCredentialHandoff(stateRoot, reference);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new LocalJudgeRefusal("credential-unavailable", `Judge credential handoff could not be verified: ${reason}`, { cause: error });
+      }
+    },
+    admit: (signal, budget, route) => (judgeRunId, findings, run) => {
+      const window = budget.plan(findings);
+      return ReviewAdmission.runPaid(service, judgeRunId, `judge-paid:${route.kind}`, window, signal, (permit, admitted) =>
+        permit.supervise((gate, unverifiedDrain, supervised, executionFinished) =>
+          run({ signal: AbortSignal.any([admitted, supervised]), gate, unverifiedDrain, route }).finally(executionFinished)));
+    },
+  };
+}
+
+export function paidJudgeTier(tier: JudgeTier): LocalReviewJudgeTier {
+  const { model, effort, pool } = tier.identity;
+  return { model, effort, pool, route: tier.route };
+}
+
+export const subscriptionJudgeTier: LocalReviewJudgeTier = Object.freeze({
+  model: subscriptionJudgeIdentity.model, effort: subscriptionJudgeIdentity.effort, pool: subscriptionJudgeIdentity.pool, route: "subscription",
+});

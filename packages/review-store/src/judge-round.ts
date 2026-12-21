@@ -29,6 +29,13 @@ export interface ReviewJudgeRoundOptions {
   readonly callerNodeId?: string;
   readonly skipInvocation?: SkipInvocation;
   readonly onSkipReceipt?: (receipt: JudgeTerminalReceipt) => void;
+  /** Receives the data host's receipt for a paid round's completion or failure write. */
+  readonly onTerminalReceipt?: (receipt: JudgeTerminalReceipt) => void;
+  /** Receives the paid tier the round resolved, so the caller can name what judged it. */
+  readonly onTier?: (tier: JudgeTier) => void;
+  /** Runs a paid round's execution inside its admission once the claim gives the finding count. */
+  readonly admitExecution?: (judgeRunId: string, findings: number,
+    run: (execution: JudgeExecutionOptions) => Promise<Execution>) => Promise<Execution>;
   readonly signal?: AbortSignal;
   readonly waitForHistoryRetry?: (milliseconds: number, signal: AbortSignal | undefined, operation: ReviewHistoryOperation) => Promise<void>;
 }
@@ -233,7 +240,7 @@ interface GrantedRound {
   readonly claimOperationId: string;
   readonly createId: () => string;
   readonly now: () => string;
-  readonly retryOptions: HistoryRetryOptions & Pick<ReviewJudgeRoundOptions, "onSkipReceipt">;
+  readonly retryOptions: HistoryRetryOptions & Pick<ReviewJudgeRoundOptions, "onSkipReceipt" | "onTerminalReceipt">;
 }
 
 function transition(run: GrantedRound, name: TerminalOperation["name"],
@@ -245,6 +252,7 @@ async function finishFailed(run: GrantedRound, code: JudgeFailureDetails["code"]
   const details: JudgeFailureDetails = { roundKey: run.roundKey, claimOperationId: run.claimOperationId,
     updatedAt: run.now(), code, message: message.slice(0, 1024), ...ledgerCost(cost) };
   const result = await sendTerminal(run, transition(run, "judge.fail", details), "failed");
+  if (result.ok) run.retryOptions.onTerminalReceipt?.(result.receipt);
   return result.ok ? failed(code, message, run.judgeRunId, details) : failed(result.code, result.message, run.judgeRunId, details);
 }
 
@@ -269,6 +277,7 @@ async function finishGranted(run: GrantedRound, execution: Execution): Promise<R
     return failed(result.code, result.message, run.judgeRunId, details);
   }
   if (result.receipt.status !== "completed") throw new Error("Expected a completed judge receipt");
+  run.retryOptions.onTerminalReceipt?.(result.receipt);
   const { published, queued, suppressRecommended } = result.receipt;
   return { ok: true as const, status: "completed" as const, judgeRunId: run.judgeRunId,
     ...exposedCost(details), judgments: result.receipt.judgments, routings: result.receipt.routings,
@@ -389,7 +398,20 @@ export async function runReviewJudgeRound(
   }
   if (skip) return finishSkipped(run);
   if (!tier) return claimInDoubt();
-  return finishGranted(run, await executeRecordedJudgeRound(grant.round, repoRoot, tier, environment, now, options.execution));
+  options.onTier?.(tier);
+  const execute = (execution: JudgeExecutionOptions | undefined) =>
+    executeRecordedJudgeRound(grant.round, repoRoot, tier, environment, now, execution);
+  const execution = options.admitExecution === undefined ? await execute(options.execution)
+    : await options.admitExecution(judgeRunId, grant.round.findings.length, execute).catch(admissionFailure);
+  return finishGranted(run, execution);
+}
+
+/** A refused or failed admission is a named failure; only a round too large to plan is known to have spent nothing. */
+function admissionFailure(error: unknown): Execution {
+  const message = error instanceof Error ? error.message : String(error);
+  return error instanceof JudgeRoundTooLargeError
+    ? { ok: false, code: "budget_exhausted", message, cost: zeroJudgeCost }
+    : { ok: false, code: "transport_failed", message, cost: { costUsd: null, ratedCostUsd: 0, costUnavailable: "Judge admission failed" } };
 }
 
 export type SubscriptionJudgeAdmission = {

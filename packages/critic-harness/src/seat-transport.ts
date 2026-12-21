@@ -86,6 +86,8 @@ export interface CredentialProviderRoute {
   readonly baseUrl: string;
   /** Private per-run file from the credential owner, kept unchanged until the seat settles. */
   readonly credentialHeaderFile: string;
+  /** The verified folder the header lives under when it is not the temp location, such as a judge handoff. */
+  readonly credentialRoot?: string | undefined;
 }
 
 export interface SeatProviderRoute extends CredentialProviderRoute {
@@ -298,7 +300,7 @@ export function openSeatTransport(
   windows?: WindowsTransport,
   { ownerCeilingMs = OWNER_CEILING_MS }: SeatTransportOptions = {},
 ): (url: string, init: RequestInit) => Promise<Response> {
-  const { credentialHeaderFile, kind } = route;
+  const { credentialHeaderFile, credentialRoot, kind } = route;
   if (process.platform === "win32") {
     if (kind === "gateway") throw new SeatRouteUnavailable(windowsGatewayReason);
     if (kind !== "direct") throw new SeatRouteUnavailable("Windows supports only direct API review seats");
@@ -309,7 +311,7 @@ export function openSeatTransport(
   }
   const endpointUrl = providerEndpoint(route).href;
   if (endpoint.href !== endpointUrl) throw new SeatRouteUnavailable("Seat route endpoint does not match its credential");
-  const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl);
+  const initial = openCredentialHeader(credentialHeaderFile, kind, endpointUrl, undefined, credentialRoot);
   if (initial.kind === "descriptor") closeSync(initial.descriptor);
   return async (url, init) => {
     if (new URL(url).href !== endpointUrl || init.method !== "POST" || typeof init.body !== "string") {
@@ -319,7 +321,7 @@ export function openSeatTransport(
       throw new Error("Unsupported seat request headers");
     }
     signal.throwIfAborted();
-    const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity);
+    const openHeader = () => openCredentialHeader(credentialHeaderFile, kind, endpointUrl, initial.identity, credentialRoot);
     if (initial.kind === "path") {
       if (!gate || !windows) throw new SeatRouteUnavailable("Windows seat transport requires admission");
       return sendWindowsSeatRequest(endpointUrl, initial.path, () => {
