@@ -218,6 +218,14 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
   return { step: settled.reached, reading: classifyReading(settled.reached, retired), outcome: settled.outcome };
 }
 
+function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+  if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
+  if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
+  if (mode === "run" && outcome === "RESUME-UNCONFIRMED") return { watchdog: "live", exitCode: EXIT_CODES[outcome] };
+  if (outcome === (mode === "run" ? "DONE" : "DRY")) return { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
+  return { watchdog: "keep", exitCode: 1 };
+}
+
 /**
  * The watchdog result and exit code for every step reached and reading; the PR body holds the same table. Only a
  * host-confirmed reading restores the watchdog, a dry go never touches it, and a dry go with M5 problems cannot pass.
@@ -231,12 +239,7 @@ export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: 
   else if (step === "armed" || step === "started") plan = confirmed ? { watchdog: "restore", exitCode: 1 } : keep;
   else if (step === "published") plan = confirmed ? { watchdog: "restore", exitCode: 2 } : keep;
   else if (step === "claimed") plan = keep;
-  else if (outcome === "REFUSED") plan = { watchdog: "restore", exitCode: 2 };
-  // The runner put the rollback release back and saw it healthy, so the watchdog must not roll back again.
-  else if (outcome === "ROLLED-BACK") plan = { watchdog: "restore", exitCode: 1 };
-  else if (mode === "run" && outcome === "RESUME-UNCONFIRMED") plan = { watchdog: "live", exitCode: EXIT_CODES[outcome] };
-  else if (outcome === (mode === "run" ? "DONE" : "DRY")) plan = { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
-  else plan = keep;
+  else plan = receiptPlan(mode, reading, outcome);
   if (mode === "dry") plan = { watchdog: "untouched", exitCode: plan.exitCode };
   if (mode === "dry" && plan.exitCode === 0 && m5Problems > 0) plan = { watchdog: "untouched", exitCode: 2 };
   return plan;

@@ -1061,7 +1061,7 @@ class InstallRefused extends Error {
 }
 
 /** Install, start the Cairn tasks and check readiness. */
-export async function deploy({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<boolean | void> {
+export async function deploy({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
   const plan = trackPlan(go);
   step("install");
   const log = win32.join(paths.owned, `${digest}.install.log`);
@@ -1090,7 +1090,7 @@ export async function deploy({ go, paths, digest, receipt, left, step }: Run, ch
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
-  return install.code === 5;
+  if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
 }
 
 const cairnEnv = (paths: Paths): NodeJS.ProcessEnv => ({ ...process.env, XDG_CONFIG_HOME: win32.join(paths.profile, ".config") });
@@ -1415,7 +1415,6 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       }
       parts.push(`refused restart skipped: ${recovery.skip}`);
     }
-    if (rollBackSkipped !== undefined) receipt.rollBackSkipped = rollBackSkipped;
     parts.push(rollBackSkipped ?? "");
     let rolledBack = false;
     if (rollBack !== undefined) {
@@ -1461,8 +1460,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
     });
     rollBackSkipped = skippedRollback(receipt.selfRollback);
     if (rollBackSkipped === undefined) rollBack = () => steps.rollBack(run, saving, bin, releaseDir, backup.folder);
+    else receipt.rollBackSkipped = rollBackSkipped;
     recoverRefusal = backup.recoverRefusal;
-    const unconfirmed = await steps.deploy(run, checked, bin, releaseDir);
+    const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
     if (checked.readReviewHistory !== undefined) {
       step("review-history-read");
       requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir));
@@ -1473,11 +1473,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       receipt.herdrResumeProblems = problems;
       if (problems.length > 0) return finish("RESUME-UNCONFIRMED", problems.join("; "));
     }
-    if (unconfirmed) {
-      const issues = receipt.herdrResumeIssues;
-      return finish("RESUME-UNCONFIRMED", Array.isArray(issues) && issues.length > 0
-        ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details");
-    }
+    if (resumeWarning !== undefined) return finish("RESUME-UNCONFIRMED", resumeWarning);
     return finish("DONE");
   } catch (error) { return finishFailure(error); }
 }

@@ -776,31 +776,33 @@ void test("a confirmed replace gives restored panes new terminal IDs", async (co
 });
 
 void test("resume readback retries missing sessions and rejects stale terminals or mismatched tuples", async (context) => {
+  const before = resumeSnapshot(false);
   const restored = resumeSnapshot(true);
-  for (const mismatch of ["name", "pane", "session", "terminal", "replace-stale", "skip-rotated", "late"] as const) {
+  const agent = restored.agents[0]!;
+  const cases = [
+    { name: "name", polled: { ...restored, agents: [{ ...agent, name: "another-agent" }] } },
+    { name: "pane", polled: { ...restored, agents: [{ ...agent, pane: "w02:p1" }] } },
+    { name: "session", polled: { ...restored, agents: [{ ...agent, sessionId: "another-session" }] } },
+    { name: "terminal", polled: { ...restored, agents: [{ ...agent, terminalId: before.agents[0]!.terminalId }] } },
+    { name: "replace-stale", polled: { ...restored, agents: before.agents, panes: before.panes } },
+    { name: "skip-rotated", polled: { ...before, agents: restored.agents, panes: restored.panes }, installed: before },
+    { name: "late", polled: { ...restored, agents: [] } },
+  ];
+  for (const { name, polled, installed = restored } of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
     const fake = fakeIo();
     wire(steps, releaseDir, fake.io);
     const preflight = steps.preflight;
     let polls = 0;
-    const agent = restored.agents[0]!;
-    const skipped = mismatch === "skip-rotated";
-    const terminals = mismatch === "replace-stale" ? resumeSnapshot(false) : restored;
-    const stale = {
-      ...(skipped ? resumeSnapshot(false) : restored),
-      panes: terminals.panes,
-      agents: mismatch === "late" ? [] : [{ ...agent, name: mismatch === "name" ? "another-agent" : agent.name,
-        pane: mismatch === "pane" ? "w02:p1" : agent.pane, sessionId: mismatch === "session" ? "another-session" : agent.sessionId,
-        terminalId: mismatch === "terminal" ? resumeSnapshot(false).agents[0]!.terminalId : terminals.agents[0]!.terminalId }],
-    };
+    const retries = name === "late";
     steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: budget => {
-      if (budget === undefined) return Promise.resolve(!skipped && fake.events.includes("install --role") ? restored : resumeSnapshot(false));
+      if (budget === undefined) return Promise.resolve(fake.events.includes("install --role") ? installed : before);
       polls += 1;
-      return Promise.resolve(mismatch === "late" && polls > 1 ? restored : stale);
+      return Promise.resolve(retries && polls > 1 ? restored : polled);
     } });
     steps.rollBack = () => assert.fail("resume readback called rollback");
-    assert.equal(await runGo(paths, steps), mismatch === "late" ? 0 : 5, mismatch);
-    assert.equal(polls, mismatch === "late" ? 2 : 6, mismatch);
+    assert.equal(await runGo(paths, steps), retries ? 0 : 5, name);
+    assert.equal(polls, retries ? 2 : 6, name);
   }
 });
 
