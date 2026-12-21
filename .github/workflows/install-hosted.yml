@@ -41,7 +41,8 @@ jobs:
   macos:
     needs: select
     runs-on: macos-latest
-    timeout-minutes: 30
+    # Above the sum of the step limits below, so uninstall and the checks are never cut off by the job limit.
+    timeout-minutes: 90
     outputs:
       machine: ${{ steps.plant.outputs.machine }}
     env:
@@ -52,32 +53,46 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/install-tools
       - run: pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter @cairn/contract build
+        timeout-minutes: 10
       - name: Record the machine and plant owned files
         id: plant
+        # STAGE_MINUTES[plant] in install-hosted.mts, plus two.
+        timeout-minutes: 4
         run: node packages/journeys/support/install-hosted.mts macos plant
       - name: Fetch the published bootstrap and runtime
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES[fetch] in install-hosted.mts, plus two.
+        timeout-minutes: 10
         run: node packages/journeys/support/install-hosted.mts macos fetch
       - name: Install with the public installer
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES[install] in install-hosted.mts, plus two.
+        timeout-minutes: 14
         run: node packages/journeys/support/install-hosted.mts macos install
       - name: Probe the gui domain
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES["gui-probe"] in install-hosted.mts, plus two.
+        timeout-minutes: 3
         run: node packages/journeys/support/install-hosted.mts macos gui-probe
-      - name: Install one agent CLI for the setup prerequisite check
-        if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
-        run: npm install --global @openai/codex@0.173.0
       - name: Set up
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES[setup] in install-hosted.mts, plus two.
+        timeout-minutes: 14
         run: node packages/journeys/support/install-hosted.mts macos setup
       - name: Check local health
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES["health-local"] in install-hosted.mts, plus two.
+        timeout-minutes: 6
         run: node packages/journeys/support/install-hosted.mts macos health-local
       - name: Uninstall
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES["product-uninstall"] in install-hosted.mts, plus two.
+        timeout-minutes: 10
         run: node packages/journeys/support/install-hosted.mts macos product-uninstall
       - name: Check nothing is left
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES[checks] in install-hosted.mts, plus two.
+        timeout-minutes: 6
         run: node packages/journeys/support/install-hosted.mts macos checks
       - name: Upload stage receipts
         if: ${{ always() }}
@@ -87,11 +102,12 @@ jobs:
           path: ${{ runner.temp }}/install-hosted/receipts
           retention-days: 14
           if-no-files-found: warn
+        timeout-minutes: 3
 
   windows:
     needs: select
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     outputs:
       machine: ${{ steps.plant.outputs.machine }}
     env:
@@ -102,17 +118,25 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/install-tools
       - run: pnpm install --frozen-lockfile --ignore-scripts; if ($?) { pnpm --filter @cairn/contract build }
+        timeout-minutes: 10
       - name: Record the machine
         id: plant
+        # STAGE_MINUTES[plant] in install-hosted.mts, plus two.
+        timeout-minutes: 4
         run: node packages/journeys/support/install-hosted.mts windows plant
       - name: Fetch the published bootstrap and runtime
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES[fetch] in install-hosted.mts, plus two.
+        timeout-minutes: 10
         run: node packages/journeys/support/install-hosted.mts windows fetch
       - name: Check the installer refuses an elevated session
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        # STAGE_MINUTES["installer-refusal"] in install-hosted.mts, plus two.
+        timeout-minutes: 7
         run: node packages/journeys/support/install-hosted.mts windows installer-refusal
       - name: Record stages the elevated runner cannot test
         if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
+        timeout-minutes: 3
         run: node packages/journeys/support/install-hosted.mts windows install setup health-local product-uninstall checks
       - name: Upload stage receipts
         if: ${{ always() }}
@@ -122,6 +146,7 @@ jobs:
           path: ${{ runner.temp }}/install-hosted/receipts
           retention-days: 14
           if-no-files-found: warn
+        timeout-minutes: 3
 
   result:
     needs: [select, macos, windows]
