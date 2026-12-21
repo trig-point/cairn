@@ -15,11 +15,11 @@ export class IncompleteReviewProcessCensus extends Error {
   }
 }
 
-export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number): TResult {
+export function retryIncompleteCensus<TResult>(sample: () => TResult, deadline: number, now: () => number = () => performance.now()): TResult {
   for (let attempt = 1; ; attempt++) {
     try { return sample(); }
     catch (error) {
-      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || performance.now() >= deadline) throw error;
+      if (!(error instanceof IncompleteReviewProcessCensus) || attempt >= 3 || now() >= deadline) throw error;
     }
   }
 }
