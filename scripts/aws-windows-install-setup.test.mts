@@ -38,7 +38,9 @@ function evaluate(args: string[]) {
 function fixture() {
   // Made-up repository IDs; a case replaces them to test a malformed GitHub reply.
   const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0,
-    repository: { id: 31, owner: { id: 7 } } as unknown, created: [] as string[] };
+    repository: { id: 31, owner: { id: 7 } } as unknown, created: [] as string[],
+    deployed: template, updatedAt: "", changeSet: { status: "CREATE_COMPLETE", reason: "", args: [] as string[],
+      changes: [{ Action: "Modify", LogicalResourceId: "ControllerRole", ResourceType: "AWS::IAM::Role", Replacement: "False" }] as Record<string, string>[] } };
   const stackOutputs: Record<string, string> = { ...output };
   const vars = new Map<string, string>(), secrets = new Map<string, string>();
   const lines: string[] = [], writes: string[] = [], reads: string[] = [], answers: string[] = [];
@@ -50,6 +52,7 @@ function fixture() {
     if (state.broken === "empty") return undefined;
     if (state.broken === "failed") throw awsError("AccessDenied", "DescribeStacks", outputArn);
     return { Stacks: [{ StackName: stack, StackId: stackId, StackStatus: state.stack, CreationTime: "2026-01-02T00:00:00Z",
+      ...(state.updatedAt && { LastUpdatedTime: state.updatedAt }),
       Outputs: Object.entries(stackOutputs).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }] };
   };
   const aws = (args: string[]) => {
@@ -72,10 +75,26 @@ function fixture() {
         state.provider = true;
         state.stack = "CREATE_IN_PROGRESS";
         return { StackId: stackId };
-      case "cloudformation get-template": return { TemplateBody: template };
+      case "cloudformation get-template": return { TemplateBody: state.deployed };
+      case "cloudformation create-change-set": writes.push(operation); state.changeSet.args = args; return { Id: "fixture", StackId: stackId };
+      case "cloudformation describe-change-set":
+        return { Status: state.changeSet.status, StatusReason: state.changeSet.reason, ExecutionStatus: "AVAILABLE",
+          Changes: state.changeSet.changes.map(ResourceChange => ({ Type: "Resource", ResourceChange })) };
+      case "cloudformation execute-change-set": writes.push(operation); state.stack = "UPDATE_IN_PROGRESS"; return undefined;
+      case "cloudformation delete-change-set": writes.push(operation); return undefined;
       case "cloudformation delete-stack": writes.push(operation); state.stack = "DELETE_IN_PROGRESS"; return undefined;
       case "cloudformation wait":
         if (args[2] === "stack-delete-complete") { state.stack = ""; return undefined; }
+        if (args[2] === "change-set-create-complete") {
+          if (state.changeSet.status === "FAILED") throw new Error("Waiter ChangeSetCreateComplete failed");
+          return undefined;
+        }
+        if (args[2] === "stack-update-complete") {
+          state.updatedAt = "2026-01-04T00:00:00Z";
+          if (state.rollback) { state.stack = "UPDATE_ROLLBACK_COMPLETE"; throw awsError("Failure", "DescribeStacks"); }
+          Object.assign(state, { stack: "UPDATE_COMPLETE", deployed: template });
+          return undefined;
+        }
         state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
         if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
         return undefined;
@@ -302,5 +321,81 @@ void test("rejects a wrong or unreadable AWS account before any write", async ()
     assert.equal(await fake.run({ account: "5678".repeat(3) }, () => Promise.resolve("go")), 1);
     assert.deepEqual(fake.lines, [broken === "wrong" ? "AWS account does not match --account" : "Could not check AWS account."]);
     assert.deepEqual(fake.writes, []);
+  }
+});
+const older = template.replace("Per-run Windows Install machine", "Older Windows Install machine");
+const changeSet = ["cloudformation create-change-set"], deleted = [...changeSet, "cloudformation delete-change-set"];
+void test("a differing template updates the stack through a change set and shows no ID", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "go", "go");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set", "secret set " + role]);
+  const args = fake.state.changeSet.args;
+  assert.deepEqual([args[args.indexOf("--change-set-type") + 1], args[args.indexOf("--capabilities") + 1], args[args.indexOf("--template-body") + 1]],
+    ["UPDATE", "CAPABILITY_NAMED_IAM", "file://ci/aws-windows-install-stack.yml"]);
+  assert.deepEqual(args.filter(arg => arg.startsWith("ParameterKey=")), ["ParameterKey=CreateGitHubOidcProvider,UsePreviousValue=true",
+    "ParameterKey=VpcId,UsePreviousValue=true", "ParameterKey=SubnetId,UsePreviousValue=true",
+    "ParameterKey=GitHubOwnerId,ParameterValue=7", "ParameterKey=GitHubRepositoryId,ParameterValue=31"]);
+  assert.ok(fake.lines.includes("Modify ControllerRole (AWS::IAM::Role), replacement False."));
+  assert.deepEqual(fake.reads.filter(read => read === "cloudformation get-template").length, 4);
+  assert.ok(fake.lines.indexOf("AWS stack: present.") > fake.lines.findIndex(line => line.startsWith("aws cloudformation wait stack-update-complete")));
+  const preview = fake.lines.find(line => line.startsWith("aws cloudformation create-change-set")) ?? "";
+  assert.match(preview, /ParameterKey=GitHubOwnerId,ParameterValue="\$GITHUB_OWNER_ID" ParameterKey=GitHubRepositoryId,ParameterValue="\$GITHUB_REPOSITORY_ID"/u);
+  assert.equal(fake.lines.some(line => /\b(?:7|31|123456789012)\b|arn:aws/u.test(line)), false);
+});
+void test("declining the stack update applies nothing and deletes the change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "no", "go");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, deleted);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a change set that removes or replaces a resource is deleted before execute", async () => {
+  for (const [action, replacement] of [["Remove", "None"], ["Modify", "True"], ["Modify", "Conditional"]] as const) {
+    const fake = fixture();
+    fake.seed();
+    fake.state.deployed = older;
+    fake.state.changeSet.changes = [{ Action: action, LogicalResourceId: "GuestRole", ResourceType: "AWS::IAM::Role",
+      ...(replacement !== "None" && { Replacement: replacement }) }];
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, deleted);
+    assert.ok(fake.lines.includes("aws cloudformation delete-stack --stack-name " + stack + " --region us-east-1"));
+    assert.equal(fake.lines.at(-1), "Stack update removes or replaces a resource.");
+  }
+});
+void test("a change set that fails to create stops with its named message and never executes", async () => {
+  for (const [reason, message] of [["The submitted information didn't contain changes. Submit different information to create a change set.",
+    "Stack update has no changes."], ["fixture", "Stack update change set failed."]]) {
+    const fake = fixture();
+    fake.seed();
+    Object.assign(fake.state, { deployed: older, changeSet: { ...fake.state.changeSet, status: "FAILED", reason } });
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, deleted);
+    assert.equal(fake.lines.at(-1), message);
+  }
+});
+void test("a stack update that rolls back stops", async () => {
+  const fake = fixture();
+  fake.seed();
+  Object.assign(fake.state, { deployed: older, rollback: true });
+  fake.answers.push("go", "go");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set"]);
+  assert.equal(fake.lines.at(-1), "Stack update rolled back.");
+});
+void test("a matching template, after a create or a rolled-back update, creates no change set", async () => {
+  for (const status of ["CREATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {
+    const fake = fixture();
+    fake.seed();
+    fake.state.stack = status;
+    assert.equal(await fake.run(), 1);
+    assert.ok(fake.lines.includes("AWS stack: present."));
+    assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
   }
 });
