@@ -43,7 +43,7 @@ import {
 export interface CorpusToolDeps {
 	readonly buildHash: string;
 	readonly buildTime: string;
-	/** Routes document writes to the canonical machine. */
+	/** Routes writes to the canonical machine. */
 	readonly forwardWrite?: ForwardWrite;
 	readonly admitDirectPublish?: () => Promise<DirectPublishAdmission | undefined>;
 	readonly forwardRead?: (tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>) => Promise<
@@ -614,7 +614,8 @@ registerTool(
 	},
 );
 
-registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root);
+registerKnowledgeRecord(server, async () => (await deps.resolveReadRoot()).root,
+	input => forwardWriteSafely(deps.forwardWrite, "knowledge_record", input));
 
 const SUFFIX_VALUES = [
 	"plan",

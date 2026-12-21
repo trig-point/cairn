@@ -1,14 +1,14 @@
 import {lstat, mkdir, realpath} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
-import {CORPUS_OPERATION_ID_PATTERN, SUPPORTED_AGENT_KINDS} from "@cairn/contract";
-import {CorpusWriteLockError, isValidSlug, withCorpusWriteLock} from "@cairn/core";
+import {KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeRecordInputSchema, type KnowledgeRecordInput} from "@cairn/contract/fleet";
+import {CorpusWriteLockError, withCorpusWriteLock} from "@cairn/core";
 import {
 	JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore,
 	KnowledgeRecorderError, isTopicId, mintTermId, mintTopicId, recordKnowledgeStatement,
-	type RecordedSubject, type RecordedTopic, type SubjectLevel,
+	type RecordedSubject, type RecordedTopic,
 } from "@cairn/knowledge-model";
 import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
-import {z} from "zod";
+import {forwardedToolResult, type ForwardOutcome} from "./write-forwarding.ts";
 
 import {assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
@@ -21,44 +21,7 @@ import {auditLog} from "./stage.ts";
 
 const TOOL_NAME = "knowledge_record";
 const DIRECTORY = "_knowledge";
-const SCAN_BYTE_LIMIT = 16 * 1024;
-const textField = z.string().max(SCAN_BYTE_LIMIT).refine((value) => value.trim().length > 0);
-const topicInput = z.strictObject({
-	topic_id: z.uuid().refine(isTopicId).optional().describe("The topic ID returned by an earlier write."),
-	corpus_slug: z.string().max(256).refine(isValidSlug).nullable().optional(),
-	name: textField.optional(),
-	surface_forms: z.array(textField).max(32).optional(),
-	new_topic_confirmed: z.boolean().optional().describe("True only if the operator also confirmed creating the topic."),
-}).refine((topic) => topic.topic_id !== undefined || topic.corpus_slug != null || topic.name !== undefined, {
-	message: "Supply a topic ID, corpus slug, or name.",
-});
-const levelValues = ["new", "encountered", "follows", "fluent"] satisfies SubjectLevel[];
-const knowledgeInput = z.strictObject({
-	subject: z.discriminatedUnion("kind", [
-		z.strictObject({kind: z.literal("topic"), topic: topicInput}),
-		z.strictObject({kind: z.literal("term-in-topic"), topic: topicInput, written_form: textField}),
-	]),
-	event: z.enum(["attested", "level-lowered"]),
-	level: z.enum(levelValues),
-	evidence: textField.describe("The operator's words."),
-	axis: z.literal("follow").optional().describe("The host stamps the follow axis."),
-	date: z.iso.date().optional().describe("The host stamps the current UTC date."),
-	context: z.strictObject({
-		kind: z.literal("conversation-session"),
-		reference: z.string().max(1024).regex(new RegExp(`^(?:${SUPPORTED_AGENT_KINDS.join("|")}):[^\\s:]+$`, "u"))
-			.describe("The issuing harness and its existing session ID, for example codex:<session-id>."),
-	}),
-	operation_id: z.string().regex(new RegExp(CORPUS_OPERATION_ID_PATTERN, "u")).optional()
-		.describe("Use a fresh operation ID when re-submitting a statement."),
-}).refine(({event, subject}) => event === "level-lowered" || subject.kind === "topic", {
-	message: "A term in a topic is accepted for a lowering.",
-}).refine(({event, level}) => event !== "level-lowered" || level !== "fluent", {
-	path: ["level"], message: "A lowering cannot set the top level, fluent.",
-});
-
-type KnowledgeInput = z.infer<typeof knowledgeInput>;
-
-function recorderSubject({topic: input, ...subject}: KnowledgeInput["subject"]): RecordedSubject {
+function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subject"]): RecordedSubject {
 	const topic: RecordedTopic = {
 		...(isTopicId(input.topic_id) ? {topicId: input.topic_id} : {}),
 		...(input.corpus_slug === undefined ? {} : {corpusSlug: input.corpus_slug}),
@@ -70,14 +33,14 @@ function recorderSubject({topic: input, ...subject}: KnowledgeInput["subject"]):
 		: {kind: "term-in-topic", topic, writtenForm: subject.written_form};
 }
 
-function containsUnsafeText(input: KnowledgeInput): boolean {
+function containsUnsafeText(input: KnowledgeRecordInput): boolean {
 	const {subject, evidence, context, operation_id} = input;
 	const {topic_id, name, corpus_slug, surface_forms = []} = subject.topic;
 	const fields = [topic_id, name, corpus_slug, ...surface_forms, evidence, context.reference, operation_id,
 		subject.kind === "term-in-topic" ? subject.written_form : undefined];
 	const text = fields.join("\n");
 	try {
-		return Buffer.byteLength(text, "utf8") > SCAN_BYTE_LIMIT || scanForSecrets(text).length > 0;
+		return Buffer.byteLength(text, "utf8") > KNOWLEDGE_RECORD_TEXT_BYTES || scanForSecrets(text).length > 0;
 	} catch {
 		return true;
 	}
@@ -118,7 +81,7 @@ async function logPath(directory: string, name: string): Promise<string> {
 	return path;
 }
 
-async function recordOnHost(root: string, input: KnowledgeInput) {
+async function recordOnHost(root: string, input: KnowledgeRecordInput) {
 	const authorizedRoot = await assertWriteAuthorized(root);
 	return withCorpusWriteLock(new NodeCorpusWriteLock(), `${DIRECTORY}/`, async () => {
 		const directory = await assertKnowledgeDirectory(authorizedRoot);
@@ -149,16 +112,26 @@ function failure(code: string, message: string, topicId: string | null = null) {
 	};
 }
 
-export function registerKnowledgeRecord(server: McpServer, resolveHostRoot: () => Promise<string>): void {
+export function registerKnowledgeRecord(
+	server: McpServer,
+	resolveHostRoot: () => Promise<string>,
+	forward?: (input: KnowledgeRecordInput) => Promise<ForwardOutcome | undefined>,
+): void {
 	server.registerTool(TOOL_NAME, {
 		title: "Record a confirmed knowledge statement",
 		description: "Record an attestation or lowering on the corpus host. Call only after the operator confirms the statement. " +
 			"Use an existing conversation session reference with its own identity.",
-		inputSchema: knowledgeInput,
+		inputSchema: knowledgeRecordInputSchema,
 	}, async (input) => {
 		if (containsUnsafeText(input)) return failure("knowledge-text-refused", "The text failed the secret or size check. Nothing was written.");
+		const forwarded = await forward?.(input);
+		if (forwarded?.outcome === "written") return failure("delivery-unconfirmed", "The corpus host returned a document receipt for a knowledge write.");
+		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, () => "");
 		try {
 			const receipt = await recordOnHost(await resolveHostRoot(), input);
+			const audit = {ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: DIRECTORY,
+				resolved: null, sha256: null, outcome: "knowledge-recorded", receipt};
+			auditLog(audit);
 			return {content: [{type: "text" as const, text: JSON.stringify(receipt)}], structuredContent: {...receipt}};
 		} catch (error) {
 			if (error instanceof KnowledgeRecorderError) return failure(error.code, redactSecrets(error.message).text, error.topicId);
@@ -167,7 +140,16 @@ export function registerKnowledgeRecord(server: McpServer, resolveHostRoot: () =
 					? failure("knowledge-recorder-busy", "Nothing was written. Re-submit with a new operation ID.")
 					: failure("knowledge-recorder-unavailable", "The corpus write lock is unavailable. Nothing was written.");
 			}
-			if (error instanceof CorpusWriteRefusedError || error instanceof ReadError) {
+			if (error instanceof CorpusWriteRefusedError) {
+				const refusal = error.reason.toLowerCase().replaceAll("_", "-");
+				const message = "Knowledge recording requires the authorized corpus host. Nothing was written.";
+				return {
+					...failure("corpus-write-refused", message),
+					content: [{type: "text" as const, text: `[corpus-write-refused: ${refusal}] ${message}`}],
+					structuredContent: {code: "corpus-write-refused", message, corpusWriteRefusal: refusal},
+				};
+			}
+			if (error instanceof ReadError) {
 				return failure("corpus-write-refused", "Knowledge recording requires the authorized corpus host. Nothing was written.");
 			}
 			const detail = error instanceof Error ? error.message : String(error);

@@ -1,6 +1,6 @@
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
-import { singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
+import { KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { AdmittedCredential, RegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import type { GeminiGatewayCapabilities, GeminiGatewayDeclaration } from "./gemini-gateway-capabilities.ts";
 import { directLoopbackRequest } from "../lane-count-http.ts";
@@ -290,6 +290,10 @@ function relayError(code: CorpusRelayErrorCode, message: string): CorpusRelayRes
   return { outcome: "error", code, message };
 }
 
+function acceptsCorpusWrite(leg: AdmittedLeg, frame: ConnectorCorpusWriteFrame): boolean {
+  return frame.payload.kind !== "knowledge-record" || leg.knowledgeRecord === true;
+}
+
 function applyPromptAndPlacementFlags(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
   if (frame.boundPrompt === true) leg.boundPrompt = true;
   if (frame.managedPlacement === 1) leg.managedPlacement = 1;
@@ -371,6 +375,7 @@ function projectGateway(gateway: GatewayChoice, geminiGateway: boolean): Gateway
 }
 
 type AdmittedLeg = {
+  knowledgeRecord: boolean;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -1243,6 +1248,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg !== undefined;
   }
 
+  public supportsKnowledgeRecord(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.knowledgeRecord === true;
+  }
+
   public controlProtocolFor(nodeId: string): number | undefined {
     return this.connections.get(nodeId)?.leg.protocolVersion;
   }
@@ -1521,6 +1530,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       socket,
       role: "unassigned",
       helloAccepted: false,
+      knowledgeRecord: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       capabilities: [],
       grouping: undefined,
@@ -1586,6 +1596,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.startLaunchProof = frame.startLaunchProof;
     if (frame.directWriteReceipts === true) leg.directWriteReceipts = true;
     else delete leg.directWriteReceipts;
+    leg.knowledgeRecord = frame.knowledgeRecord === true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1674,6 +1685,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(leg.directorRole === true ? { directorRole: true as const } : {}),
       ...(leg.startLaunchProof === true ? { startLaunchProof: true as const } : {}),
       ...(leg.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
+      ...(leg.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
       ...(leg.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
       ...(judgeHistory ? { judgeHistory: true as const } : {}),
       protocolVersion: leg.protocolVersion,
@@ -2091,6 +2103,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       answer(relayError("machine-not-connected", "This machine's link to the host is not ready. Nothing was sent."));
       return;
     }
+    if (!acceptsCorpusWrite(leg, frame)) {
+      answer(relayError(KNOWLEDGE_RECORD_UPGRADE_REQUIRED, `Upgrade the connector on ${leg.nodeId} to record knowledge. Nothing was sent.`));
+      return;
+    }
     if (leg.corpusRelays.size >= this.maxCorpusRelaysPerLeg) {
       answer(relayError("input-overloaded", "Too many corpus writes in flight from this machine. Nothing was sent."));
       return;
@@ -2104,7 +2120,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       this.onDiagnostic(`connector ${leg.nodeId} corpus write ${frame.requestId} failed in the host`, error);
       return relayError(
         "delivery-unconfirmed",
-        "The host lost track of this corpus write; the document may have been written. Check it before sending the change under a new operation ID.",
+        frame.payload.kind === "knowledge-record" ? "The corpus host did not confirm the knowledge record."
+          : "The host lost track of this corpus write; the document may have been written. Check it before sending the change under a new operation ID.",
       );
     }).then((result) => {
       leg.corpusRelays.delete(frame.requestId);

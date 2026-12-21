@@ -2011,6 +2011,7 @@ export const wireMessageTable = {
           "corpus-unavailable",
           "no-corpus",
           "corpus-write-refused",
+          "knowledge-record-upgrade-required",
           "operation-conflict",
           "operation-capacity-exhausted",
           "not-canonical-machine",

@@ -1,12 +1,11 @@
 /*
- * Routes corpus document writes and formats their replies the same way on either machine.
- * The corpus also has a live log write, `knowledge_record`, implemented on the host.
+ * Routes corpus writes and formats their replies the same way on either machine.
  */
 import {prependTopicWarning} from "./topic-warning.ts";
 import {sanitizeFilesystemRefusalMessage, sanitizeFilesystemRefusalValue} from "./errors.ts";
+import type {KnowledgeRecordReceipt} from "@cairn/contract/fleet";
 
-/** The tools that use the document-write reply. */
-export type CorpusWriteToolName = "aidb_write" | "aidb_update" | "aidb_propose_topic" | "create_handoff";
+export type CorpusWriteToolName = "aidb_write" | "aidb_update" | "aidb_propose_topic" | "create_handoff" | "knowledge_record";
 
 /** What the canonical machine's publisher reported for a forwarded write. */
 export interface ForwardedWrite {
@@ -24,6 +23,7 @@ export interface ForwardedWrite {
 export type ForwardOutcome =
 	| {readonly outcome: "local"}
 	| {readonly outcome: "written"; readonly written: ForwardedWrite; readonly reply: Record<string, unknown>}
+	| {readonly outcome: "knowledge-recorded"; readonly receipt: KnowledgeRecordReceipt; readonly reply: Record<string, unknown>}
 	| {
 			readonly outcome: "failed";
 			readonly code: string;
@@ -109,6 +109,9 @@ export function forwardedToolResult(
 			content: [{type: "text" as const, text: successText(outcome.written)}],
 			structuredContent: outcome.reply,
 		};
+	}
+	if (outcome.outcome === "knowledge-recorded") {
+		return {content: [{type: "text", text: JSON.stringify(outcome.receipt)}], structuredContent: outcome.reply};
 	}
 	const label = outcome.refusal === undefined ? outcome.code : `${outcome.code}: ${outcome.refusal}`;
 	const message = sanitizeFilesystemRefusalMessage(outcome.message);

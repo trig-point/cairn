@@ -300,7 +300,7 @@ describe("write tools and the host's forwarder", () => {
 		]);
 	});
 
-	it("only the four document writes consult the write forwarder", async () => {
+	it("knowledge_record consults the write forwarder and reads do not", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "absent-publisher.json"));
 		const connected = await connect({outcome: "failed", code: "internal", message: "unexpected write forwarding"});
 		const {tools} = await connected.listTools();
@@ -324,8 +324,8 @@ describe("write tools and the host's forwarder", () => {
 			event: "attested", level: "follows", evidence: "I can follow Raft.",
 			context: {kind: "conversation-session", reference: "codex:confirmed-session"},
 		}});
-		expect(recorded.structuredContent).toMatchObject({code: "corpus-write-refused"});
-		expect(calls).toEqual([]);
+		expect(recorded.structuredContent).toMatchObject({code: "internal", message: "unexpected write forwarding"});
+		expect(calls.map(call => call.tool)).toEqual(["knowledge_record"]);
 		expect(readCalls).not.toContain("cockpit_handoff");
 		expect(readCalls).not.toContain("knowledge_record");
 	});

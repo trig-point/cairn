@@ -100,12 +100,20 @@ export function corpusWriteFingerprint(payload: CorpusWriteActionPayload): strin
   return createHash("sha256").update(JSON.stringify([payload.kind, requested])).digest("hex");
 }
 
+export function publisherPayload(payload: CorpusWriteActionPayload): CorpusWriteActionPayload {
+  const request = {...payload};
+  if (request.kind !== "knowledge-record") delete request.operationId;
+  delete request.memberNodeId;
+  return request;
+}
+
 function fingerprintFields(kind: CorpusWriteActionPayload["kind"]): readonly string[] {
   switch (kind) {
     case "write": return ["relativePath", "content", "topics", "create", "status"];
     case "update": return ["relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus"];
     case "handoff-create": return ["relativePath", "content", "scope", "summary", "status"];
     case "topic-proposal": return ["slug", "title", "description", "seedDocs"];
+    case "knowledge-record": return ["statement"];
   }
 }
 

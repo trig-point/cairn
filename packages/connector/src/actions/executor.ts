@@ -171,7 +171,7 @@ import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayK
 import type { CorpusPublisherPort } from "../corpus/publisher.ts";
 import { isDefinitePublisherReply, isUnconfirmedPublisherCode } from "../corpus/publisher-reply.ts";
 import {
-  InMemoryRoutedWriteResults, ambiguousCorpusWrite, corpusCallerScope, corpusWriteFingerprint,
+  InMemoryRoutedWriteResults, ambiguousCorpusWrite, corpusCallerScope, corpusWriteFingerprint, publisherPayload,
   type RoutedWriteResults, type RoutedWriteSettlement,
 } from "../corpus/operation-records.ts";
 import {
@@ -2048,10 +2048,7 @@ export class ActionExecutor {
       // Reservation yields once, so admission must be checked again at the publisher boundary.
       this.admitCorpusWrite(entry);
       entry.sent = true;
-      const payload = {...request.payload};
-      delete payload.operationId;
-      delete payload.memberNodeId;
-      const result = await publisher.publish(payload, entry.abort.signal, entry.deadline.remainingMs());
+      const result = await publisher.publish(publisherPayload(request.payload), entry.abort.signal, entry.deadline.remainingMs());
       const definite = isDefinitePublisherReply(result);
       if (definite) entry.definiteCorpusReply = {...result, operationId};
       const cause = entry.deadline.expired() && !definite ? CORPUS_DEADLINE_CAUSE
