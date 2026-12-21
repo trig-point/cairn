@@ -416,7 +416,7 @@ export class LaneReservations {
           ...(keepOpen === true ? { keepOpen } : {}),
         }, launch === undefined ? undefined : () => { this.launches.insert(reservation.id, launch.target, launch.record); });
       },
-      createNotSent: () => transition({ phase: "held" }, updateLaunch(launch => { this.launches.end(launch, null, true); })),
+      createNotSent: () => transition({ phase: "held" }, updateLaunch(launch => { this.launches.end(launch, null); })),
       bind: (binding) => transition({ binding }, updateLaunch(launch => {
         if (!this.launches.bind(launch, binding.paneId, binding.terminalId)) throw new ReservationRefused("Launch changed");
       })),
@@ -803,8 +803,9 @@ export class LaneReservations {
     } };
     delete next.endedAt;
     const launch = this.readLaunch(row.id);
+    const identity = live.cairnAgentIdStatus === "bound" ? live.cairnAgentId : reply?.cairnAgentId;
     this.store(next, launch?.generation !== this.#launchGeneration?.(row.request.nodeId) || launch === undefined
-      ? undefined : () => this.launches.live(launch, live.paneId, live.agentId));
+      ? undefined : () => this.launches.live(launch, live.paneId, live.agentId, identity ?? null));
   }
 
   private decideOccurrence(row: Row, updated: Row, live: AgentStateMessage | undefined,

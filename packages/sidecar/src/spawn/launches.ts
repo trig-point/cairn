@@ -32,7 +32,7 @@ export class Launches {
         phase TEXT NOT NULL CHECK (phase IN ('pending', 'uncertain', 'live', 'ended'))
       ) STRICT;
       CREATE INDEX IF NOT EXISTS launches_slots ON launches(node_id) WHERE held = 1;
-      CREATE INDEX IF NOT EXISTS launches_panes ON launches(node_id, generation, pane_id);
+      CREATE INDEX IF NOT EXISTS launches_terminal_identity ON launches(node_id, generation, terminal_id, agent_identity);
       UPDATE launches SET phase = 'ended', held = 0 WHERE phase = 'pending' AND armed = 0;
       UPDATE launches SET phase = 'uncertain' WHERE phase = 'pending';
     `);
@@ -98,21 +98,25 @@ export class Launches {
       .run(id, nodeId, generation);
   }
 
-  public live({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string): void {
-    this.#database.prepare(`UPDATE launches SET phase = 'live'
-      WHERE id = ? AND node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?
-        AND armed = 1 AND phase IN ('pending', 'uncertain')`).run(id, nodeId, generation, paneId, terminalId);
+  public live({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string, agentIdentity: string | null): void {
+    this.markLive(agentIdentity, "id = ? AND node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?",
+      id, nodeId, generation, paneId, terminalId);
   }
 
   public observe(nodeId: string, generation: number, agent: AgentStateMessage): void {
     if (agent.cairnAgentId == null || agent.cairnAgentIdStatus !== "bound") return;
-    this.#database.prepare(`UPDATE launches SET phase = 'live'
-      WHERE node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ? AND agent_identity = ?
-        AND excluded_occurrence IS NOT ? AND armed = 1 AND phase IN ('pending', 'uncertain')`)
-      .run(nodeId, generation, agent.paneId, agent.agentId, agent.cairnAgentId, agent.occurrenceId);
+    this.markLive(agent.cairnAgentId, `node_id = ? AND generation = ? AND pane_id = ? AND terminal_id = ?
+      AND agent_identity = ? AND excluded_occurrence IS NOT ? AND phase IN ('pending', 'uncertain')`,
+      nodeId, generation, agent.paneId, agent.agentId, agent.cairnAgentId, agent.occurrenceId);
   }
 
-  public end({ id, nodeId, generation }: LaunchKey, paneId: string | null, clearSlot: boolean): boolean {
+  private markLive(identity: string | null, match: string, ...bindings: (string | number)[]): void {
+    this.#database.prepare(`UPDATE launches SET phase = 'live', agent_identity = COALESCE(?, agent_identity)
+      WHERE armed = 1 AND phase <> 'ended' AND (${match}) AND (phase <> 'live' OR agent_identity IS NOT ?)`)
+      .run(identity, ...bindings, identity);
+  }
+
+  public end({ id, nodeId, generation }: LaunchKey, paneId: string | null, clearSlot = true): boolean {
     return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = CASE WHEN ? THEN 0 ELSE held END
       WHERE id = ? AND node_id = ? AND generation = ? AND pane_id IS ?`)
       .run(Number(clearSlot), id, nodeId, generation, paneId).changes === 1;
@@ -124,13 +128,10 @@ export class Launches {
     }
   }
 
-  public lookup(nodeId: string, generation: number, paneId: string, name: string, terminalId?: string,
-    agentIdentity?: string | null): AgentLaunchRecord | undefined {
-    const row = this.#database.prepare(`SELECT launch FROM launches WHERE node_id = ? AND generation = ?
-      AND pane_id = ? AND name = ? AND (phase = 'live' OR (phase = 'pending' AND armed = 1 AND excluded_occurrence IS NULL))
-      AND (? IS NULL OR terminal_id = ? OR agent_identity = ?) AND (? IS NULL OR agent_identity = ?)
-      ORDER BY rowid DESC LIMIT 1`).get(nodeId, generation, paneId, name, terminalId ?? null, terminalId ?? null,
-      agentIdentity ?? null, agentIdentity ?? null, agentIdentity ?? null);
+  public lookup(nodeId: string, generation: number, terminalId: string | undefined, agentIdentity: string | null | undefined): AgentLaunchRecord | undefined {
+    const row = this.#database.prepare(`SELECT launch FROM launches WHERE node_id = ? AND generation = ? AND terminal_id = ? AND agent_identity = ?
+      AND (phase = 'live' OR (phase = 'pending' AND armed = 1 AND excluded_occurrence IS NULL))
+      ORDER BY rowid DESC LIMIT 1`).get(nodeId, generation, terminalId || null, agentIdentity || null);
     return row === undefined ? undefined : JSON.parse(String(row.launch)) as AgentLaunchRecord;
   }
 }

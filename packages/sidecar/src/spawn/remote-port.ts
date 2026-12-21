@@ -91,6 +91,7 @@ type StartWatch = Readonly<{
   deadline: Deadline;
   reservationId: string | undefined;
 }>;
+type ConfirmedStart = Readonly<{ agent: StartedAgent; identity: string | null }>;
 type SettlementState = {
   open: boolean;
   retryAtMs: number;
@@ -362,7 +363,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       const key = launch;
       if (key !== undefined && requester.reservation === undefined) store?.withLaunchStore(false, launches => {
         const saved = launches.read(key.id);
-        if (saved !== undefined) launches.end(key, saved.paneId, true);
+        if (saved !== undefined) launches.end(key, saved.paneId);
       });
       throw error;
     } finally {
@@ -515,7 +516,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         persistAcknowledgement(() => requester.reservation?.delivered(acknowledged), "agent.start receipt", result.dispatch);
       }
       options.onDelivered?.();
-      const accept = (observation: RawRecordObservation): StartedAgent | undefined => {
+      const accept = (observation: RawRecordObservation): ConfirmedStart | undefined => {
         if (!this.bindingIsCurrent(entry)) throw new SpawnAdapterFailure("agent.start became unproven because the authority pair changed", { dispatch: result.dispatch });
         if (
           observation.generation !== entry.feedGeneration
@@ -543,7 +544,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         const agentKind = agentKindForSnapshot(observation.record);
         return startedState === undefined
           ? undefined
-          : {
+          : confirmedStart(observation.record, acknowledged, {
               agentId: observation.record.terminal_id,
               ...(agentKind === undefined ? {} : { agentKind }),
               ...(observation.record.role === undefined ? {} : { role: observation.record.role }),
@@ -552,15 +553,15 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
               paneId: entry.paneId,
               occurrenceId: observation.occurrenceId,
               ...acknowledgedFields(acknowledged, options.cairnAgentId),
-            };
+            });
       };
       const watch: StartWatch = { nodeId, entry, options, acknowledged, dispatch: result.dispatch, forbidden: forbiddenOccurrences, deadline: handlerDeadline,
         reservationId: this.readsReadySettlement(nodeId, entry, requester, acknowledged) ? requester.reservation?.id : undefined };
       const started = await this.awaitStarted(watch, accept, candidates, () => this.nextCandidate(deliverCandidateSetter, options.deadlineMs));
       if (started !== undefined) {
-        launch?.live();
+        launch?.live(started.identity);
         entry.lifecycle = "settled";
-        return started;
+        return started.agent;
       }
       throw new SpawnStartUnobserved(
         `Agent ${options.name} was started in pane ${entry.paneId} but no qualifying feed record arrived before the spawn deadline`, result.dispatch,
@@ -608,7 +609,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           store.withLaunchStore(false, launches => launches.keepIdentity(launch, entry.paneId, cairnAgentId));
         }
       },
-      live: () => store.withLaunchStore(false, launches => launches.live(launch, entry.paneId, entry.terminalId)),
+      live: (identity: string | null) => store.withLaunchStore(false, launches => launches.live(launch, entry.paneId, entry.terminalId, identity)),
       finish: () => { if (unreserved) store.withLaunchStore(false, launches => launches.finish(launch)); },
     };
   }
@@ -937,7 +938,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
    * "stop" means the settlement can never prove it.
    */
   private settledByConnector(watch: StartWatch, read: RecoveredAttempt | undefined, readFor: RawRecordObservation,
-    stillHeld: boolean): StartedAgent | "stop" | undefined {
+    stillHeld: boolean): ConfirmedStart | "stop" | undefined {
     const { entry, options, nodeId } = watch;
     if (!this.bindingIsCurrent(entry) || (read !== undefined && read.isCurrent?.() !== true)) throw new SpawnAdapterFailure("agent.start became unproven because the authority pair changed", { dispatch: watch.dispatch });
     if (read === undefined) return undefined;
@@ -958,10 +959,11 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (!rowMatchesReadySettlement(row, entry, settlement, options, true)) return undefined;
     this.#onDiagnostic?.({ kind: "start-ready-settlement", nodeId, paneId: entry.paneId, occurrenceId: current.occurrenceId, sequence: settlement.sequence });
     const agentKind = agentKindForSnapshot(record);
-    return { agentId: record.terminal_id, ...(agentKind === undefined ? {} : { agentKind }), startedState: "interactive_ready",
+    return confirmedStart(record, watch.acknowledged, { agentId: record.terminal_id,
+      ...(agentKind === undefined ? {} : { agentKind }), startedState: "interactive_ready",
       ...(record.role === undefined ? {} : { role: record.role }),
       sessionId: usableSessionId(record) ?? null, paneId: entry.paneId, occurrenceId: current.occurrenceId,
-      ...acknowledgedFields(watch.acknowledged, options.cairnAgentId) };
+      ...acknowledgedFields(watch.acknowledged, options.cairnAgentId) });
   }
 
   /** Starts a settlement read when one is due; a refused, failed or timed-out read resolves as a miss. */
@@ -982,8 +984,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
    * Waits for the start's first qualifying feed record or, for a managed start, the connector's ready settlement.
    * The read runs beside the feed with at most one in flight, so a feed record still settles the start meanwhile.
    */
-  private async awaitStarted(watch: StartWatch, accept: (observation: RawRecordObservation) => StartedAgent | undefined,
-    candidates: RawRecordObservation[], next: () => Promise<RawRecordObservation | undefined>): Promise<StartedAgent | undefined> {
+  private async awaitStarted(watch: StartWatch, accept: (observation: RawRecordObservation) => ConfirmedStart | undefined,
+    candidates: RawRecordObservation[], next: () => Promise<RawRecordObservation | undefined>): Promise<ConfirmedStart | undefined> {
     const state: SettlementState = { open: watch.reservationId !== undefined, retryAtMs: 0 };
     while (!watch.deadline.expired()) {
       // The queue fills only behind a resolved wait, so the wait is consumed first to keep feed order.
@@ -1019,7 +1021,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return step;
   }
 
-  private afterSettlementRead(watch: StartWatch, state: SettlementState, read: RecoveredAttempt | undefined): StartedAgent | undefined {
+  private afterSettlementRead(watch: StartWatch, state: SettlementState, read: RecoveredAttempt | undefined): ConfirmedStart | undefined {
     state.reading = undefined;
     state.retryAtMs = this.#clock() + READY_SETTLEMENT_RETRY_MS;
     // The handler reports a start as timed out at its deadline, so a reply landing then confirms nothing.
@@ -1184,6 +1186,12 @@ function creationFailure(result: Readonly<{
   settlement: Readonly<{ outcome: string; cause: string }>;
 }>): string {
   return `outcome=${result.settlement.outcome}, cause=${result.settlement.cause}, provenance=${result.provenance}`;
+}
+
+function confirmedStart(record: RawRecordObservation["record"], acknowledged: AgentStartActionResult | undefined,
+  agent: StartedAgent): ConfirmedStart {
+  const identity = acknowledged?.cairnAgentId ?? (record.cairn_agent_id_status === "bound" ? record.cairn_agent_id : undefined);
+  return { agent, identity: identity ?? null };
 }
 
 /** What the connector's reply adds to a started agent; a resume whose reply was lost adds nothing. */

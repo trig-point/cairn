@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, symlink, chmod } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
@@ -16,6 +16,7 @@ import {
 } from "../src/native-file.ts";
 import * as nativeFile from "../src/native-file.ts";
 import { runToolProcess } from "../src/windows-powershell.ts";
+import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
@@ -115,6 +116,49 @@ void test("Windows parser rejects malformed, missing, and reparse answers", () =
     readNativeUserPathsOutcome({ answer: { status: "read", home: "C:\\scratch\\x", temp: "", user: "S-1-5-21-1" } }),
     { kind: "unreadable", reason: "WINDOWS_NATIVE_USER_PATHS_MALFORMED" },
   );
+});
+
+const elevationReadings: ReadonlyArray<Readonly<{ name: string; answer: Record<string, unknown>; private: boolean | "malformed" }>> = [
+  { name: "an Administrators owner in an elevated process is private", answer: { owner: "S-1-5-32-544", elevated: true }, private: true },
+  { name: "an Administrators owner in a process that is not elevated is not private", answer: { owner: "S-1-5-32-544", elevated: false }, private: false },
+  { name: "an Administrators owner with no elevation reported is not private", answer: { owner: "S-1-5-32-544" }, private: false },
+  { name: "elevation reported as the string true is malformed", answer: { owner: "S-1-5-32-544", elevated: "true" }, private: "malformed" },
+  { name: "elevation reported as 1 is malformed", answer: { owner: "S-1-5-32-544", elevated: 1 }, private: "malformed" },
+  { name: "a SYSTEM owner in an elevated process is not private", answer: { owner: "S-1-5-18", elevated: true }, private: false },
+  { name: "this user's own folder in an elevated process is private", answer: { elevated: true }, private: true },
+];
+
+for (const row of elevationReadings) {
+  void test(`Windows owner rule: ${row.name}`, () => {
+    const reading = readNativeFileReading(toolRun(readAnswer(row.answer)));
+    if (row.private === "malformed") {
+      assert.deepEqual(reading, { kind: "unreadable", reason: "WINDOWS_NATIVE_FILE_MALFORMED" });
+      return;
+    }
+    assert.equal(reading.kind === "read" && reading.private, row.private);
+    assert.equal(nativeFile.isPrivateNativeReading(reading, "C:\\scratch\\test\\file"), row.private);
+  });
+}
+
+void test("the inspection script reads elevation from this process's token and reports it beside the owner", async () => {
+  const scripts: string[] = [];
+  const runTool: typeof runToolProcess = (_executable, argumentList) => {
+    scripts.push(readFileSync(argumentList.at(-1)!, "utf8"));
+    return Promise.resolve(toolRun(readAnswer()));
+  };
+  await inspectNativeFile("C:\\scratch\\test\\file", "file", { platform: "win32", runTool });
+  assert.ok(scripts[0]!.includes("$elevated = [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+  assert.ok(scripts[0]!.includes("user = [string]$user.User.Value; elevated = [bool]$elevated"));
+});
+
+void test("the Windows inspection reports elevation that matches who Windows made the owner of a new folder", { skip: process.platform !== "win32" }, async (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-elevation-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const reading = await inspectNativeFile(root, "directory");
+  assert.equal(reading.kind, "read");
+  if (reading.kind !== "read") return;
+  assert.equal(typeof reading.elevated, "boolean");
+  assert.equal(reading.elevated, reading.owner === "S-1-5-32-544", `owner ${reading.owner}, elevated ${String(reading.elevated)}`);
 });
 
 void test("Windows user-paths sets the token profile while the file-script runner keeps the default environment", async () => {
@@ -327,4 +371,28 @@ void test("a batch inspection answers each path in order, and a malformed or sho
     assert.deepEqual((await batch(readings)).map((reading) => reading.kind), ["unreadable", "unreadable"]);
   }
   assert.deepEqual(await nativeFile.inspectNativeFiles([], { platform: "win32", runTool: () => Promise.reject(new Error("never runs")) }), []);
+});
+
+void test("a private folder is accepted under its 8.3 short spelling and its long spelling, and a different folder or a path through a junction is refused", { skip: process.platform !== "win32" }, async (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-short-spelling-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, "parent-folder-with-a-long-name");
+  const folder = join(parent, "private-folder-with-a-long-name");
+  const other = join(root, "another-private-folder-name");
+  const junction = join(root, "junction-to-the-parent-folder");
+  await secureWindowsDirectories([parent, folder, other]);
+  await symlink(parent, junction, "junction");
+  const spelling = await runToolProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('${folder}').ShortPath; $fso.GetFolder('${junction}').ShortPath`]);
+  const [short, junctionShort] = spelling.stdout.trim().split(/\r?\n/u);
+  if (short === undefined || junctionShort === undefined || short.toLowerCase() === folder.toLowerCase()) {
+    context.skip("this volume keeps no 8.3 short names, so a folder has only its long spelling");
+    return;
+  }
+  const accepted = async (path: string, inspected = path) => nativeFile.isPrivateNativeReading(await inspectNativeFile(inspected, "directory"), path);
+  assert.equal(await accepted(folder), true, "the long spelling");
+  assert.equal(await accepted(short), true, `the short spelling ${short}`);
+  assert.equal(await accepted(short, other), false, "a different private folder read under this folder's spelling");
+  const throughJunction = join(junctionShort, "private-folder-with-a-long-name");
+  assert.equal(await accepted(throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
 });

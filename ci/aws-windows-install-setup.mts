@@ -10,7 +10,8 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { awsError, windowsInstallRunnerDocument as document } from "./aws-windows-install-adapters.mts";
 import { windowsInstallImage } from "./aws-windows-install-lifecycle.mts";
-import { checkPrerequisites, files, readGitHubProvider, repo, reviewedTemplateMatches, runnerDocumentMatches, stack } from "./aws-windows-install-prereqs.mts";
+import { checkPrerequisites, files, githubHost, readGitHubProvider, repo, repositoryIds, reviewedTemplateMatches, runnerDocumentMatches, stack, subjectParameters, usableStack }
+  from "./aws-windows-install-prereqs.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, type Read } from "./outside-read.mts";
 
 type Program = "aws" | "gh";
@@ -26,7 +27,6 @@ const workflow = repo + "/.github/workflows/install-windows.yml@refs/heads/main"
 const stackArgs = ["--stack-name", stack];
 const documentArgs = ["--name", document];
 const awsFlags = ["--region", windowsInstallImage.region, "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"];
-const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
 const repoArgs = ["--repo", githubHost + "/" + repo];
 const nameOf = (suffix: string) => "CAIRN_AWS_WINDOWS_" + suffix;
 const appIdName = nameOf("RUNNER_APP_ID");
@@ -41,7 +41,12 @@ const stackArn = /^arn:aws:cloudformation:[\w-]+:\d{12}:stack\/cairn-windows-ins
 const subnetId = /^subnet-[a-f0-9]+$/u;
 const stackVariables = [["LaunchTemplateId", nameOf("LAUNCH_TEMPLATE_ID"), /^lt-[a-f0-9]+$/u],
   ["LaunchTemplateVersion", nameOf("LAUNCH_TEMPLATE_VERSION"), positive], ["SubnetId", nameOf("SUBNET_ID"), subnetId]] satisfies [string, string, RegExp][];
-const complete = /^(?:CREATE|UPDATE)_COMPLETE$/u;
+const stackParameters = { provider: "CreateGitHubOidcProvider", vpc: "VpcId", subnet: "SubnetId", ...subjectParameters } as const;
+const parameter = (key: string, value: string) => "ParameterKey=" + key + ",ParameterValue=" + value;
+const subjectValues = (ids?: { owner: number; repository: number }) => [
+  parameter(stackParameters.owner, ids ? String(ids.owner) : '"$GITHUB_OWNER_ID"'),
+  parameter(stackParameters.repository, ids ? String(ids.repository) : '"$GITHUB_REPOSITORY_ID"')];
+const notApplied = "Stack update not applied. Rerun setup to update the stack.";
 const settings = BACKUP_GITHUB_HTTPS_ORIGIN + "/organizations/trig-point/settings";
 const appUrl = settings + "/apps";
 const groupUrl = settings + "/actions/runner-groups";
@@ -51,6 +56,7 @@ class Stop extends Error {
 }
 const stop = (line: string): never => { throw new Stop(line); };
 const declined = (): never => { throw new Stop("Stopped.", 0); };
+const unlessDeclined = (error: unknown) => { if (error instanceof Stop && error.status === 0) return undefined; throw error; };
 const need = (value: unknown, name: string, pattern: RegExp): string =>
   typeof value === "string" && pattern.test(value) ? value : stop("Missing or invalid " + name + ".");
 function known<Value>(read: Read<Value>, name: string): Value | undefined {
@@ -170,8 +176,8 @@ function guidedTerminal({ command, ask: question, print, pause = () => delay(200
     });
     return known(read, label);
   }
-  async function waitForStack(label: string, waiter: string, consent = false) {
-    const args = ["cloudformation", "wait", waiter, ...stackArgs, ...awsFlags];
+  async function waitForStack(label: string, waiter: string, consent = false, extra: string[] = []) {
+    const args = ["cloudformation", "wait", waiter, ...stackArgs, ...extra, ...awsFlags];
     print(["aws", ...args].join(" "));
     if (consent) await go();
     return running(label, () => command("aws", args)).then(() => undefined, failureCategory);
@@ -194,7 +200,7 @@ function guidedTerminal({ command, ask: question, print, pause = () => delay(200
     }
     print("Stack removed.");
   }
-  return { print, ask, change, manual, aws, gh, readStack, readDocument, repoEntry, set, prepareSetting, orgEntry,
+  return { print, ask, approveChange, change, manual, aws, gh, readStack, readDocument, repoEntry, set, prepareSetting, orgEntry,
     waitForStack, deleteStack, finishDeletion, running, pause };
 }
 type Guide = ReturnType<typeof guidedTerminal>;
@@ -205,9 +211,84 @@ function stackOutput(deployed: Stack, key: string) {
 function predates(older: unknown, newer: unknown) {
   return typeof older === "string" && typeof newer === "string" && Date.parse(older) < Date.parse(newer);
 }
-async function ensureStack({ print, change, aws, readStack, deleteStack, finishDeletion, waitForStack }: Guide, selectedSubnet: string | undefined,
-  requirePresent: (name: string) => void,
-) {
+async function readRepositoryIds(gh: Guide["gh"]) {
+  const ids = repositoryIds(known(await outside(async () => JSON.parse(await gh(["api", "repos/" + repo])) as unknown), "GitHub repository"));
+  return "invalid" in ids ? stop("Missing or invalid repository " + ids.invalid + ".") : ids;
+}
+async function updateStack(guide: Guide, stackId: unknown, ids: { owner: number; repository: number }) {
+  const { print, approveChange, change, aws, readStack, waitForStack } = guide;
+  const name = stack + "-update-" + Date.now();
+  const nameArgs = [...stackArgs, "--change-set-name", name];
+  // ImageId is left out so the reviewed template's Default, the pinned image, applies; the network and provider choice stay.
+  const args = ["cloudformation", "create-change-set", ...nameArgs, "--change-set-type", "UPDATE", "--template-body", "file://" + files.template,
+    "--capabilities", "CAPABILITY_NAMED_IAM", "--parameters",
+    ...[stackParameters.provider, stackParameters.vpc, stackParameters.subnet].map(key => "ParameterKey=" + key + ",UsePreviousValue=true")];
+  print("The deployed template differs from " + files.template + ".");
+  print("Update the stack with a change set.");
+  const created = await change("Creating the change set", "aws", [...args, ...subjectValues(ids)], { preview: [...args, ...subjectValues()] })
+    .then(() => true, unlessDeclined);
+  if (!created) stop(notApplied);
+  const deleteArgs = ["cloudformation", "delete-change-set", ...nameArgs];
+  // The reason comes first so a declined or failed delete cannot hide it, and a change set left behind is named.
+  const discard = async (message: string): Promise<never> => {
+    print(message);
+    print("Delete the change set.");
+    const failed = await change("Deleting the change set", "aws", deleteArgs)
+      .then(() => undefined, (error: unknown) => error instanceof Stop && error.status !== 0 ? error.message : "Change set not deleted.");
+    if (failed) {
+      print(failed);
+      print("Change set left. Delete it with: " + ["aws", ...deleteArgs, "--region", windowsInstallImage.region].join(" "));
+    }
+    return stop(message);
+  };
+  // The change set's own status decides what happens next, so a failed wait is not read.
+  await waitForStack("Waiting for the change set", "change-set-create-complete", false, ["--change-set-name", name]);
+  const described = await outside(async () => {
+    const reply = await aws(["cloudformation", "describe-change-set", ...nameArgs]);
+    return record(reply) && reply.NextToken === undefined ? reply : undefined;
+  });
+  if (described.kind !== "found") return discard("Could not check the stack update.");
+  const { Status: status, StatusReason: reason, ExecutionStatus: execution } = described.value;
+  if (status === "FAILED") return discard(typeof reason === "string" && /didn't contain changes|No updates are to be performed/u.test(reason)
+    ? "Stack update has no changes." : "Stack update change set failed.");
+  const word = (value: unknown): value is string => typeof value === "string" && /^[\w:]+$/u.test(value);
+  const listed = rows(described.value.Changes) ?? [];
+  const changes = listed.flatMap(row => {
+    const resource: Row = record(row.ResourceChange) && row.Type === "Resource" ? row.ResourceChange : {};
+    const { Action: action, LogicalResourceId: logical, ResourceType: type, Replacement: replacement } = resource;
+    return word(action) && word(logical) && word(type) && (replacement === undefined || word(replacement)) ? [{ action, logical, type, replacement }] : [];
+  });
+  if (status !== "CREATE_COMPLETE" || execution !== "AVAILABLE" || !changes.length || changes.length !== listed.length)
+    return discard("Could not check the stack update.");
+  for (const entry of changes) print(entry.action + " " + entry.logical + " (" + entry.type + ")" + (entry.replacement ? ", replacement " + entry.replacement : "") + ".");
+  // Only an Add, or a Modify that CloudFormation says replaces nothing, is applied; anything else may lose a resource.
+  if (!changes.every(entry => entry.action === "Add" ? entry.replacement === undefined : entry.action === "Modify" && entry.replacement === "False")) {
+    print("To recreate the stack instead, delete it and rerun setup:");
+    print(["aws", "cloudformation", "delete-stack", ...stackArgs, "--region", windowsInstallImage.region].join(" "));
+    return discard("Stack update may remove or replace a resource.");
+  }
+  print("Apply the stack update.");
+  const apply = await approveChange("Updating the stack", "aws", ["cloudformation", "execute-change-set", ...nameArgs]).catch(unlessDeclined);
+  if (!apply) return discard(notApplied);
+  await apply().catch((error: unknown) => discard(error instanceof Error ? error.message : notApplied));
+  const failure = await waitForStack("Waiting for the stack update", "stack-update-complete");
+  const updated = known(await readStack(), "AWS stack");
+  if (updated?.status === "UPDATE_ROLLBACK_COMPLETE") {
+    print("Stack update rolled back.");
+    stop("The stack still runs its previous template. Rerun setup to update it again.");
+  }
+  if (failure) {
+    const reason = "Stack update wait failed: " + failure + ". Stack status: " + (updated?.status ?? "missing") + ".";
+    if (updated?.status !== "UPDATE_ROLLBACK_FAILED") stop(reason);
+    print(reason);
+    print("Finish the rollback, then rerun setup:");
+    stop(["aws", "cloudformation", "continue-update-rollback", ...stackArgs, "--region", windowsInstallImage.region].join(" "));
+  }
+  if (!updated || updated.id !== stackId || updated.status !== "UPDATE_COMPLETE") return stop("Stack update: change not confirmed.");
+  return updated;
+}
+async function ensureStack(guide: Guide, selectedSubnet: string | undefined, requirePresent: (name: string) => void) {
+  const { print, change, aws, gh, readStack, deleteStack, finishDeletion, waitForStack } = guide;
   let deployed = known(await readStack(), "AWS stack");
   const initialRole = deployed && stackOutput(deployed, "ControllerRoleArn");
   if (deployed?.status === "DELETE_IN_PROGRESS") {
@@ -221,6 +302,7 @@ async function ensureStack({ print, change, aws, readStack, deleteStack, finishD
   };
   const create = !deployed || deployed.status === "ROLLBACK_COMPLETE";
   let retried = false;
+  let ids: { owner: number; repository: number } | undefined;
   while (!deployed || deployed.status === "ROLLBACK_COMPLETE") {
     if (deployed) print("Stack is in ROLLBACK_COMPLETE.");
     const subnet = need(selectedSubnet, "--subnet", subnetId);
@@ -232,13 +314,13 @@ async function ensureStack({ print, change, aws, readStack, deleteStack, finishD
     }), "subnet");
     const network = need(vpc, "VpcId", /^vpc-[a-f0-9]+$/u);
     const existingProvider = await provider();
+    ids ??= await readRepositoryIds(gh);
     if (deployed) { await deleteStack(deployed.id); retried = true; }
     const args = ["cloudformation", "create-stack", ...stackArgs, "--template-body", "file://" + files.template, "--capabilities",
-      "CAPABILITY_NAMED_IAM", "--parameters", "ParameterKey=CreateGitHubOidcProvider,ParameterValue=" + (existingProvider === undefined)];
-    const vpcParameter = "ParameterKey=VpcId,ParameterValue=", subnetParameter = "ParameterKey=SubnetId,ParameterValue=";
+      "CAPABILITY_NAMED_IAM", "--parameters", parameter(stackParameters.provider, String(existingProvider === undefined))];
     print("Create the Windows Install stack.");
-    const response = await change("Creating the stack", "aws", [...args, vpcParameter + network, subnetParameter + subnet],
-      { preview: [...args, vpcParameter + '"$VPC_ID"', subnetParameter + '"$SUBNET_ID"'] });
+    const response = await change("Creating the stack", "aws", [...args, parameter(stackParameters.vpc, network), parameter(stackParameters.subnet, subnet),
+      ...subjectValues(ids)], { preview: [...args, parameter(stackParameters.vpc, '"$VPC_ID"'), parameter(stackParameters.subnet, '"$SUBNET_ID"'), ...subjectValues()] });
     const created = known(await outside(() => {
       const reply: unknown = JSON.parse(response);
       return Promise.resolve(record(reply) && typeof reply.StackId === "string" && stackArn.test(reply.StackId) ? reply.StackId : undefined);
@@ -250,16 +332,20 @@ async function ensureStack({ print, change, aws, readStack, deleteStack, finishD
     if (deployed?.status === "ROLLBACK_COMPLETE") stop("Stack is in ROLLBACK_COMPLETE.");
     if (failure) stop("Stack creation wait failed: " + failure + ".");
   }
-  if (!complete.test(deployed.status)) stop("Stack is unavailable for setup.");
-  const role = need(stackOutput(deployed, "ControllerRoleArn"), "ControllerRoleArn", roleArn);
-  const values = stackVariables.map(([key, name, shape]) => [name, need(stackOutput(deployed, key), key, shape)] as const);
+  if (!usableStack.test(deployed.status)) stop("Stack is unavailable for setup.");
+  // Every precondition is checked before the first update write; the update keeps the subnet, so the answers stay the same.
   if (selectedSubnet && selectedSubnet !== stackOutput(deployed, "SubnetId")) stop("The stack uses a different subnet.");
   if (!create) requirePresent("guest network");
   verify(await provider() === true, "GitHub sign-in provider");
   const template = await readFile(files.template, "utf8");
-  const reviewed = known(await outside(() => aws(["cloudformation", "get-template", ...stackArgs, "--template-stage", "Original"])
+  const reviewed = async () => known(await outside(() => aws(["cloudformation", "get-template", ...stackArgs, "--template-stage", "Original"])
     .then(reply => reviewedTemplateMatches(reply, template))), "deployed template");
-  verify(reviewed === true, "Reviewed template");
+  if (await reviewed() === false) {
+    deployed = await updateStack(guide, deployed.id, ids ?? await readRepositoryIds(gh));
+    verify(await reviewed() === true, "Reviewed template");
+  }
+  const role = need(stackOutput(deployed, "ControllerRoleArn"), "ControllerRoleArn", roleArn);
+  const values = stackVariables.map(([key, name, shape]) => [name, need(stackOutput(deployed, key), key, shape)] as const);
   print("AWS stack: present.");
   return { role, values, newStack: create || role !== initialRole, stackId: deployed.id };
 }
@@ -395,7 +481,7 @@ async function setup(guide: Guide, terminal: Terminal, options: Options) {
   const { role, values, newStack, stackId } = await ensureStack(guide, options.subnet, requirePresent);
   const version = await ensureDocument(guide);
   const activeStack = known(await guide.readStack(), "controller role");
-  if (!activeStack || activeStack.id !== stackId || !complete.test(activeStack.status)) return stop("AWS stack changed during setup.");
+  if (!activeStack || activeStack.id !== stackId || !usableStack.test(activeStack.status)) return stop("AWS stack changed during setup.");
   const currentRole = need(stackOutput(activeStack, "ControllerRoleArn"), "ControllerRoleArn", roleArn);
   const oldRole = await repoEntry("secret", roleName);
   const roleWritten = await set("secret", roleName, currentRole,

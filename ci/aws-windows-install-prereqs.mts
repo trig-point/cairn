@@ -4,13 +4,27 @@ import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { parse, parseDocument } from "yaml";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
+import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 import { windowsInstallImage, windowsInstallPurpose as purpose } from "./aws-windows-install-lifecycle.mts";
 import { windowsInstallParameterPrefix as prefix, windowsInstallRunnerDocument as documentName } from "./aws-windows-install-adapters.mts";
-import { confirmedAbsent, outside, record, type Read as OutsideRead } from "./outside-read.mts";
+import { installRepository } from "./install-repository.mts";
+import { confirmedAbsent, idNumber, outside, record, type Read as OutsideRead } from "./outside-read.mts";
 
-export const repo = "trig-point/cairn";
+export const repo = installRepository();
 export const stack = "cairn-windows-install";
+/** Stack parameters that carry the repository's numeric IDs into GitHub's immutable OIDC subject. */
+export const subjectParameters = { owner: "GitHubOwnerId", repository: "GitHubRepositoryId" } as const;
+const positive = /^[1-9][0-9]*$/u;
+/** The host every GitHub read of the repository's IDs is pinned to. */
+export const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
+const [repoOwner, repoName] = repo.split("/") as [string, string];
+const mainSubject = (owner: string, name: string) => `repo:${owner}/${name}:ref:refs/heads/main`;
+const oidcIssuer = "token.actions.githubusercontent.com";
+const subjectKey = `${oidcIssuer}:sub`;
+const audienceKey = `${oidcIssuer}:aud`;
+const githubProvider = `oidc-provider/${oidcIssuer}`;
+/** Stack statuses whose outputs are read; an update that rolled back still runs its previous template. */
+export const usableStack = /^(?:CREATE|UPDATE|UPDATE_ROLLBACK)_COMPLETE$/u;
 export const files = { template: "ci/aws-windows-install-stack.yml", runner: "ci/aws-windows-install-runner.yml" };
 // Account-specific IDs stay out of the repo; only the public image the driver pins is allowed.
 const identifiers = /\b\d{12}\b|\b(?:subnet|vpc|sg|lt|i|vol|snap|igw|nat|ami)-[0-9a-f]{8,}\b/gu;
@@ -18,6 +32,9 @@ const at = (value: unknown, ...path: (string | number)[]): unknown =>
   path.reduce<unknown>((node, key) => (record(node) || Array.isArray(node) ? (node as Record<string, unknown>)[key] : undefined), value);
 const text = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 const list = (value: unknown) => (Array.isArray(value) ? value : []) as unknown[];
+/** IAM accepts a one-element list and its single value alike, so a policy is compared with such lists collapsed. */
+const collapsed = (value: unknown): unknown => (Array.isArray(value) ? (value.length === 1 ? collapsed(value[0]) : value.map(collapsed))
+  : record(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, collapsed(inner)])) : value);
 
 function statement(template: unknown, role: string, sid: string): unknown {
   return list(at(template, "Resources", role, "Properties", "Policies", 0, "PolicyDocument", "Statement")).find(entry => at(entry, "Sid") === sid);
@@ -47,8 +64,11 @@ export function stackProblems(templateText: string, runnerText: string): string[
     ["security group network", at(template, "Resources", "GuestSecurityGroup", "Properties", "VpcId"), { Ref: "VpcId" }],
     ["instance type", at(data, "InstanceType"), windowsInstallImage.instanceType],
     ["IMDSv2", at(data, "MetadataOptions", "HttpTokens"), "required"],
+    // A Default would put an ID in the repository, so the whole parameter is compared.
+    ...Object.values(subjectParameters).map((name): [string, unknown, unknown] =>
+      [`${name} parameter`, at(template, "Parameters", name), { Type: "String", AllowedPattern: positive.source }]),
     ["main-only trust", at(template, "Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement", 0, "Condition",
-      "StringEquals", "token.actions.githubusercontent.com:sub"), `repo:${repo}:ref:refs/heads/main`],
+      "StringEquals", subjectKey), { "Fn::Sub": mainSubject(`${repoOwner}@\${${subjectParameters.owner}}`, `${repoName}@\${${subjectParameters.repository}}`) }],
     ["launch tags", at(statement(template, "ControllerRole", "LaunchTaggedInstance"), "Condition", "StringEquals", "aws:RequestTag/purpose"), purpose],
     ["terminate tags", at(statement(template, "ControllerRole", "TerminateOwned"), "Condition", "StringEquals"),
       { "aws:ResourceTag/repo": repo, "aws:ResourceTag/purpose": purpose }],
@@ -100,12 +120,37 @@ export function readGitHubProvider(read: (args: string[]) => Promise<unknown>): 
     const providers: unknown[] = entries;
     const arns = providers.map(entry => text(at(entry, "Arn")));
     if (arns.some(arn => !/^arn:aws:iam::\d{12}:oidc-provider\/\S+$/u.test(arn))) return undefined;
-    const github = arns.filter(arn => arn.endsWith(":oidc-provider/token.actions.githubusercontent.com"));
+    const github = arns.filter(arn => arn.endsWith(`:${githubProvider}`));
     if (!github.length) return confirmedAbsent;
     if (github.length !== 1) return undefined;
     const ids = at(await read(["iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", github[0]!]), "ClientIDList");
     return Array.isArray(ids) && ids.every(id => typeof id === "string") ? ids.includes(GITHUB_AWS_OIDC_AUDIENCE) : undefined;
   });
+}
+
+/** The repository's numeric IDs from a `gh api repos/<repo>` reply, or the first field that is not a positive integer. */
+export function repositoryIds(reply: unknown): { owner: number; repository: number } | { invalid: "id" | "owner.id" } {
+  const repository = at(reply, "id"), owner = at(reply, "owner", "id");
+  if (!idNumber(repository)) return { invalid: "id" };
+  return idNumber(owner) ? { owner, repository } : { invalid: "owner.id" };
+}
+
+async function trustRow({ read, add }: Check, controller: string) {
+  const role = /^arn:aws:iam::(\d{12}):role\/(?:[\w+=,.@-]+\/)*([\w+=,.@-]+)$/u.exec(controller);
+  if (!role) return add("controller trust", "unverified", "controller role ARN unreadable");
+  const described = await read("aws", ["iam", "get-role", "--role-name", role[2]!]);
+  const repository = await read("gh", ["api", "--hostname", githubHost, `repos/${repo}`]);
+  if (!described.ok) return add("controller trust", "unverified", described.code);
+  if (!repository.ok) return add("controller trust", "unverified", repository.code);
+  const ids = repositoryIds(repository.value);
+  const statements = at(described.value, "Role", "AssumeRolePolicyDocument", "Statement");
+  if ("invalid" in ids || !(record(statements) || Array.isArray(statements))) return add("controller trust", "unverified", "reply unreadable");
+  // The checker does not evaluate IAM semantics, so it accepts only the one statement the template deploys.
+  const deploys = (subject: string) => isDeepStrictEqual(collapsed(statements), { Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+    Principal: { Federated: `arn:aws:iam::${role[1]}:${githubProvider}` },
+    Condition: { StringEquals: { [audienceKey]: GITHUB_AWS_OIDC_AUDIENCE, [subjectKey]: subject } } });
+  if (deploys(mainSubject(`${repoOwner}@${ids.owner}`, `${repoName}@${ids.repository}`))) return add("controller trust", "present", "immutable subject");
+  add("controller trust", "missing", deploys(mainSubject(repoOwner, repoName)) ? "trusts only the old repo:OWNER/REPO subject" : "trust policy differs from the reviewed template");
 }
 
 async function networkRow({ read, add }: Check, subnet: string | undefined) {
@@ -162,7 +207,6 @@ async function permissionRows({ read, add }: Check, controller: string) {
 async function githubRows({ read, add }: Check, outputs: Record<string, string> | undefined, runner: string) {
   const variables = await read("gh", ["variable", "list", "--repo", repo, "--json", "name,value"]);
   const variable = new Map(list(valueOf(variables)).map(entry => [text(at(entry, "name")), text(at(entry, "value"))]));
-  const positive = /^[1-9][0-9]*$/u;
   // Each variable must match the shape the driver accepts; the first three must also equal the stack's outputs.
   const shapes: Record<string, [output: string, shape: RegExp]> = {
     SUBNET_ID: ["SubnetId", /^subnet-[0-9a-f]+$/u], LAUNCH_TEMPLATE_ID: ["LaunchTemplateId", /^lt-[0-9a-f]+$/u],
@@ -222,7 +266,7 @@ export async function checkPrerequisites(command: Command, subnet: string | unde
   const described = await check.read("aws", ["cloudformation", "describe-stacks", "--stack-name", stack]);
   const rawStatus = text(at(valueOf(described), "Stacks", 0, "StackStatus"));
   const status = /^(?:CREATE|UPDATE|UPDATE_ROLLBACK|ROLLBACK|DELETE|IMPORT|IMPORT_ROLLBACK)_(?:COMPLETE|FAILED|IN_PROGRESS|COMPLETE_CLEANUP_IN_PROGRESS)$/u.test(rawStatus) ? rawStatus : "";
-  const outputs = /^(CREATE|UPDATE)_COMPLETE$/u.test(status) ? Object.fromEntries(list(at(valueOf(described), "Stacks", 0, "Outputs"))
+  const outputs = usableStack.test(status) ? Object.fromEntries(list(at(valueOf(described), "Stacks", 0, "Outputs"))
     .map(output => [text(at(output, "OutputKey")), text(at(output, "OutputValue"))])) : undefined;
   if (described.ok && !status) check.add("stack", "unverified", "reply unreadable");
   else if (described.ok || described.code === "ValidationError") check.add("stack", outputs ? "present" : "missing", outputs ? "" : status);
@@ -234,6 +278,7 @@ export async function checkPrerequisites(command: Command, subnet: string | unde
     if (body.ok && matches === undefined) check.add("stack runs the reviewed template", "unverified", "reply unreadable");
     else check.add("stack runs the reviewed template", ...verdict(body, matches === true, "deployed template differs"));
     await permissionRows(check, outputs.ControllerRoleArn ?? "");
+    await trustRow(check, outputs.ControllerRoleArn ?? "");
   }
   await githubRows(check, outputs, runner);
   return rows;

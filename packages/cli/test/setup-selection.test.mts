@@ -14,11 +14,12 @@ import { runSetupSteps } from "../src/setup-runner.ts";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { refusePublication } from "./support/publication-refusal.mts";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 void test("saved selections offer Enter reuse, n replacement, or one notice before new questions", async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-selection-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const environment = { HOME: root, SystemRoot: process.env.SystemRoot }, selection = { role: "host" as const, nodeId: "host", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
+  const environment = { HOME: root, ...windowsChildVariables(process.env) }, selection = { role: "host" as const, nodeId: "host", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
   assert.equal(await readSavedSetupSelection(environment, assert.fail), undefined);
   const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
     testInputs: { uplinkUrl: string }; zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] } };
@@ -52,7 +53,7 @@ void test("saving setup answers stops the step on a refused or unconfirmed write
   for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
     const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-answers-publication-"));
     context.after(() => rm(root, { recursive: true, force: true }));
-    const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+    const environment = { HOME: root, ...windowsChildVariables(process.env) };
     const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as { testInputs: { uplinkUrl: string } };
     const destination = { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", modelGatewayMachine: null };
     const prior = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
@@ -69,7 +70,7 @@ void test("saving setup answers stops the step on a refused or unconfirmed write
 void test("selection asks fleet gateway choices and the machine once when needed", async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-selection-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+  const environment = { HOME: root, ...windowsChildVariables(process.env) };
   const cases: [("claude" | "codex")[], ("claude" | "codex")[]][] = [[["claude"], []], [["codex"], []], [["claude", "codex"], []],
     [["claude"], ["codex"]], [["claude", "codex"], ["codex"]], [["claude", "codex"], ["claude"]], [["claude", "codex"], ["claude", "codex"]]];
   for (const [agents, gatewayKinds] of cases) {
@@ -93,7 +94,7 @@ void test("selection asks fleet gateway choices and the machine once when needed
 void test("old saved selections and complete answers map gateway defaults without more questions", async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-old-gateway-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const environment = { HOME: root, SystemRoot: process.env.SystemRoot };
+  const environment = { HOME: root, ...windowsChildVariables(process.env) };
   const old = { role: "host" as const, nodeId: "host", agents: ["claude"] as const, modelGatewayMachine: "gateway" };
   await saveSetupSelection({ ...old, agents: [...old.agents] }, environment, process.platform);
   for (const machine of [null, "gateway"]) {

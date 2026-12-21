@@ -14,6 +14,7 @@ import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
 import {
   inheritsForeignWriteAccess,
   inspectNativeFile,
+  ownerIsThisAccount,
   type NativeFileIdentity,
   type NativeFileReading,
 } from "@cairn/host-service";
@@ -158,7 +159,7 @@ export class PublicationJobReader {
       }
       const beforePath = await this.#inspectFile(path, "file");
       if (beforePath.kind !== "read" || beforePath.reparse) throw new ReporterReadError("unreadable", "native-file-unreadable");
-      if (beforePath.owner !== beforePath.user) throw new ReporterReadError("foreign", "private-file-owner");
+      if (!ownerIsThisAccount(beforePath)) throw new ReporterReadError("foreign", "private-file-owner");
       if (!beforePath.private) throw new ReporterReadError(foreignKind(beforePath), "private-file-owner");
       handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       const opened = await handle.stat({ bigint: true });
@@ -201,7 +202,7 @@ export class PublicationJobReader {
   async #requireNativeIdentity(path: string, kind: "directory", expected: NativeFileIdentity, privateRequired: boolean): Promise<void> {
     const reading = await this.#inspectFile(path, kind);
     if (reading.kind !== "read") throw new ReporterReadError("unreadable");
-    if (reading.reparse || reading.owner !== reading.user || !equalCorpusSyncFileIdentity(reading.identity, expected)
+    if (reading.reparse || !ownerIsThisAccount(reading) || !equalCorpusSyncFileIdentity(reading.identity, expected)
       || reading.realPath !== await realpath(path)) {
       throw new ReporterReadError("foreign", "directory-owner");
     }
@@ -218,7 +219,7 @@ export class PublicationJobReader {
     }
     const reading = await this.#inspectFile(path, "directory");
     if (reading.kind !== "read") throw new ReporterReadError("unreadable");
-    if (reading.reparse || reading.owner !== reading.user || reading.realPath !== await realpath(path)) {
+    if (reading.reparse || !ownerIsThisAccount(reading) || reading.realPath !== await realpath(path)) {
       throw new ReporterReadError("foreign");
     }
     if (!reading.private) throw new ReporterReadError(foreignKind(reading));

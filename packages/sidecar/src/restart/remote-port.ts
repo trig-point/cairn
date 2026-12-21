@@ -3,6 +3,7 @@ import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contrac
 import {
   MAX_PANE_READ_LINES,
   type AgentStartActionPayload,
+  type AgentStartActionResult,
   type ConnectorActionRequestFrame,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
@@ -207,7 +208,7 @@ export class RemoteRestartPort implements RestartPort {
     const { settlement } = await ready.settled;
     if (effect !== undefined && settlement.requestId !== effect.id) return { kind: "unknown" };
     if (action === "agent.start" && settlement.outcome === "ok") {
-      const result = settlement.result as { agentId: string; sessionId: string | null; paneId: string };
+      const result = settlement.result as AgentStartActionResult;
       return { kind: "done", replacement: result };
     }
     return stepOf(settlement);

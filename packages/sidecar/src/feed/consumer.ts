@@ -10,6 +10,7 @@ import {
   parseServerMessage,
   agentFeedStatusSchema,
   sameLaunchSeat,
+  stableAgentRef,
   SUPPORTED_AGENT_KINDS,
   supportedAgentKindFor,
   type AgentFeedStatusMessage as ContractAgentFeedStatusMessage,
@@ -40,7 +41,7 @@ import {
   usableSessionId,
   type SnapshotMappingContext,
 } from "./mapping.ts";
-import type { LaunchRecordLookup, LaunchRecordStore } from "./launch-records.ts";
+import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
 import { agentKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
@@ -104,6 +105,7 @@ export type FeedConsumerOptions = Readonly<{
   question?: QuestionStateOptions;
   /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
   launchRecords?: LaunchRecordStore;
+  roleForRef?: SnapshotMappingContext["roleForRef"];
   /** When absent, turn detection stays in memory, so a lane that finishes while the sidecar restarts is never noticed. */
   turnCheckpoint?: TurnCheckpointStore;
 }>;
@@ -1331,12 +1333,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const launchRecords = this.options.launchRecords;
     return {
       nodeId: machine.source.nodeId,
+      roleForRef: (ref, terminalId) => {
+        const role = this.options.roleForRef?.(ref, terminalId);
+        if (role === undefined || ref.kind !== "session") return role;
+        const snapshots = incoming?.values() ?? Array.from(machine.agents.values(), ({ snapshot }) => snapshot);
+        for (const snapshot of snapshots) {
+          if (snapshot.terminal_id === terminalId) continue;
+          const sessionRef = stableAgentRef({ nodeId: ref.node, agentKind: agentKindForSnapshot(snapshot), sessionId: usableSessionId(snapshot) });
+          if (sessionRef?.value === ref.value) return undefined;
+        }
+        return role;
+      },
       readsClaudeSessionStatus: this.options.readsClaudeSessionStatusFor?.(machine.source.nodeId) === true,
       ...(launchRecords === undefined
         ? {}
         : {
-            launchRecordFor: (...agent: Parameters<LaunchRecordLookup>) =>
-              launchRecords.lookup(machine.source.nodeId, ...agent),
+            launchRecordFor: launchRecords.lookup.bind(launchRecords, machine.source.nodeId),
           }),
       nameForTerminalId: (terminalId) => {
         const incomingSnapshot = incoming?.get(terminalId);

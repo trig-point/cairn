@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep, win32 } from "node:path";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
 export type Answer = Readonly<Record<string, unknown>>;
@@ -130,7 +130,7 @@ export function readWindowsBootIdentity(): string {
 function probeWindowsBootIdentity(): string {
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
-    const output = execFileSync(POWERSHELL, [...prepared.argumentList], {
+    const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
@@ -273,7 +273,8 @@ export function runToolProcess(executable: string, argumentList: readonly string
     const options = { encoding: "utf8", maxBuffer: 16 << 20, timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, env: environment,
       signal, windowsHide: true } as const;
     let result: ToolRun;
-    const child = execFile(executable, [...argumentList], options, (error, stdout, stderr) => {
+    const program = executable === POWERSHELL ? windowsScriptExecutable(POWERSHELL) : executable;
+    const child = execFile(program, [...argumentList], options, (error, stdout, stderr) => {
       const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
       result = { exitCode, stdout, stderr: error !== null && stderr === "" ? error.message : stderr };
       if (signal === undefined) settle(result);
@@ -324,8 +325,10 @@ export type ScriptSession = Readonly<{
   close(): Promise<void>;
 }>;
 
-function windowsScriptExecutable(executable: string): string {
-  if (process.platform !== "win32") return executable;
+/** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
+export function windowsScriptExecutable(executable: string): string {
+  // The path module is the host's own, so a POSIX test that sets process.platform gets the name unchanged.
+  if (process.platform !== "win32" || sep !== win32.sep) return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
@@ -744,7 +747,7 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
-    const child = execFile(POWERSHELL, [...args], {
+    const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
       encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();

@@ -19,11 +19,12 @@ import { runSetupSteps } from "../src/setup-runner.ts";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 async function sandbox(context: TestContext) {
   const home = await mkdtemp(join(tmpdir(), "outside-command-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  return { platform: process.platform, environment: { HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_STATE_HOME: home, SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT }, signal: new AbortController().signal, commandLog: setupCommandLog };
+  return { platform: process.platform, environment: { HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_STATE_HOME: home, ...windowsChildVariables(process.env) }, signal: new AbortController().signal, commandLog: setupCommandLog };
 }
 
 void test("a local hang names the tool, ceiling and elapsed time", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
@@ -179,7 +180,7 @@ void test("injected Windows service commands share their helper and log named sc
   const local = await sandbox(context);
   const path = join(local.environment.HOME, "service.jsonl");
   let starts = 0;
-  const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, SystemRoot: process.env.SystemRoot ?? "C:\\Windows" } };
+  const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } };
   const outcomes = await withOutsideCommands(local, () => withLoggedServiceCommands(tool, () => withSharedPowerShell(async () => {
     const runner = createSetupCommandRunner(tool);
     const outcomes = [await runScript(runner, "inspect", "", undefined, ["cairn-sidecar"]), await runScript(runner, "remove", "", undefined, ["cairn-sidecar"])];
