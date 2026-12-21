@@ -402,7 +402,6 @@ void test("a relaunch's role on the wire follows the evidence: a found role, nul
   for (const [label, snapshot, designated, sessionRole, closed, expected] of [
     ["found under the Cairn ref", agent(), true, undefined, false, "director"],
     ["bound, no role under either ref", agent(), false, undefined, false, null],
-    ["unproven identity, director saved under its Cairn ref", { ...unbound, cairn_agent_id: CAIRN_AGENT_ID }, true, undefined, false, ABSENT],
     ["unreadable identity store", agent({ cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), true, undefined, false, ABSENT],
     ["found under the session ref", unbound, false, "orchestrator", false, "orchestrator"],
     ["role store cannot be read", agent(), true, undefined, true, ABSENT],
@@ -424,18 +423,12 @@ void test("a relaunch's parent on the wire follows the evidence: a found ID, nul
   const parent = agent({ ...noParent, terminal_id: "term_orch", name: "claude-cairn-orch", cairn_agent_id: parentId, pane_id: "w1:p1" });
   for (const [label, snapshot, others, elsewhere, expected] of [
     ["Cairn parent link", link("cairn", parentId), [], undefined, parentId],
-    ["session parent link, a re-parent without an ID", link("session", JSON.stringify(["claude", SESSION_ID])), [], undefined, null],
-    ["parent links unavailable", agent({ parent_links_unavailable: true }), [parent], undefined, ABSENT],
-    ["orphaned lane keeps its parent's ID without a name", agent({ ...noParent, parent_agent_id: parentId }), [], undefined, parentId],
     ["named parent", agent(), [parent], undefined, parentId],
     ["same-machine parent", agent({ parent_node: null }), [parent], undefined, parentId],
     ["parent on another machine", agent({ parent_node: OTHER_NODE }), [], [parent], parentId],
     ["no parent", agent(noParent), [], undefined, null],
-    ["dispatch roster unreadable", agent({ ...noParent, dispatch_roster_unavailable: true }), [], undefined, ABSENT],
+    ["no parent, identity store unreadable", agent({ ...noParent, cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), [], undefined, ABSENT],
     ["parent's machine removed", agent({ parent_node: REMOVED_NODE }), [], undefined, ABSENT],
-    ["unbound named parent", agent(), [{ ...parent, cairn_agent_id: null, cairn_agent_id_status: "unproven" as const }], undefined, ABSENT],
-    ["two rows with the parent's name", agent(), [parent, { ...parent, terminal_id: "term_orch_2", pane_id: "w1:p2" }], undefined, ABSENT],
-    ["parent node without a name", agent({ parent_name: null }), [], undefined, ABSENT],
   ] as const) {
     const payload = await relaunchPayload(snapshot, others, undefined, elsewhere);
     assert.equal("parentAgentId" in payload ? payload.parentAgentId : ABSENT, expected, label);

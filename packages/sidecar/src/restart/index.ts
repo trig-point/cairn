@@ -9,8 +9,8 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import { CAIRN_AGENT_ID_PATTERN, type AgentStartActionPayload, type LaunchRoutes, type RawAgentSnapshot } from "@cairn/contract/fleet";
-import { startParentOnWire, startRoleOnWire, type ParentEvidence, type RoleEvidence, type RoleLookupIdentity } from "../start-placement.ts";
+import type { AgentStartActionPayload, LaunchRoutes, RawAgentSnapshot } from "@cairn/contract/fleet";
+import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
   claudeFooterShowing, geminiTaskStripShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt,
@@ -94,7 +94,7 @@ export type RestartHandlerOptions = Readonly<{
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
-  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: RoleLookupIdentity) => RoleEvidence;
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
   leases: Pick<LeaseRegistry, "authorizeSessionMutation">;
   isConnectedFor: (nodeId: string) => boolean;
@@ -762,10 +762,9 @@ export class AgentRestartHandler {
     const effort = launch?.effort ?? snapshot.observed_launch?.effort;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
-    const parentAgentId = startParentOnWire(this.#parentEvidence(snapshot, message.nodeId));
-    const roleEvidence = this.#options.storedRoleFor?.(message.nodeId, target.kind, target.sessionId,
-      { status: snapshot.cairn_agent_id_status, cairnAgentId: snapshot.cairn_agent_id });
-    const agentRole = roleEvidence === undefined ? undefined : startRoleOnWire(roleEvidence);
+    const self = rowIdentity(snapshot);
+    const stored = this.#options.storedRoleFor?.(message.nodeId, target.kind, target.sessionId, self);
+    const namedRows = parentName === undefined ? [] : this.#rowsNamed(parentName, parentNode ?? message.nodeId);
     return {
       paneId: record.paneId,
       name: target.name,
@@ -774,8 +773,8 @@ export class AgentRestartHandler {
       workingDirectory: target.workingDirectory,
       ...(parentName === undefined ? {} : { parentName }),
       ...(parentNode === undefined ? {} : { parentNode }),
-      ...(parentAgentId === undefined ? {} : { parentAgentId }),
-      ...(agentRole === undefined ? {} : { agentRole }),
+      ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
+      ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
@@ -834,36 +833,18 @@ export class AgentRestartHandler {
     return this.#snapshotOf(target.message.nodeId, target.message.agentId);
   }
 
-  #parentEvidence(snapshot: RawAgentSnapshot, nodeId: string): ParentEvidence {
-    if (snapshot.parent_links_unavailable === true) return { kind: "parent-links-unavailable" };
-    const link = snapshot.parent_link;
-    if (link != null) return link.ref.kind === "cairn" ? { kind: "found", parentAgentId: link.ref.value } : { kind: "reparented-without-id" };
-    const recorded = snapshot.parent_agent_id;
-    // An orphaned lane keeps its parent's Cairn ID here after the parent's row and name are gone.
-    if (typeof recorded === "string" && CAIRN_AGENT_ID_PATTERN.test(recorded)) return { kind: "found", parentAgentId: recorded };
-    const name = snapshot.parent_name;
-    if (name != null) return this.#namedParentEvidence(name, snapshot.parent_node ?? nodeId);
-    if (recorded == null && snapshot.parent_node == null) {
-      return snapshot.dispatch_roster_unavailable === true ? { kind: "dispatch-roster-unreadable" } : { kind: "no-parent-on-snapshot" };
-    }
-    return { kind: "unrecognized-parent-shape" };
-  }
-
-  #namedParentEvidence(name: string, node: string): ParentEvidence {
-    const named: RawAgentSnapshot[] = [];
+  #rowsNamed(name: string, node: string): readonly IdentityRead[] | "unreadable" {
+    const named: IdentityRead[] = [];
     try {
       this.#options.feed.observeRawRecords(node, ({ record }) => {
-        if (record.name === name) named.push(record);
+        if (record.name === name) named.push(rowIdentity(record));
       })();
     } catch (error: unknown) {
       // A machine the registry removed has no rows to resolve the name against.
       this.#options.onDiagnostic?.(error);
-      return { kind: "launch-parent-without-id" };
+      return "unreadable";
     }
-    // A named parent counts only when exactly one row on its machine has that name and a bound ID.
-    const [parent, ...others] = named;
-    return others.length === 0 && parent?.cairn_agent_id_status === "bound" && typeof parent.cairn_agent_id === "string"
-      ? { kind: "found", parentAgentId: parent.cairn_agent_id } : { kind: "launch-parent-without-id" };
+    return named;
   }
 
   #snapshotOf(nodeId: string, agentId: string): RawAgentSnapshot | undefined {
