@@ -75,9 +75,15 @@ const immutableTrust = "repo:trig-point@7/cairn@31:ref:refs/heads/main", oldTrus
 const controllerRole = "arn:aws:iam::123456789012:role/cairn-windows-install-controller";
 // The fake keys each reply on its first two arguments; the repository read starts `api --hostname`.
 const repositoryRead = "api --hostname";
-const webIdentity = (subject: unknown, operator = "StringEquals", action: unknown = "sts:AssumeRoleWithWebIdentity", effect = "Allow") => ({ Effect: effect, Action: action,
-  Condition: { [operator]: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": subject } } });
-function trustReplies(subject: unknown, statements: unknown = [webIdentity(subject)]): Record<string, unknown> {
+const otherSubject = "repo:other/other:ref:refs/heads/main";
+// The statement the stack template deploys, written out by hand; a row changes one part of it.
+function trusted(subject: unknown, changes: Record<string, unknown> = {}, conditions: Record<string, unknown> = {}) {
+  return { Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+    Principal: { Federated: "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" },
+    Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": subject }, ...conditions },
+    ...changes };
+}
+function trustReplies(subject: unknown, statements: unknown = [trusted(subject)]): Record<string, unknown> {
   return {
     "iam get-role": { Role: { AssumeRolePolicyDocument: { Statement: statements } } },
     [repositoryRead]: { id: 31, owner: { id: 7 } },
@@ -86,28 +92,33 @@ function trustReplies(subject: unknown, statements: unknown = [webIdentity(subje
 
 void test("the trust row names which subject form the deployed controller role trusts", async () => {
   const failed = (stderr: string) => Object.assign(new Error("failed"), { stderr });
-  const cases: [name: string, overrides: Record<string, unknown>, status: string, detail: string][] = [
+  const differs = "trust policy differs from the reviewed template";
+  const cases: [name: string, overrides: Record<string, unknown>, status: string, detail: string, role?: string][] = [
     ["immutable subject", trustReplies(immutableTrust), "present", "immutable subject"],
-    ["immutable subject in a list", trustReplies(["repo:other/other:ref:refs/heads/main", immutableTrust]), "present", "immutable subject"],
-    ["old subject only", trustReplies([oldTrust]), "missing", "trusts only the old repo:OWNER/REPO subject"],
-    ["neither subject", trustReplies("repo:trig-point/cairn:ref:refs/heads/other"), "missing", "trusts neither subject form"],
+    ["a single Statement object", trustReplies(immutableTrust, trusted(immutableTrust)), "present", "immutable subject"],
+    ["Action and sub as one-element lists", trustReplies(immutableTrust, [trusted([immutableTrust], { Action: ["sts:AssumeRoleWithWebIdentity"] })]),
+      "present", "immutable subject"],
+    ["another principal", trustReplies(immutableTrust, [trusted(immutableTrust, { Principal: { AWS: "arn:aws:iam::123456789012:root" } })]), "missing", differs],
+    ["a wrong audience", trustReplies(immutableTrust, [trusted(immutableTrust, { Condition: { StringEquals: {
+      "token.actions.githubusercontent.com:aud": "another-audience", "token.actions.githubusercontent.com:sub": immutableTrust } } })]), "missing", differs],
+    ["an extra StringNotEquals condition", trustReplies(immutableTrust, [trusted(immutableTrust, {},
+      { StringNotEquals: { "token.actions.githubusercontent.com:sub": otherSubject } })]), "missing", differs],
+    ["an Allow for another action beside it", trustReplies(immutableTrust,
+      [trusted(immutableTrust), { Effect: "Allow", Action: "sts:AssumeRole", Principal: { AWS: "arn:aws:iam::123456789012:root" } }]), "missing", differs],
+    ["a Deny beside it", trustReplies(immutableTrust, [trusted(immutableTrust), trusted(otherSubject, { Effect: "Deny" })]), "missing", differs],
+    ["sub list with another subject", trustReplies(immutableTrust, [trusted([otherSubject, immutableTrust])]), "missing", differs],
+    ["old subject only", trustReplies(oldTrust), "missing", "trusts only the old repo:OWNER/REPO subject"],
+    ["neither subject", trustReplies("repo:trig-point/cairn:ref:refs/heads/other"), "missing", differs],
+    ["unreadable controller role ARN", trustReplies(immutableTrust), "unverified", "controller role ARN unreadable", "cairn-windows-install-controller"],
     ["failed role read", { ...trustReplies(immutableTrust), "iam get-role":
       failed("An error occurred (NoSuchEntity) when calling the GetRole operation: x") }, "unverified", "NoSuchEntity"],
     ["failed repository read", { ...trustReplies(immutableTrust), [repositoryRead]: failed("gh: Not Found (HTTP 404)") }, "unverified", "404"],
-    ["a Deny statement beside the immutable subject", trustReplies(immutableTrust,
-      [webIdentity(immutableTrust), webIdentity("repo:other/other:ref:refs/heads/main", "StringEquals", "sts:AssumeRoleWithWebIdentity", "Deny")]),
-    "unverified", "trust policy has a Deny statement"],
-    ["immutable subject only under StringNotEquals", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringNotEquals")]), "missing", "trusts neither subject form"],
-    ["immutable subject only for another action", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringEquals", "sts:AssumeRole")]),
-      "missing", "trusts neither subject form"],
-    ["action in a list", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringEquals", ["sts:TagSession", "sts:AssumeRoleWithWebIdentity"])]),
-      "present", "immutable subject"],
     ["unreadable trust document", { ...trustReplies(immutableTrust), "iam get-role": { Role: { AssumeRolePolicyDocument: {} } } }, "unverified", "reply unreadable"],
     ["repository IDs not numbers", { ...trustReplies(immutableTrust), [repositoryRead]: { id: "31", owner: { id: 7 } } }, "unverified", "reply unreadable"],
   ];
-  for (const [name, overrides, status, detail] of cases) {
+  for (const [name, overrides, status, detail, role = controllerRole] of cases) {
     const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE",
-      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...overrides }));
+      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: role }] }] }, ...overrides }));
     const asked: string[][] = [];
     const rows = await checkPrerequisites((_program, args) => {
       asked.push(args);
@@ -116,6 +127,7 @@ void test("the trust row names which subject form the deployed controller role t
       return Promise.resolve(reply === undefined ? "" : JSON.stringify(reply));
     }, undefined, () => undefined);
     assert.deepEqual(rows.find(([item]) => item === "controller trust")?.slice(1), [status, detail], name);
+    if (role !== controllerRole) continue;
     assert.ok(asked.some(args => args.join(" ").startsWith("iam get-role --role-name cairn-windows-install-controller")), name);
     assert.ok(asked.some(args => args.join(" ") === `api --hostname ${new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname} repos/trig-point/cairn`), name);
   }

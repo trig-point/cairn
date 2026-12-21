@@ -79,7 +79,9 @@ function fixture() {
         state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
         if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
         return undefined;
-      case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity", Condition: { StringEquals: {
+      case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
+        Principal: { Federated: "arn:aws:iam::" + account + ":oidc-provider/token.actions.githubusercontent.com" }, Condition: { StringEquals: {
+        "token.actions.githubusercontent.com:aud": GITHUB_AWS_OIDC_AUDIENCE,
         "token.actions.githubusercontent.com:sub": "repo:trig-point@7/cairn@31:ref:refs/heads/main" } } }] } } };
       case "iam simulate-principal-policy": return { EvaluationResults: [{ EvalDecision: evaluate(args) }] };
       case "ssm describe-document":
