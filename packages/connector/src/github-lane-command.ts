@@ -115,11 +115,11 @@ async function prepareChildCommands(bin: string, options: CommandOptions): Promi
  * The Windows-only part of gh's child environment: its own profile folders, plus an inherited PowerShell module cache path.
  * Without that path, every PowerShell the lane's git starts rescans all modules, which takes about 12 s on Windows CI (CAI-6381).
  */
-export function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const moduleCache = environment.PSModuleAnalysisCachePath;
   return {
     USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home,
-    // Same rule as isolatedWindowsVariables (scripts/test-process-guard.mts) and isolatedGitCredentials (test-support).
+    // Same rule as isolatedGitCredentials (test-support/isolated-git-credentials.mts).
     ...(moduleCache === undefined || moduleCache === "" ? {} : { PSModuleAnalysisCachePath: moduleCache }),
   };
 }

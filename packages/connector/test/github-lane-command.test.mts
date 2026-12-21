@@ -13,7 +13,7 @@ import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
-import { runGitHubCli, windowsGitHubCliVariables } from "../src/github-lane-command.ts";
+import { runGitHubCli } from "../src/github-lane-command.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
@@ -26,16 +26,6 @@ void test("Git Bash paths require a Windows drive root and preserve spaces and q
   assert.ok(githubLaneSetup(windowsPathToGitBash("C:/a's files")).endsWith(String.raw`export PATH='/c/a'\''s files':"$PATH"`));
   for (const path of ["", "relative", "C:relative", String.raw`\rooted`, String.raw`\\server\share`]) {
     assert.throws(() => windowsPathToGitBash(path), { message: "Expected a drive-absolute Windows path" });
-  }
-});
-
-void test("CAI-6381: gh's Windows environment keeps an inherited PowerShell module cache path and adds none when unset", () => {
-  const home = "D:\\Temp\\cairn-gh-x";
-  const profile = { USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home };
-  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
-  assert.deepEqual(windowsGitHubCliVariables(home, { PSModuleAnalysisCachePath: imageCache, PSModulePath: "D:\\Modules" }), { ...profile, PSModuleAnalysisCachePath: imageCache });
-  for (const unset of [undefined, ""]) {
-    assert.deepEqual(windowsGitHubCliVariables(home, { PSModuleAnalysisCachePath: unset }), profile, String(unset));
   }
 });
 
@@ -262,7 +252,8 @@ void test("gh uses only the connector executable and its own environment for all
   await Promise.all([trusted, lane].map(path => mkdir(path)));
   await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
   await setFixturePrivacy(credentialPath, "file", true);
-  const tool = await writeFakeGh({ windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port: address.port });
+  const { tool, carriedCache } = await writeFakeGh({ windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port: address.port,
+    moduleCache: env.PSModuleAnalysisCachePath });
   const shell = join(root, "login-shell");
   if (!windows) await writeFixtureLoginShell(shell, 'export PATH="$HOME/trusted:$PATH"');
   const system = windows ? { SystemRoot: env.SystemRoot } : { HOME: root, SHELL: shell };
@@ -302,6 +293,7 @@ void test("gh uses only the connector executable and its own environment for all
     const body = "see " + linkUrl + "\\" + "\n";
     const prose = await run(root, ["pr", "create", "--body", body], signal);
     const link = await run(root, ["issue", "comment", "1", "--body", linkUrl], signal);
+    await requireModuleCacheAbsentWhenUnset(laneEnv, join(directory, tool), root, signal);
     const refused = await run(root, ["extension", "list"], signal);
     const destinations = [
       ["api", "user", "--hostname", tenant], ["api", "user", `--hostname=${tenant}`],
@@ -324,7 +316,7 @@ void test("gh uses only the connector executable and its own environment for all
     const repoRefusals = await Promise.all([undefined, "bad/repo/extra"].map(repo =>
       systemGitRunner({ ...laneEnv, CAIRN_GITHUB_REPO: repo }, join(directory, tool))(root, ["pr", "view"], signal)));
     assert.ok(repoRefusals.every(result => !result.ok && result.detail.includes("Use an HTTPS GitHub or GitHub relay origin.")));
-    const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 5;
+    const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 7;
     assert.deepEqual({ refused: outcomes.filter(Boolean).length, started, requests },
       { refused: destinations.length, started: 0, requests: 0 }, failures[0]);
     console.log(`Foreign destinations refused: ${outcomes.filter(Boolean).length}; children started: ${started}; listener requests: ${requests}`);
@@ -333,17 +325,17 @@ void test("gh uses only the connector executable and its own environment for all
     await installGitHubLaneCommands(root, credentialPath, { ...system, PATH: directory }, true, message => diagnostics.push(message));
     const missing = await run(root, ["pr", "view"], signal);
     const disabled = windows ? "false.exe" : "/usr/bin/false";
-    const expected = [GITHUB_HOST, "first/repo", true, [], true, true, "1", "1", "cat", "cat", ...Array<string>(3).fill(disabled)];
+    const expected = [GITHUB_HOST, "first/repo", true, [], true, true, "1", "1", "cat", "cat", ...Array<string>(3).fill(disabled), carriedCache];
     requireOk(allowed, "the first lane gh call failed");
     assert.deepEqual([allowed, quiet, api, prose, link].map(result => result.ok && result.stdout.toString().trim()), [
       expected, expected, expected, [...expected, body], [...expected, "--body=" + linkUrl],
     ].map((value, index) => JSON.stringify(value) + (index === 2 ? "\n[redacted] [redacted]" : "")));
-    assert.deepEqual(lookups, Array<string>(5).fill("first"));
+    assert.deepEqual(lookups, Array<string>(7).fill("first"));
     assert.ok(!refused.ok && refused.detail.includes("GitHub CLI command unavailable."));
     const missingMessage = "GitHub CLI not found on this machine";
     assert.deepEqual(diagnostics, windows ? [] : [missingMessage]);
     assert.ok(!missing.ok && missing.detail.includes(windows ? "GitHub CLI unavailable." : missingMessage));
-    assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\n");
+    assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\npr\npr\n");
   } finally {
     await relay.close();
     await new Promise<void>(resolve => foreign.close(() => resolve()));
@@ -357,7 +349,21 @@ async function initLaneCheckout(root: string, git: ReturnType<typeof systemGitRu
   }
 }
 
-function requireOk(result: Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>, label: string): void {
+/** A lane gh call whose environment has no module cache path, or an empty one, passes none to gh (CAI-6381). */
+async function requireModuleCacheAbsentWhenUnset(laneEnv: NodeJS.ProcessEnv, launcher: string, root: string, signal: AbortSignal): Promise<void> {
+  const unset = { ...laneEnv };
+  delete unset.PSModuleAnalysisCachePath;
+  for (const [label, environment] of [["unset", unset], ["empty", { ...unset, PSModuleAnalysisCachePath: "" }]] as const) {
+    const result = await systemGitRunner(environment, launcher)(root, ["pr", "view", "2"], signal);
+    requireOk(result, `a lane gh call with the module cache path ${label} failed`);
+    const printed = JSON.parse(result.stdout.toString().trim().split(/\r?\n/u)[0] ?? "[]") as unknown[];
+    assert.equal(printed[13], "absent", label);
+  }
+}
+
+type GitResult = Awaited<ReturnType<ReturnType<typeof systemGitRunner>>>;
+
+function requireOk(result: GitResult, label: string): asserts result is Extract<GitResult, { ok: true }> {
   if (!result.ok) assert.fail(`${label}: ${result.detail}`);
 }
 
@@ -385,9 +391,11 @@ async function checkLaneOrigins(runFromOrigin: (origin: string) => ReturnType<Re
 
 async function writeFakeGh(input: {
   windows: boolean; root: string; trusted: string; lane: string; launches: string;
-  overrides: string[]; tenant: string; linkUrl: string; port: number;
-}): Promise<string> {
-  const { windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port } = input;
+  overrides: string[]; tenant: string; linkUrl: string; port: number; moduleCache: string | undefined;
+}): Promise<{ tool: string; carriedCache: string }> {
+  const { windows, root, trusted, lane, launches, overrides, tenant, linkUrl, port, moduleCache } = input;
+  // gh's Windows environment carries an inherited module cache path (CAI-6381); the POSIX one never does.
+  const carriedCache = windows && moduleCache !== undefined && moduleCache !== "" ? moduleCache : "absent";
   const fake = [
     `const env = process.env;`,
     ...(windows ? [`if (process.execPath.toLowerCase() !== ${JSON.stringify(join(trusted, "gh.exe").toLowerCase())}) process.exit(3);`] : []),
@@ -408,6 +416,7 @@ async function writeFakeGh(input: {
       ? "env.PATH === require('node:path').join(env.HOME, 'bin') && env.USERPROFILE === env.HOME && env.APPDATA === env.HOME"
       : "env.PATH.endsWith(':/usr/bin:/bin') && env.PATH.split(':').length === 3"},`,
     `  env.GH_PROMPT_DISABLED, env.GH_NO_UPDATE_NOTIFIER, env.GH_PAGER, env.PAGER, env.GH_BROWSER, env.GH_EDITOR, env.GIT_EDITOR,`,
+    `  Object.hasOwn(env, 'PSModuleAnalysisCachePath') ? env.PSModuleAnalysisCachePath : 'absent',`,
     `  ...argv.filter(argument => argument.includes(${JSON.stringify(linkUrl)}))]));`,
     `if (command === "api") console.log(env.GH_TOKEN, Buffer.from("x-access-token:" + env.GH_TOKEN).toString("base64"));`,
     ...(windows ? [
@@ -426,5 +435,5 @@ async function writeFakeGh(input: {
     await writeFile(join(lane, tool), '#!/bin/sh\nprintf "lane gh (token=%s)\n" "${GH_TOKEN:+present}"\n', { mode: 0o700 });
     await writeFile(join(trusted, tool), `#!${process.execPath}\n` + fake, { mode: 0o700 });
   }
-  return tool;
+  return { tool, carriedCache };
 }
