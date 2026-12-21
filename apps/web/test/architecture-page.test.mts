@@ -26,7 +26,8 @@ async function mount(page: Page): Promise<void> {
   }, sharedWebTestServerUrl());
 }
 
-// A box on a sectioned level is drawn once per section that connects to it; the first is the one in its own section.
+// A box on a sectioned level is drawn once per section that connects to it, in section order. The first match is the box's own
+// only when no earlier section draws it as a stand-in, which holds for every box these tests open.
 const node = (page: Page, id: string) => page.locator(`.react-flow__node[data-id="${id}"]`).first();
 const search = (page: Page) => Object.fromEntries(new URL(page.url()).searchParams);
 
@@ -114,6 +115,54 @@ async function groupsOf(levelId: string): Promise<{ readonly name: string; reado
   return model.levels.find((entry) => entry.level === levelId)?.groups ?? assert.fail(`no groups for ${levelId}`);
 }
 
+const CANVAS = '[role="region"][aria-label="Architecture map"]';
+
+/** Runs a change, then waits for the page to report not ready and ready again, so the new measurement is what is read. */
+async function settleAfter(page: Page, change: () => Promise<void>): Promise<void> {
+  await page.evaluate((selector) => {
+    const canvas = document.querySelector(selector);
+    const seen = window as unknown as { sawNotReady: boolean };
+    seen.sawNotReady = false;
+    new MutationObserver(() => { if (canvas?.getAttribute("data-sections-ready") === "false") seen.sawNotReady = true; })
+      .observe(canvas ?? document, { attributes: true, attributeFilter: ["data-sections-ready"] });
+  }, CANVAS);
+  await change();
+  await page.waitForFunction((selector) => (window as unknown as { sawNotReady: boolean }).sawNotReady && document.querySelector(selector)?.getAttribute("data-sections-ready") === "true", CANVAS);
+}
+
+const resizeTo = (page: Page, height: number) => settleAfter(page, () => page.setViewportSize({ width: WINDOW.width, height }));
+
+/** The most cards any window-height stretch of the canvas touches. */
+const widestStretch = (page: Page) => page.evaluate((selector) => {
+  const canvas = document.querySelector(selector);
+  if (canvas === null) throw new Error("no canvas");
+  const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
+  const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
+    const rect = card.getBoundingClientRect();
+    return { top: rect.top - origin, bottom: rect.bottom - origin };
+  });
+  const stretch = window.innerHeight;
+  const starts = spans.flatMap((span) => [span.top - stretch + 0.01, span.bottom - 0.01]);
+  return Math.max(...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + stretch).length));
+}, CANVAS);
+
+/** The longest run of canvas, between the first and last card, with no card in it, and the height the canvas shows. */
+const longestEmpty = (page: Page) => page.evaluate((selector) => {
+  const canvas = document.querySelector(selector);
+  if (canvas === null) throw new Error("no canvas");
+  const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
+    const rect = card.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  }).sort((first, second) => first.top - second.top);
+  let reach = spans[0]?.bottom ?? 0;
+  let longest = 0;
+  for (const span of spans.slice(1)) {
+    longest = Math.max(longest, span.top - reach);
+    reach = Math.max(reach, span.bottom);
+  }
+  return { longest, view: canvas.clientHeight };
+}, CANVAS);
+
 void test("Cairn's programs level is drawn as its groups in order on one scrolling canvas with a section index, and no window-height stretch of it shows more than 12 boxes", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
@@ -124,20 +173,13 @@ void test("Cairn's programs level is drawn as its groups in order on one scrolli
     const index = page.getByRole("navigation", { name: "Sections" }).getByRole("button");
     assert.deepEqual(await index.evaluateAll((buttons) => buttons.map((button) => button.textContent?.replace(/\s+/gu, " ").trim())), groups.map((group, position) => `${String(position + 1)}. ${group.name} ${String(PROGRAMS_SECTION_BOXES[position])} boxes`), "the index names the groups in order with their box counts");
     assert.equal(await page.locator("section[data-section]").count(), groups.length);
-    const widest = await page.evaluate(() => {
-      const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
-      if (canvas === null) throw new Error("no canvas");
-      const origin = canvas.getBoundingClientRect().top - canvas.scrollTop;
-      const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
-        const rect = card.getBoundingClientRect();
-        return { top: rect.top - origin, bottom: rect.bottom - origin };
-      });
-      const stretch = window.innerHeight;
-      const starts = spans.flatMap((span) => [span.top - stretch + 0.01, span.bottom - 0.01]);
-      return Math.max(...starts.map((start) => spans.filter((span) => span.bottom > start && span.top < start + stretch).length));
-    });
+    const widest = await widestStretch(page);
     assert.ok(widest > 0 && widest <= 12, `widest window-height stretch shows ${String(widest)} boxes`);
     await capture(page, "programs-sections-top");
+    await resizeTo(page, 600);
+    const shorter = await widestStretch(page);
+    assert.ok(shorter > 0 && shorter <= 12, `after the window shrinks to 600 high the widest window-height stretch shows ${String(shorter)} boxes`);
+    await capture(page, "programs-short-window");
   } finally {
     await context.close();
   }
@@ -149,23 +191,13 @@ void test("scrolling the programs level from top to bottom never passes a canvas
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await openPrograms(page);
-    const { longest, view, sections } = await page.evaluate(() => {
-      const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
-      if (canvas === null) throw new Error("no canvas");
-      const spans = [...canvas.querySelectorAll(".react-flow__node")].map((card) => {
-        const rect = card.getBoundingClientRect();
-        return { top: rect.top, bottom: rect.bottom };
-      }).sort((first, second) => first.top - second.top);
-      let reach = spans[0]?.bottom ?? 0;
-      let widest = 0;
-      for (const span of spans.slice(1)) {
-        widest = Math.max(widest, span.top - reach);
-        reach = Math.max(reach, span.bottom);
-      }
-      return { longest: widest, view: canvas.clientHeight, sections: document.querySelectorAll("section[data-section]").length };
-    });
+    const { longest, view } = await longestEmpty(page);
+    const sections = await page.locator("section[data-section]").count();
     assert.equal(sections, PROGRAMS_SECTION_BOXES.length);
     assert.ok(longest < view, `a stretch of ${String(Math.round(longest))} px has no card, and the canvas shows ${String(view)} px`);
+    await resizeTo(page, 600);
+    const shorter = await longestEmpty(page);
+    assert.ok(shorter.longest < shorter.view, `after the window shrinks to 600 high a stretch of ${String(Math.round(shorter.longest))} px has no card, and the canvas shows ${String(shorter.view)} px`);
   } finally {
     await context.close();
   }
@@ -199,24 +231,36 @@ void test("every card on a sectioned level lies inside its section canvas and sh
   try {
     await openPrograms(page);
     const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { boxes: { id: string; description: string }[] };
-    const cards = await page.locator(".react-flow__node").evaluateAll((all) => all.map((card) => {
-      const frame = card.querySelector(".diagram-card")?.getBoundingClientRect();
-      const canvas = card.closest(".diagram")?.getBoundingClientRect();
-      const bounds = card.getBoundingClientRect();
-      const description = card.querySelector(".diagram-card-description");
-      const chips = card.querySelector(".diagram-card-chips")?.getBoundingClientRect();
-      return {
-        id: card.getAttribute("data-id"),
-        inside: canvas !== undefined && bounds.left >= canvas.left + 16 && bounds.right <= canvas.right - 16,
-        description: description?.textContent ?? null,
-        cut: description === null ? true : description.scrollHeight > description.clientHeight,
-        chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
-      };
+    const checkCards = async (when: string) => {
+      const cards = await page.locator(".react-flow__node").evaluateAll((all) => all.map((card) => {
+        const frame = card.querySelector(".diagram-card")?.getBoundingClientRect();
+        const canvas = card.closest(".diagram")?.getBoundingClientRect();
+        const bounds = card.getBoundingClientRect();
+        const description = card.querySelector(".diagram-card-description");
+        const chips = card.querySelector(".diagram-card-chips")?.getBoundingClientRect();
+        return {
+          id: card.getAttribute("data-id"),
+          inside: canvas !== undefined && bounds.left >= canvas.left + 16 && bounds.right <= canvas.right - 16 && bounds.top >= canvas.top && bounds.bottom <= canvas.bottom,
+          description: description?.textContent ?? null,
+          cut: description === null ? true : description.scrollHeight > description.clientHeight,
+          chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
+        };
+      }));
+      assert.equal(cards.length, PROGRAMS_BOXES, when);
+      assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), [], when);
+      assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), [], `${when}: a description or chip is cut off`);
+      assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], `${when}: a card sits within 16 px of its canvas edge or past it`);
+    };
+    await checkCards("at 100 percent zoom");
+    // The same change another tab makes to the zoom setting.
+    await settleAfter(page, () => page.evaluate(() => {
+      localStorage.setItem("cairn.ui.zoom", "150");
+      window.dispatchEvent(new StorageEvent("storage", { key: "cairn.ui.zoom", storageArea: localStorage }));
     }));
-    assert.equal(cards.length, PROGRAMS_BOXES);
-    assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), []);
-    assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), []);
-    assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], "a card sits within 16 px of its canvas edge or past it");
+    await checkCards("at 150 percent zoom");
+    await capture(page, "programs-zoom-150");
+    await resizeTo(page, 600);
+    await checkCards("at 150 percent zoom in a window 600 high");
   } finally {
     await context.close();
   }

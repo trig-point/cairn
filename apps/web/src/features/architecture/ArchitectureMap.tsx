@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 
 import { Diagram, type DiagramNode } from "../../shared/diagram/index.tsx";
-import { ARCHITECTURE_PRESET, kindText, toNode } from "./architectureDiagram.ts";
+import { kindText, toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { ArchitectureSections } from "./ArchitectureSections.tsx";
 import {
   connectionsOf, GITHUB_MAIN, layoutLevel, openBox, searchOf, trail, viewOf, type ArchitectureSearch, type ListedConnection,
@@ -68,6 +68,7 @@ function Details({ model, box }: { readonly model: ArchitectureModel; readonly b
 export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapProps): React.JSX.Element {
   const view = useMemo(() => viewOf(model, search), [model, search]);
   const { level, selected } = view;
+  const preset = useArchitecturePreset();
   const layout = useMemo(() => layoutLevel(model, level), [model, level]);
   const nodes = useMemo((): DiagramNode[] => (layout.kind === "screen"
     ? layout.drawn.boxes.map((box) => toNode(model, box, box.parent !== (level?.id ?? null)))
@@ -93,7 +94,7 @@ export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapPr
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="h-[calc(100vh-10rem)] min-h-80 min-w-0">
           {layout.kind === "screen"
-            ? <Diagram key={level?.id ?? "system"} nodes={nodes} edges={layout.drawn.lines} preset={ARCHITECTURE_PRESET} label="Architecture map" onOpen={open} />
+            ? <Diagram key={level?.id ?? "system"} nodes={nodes} edges={layout.drawn.lines} preset={preset} refit label="Architecture map" onOpen={open} />
             : <ArchitectureSections key={level?.id} model={model} sections={layout.sections} onOpen={open} />}
         </div>
         {shown === undefined ? null : <Details model={model} box={shown} />}

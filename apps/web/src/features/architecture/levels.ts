@@ -31,7 +31,7 @@ export type LevelLayout =
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
 
 /** The most boxes any window-height stretch of a level may show. */
-const MAX_BOXES_PER_SCREEN = 12;
+export const MAX_BOXES_PER_SCREEN = 12;
 
 export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
 

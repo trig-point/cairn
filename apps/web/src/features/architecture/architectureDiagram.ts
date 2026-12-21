@@ -1,4 +1,7 @@
+import { useMemo } from "react";
+
 import { layeredPreset, type DiagramNode } from "../../shared/diagram/index.tsx";
+import { useUiZoom } from "../settings/index.ts";
 import { hasChildren } from "./levels.ts";
 import type { ArchitectureModel } from "./model.ts";
 
@@ -6,16 +9,26 @@ type Box = ArchitectureModel["boxes"][number];
 
 /**
  * Cards tall enough for the title, four lines of description and the kind chip, and narrow enough, with
- * tight layers, that a section of five layers still fits the canvas width at a readable zoom.
+ * tight layers, that a section of five layers still fits the canvas width at a readable zoom. The type
+ * scales with the app's zoom setting, so the card does too.
  */
-export const ARCHITECTURE_PRESET = {
-  ...layeredPreset,
-  elkOptions: { ...layeredPreset.elkOptions, "elk.layered.spacing.nodeNodeBetweenLayers": "48" },
-  nodeWidth: 230,
-  nodeHeight: 120,
-  // React Flow reads a number as pixels; the shared preset's 0.04 therefore pads nothing.
-  fitPadding: 24,
-};
+function architecturePreset(zoomPercent: number) {
+  const scale = zoomPercent / 100;
+  return {
+    ...layeredPreset,
+    elkOptions: { ...layeredPreset.elkOptions, "elk.layered.spacing.nodeNodeBetweenLayers": "48" },
+    nodeWidth: Math.round(230 * scale),
+    nodeHeight: Math.round(120 * scale),
+    // React Flow reads a number as pixels; the shared preset's 0.04 therefore pads nothing.
+    fitPadding: 24,
+  };
+}
+
+/** The preset for the current zoom, the same object until the zoom changes so a diagram lays out once per change. */
+export function useArchitecturePreset() {
+  const { percent } = useUiZoom();
+  return useMemo(() => architecturePreset(percent), [percent]);
+}
 
 export const kindText = (box: Box) => box.kind.replace("-", " ");
 

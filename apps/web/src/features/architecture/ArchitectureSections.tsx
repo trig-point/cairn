@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Diagram } from "../../shared/diagram/index.tsx";
-import { ARCHITECTURE_PRESET, toNode } from "./architectureDiagram.ts";
+import { toNode, useArchitecturePreset } from "./architectureDiagram.ts";
 import { sectionGaps, type CardSpan, type DrawnSection } from "./levels.ts";
 import type { ArchitectureModel } from "./model.ts";
 
@@ -14,16 +14,27 @@ type SectionsProps = {
 const boxCount = (section: DrawnSection) => section.own.length + section.standIns.length;
 const UNFITTED_VIEW = /^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u;
 
-/** Where the cards sit in their section once the diagram has laid out and fitted them, or undefined before that. */
-function fittedSpans(section: HTMLElement, drawn: DrawnSection | undefined): CardSpan[] | undefined {
-  const cards = Array.from(section.querySelectorAll(".react-flow__node"));
+/** Where the cards of a measured section sat, and the pane size the diagram had fitted them to. */
+type Fitted = { readonly size: string; readonly spans: readonly CardSpan[] };
+
+const paneSize = (pane: HTMLElement) => `${String(pane.clientWidth)}x${String(pane.clientHeight)}`;
+
+/**
+ * Where the cards sit in their section once the diagram has laid out for this card size and fitted them to its
+ * current pane size, or undefined before that. A pan or zoom by the person leaves the fit mark alone.
+ */
+function fittedSpans(section: HTMLElement, drawn: DrawnSection | undefined, cardWidth: number): Fitted | undefined {
+  const pane = section.querySelector<HTMLElement>(".diagram");
+  const cards = Array.from(section.querySelectorAll<HTMLElement>(".react-flow__node"));
   const view = section.querySelector<HTMLElement>(".react-flow__viewport");
-  if (drawn === undefined || view === null || UNFITTED_VIEW.test(view.style.transform) || cards.length !== boxCount(drawn)) return undefined;
+  if (pane === null || drawn === undefined || view === null || UNFITTED_VIEW.test(view.style.transform) || cards.length !== boxCount(drawn)) return undefined;
+  const size = paneSize(pane);
+  if (pane.dataset.fitSize !== size || cards.some((card) => card.style.width !== `${String(cardWidth)}px`)) return undefined;
   const top = section.getBoundingClientRect().top;
-  return cards.map((card) => {
+  return { size, spans: cards.map((card) => {
     const rect = card.getBoundingClientRect();
     return { top: rect.top - top, bottom: rect.bottom - top };
-  });
+  }) };
 }
 
 /** What the last measurement settled on, committed in one render with the gaps it set. */
@@ -35,12 +46,12 @@ type Placement = {
 
 const countText = (section: DrawnSection) => `${boxCount(section)} boxes`;
 
-function SectionCanvas({ model, section, onOpen }: { readonly model: ArchitectureModel; readonly section: DrawnSection; readonly onOpen: (id: string) => void }): React.JSX.Element {
+function SectionCanvas({ model, section, preset, onOpen }: { readonly model: ArchitectureModel; readonly section: DrawnSection; readonly preset: ReturnType<typeof useArchitecturePreset>; readonly onOpen: (id: string) => void }): React.JSX.Element {
   const nodes = useMemo(() => [
     ...section.own.map((box) => toNode(model, box, false)),
     ...section.standIns.map((box) => toNode(model, box, true)),
   ], [model, section]);
-  return <Diagram nodes={nodes} edges={section.lines} preset={ARCHITECTURE_PRESET} label={`${section.name} diagram`} onOpen={onOpen} />;
+  return <Diagram nodes={nodes} edges={section.lines} preset={preset} refit label={`${section.name} diagram`} onOpen={onOpen} />;
 }
 
 /**
@@ -49,6 +60,7 @@ function SectionCanvas({ model, section, onOpen }: { readonly model: Architectur
  */
 export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
+  const preset = useArchitecturePreset();
   const [current, setCurrent] = useState(0);
   const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false });
 
@@ -62,18 +74,21 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
   }, []);
 
   // The diagram gives no signal when it has fitted, so a change under the canvas looks for sections that now have. A
-  // section is measured once: a pan or zoom inside it moves its cards on screen but must not move the sections.
+  // section is measured once per fit: a pan or zoom by the person moves its cards on screen but must not move the sections.
   useEffect(() => {
     const canvas = scroller.current;
     if (canvas === null) return undefined;
-    const fitted: (readonly CardSpan[] | undefined)[] = [];
+    const fitted: (Fitted | undefined)[] = [];
     let frame = 0;
     const measure = () => {
       frame = 0;
       const elements = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]"));
       const measured = elements.map((section, position) => {
-        fitted[position] ??= fittedSpans(section, sections[position]);
-        return { height: section.getBoundingClientRect().height, spans: fitted[position] ?? [] };
+        const pane = section.querySelector<HTMLElement>(".diagram");
+        // A section is measured again once its diagram has fitted again, after the pane changed size or the cards did.
+        if (pane === null || fitted[position]?.size !== paneSize(pane) || fitted[position]?.size !== pane.dataset.fitSize) fitted[position] = undefined;
+        fitted[position] ??= fittedSpans(section, sections[position], preset.nodeWidth);
+        return { height: section.getBoundingClientRect().height, spans: fitted[position]?.spans ?? [] };
       });
       const next: Placement = {
         gaps: sectionGaps(measured, window.innerHeight).map(Math.round),
@@ -85,7 +100,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     };
     const schedule = () => { if (frame === 0) frame = requestAnimationFrame(measure); };
     const observer = new MutationObserver(schedule);
-    observer.observe(canvas, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+    observer.observe(canvas, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-fit-size"] });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
@@ -93,7 +108,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
       window.removeEventListener("resize", schedule);
       cancelAnimationFrame(frame);
     };
-  }, [sections]);
+  }, [sections, preset]);
 
   const headings = useCallback((): HTMLElement[] => Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-section-head]") ?? []), []);
   const track = useCallback(() => {
@@ -128,7 +143,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
             <div className="h-[calc(100cqh-2rem)] min-h-60">
-              <SectionCanvas model={model} section={section} onOpen={onOpen} />
+              <SectionCanvas model={model} section={section} preset={preset} onOpen={onOpen} />
             </div>
           </section>
         ))}

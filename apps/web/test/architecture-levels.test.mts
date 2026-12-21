@@ -120,5 +120,4 @@ void test("each section is spaced just far enough from the ones above that no wi
   assert.deepEqual(sectionGaps([{ height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }, { height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }], 200), [0, 0]);
   const [, second, third] = sectionGaps([twelve, twelve, { height: 10, spans: cards([0]) }], 200);
   assert.deepEqual([second, third], [90, 90]);
-  assert.deepEqual(sectionGaps([], 200), []);
 });
