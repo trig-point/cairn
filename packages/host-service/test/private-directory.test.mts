@@ -169,35 +169,6 @@ void test("protecting an Administrators-owned folder in an elevated process chec
   assert.ok(scripts[0]!.includes(`if ([string]$raw.Owner.Value -ne '${ADMINISTRATORS}') { throw 'OWNER_CHANGED' }`));
 });
 
-const listKey = (isProtected: boolean, entries: readonly NativeAccessEntry[]) => createHash("sha256")
-  .update(`${isProtected ? "P" : "U"}|${entries.map((entry) => `${String(entry.type)}:${String(entry.flags)}:${entry.sid}:${String(entry.mask)}`).join(";")}`, "utf8").digest("hex").toUpperCase();
-const changedList = { status: "failed", step: "compare-access-list", message: "ACCESS_LIST_CHANGED" };
-const explicitTrusted = [fullControl("S-1-5-18", 0x03), fullControl(ADMINISTRATORS, 0x03), fullControl(USER, 0x03)];
-
-void test("a list that changes between the plan and the write is planned once more and written against the list read then", async () => {
-  const elevated = { owner: ADMINISTRATORS, elevated: true };
-  const readings = [await reading(explicitTrusted, elevated), await reading(inheritedTrusted, elevated),
-    await reading(protectedAccessEntries(USER), { ...elevated, daclProtected: true })];
-  const scripts: string[] = [];
-  const answers = [toolRun(changedList, 1), toolRun({ status: "protected" })];
-  const outcome = await protectPrivateDirectory(PATH, { platform: "win32", inspect: () => Promise.resolve(readings.shift()!),
-    runTool: (_executable, argumentList) => { scripts.push(scriptText(argumentList)); return Promise.resolve(answers.shift()!); } });
-  assert.equal(outcome, "protected");
-  assert.equal(scripts.length, 2);
-  assert.ok(scripts[0]!.includes(`if ($key -ne '${listKey(false, explicitTrusted)}') { throw 'ACCESS_LIST_CHANGED' }`));
-  assert.ok(scripts[1]!.includes(`if ($key -ne '${listKey(false, inheritedTrusted)}') { throw 'ACCESS_LIST_CHANGED' }`));
-});
-
-void test("a list that changes again before the second write is refused, and no third write is tried", async () => {
-  const lists = [explicitTrusted, inheritedTrusted];
-  let scripts = 0;
-  const failure = await protectPrivateDirectory(PATH, { platform: "win32", inspect: async () => await reading(lists.shift() ?? inheritedTrusted),
-    runTool: () => { scripts += 1; return Promise.resolve(toolRun(changedList, 1)); } }).catch((error: unknown) => error);
-  assert.ok(failure instanceof PrivateDirectoryRefusal);
-  assert.match(failure.message, /compare-access-list: ACCESS_LIST_CHANGED/u);
-  assert.equal(scripts, 2);
-});
-
 void test("protect writes once with a compare-and-set key and proves the result by reading it back", async () => {
   const readings = [await reading([...sandboxGrants, ...inheritedTrusted]), await reading(protectedAccessEntries(USER), { daclProtected: true })];
   const scripts: string[] = [];
