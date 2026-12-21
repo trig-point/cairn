@@ -53,17 +53,20 @@ void test("CAI-3789: on Windows a test run's LOCALAPPDATA is under the guard fol
 void test("CAI-6365: a Windows test run keeps its own LOCALAPPDATA but PowerShell's module cache stays the machine's", () => {
   const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
   const isolated = join(guardDirectory, "AppData", "Local");
-  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, "C:\\Users\\runner\\AppData\\Local"), {
+  const original = "D:\\Profiles\\runner\\AppData\\Local";
+  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, original), {
     LOCALAPPDATA: isolated,
-    PSModuleAnalysisCachePath: join("C:\\Users\\runner\\AppData\\Local", "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
+    PSModuleAnalysisCachePath: join(original, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
   });
-  for (const original of [undefined, ""]) {
-    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, original), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, String(original));
+  for (const missing of [undefined, ""]) {
+    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, missing), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, String(missing));
   }
-  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", "/Users/runner"), undefined);
+  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", "/tmp/cairn-test-runner"), undefined);
   if (process.platform === "win32") {
+    const guardFolder = process.env["CAIRN_TEST_PROCESS_GUARD_DIR"];
+    assert.ok(guardFolder !== undefined && guardFolder !== "", "the guard is loaded");
     const cache = process.env["PSModuleAnalysisCachePath"] ?? "";
-    assert.ok(cache.endsWith(join("Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache")) && !cache.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), cache);
+    assert.ok(cache.endsWith(join("Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache")) && !cache.startsWith(guardFolder), cache);
   }
 });
 

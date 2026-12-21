@@ -2,8 +2,9 @@
  * Loaded with `--import` by every package's `node --test` script and by the root and web test runners (CAI-3172); the
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
- * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. Windows
- * isolates LOCALAPPDATA from install receipts and uses the lane's native Git for local fixtures.
+ * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
+ * it gives the run its own LOCALAPPDATA, keeps PowerShell's module cache under the original one, and puts the lane's
+ * native Git first on PATH for local fixtures.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,18 +89,19 @@ export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: 
   return platform === "win32" ? join(guardDirectory, "AppData", "Local") : undefined;
 }
 
+const MODULE_CACHE_FILE = "ModuleAnalysisCache";
+
 /**
- * A Windows test run's own LOCALAPPDATA, and PowerShell's module cache kept at the machine's default under the original one.
- * A fresh cache makes every PowerShell that autoloads a module rescan all of them: about 19 s per Get-Acl on windows-latest
- * (CAI-6365). The cache path is set either way, so a shared PowerShell helper never writes it into the test's working directory.
+ * On Windows, the test run's own LOCALAPPDATA and a PowerShell module cache path: PowerShell's default under the original
+ * LOCALAPPDATA, or the run's own folder when there is no original. The path is always set, never left to PowerShell (CAI-6365).
  */
 export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, originalLocalAppData: string | undefined): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
   const localAppData = isolatedLocalAppData(platform, guardDirectory);
   if (localAppData === undefined) return undefined;
-  const moduleCache = originalLocalAppData === undefined || originalLocalAppData === ""
-    ? join(localAppData, "ModuleAnalysisCache")
-    : join(originalLocalAppData, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache");
-  return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: moduleCache };
+  const moduleCacheFolder = originalLocalAppData === undefined || originalLocalAppData === ""
+    ? localAppData
+    : join(originalLocalAppData, "Microsoft", "Windows", "PowerShell");
+  return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(moduleCacheFolder, MODULE_CACHE_FILE) };
 }
 
 const fixtureGitDirectory = process.env.CAIRN_TEST_GIT_DIRECTORY;

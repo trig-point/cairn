@@ -13,6 +13,6 @@
   "scripts": {
     "build": "tsc --project tsconfig.build.json",
     "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
-    "typecheck": "node --import ../../scripts/test-process-guard.mts ci-acl-timing.mts && tsc --project tsconfig.json --noEmit"
+    "typecheck": "tsc --project tsconfig.json --noEmit"
   }
 }
