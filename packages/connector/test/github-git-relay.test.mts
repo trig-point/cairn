@@ -3,9 +3,10 @@ import { createHmac } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { once } from "node:events";
 import filesystem from "node:fs/promises";
-import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, get, request } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
@@ -35,6 +36,21 @@ function fixtureGit(root: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
     return result.stdout.toString().trim();
   };
 }
+
+void test("CAI-6379: a fixture's Windows Git environment keeps an inherited PowerShell module cache path and adds none when unset", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cai-git-env-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
+  const folder = async (name: string) => { const path = join(root, name); await mkdir(path); return path; };
+  const kept = await isolatedGitCredentials(await folder("kept"), { PATH: "D:\\bin", SystemRoot: "D:\\Windows", PSModuleAnalysisCachePath: imageCache });
+  assert.equal(kept.PSModuleAnalysisCachePath, imageCache);
+  for (const [name, value] of [["unset", undefined], ["empty", ""]] as const) {
+    const fresh = await isolatedGitCredentials(await folder(name), { PATH: "D:\\bin", SystemRoot: "D:\\Windows", PSModuleAnalysisCachePath: value });
+    assert.equal(Object.hasOwn(fresh, "PSModuleAnalysisCachePath"), false, name);
+  }
+});
 
 void test("scheduler relay admits only upload-pack for the two approved repositories", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,

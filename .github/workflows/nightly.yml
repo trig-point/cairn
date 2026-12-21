@@ -332,6 +332,8 @@ jobs:
         run: exec node ci/install-chromium.mts
       - name: Root script tests
         run: node scripts/nightly-triage.mts --execute "Root script tests" scripts/run-script-tests.mts
+      - name: Architecture model check
+        run: node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json
       - name: Validate nightly file inventory
         run: node scripts/ci-nightly-selection.mts
       - name: Run listed package test files

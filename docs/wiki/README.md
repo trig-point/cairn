@@ -57,3 +57,5 @@ with it, the architecture map wins.
   pull request and passing CI before a merge, and code-owner sign-off on workflow files.
 - [Operator access](install/operator-access.md): which email can type, take control and approve
   machines when Cloudflare Access is on.
+- [How Cairn tests itself](../TESTING.md): which checks a pull request starts, what only runs at
+  night, and what each package tests.

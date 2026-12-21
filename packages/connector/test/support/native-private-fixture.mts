@@ -1,7 +1,7 @@
 import { mkdir, realpath } from "node:fs/promises";
 import nodeTest, { type TestContext, type TestOptions } from "node:test";
 import { inspectNativeFile, isPrivateNativeReading, withNativeFileHelper } from "@cairn/host-service";
-import type { WindowsPrivacy } from "../../src/model-gateway/windows-privacy.ts";
+import { powershellPrivacy, type WindowsPrivacy } from "../../src/model-gateway/windows-privacy.ts";
 
 export { makePrivateFixtureDirectory, profileScratchParent, setFixturePrivacy } from "../../../../test-support/fixture-privacy.mts";
 
@@ -11,6 +11,7 @@ export const fixtureWindowsPrivacy: WindowsPrivacy = {
     return isPrivateNativeReading(await inspectNativeFile(path, "directory"), await realpath(path));
   },
   fileIsPrivate: async (path) => isPrivateNativeReading(await inspectNativeFile(path, "file"), await realpath(path)),
+  writePrivateFile: (path, text) => powershellPrivacy().writePrivateFile(path, text),
 };
 
 type FixtureBody = (context: TestContext) => void | Promise<void>;

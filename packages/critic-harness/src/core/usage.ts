@@ -57,6 +57,18 @@ export interface ProviderUsage {
   total_tokens?: number;
 }
 
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/**
+ * Google bills thinking tokens as output but reports them only in total_tokens: total minus prompt minus completion.
+ * Undefined when the three counts cannot show that number, so a caller never prices a reply on completion tokens alone.
+ */
+export function googleThinkingTokens(usage: { readonly prompt_tokens?: unknown; readonly completion_tokens?: unknown; readonly total_tokens?: unknown }): number | undefined {
+  const { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total } = usage;
+  if (!isCount(prompt) || !isCount(completion) || !isCount(total) || total < prompt + completion) return undefined;
+  return total - prompt - completion;
+}
+
 export interface ServedIdentity {
   model?: string | undefined;
   provider?: string | undefined;
@@ -215,20 +227,11 @@ export class UsageRecorder {
       usage.prompt_tokens_details?.cached_tokens ??
       0;
     const completionTokens = usage.completion_tokens ?? 0;
-    const promptTokens = usage.prompt_tokens;
-    const totalTokens = usage.total_tokens;
-    const validGoogleUsage = googleEndpoint &&
-      Number.isSafeInteger(promptTokens) && promptTokens! >= 0 &&
-      Number.isSafeInteger(usage.completion_tokens) && usage.completion_tokens! >= 0 &&
-      Number.isSafeInteger(totalTokens) && totalTokens! >= promptTokens! + completionTokens;
-    // Google bills thinking tokens as output but reports them only in total_tokens.
-    const googleThinkingTokens = validGoogleUsage
-      ? totalTokens! - promptTokens! - completionTokens
-      : 0;
-    if (googleEndpoint && !validGoogleUsage) {
+    const thinkingTokens = googleEndpoint ? googleThinkingTokens(usage) : 0;
+    if (thinkingTokens === undefined) {
       this.outputTokenAccountingError ??= "Google usage omitted valid prompt_tokens, completion_tokens, or total_tokens";
     }
-    this.tokens.outputTokens += completionTokens + googleThinkingTokens;
+    this.tokens.outputTokens += completionTokens + (thinkingTokens ?? 0);
     if (Number.isFinite(usage.completion_tokens_details?.reasoning_tokens)) {
       this.reasoningTokens =
         (this.reasoningTokens ?? 0) +

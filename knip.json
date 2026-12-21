@@ -47,6 +47,7 @@
         "ci/install-stage-result.mts",
         "ci/install-watcher.mts",
         "ci/installed-product.mts",
+        "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
         "scripts/assert-web-static-build.mts",
@@ -83,6 +84,7 @@
       "entry": [
         "src/index.ts",
         "src/config.ts",
+        "src/config-values.ts", // Browser-safe values the web app imports by subpath.
         "src/config-schema.ts",
         "src/config-writer.ts",
         "src/install-config.ts",

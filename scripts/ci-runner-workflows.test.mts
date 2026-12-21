@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { machineNotTested, machineReady, missingWorkflowInputs, routeMachines } from "../packages/journeys/support/install-preflight.mts";
 import { installStages, reduceInstall, type InstallMachine } from "../packages/journeys/support/install-stage-receipts.mts";
 import { tmpdir } from "node:os";
 import { MAC_HOST_PAIR, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairStepStatus, requirePairDeadline } from "../packages/journeys/support/install-pair.mts";
 import { WINDOWS_MEMBER_FINISH_CEILING_MS } from "../packages/journeys/support/install-windows-member.mts";
-import { checkRoute, type WorkflowJob } from "../ci/install-route-jobs.mts";
+import { actionlintArgs, changedTargets, checkRoute, lintSelection, lintTargets, readInstallWorkflow, verifyRoutes, type WorkflowJob } from "../ci/install-route-jobs.mts";
 import { compatibilitySummary } from "../ci/install-compatibility-result.mts";
 import { evaluateCondition, evaluateExpression, evaluateJob } from "../ci/install-workflow-expressions.mts";
 import { inputRows } from "./install-workflow-inputs.mts";
@@ -36,6 +37,7 @@ type Job = Readonly<WorkflowJob & {
   environment?: string;
   permissions?: Readonly<Record<string, string>>;
   "runs-on"?: string;
+  strategy?: Readonly<{ "fail-fast"?: boolean; matrix?: Readonly<Record<string, unknown>> }>;
   steps: readonly Step[];
 }>;
 type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
@@ -79,12 +81,14 @@ void test("Windows CI gives ordinary and touched nightly-only tests independent 
   assert.equal(windows.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary["timeout-minutes"], 12);
-  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 7\b/u);
+  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 11 --budget-minutes 11\b/u);
+  assert.equal(ordinary.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
+  assert.deepEqual(windows.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5, 6] } });
   assert.equal(nightly["timeout-minutes"], 45);
   assert.match(nightly.run!, /--touched-nightly-only --budget-minutes 44\b/u);
   const route = "${{ needs.route.outputs.nightly_touched }}";
   assert.equal(nightly.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, route);
-  assert.equal(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, route);
+  assert.equal(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, "${{ matrix.shard == 1 && needs.route.outputs.nightly_touched || '[]' }}");
   assert.equal(progress.if, "always()");
   assert.equal(telemetry.if, "always()");
   assert.equal(telemetry.run, "node scripts/test-file-telemetry.mts");
@@ -100,18 +104,25 @@ void test("Windows results require both test steps to pass when the route select
   assert.equal(results.if, "always()");
   assert.match(results.run!, /\$env:TESTS\b/u);
   assert.match(results.run!, /\$env:TOUCHED_NIGHTLY_OK -ne 'true'/u);
-  for (const nightly_touched of ["", "[]", '["packages/cli/test/admit.test.mts"]']) {
-    const hasFiles = nightly_touched.startsWith('["');
-    for (const outcome of ["success", "failure", "cancelled", "skipped"]) {
-      const context = { needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome } } };
-      assert.equal(evaluateCondition(ordinary.if, context), true);
-      assert.equal(evaluateCondition(nightly.if, context), hasFiles);
-      assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
-      assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
-      assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
-      context.steps.build.outcome = "failure";
-      assert.equal(evaluateCondition(nightly.if, context), false);
-    }
+  const typecheck = jobs.windows!.steps.find(step => step.id === "typecheck");
+  const progress = jobs.windows!.steps.find(step => step.id === "progress");
+  assert.ok(typecheck && progress);
+  assert.match(results.run!, /\$env:TYPECHECK_OK -ne 'true'/u);
+  const cases = [1, 2].flatMap(shard => ["", "[]", '["packages/cli/test/admit.test.mts"]'].flatMap(nightly_touched =>
+    ["success", "failure", "cancelled", "skipped"].map(outcome => ({ shard, nightly_touched, outcome }))));
+  for (const { shard, nightly_touched, outcome } of cases) {
+    const hasFiles = nightly_touched.startsWith('["') && shard === 1;
+    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome }, typecheck: { outcome } } };
+    assert.equal(evaluateCondition(ordinary.if, context), true);
+    assert.equal(evaluateCondition(typecheck.if, context), shard === 1);
+    assert.equal(evaluateCondition(nightly.if, context), hasFiles);
+    assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
+    assert.equal(evaluateExpression(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, context), shard === 1 && nightly_touched !== "" ? nightly_touched : "[]");
+    assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
+    assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
+    assert.equal(evaluateExpression(results.env?.TYPECHECK_OK, context), outcome === (shard === 1 ? "success" : "skipped"));
+    context.steps.build.outcome = "failure";
+    assert.equal(evaluateCondition(nightly.if, context), false);
   }
 });
 // Public repository security lock: PR workflows must use only GitHub-hosted runners and no workflow may use Ubicloud.
@@ -1389,3 +1400,63 @@ void test("Install route guard runs on scoped pull requests and nightly", async 
   assert.deepEqual(inventory.steps.filter(step => step.run?.startsWith("node ci/install-route-jobs.mts")).map(step => [step.run, step.if]),
     [["node ci/install-route-jobs.mts", undefined], ["node ci/install-route-jobs.mts --lint", undefined]]);
 });
+
+async function inWorkflowDirectory(work: (root: string) => void) {
+  const root = await mkdtemp(join(tmpdir(), "install-workflow-dir-")), original = process.cwd();
+  const saved = [process.env.CAIRN_INSTALL_WORKFLOW_DIR, process.env.CI_RUNNER_WORKFLOW_DIR] as const;
+  try {
+    await mkdir(join(root, "ops", "workflows"), { recursive: true });
+    await writeFile(join(root, "ops", "workflows", "install-runs.yml"), "on: {workflow_dispatch: {}}\njobs: {only: {runs-on: '${{ vars.FIXTURE_RUNNER }}', steps: []}}\n");
+    process.chdir(root);
+    process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
+    delete process.env.CI_RUNNER_WORKFLOW_DIR;
+    work(root);
+  } finally {
+    process.chdir(original);
+    for (const [name, value] of [["CAIRN_INSTALL_WORKFLOW_DIR", saved[0]], ["CI_RUNNER_WORKFLOW_DIR", saved[1]]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}
+void test("Install route inventory reads workflows from the configured directory", () => inWorkflowDirectory(() => {
+  assert.match(readInstallWorkflow("install-runs.yml"), /FIXTURE_RUNNER/u);
+}));
+void test("the CI_RUNNER_WORKFLOW_DIR test override wins over the configured Install workflow directory", () => inWorkflowDirectory(() => {
+  process.env.CI_RUNNER_WORKFLOW_DIR = "missing";
+  assert.throws(() => readInstallWorkflow("install-runs.yml"), /ENOENT.*missing/u);
+}));
+void test("Install workflow inputs are collected from the configured directory", () => inWorkflowDirectory(() => {
+  assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
+}));
+void test("Install workflow inputs read an absolute configured directory as given", () => inWorkflowDirectory(root => {
+  process.env.CAIRN_INSTALL_WORKFLOW_DIR = join(root, "ops", "workflows");
+  process.chdir(tmpdir());
+  assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
+}));
+void test("a configured Install workflow directory supplies the routes, the linted workflows and the actionlint config", () => inWorkflowDirectory(root => {
+  const routes = join(root, "ops", "routes.yml"), directory = join(root, "ops", "workflows"), environment = { CAIRN_INSTALL_WORKFLOW_DIR: directory, CAIRN_INSTALL_ROUTES: routes };
+  writeFileSync(routes, "only: {trigger: workflow_dispatch, run: null, defaultJobResult: success, expected: [only]}\n");
+  writeFileSync(join(directory, "extra.yaml"), "on: {workflow_dispatch: {}}\njobs: {extra: {steps: []}}\n");
+  assert.deepEqual(verifyRoutes(undefined, environment), { passed: ["only (run none): only"], failed: [] });
+  const real = realpathSync(directory), { paths, config, repository } = lintTargets(environment);
+  assert.deepEqual([paths, config, repository], [[join(real, "extra.yaml"), join(real, "install-runs.yml")], join(realpathSync(root), "ops", "actionlint.yaml"), real]);
+  assert.deepEqual(actionlintArgs([paths[1]!], config, repository), ["-shellcheck=", "-pyflakes=", "-config-file", config, paths[1]]);
+  assert.deepEqual(actionlintArgs([".github/workflows/install-runs.yml"], ".github/actionlint.yaml"), ["-shellcheck=", "-pyflakes=", ".github/workflows/install-runs.yml"]);
+  assert.deepEqual(lintSelection(paths, config, []), []);
+  assert.deepEqual(lintSelection(paths, config, [config]), paths);
+  mkdirSync(join(root, "empty"));
+  for (const [missing, reason] of [[join(root, "absent"), "cannot be read"], [join(root, "empty"), "holds no .yml or .yaml file"]] as const) {
+    const refused = (error: Error) => error.message === `Install workflow directory ${missing} ${reason}`;
+    assert.throws(() => lintTargets({ CAIRN_INSTALL_WORKFLOW_DIR: missing }), refused);
+    assert.throws(() => verifyRoutes(undefined, { ...environment, CAIRN_INSTALL_WORKFLOW_DIR: missing }), refused);
+  }
+}));
+void test("a workflow directory reached through a link still matches the files git reports as changed", () => inWorkflowDirectory(root => {
+  const link = join(root, "linked");
+  symlinkSync(join(root, "ops"), link, "junction");
+  const { paths, config } = lintTargets({ CAIRN_INSTALL_WORKFLOW_DIR: join(link, "workflows") });
+  const changed = changedTargets("workflows/install-runs.yml\n", realpathSync(join(root, "ops")));
+  assert.deepEqual(lintSelection(paths, config, changed), [join(realpathSync(root), "ops", "workflows", "install-runs.yml")]);
+}));

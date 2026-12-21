@@ -13,7 +13,8 @@ export type ClientKeyWriteOptions = Readonly<{
  * Replaces this machine's key file in one rename: a fresh owner-only temp file in the same
  * directory, flushed, then renamed over the path. On Windows, where the file inherits its
  * directory's ACL, the directory is first given a protected DACL naming this user alone and read
- * back; no key byte is written unless that holds. True only when the file then reads back, through
+ * back, and the temp file is created owned by this user with that DACL, read back before any key
+ * byte is written. True only when the file then reads back, through
  * the checks a spawn uses, as exactly this key; on any failure both the temp and the key file are
  * removed, so a failed store leaves no key behind.
  */
@@ -26,17 +27,23 @@ export async function writeClientKey(path: string, key: string, options: ClientK
     rmSync(path, { force: true });
     return false;
   };
-  if (platform === "win32" && (options.windowsPrivacy === undefined || !await options.windowsPrivacy.makePrivateDirectory(directory))) {
+  const windowsPrivacy = options.windowsPrivacy;
+  if (platform === "win32" && (windowsPrivacy === undefined || !await windowsPrivacy.makePrivateDirectory(directory))) {
     return false;
   }
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const descriptor = openSync(temporary, "wx", 0o600);
-    try {
-      writeSync(descriptor, `${key}\n`);
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
+    if (platform === "win32") {
+      // An elevated process would otherwise leave the key owned by Administrators.
+      if (windowsPrivacy === undefined || !await windowsPrivacy.writePrivateFile(temporary, `${key}\n`)) return removeBoth();
+    } else {
+      const descriptor = openSync(temporary, "wx", 0o600);
+      try {
+        writeSync(descriptor, `${key}\n`);
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
     }
     renameSync(temporary, path);
   } catch {
