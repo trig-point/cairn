@@ -206,6 +206,10 @@ function stackOutput(deployed: Stack, key: string) {
 function predates(older: unknown, newer: unknown) {
   return typeof older === "string" && typeof newer === "string" && Date.parse(older) < Date.parse(newer);
 }
+async function readRepositoryIds(gh: Guide["gh"]) {
+  const ids = repositoryIds(known(await outside(async () => JSON.parse(await gh(["api", "repos/" + repo])) as unknown), "GitHub repository"));
+  return "invalid" in ids ? stop("Missing or invalid repository " + ids.invalid + ".") : ids;
+}
 async function ensureStack({ print, change, aws, gh, readStack, deleteStack, finishDeletion, waitForStack }: Guide, selectedSubnet: string | undefined,
   requirePresent: (name: string) => void,
 ) {
@@ -234,10 +238,7 @@ async function ensureStack({ print, change, aws, gh, readStack, deleteStack, fin
     }), "subnet");
     const network = need(vpc, "VpcId", /^vpc-[a-f0-9]+$/u);
     const existingProvider = await provider();
-    if (!ids) {
-      const read = repositoryIds(known(await outside(async () => JSON.parse(await gh(["api", "repos/" + repo])) as unknown), "GitHub repository"));
-      ids = "invalid" in read ? stop("Missing or invalid repository " + read.invalid + ".") : read;
-    }
+    ids ??= await readRepositoryIds(gh);
     if (deployed) { await deleteStack(deployed.id); retried = true; }
     const args = ["cloudformation", "create-stack", ...stackArgs, "--template-body", "file://" + files.template, "--capabilities",
       "CAPABILITY_NAMED_IAM", "--parameters", "ParameterKey=CreateGitHubOidcProvider,ParameterValue=" + (existingProvider === undefined)];

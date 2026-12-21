@@ -52,7 +52,7 @@ void test("the template's security statements match their reviewed text", () => 
       { HttpEndpoint: "enabled", HttpTokens: "required", HttpPutResponseHopLimit: 1 }],
     ["controller trust", dig("Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement"), [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
       Principal: { Federated: { "Fn::If": ["CreateOidc", { Ref: "GitHubOidcProvider" }, arn("iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com")] } },
-      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": { "Fn::Sub": "repo:trig-point@\${GitHubOwnerId}/cairn@\${GitHubRepositoryId}:ref:refs/heads/main" } } } }]],
+      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": { "Fn::Sub": `repo:trig-point@\${GitHubOwnerId}/cairn@\${GitHubRepositoryId}:ref:refs/heads/main` } } } }]],
     ["pass the guest role", sid("ControllerRole", "PassGuestRole"), { Sid: "PassGuestRole", Effect: "Allow", Action: "iam:PassRole", Resource: { "Fn::GetAtt": ["GuestRole", "Arn"] },
       Condition: { StringEquals: { "iam:PassedToService": "ec2.amazonaws.com" } } }],
     ["terminate owned machines", sid("ControllerRole", "TerminateOwned"), { Sid: "TerminateOwned", Effect: "Allow", Action: "ec2:TerminateInstances",
@@ -91,14 +91,14 @@ void test("the trust row names which subject form the deployed controller role t
     ["repository IDs not numbers", { ...trustReplies(immutableTrust), "api repos/trig-point/cairn": { id: "31", owner: { id: 7 } } }, "unverified", "reply unreadable"],
   ];
   for (const [name, overrides, status, detail] of cases) {
-    const replies: Record<string, unknown> = { "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE",
-      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...overrides };
+    const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE",
+      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...overrides }));
     const asked: string[][] = [];
-    const rows = await checkPrerequisites(async (_program, args) => {
+    const rows = await checkPrerequisites((_program, args) => {
       asked.push(args);
-      const reply = replies[args.slice(0, 2).join(" ")];
-      if (reply instanceof Error) throw reply;
-      return reply === undefined ? "" : JSON.stringify(reply);
+      const reply = replies.get(args.slice(0, 2).join(" "));
+      if (reply instanceof Error) return Promise.reject(reply);
+      return Promise.resolve(reply === undefined ? "" : JSON.stringify(reply));
     }, undefined, () => undefined);
     assert.deepEqual(rows.find(([item]) => item === "controller trust")?.slice(1), [status, detail], name);
     assert.ok(asked.some(args => args.join(" ").startsWith("iam get-role --role-name cairn-windows-install-controller")), name);
