@@ -133,6 +133,19 @@ void test("the trust row names which subject form the deployed controller role t
   }
 });
 
+void test("an UPDATE_ROLLBACK_COMPLETE stack reads its outputs like UPDATE_COMPLETE", async () => {
+  for (const status of ["UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {
+    const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: status,
+      Outputs: [{ OutputKey: "ControllerRoleArn", OutputValue: controllerRole }] }] }, ...trustReplies(immutableTrust) }));
+    const rows = await checkPrerequisites((_program, args) => {
+      const reply = replies.get(args.slice(0, 2).join(" "));
+      return Promise.resolve(reply === undefined ? "" : JSON.stringify(reply));
+    }, undefined, () => undefined);
+    const row = (item: string) => rows.find(([name]) => name === item)?.slice(1, 2);
+    assert.deepEqual([row("stack"), row("controller trust")], [["present"], ["present"]], status);
+  }
+});
+
 void test("the prerequisite check reports each item without printing an identifier", async () => {
   const account = "123456789012", role = `arn:aws:iam::${account}:role/cairn-windows-install-controller`;
   const fail = (stderr: string) => Promise.reject(Object.assign(new Error("failed"), { stderr }));
