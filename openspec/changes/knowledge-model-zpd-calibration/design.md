@@ -76,7 +76,7 @@ treats it as knowledge. The rule also guards any low-reliability source a later 
 **A level never falls with time; only the operator's explicit statement lowers it.** Settled by the operator on
 Dec 20, 2026, replacing the August rule that recency outweighs age. Agents assume he is at the same
 level until he says otherwise ("it's been a while, take it down a notch"), and that statement is
-recorded as a new event type that the AIDB knowledge log task defines, so a recorded correction wins
+recorded as `level-lowered`, so a recorded correction wins
 without being repeated. Staleness shows in retrievability, never in the level.
 
 **Early observations are flagged calibration-era.** Sparse, self-written, importer-seeded data is
@@ -140,7 +140,6 @@ follow/apply split, and decay of accessibility rather than of competence.
   constant for the same reason as the half-life.
 - How the higher-of rule for a term's level combines when the topic's read is a conflict and the term
   also has its own eligible floor. Task 2.2 decides.
-- How the calibration transition and its exit observation commit together, for both exits (an
-  attestation and the first confirmed placement floor). The spec fixes only the order, transition
-  before append (observation-recording, "Per-topic calibration is stored forward-only control
-  state"); task 2.4, which builds the calibration control, decides, including what happens when the append fails.
+The host recorder syncs the calibration transition before appending the exit observation. If the
+observation append fails, the transition remains in effect. The observation-recording spec defines
+the receipts and recovery rules for both exits.

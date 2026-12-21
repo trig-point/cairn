@@ -37,7 +37,7 @@ the same failures back in. Both are cited in `design.md`.
 - **One level scale and one reliability scale**, each defined in a single place.
 - A **derived estimate** returning level, confidence, retrievability and conflict as separate fields.
   Confidence is reliability-weighted, so weak evidence cannot read as knowledge. A level never falls
-  with time; only the operator's explicit statement, recorded as a new event type, lowers it.
+  with time; only the operator's explicit statement, recorded as `level-lowered`, lowers it.
 - **Conflicts retained, not resolved.** The optimism bias moves to the action policy, governs depth
   and register only, and switches off below a confidence floor, where register and depth follow the
   `NO_DATA` rules. The floor is defined once, in the estimate-derivation spec.
