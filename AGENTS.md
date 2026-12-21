@@ -44,6 +44,10 @@ If a child exits before reading its stdin, Node fails the pending write; without
 
 A CLI wait that can pass two seconds shows its step and elapsed time.
 
+## Architecture model
+
+A change that adds, removes or renames a program, store or runtime connection updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR. Before pushing, run `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` from the repository root; it fails when a box, connection or code pointer no longer matches the code.
+
 ## CI runners
 
 All pull request, push, workflow_run, and lightweight Linux workflows run on GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`). No workflow uses Ubicloud runners.
