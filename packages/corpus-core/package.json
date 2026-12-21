@@ -40,6 +40,10 @@
       "types": "./dist/inbox/index.d.ts",
       "import": "./dist/inbox/index.js"
     },
+    "./knowledge-path": {
+      "types": "./dist/inbox/knowledge-path.d.ts",
+      "import": "./dist/inbox/knowledge-path.js"
+    },
     "./inbox-publisher": {
       "types": "./dist/inbox-publisher.d.ts",
       "import": "./dist/inbox-publisher.js"

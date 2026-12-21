@@ -3,7 +3,7 @@ export {registerCorpusTools, searchHealthcheck} from "./register-tools.ts";
 export type {CorpusToolDeps, PublicationReader, ReadRootResolver, ReadRootSelection} from "./register-tools.ts";
 export {resolveCurrent} from "./snapshot/current-pointer.mts";
 export {SERVER_VERSION} from "./write.ts";
-export {isKnowledgePath, KNOWLEDGE_DIRECTORY} from "./inbox/knowledge-path.ts";
+export {isKnowledgePath} from "./inbox/knowledge-path.ts";
 export type {CorpusWriteToolName, ForwardOutcome, ForwardWrite, ForwardedWrite} from "./write-forwarding.ts";
 export { createBootstrapTemplate, assertBootstrapFiles, type BootstrapFile, type BootstrapTemplate } from "./bootstrap-template.ts";
 export { assertCorpusHost, assertCorpusRootIdentity } from "./corpus-write-guard.ts";

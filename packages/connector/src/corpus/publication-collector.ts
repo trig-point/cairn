@@ -16,9 +16,9 @@ import type {
   CorpusSyncJob,
 } from "@cairn/contract";
 import { corpusConfigPath, parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
-import { KNOWLEDGE_DIRECTORY } from "@cairn/corpus-core";
-import { inspectNativeFile } from "@cairn/host-service";
+import { KNOWLEDGE_DIRECTORY } from "@cairn/corpus-core/knowledge-path";
 import { validateCorpusAuthFile, corpusSshCommand, type CorpusSshIdentity } from "@cairn/corpus-core/publication";
+import { inspectNativeFile } from "@cairn/host-service";
 
 import { corpusSyncReadRefusalReason } from "./publication-job.ts";
 
