@@ -676,10 +676,9 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
       const defaultReceipt = await loadReceipt(context.environment, context.platform, undefined);
-      // Only a pure CLI-only install skips service discovery; setup or any other writer after it may have started services (CAI-6375).
+      // Receipt-only only when the receipt has a run, every run is the CLI-only bootstrap, and the install record lists no services (CAI-6375).
       const runs = defaultReceipt.receipt?.runs ?? [];
-      const lastBootstrap = runs.findLastIndex(({ writer }) => writer === "bootstrap" || writer === CLI_ONLY_RECEIPT_WRITER);
-      const receiptOnly = lastBootstrap >= 0 && runs.slice(lastBootstrap).every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER);
+      const receiptOnly = runs.length > 0 && runs.every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER) && Object.keys(record.services).length === 0;
       const loaded = receiptOnly && defaultReceipt.receipt !== undefined
         ? { ...defaultReceipt, receipt: { ...defaultReceipt.receipt, entries: defaultReceipt.receipt.entries.filter(entry => entry.writer === CLI_ONLY_RECEIPT_WRITER && ["file", "folder", "line"].includes(entry.kind)) } }
         : record.receiptPath === undefined ? defaultReceipt : await loadReceipt(context.environment, context.platform, record.receiptPath, record.retainedReplayComplete);
