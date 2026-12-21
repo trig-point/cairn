@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -280,9 +281,14 @@ void test("gh uses only the connector executable and its own environment for all
       assert.equal(launchEnvironment.CAIRN_TEST_GIT_DIRECTORY !== undefined, windows);
       return systemGitRunner({ ...laneEnv, ...launchEnvironment }, join(directory, tool))(root, ["pr", "view"], signal);
     };
+    // DIAGNOSTIC ONLY (CAI-6381): marks the first lane gh call in the timing log and prints its detail.
+    const diagMark = (text: string) => { if (process.env.DIAG_6381_LOG) appendFileSync(process.env.DIAG_6381_LOG, `MARK ${text} at ${performance.now().toFixed(0)}\n`); };
+    diagMark("before checkLaneOrigins");
     const allowed = await checkLaneOrigins(runFromOrigin, async (...args) => {
       assert.ok((await git(root, ["config", "--local", ...args], signal)).ok);
     }, lookups);
+    diagMark(`after checkLaneOrigins ok=${String(allowed.ok)}`);
+    if (!allowed.ok) console.log(`DIAG81 allowed detail: ${JSON.stringify(allowed.detail).slice(0, 3000)}`);
     const quiet = await systemGitRunner({ ...laneEnv, PATH: trusted + delimiter + env.PATH }, join(directory, tool))(
       root, ["pr", "view", `-R${GITHUB_HOST.toUpperCase()}/first/repo`, `https://${GITHUB_HOST}/first/repo/pull/1`], signal);
     const api = await run(root, ["api", `https://api.${GITHUB_HOST}/user`], signal);
