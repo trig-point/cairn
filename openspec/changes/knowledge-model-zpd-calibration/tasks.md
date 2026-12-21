@@ -3,6 +3,7 @@
 - [x] 1.1 Scaffold `packages/knowledge-model` as `@cairn/knowledge-model`, following the `@cairn/fleet-settings` layout. Landed in PR #582, merge f3ffb8f. Barrel is empty by design; the one test asserts that and was mutation-verified red before being trusted, because `node --test` exits 0 on an unmatched glob.
 - [x] 1.2 Identity: topics and terms in one space, familiarity keyed to a term-in-topic pair, topics joined to the corpus topic slugs the research and review surfaces already use. Landed in PR #593, merge verified on main by content check. Four approach-gate rounds preceded it; the last ended NO-CONSENSUS on verdict lines only and was resolved by writing the membership event grammar down (PR #590) rather than by a fifth round. Six guards were mutation-verified red before being trusted.
 - [x] 1.3 Retired. The seed (PR #597 in aidb-standalone) did not move into Cairn; host-minted identities replace it, so no topic or term is created ahead of a real observation.
+- [ ] 1.4 Decide whether a topic name can match a term and state the rule in the identity and recording specs.
 
 ## 2. Store
 
@@ -71,6 +72,7 @@ guessed here.
     {"task": "1.1", "ticket": "CAI-1156", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none"},
     {"task": "1.2", "ticket": "CAI-1157", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none"},
     {"task": "1.3", "ticket": "CAI-1158", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
+    {"task": "1.4", "ticket": "CAI-6401", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "2.0", "ticket": "CAI-6330", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "2.1", "ticket": "CAI-1159", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none"},
     {"task": "2.2", "ticket": "CAI-1160", "noPr": null, "dependsOn": ["2.4b", "2.4c-ii"], "complexity": "judgment", "gate": "none"},
