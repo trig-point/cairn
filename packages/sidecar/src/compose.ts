@@ -25,7 +25,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
-import { askOwner, openTicketAsks, operatorAskDisposition, type DirectorDesignation } from "./operator-asks.ts";
+import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore } from "./sender-identity.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -1012,7 +1012,54 @@ export async function composeSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const asksPath = `${statePath}.operator-asks`;
+  let readDesignatedDirector: () => DirectorDesignation | null = () => {
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    readDesignatedDirector = () => designation;
+    return designation;
+  };
+  const senderIdentity = new SenderIdentityStore({
+    path: `${statePath}.sender-identity.sqlite`,
+    readDesignatedDirector: () => readDesignatedDirector(),
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  let loggedDirectorReadFailure = false;
+  let loggedParentRoleReadFailure = false;
+  const readParentRoles = (): ReadonlyMap<string, AgentRole> => {
+    const roles = new Map<string, AgentRole>();
+    try {
+      const director = readDesignatedDirector();
+      if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
+      loggedDirectorReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedDirectorReadFailure) {
+        loggedDirectorReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+      }
+    }
+    try {
+      const entries = senderIdentity.listRoles().map(({ ref, role }) =>
+        [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
+      for (const [key, role] of entries) roles.set(key, role);
+      loggedParentRoleReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedParentRoleReadFailure) {
+        loggedParentRoleReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+      }
+    }
+    return roles;
+  };
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    roleForRef: (ref) => {
+      try {
+        return senderIdentity.roleForRef(ref);
+      } catch {
+        return readParentRoles().get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+      }
+    },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
     launchRecords,
@@ -1227,12 +1274,6 @@ export async function composeSidecar(
       daemonClient.setFeedGeneration(undefined);
     }
   });
-  let readDesignatedDirector: () => DirectorDesignation | null = () => null;
-  const senderIdentity = new SenderIdentityStore({
-    path: `${statePath}.sender-identity.sqlite`,
-    readDesignatedDirector: () => readDesignatedDirector(),
-    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
-  });
   const resolvePromptSender = (message: SessionPromptMessage, context: RouterHandlerContext): PromptSender | undefined =>
     senderIdentity.resolvePromptSender({
       isOperator: isLiveOperator(context),
@@ -1366,8 +1407,7 @@ export async function composeSidecar(
     bulkMoves,
     config,
     consumer,
-    senderIdentity,
-    readDesignatedDirector: () => readDesignatedDirector(),
+    readParentRoles,
     launchRecords,
     diagnostics,
     uplink,
@@ -1497,7 +1537,7 @@ export async function composeSidecar(
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
   const directorCopyCrews = configuredDirectorCopyCrews(config.sidecar, diagnostics);
-  const asks = operatorAskDisposition(`${statePath}.operator-asks`, askOrigin, configuredUplink !== undefined,
+  const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
@@ -2119,8 +2159,7 @@ function composedSpawnHandler(options: Readonly<{
   bulkMoves: BulkMoves | undefined;
   config: CairnConfig;
   consumer: FeedConsumer;
-  senderIdentity: SenderIdentityStore;
-  readDesignatedDirector: () => DirectorDesignation | null;
+  readParentRoles: () => ReadonlyMap<string, AgentRole>;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
@@ -2132,8 +2171,6 @@ function composedSpawnHandler(options: Readonly<{
   fenceReadinessClock?: MonotonicClock | undefined;
 }>) {
   options.reservations?.useLiveFleet(nodeId => options.consumer.liveFleetInventory(nodeId));
-  let loggedDirectorReadFailure = false;
-  let loggedParentRoleReadFailure = false;
   const uplink = options.uplink;
   const machineAuthority = options.machineAuthority;
   const isManagedKind = (kind: string) => kind === "claude" || kind === "codex" || kind === "muse";
@@ -2215,30 +2252,7 @@ function composedSpawnHandler(options: Readonly<{
       options.launchRecords.forget(nodeId, paneId);
     },
     parentRoster: () => {
-      const roles = new Map<string, AgentRole>();
-      try {
-        const director = options.readDesignatedDirector();
-        if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
-        loggedDirectorReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedDirectorReadFailure) {
-          loggedDirectorReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
-        }
-      }
-      try {
-        const entries = options.senderIdentity.listRoles().map(({ ref, role }) =>
-          [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
-        for (const [key, role] of entries) roles.set(key, role);
-        loggedParentRoleReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedParentRoleReadFailure) {
-          loggedParentRoleReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
-        }
-      }
+      const roles = options.readParentRoles();
       return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
         // Parent lookup uses the raw Herdr name instead of the row's display label.
         const agent = { ...message, nodeId, name: message.agentName ?? "" };
