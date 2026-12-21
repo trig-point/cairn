@@ -23,7 +23,7 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, OPERATOR_RULES
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
-import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runGatewayReview, runReviewPreparation, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { createCredentialDirectory, credentialOwnerRoot, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { linuxCredentialFilesystem, readFleetCredential, UnsupportedFleetCredentialFilesystem, withFleetCredentialDirectory } from "../src/fleet-credential-source.ts";
@@ -37,6 +37,19 @@ import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatReque
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
+
+/** A drain clock that jumps to each scheduled poll, reaching a drain deadline without waiting in real time. */
+function steppedDrainClock(): SeatDrainClock {
+  let elapsed = 0;
+  return {
+    now: () => elapsed,
+    schedule(delayMs, callback) {
+      elapsed += delayMs;
+      const pending = setImmediate(callback);
+      return () => clearImmediate(pending);
+    },
+  };
+}
 
 const fakeReview = { status: "reviewed", review: "VERDICT: SHIP", exitCode: 0, usage: null, providerFinishReason: "stop" } as const;
 
@@ -607,7 +620,8 @@ process.stdin.on("end", async () => {
   await context.test("drains a detached CLI worker or keeps its scratch unverified", async () => {
     const receipt = join(bin, "detached-ready");
     const readReceipt = () => JSON.parse(readFileSync(receipt, "utf8")) as { pid: number; cwd: string };
-    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture" }, phase => {
+    const drainClock = steppedDrainClock();
+    const result = await launch({ ...pin, kind: "sonnet", prompt: "detached fixture", drainClock }, phase => {
       if (phase === "launch" || !existsSync(receipt)) return rows;
       const worker = inspectReviewProcess(readReceipt().pid);
       return [...rows, ...(worker ? [{ ...worker, parent: "" }] : []),
@@ -618,6 +632,7 @@ process.stdin.on("end", async () => {
     try {
       assert.equal(worker?.live, true);
       assert.equal(result.unverifiedDrain, true);
+      assert.ok(drainClock.now() >= DRAIN_MS, "the drain deadline passed on the stepped clock");
       assert.equal(result.outcome.status, "harness_error");
       assert.equal(existsSync(ready.cwd), true);
     } finally {
