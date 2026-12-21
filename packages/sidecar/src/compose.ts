@@ -156,7 +156,7 @@ import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
-import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
   MemoryRevocationStore,
   RevocableMachineRegistry,
@@ -1002,7 +1002,7 @@ export async function composeSidecar(
   // The epoch is stamped into every questionId on the wire, so it is minted once for the process
   // here and nowhere else: a later rotation would refuse every answer already in flight.
   questionIdentityTracker.beginSession();
-  const { launchRecords, launchTarget } =
+  const { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches } =
     composeLaunchRecords(reservations, hostNodeId, machineRegistry, admittedGeneration);
   const machineNameFor = (nodeId: string): string | undefined => {
     const { admitted } = machineRegistry.snapshot;
@@ -1105,6 +1105,7 @@ export async function composeSidecar(
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
   const fleetReloadEffects: FleetReloadEffects = {
+    reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
@@ -1225,7 +1226,7 @@ export async function composeSidecar(
     // This reload IS the startup reconciliation: every secret the document still calls admitted but
     // the configured rows no longer name is moved to the revoked set by the commit, so a machine
     // removed while the sidecar was stopped is revoked before its first dial can be answered.
-    const initialLoad = await reloadFleet();
+    const initialLoad = await reloadFleet().catch((error: unknown) => ({ kind: "refused" as const, reason: String(error) }));
     if (initialLoad.kind === "refused") {
       // Loud at startup, unlike a later reload: there is no previous registry to keep, so a sidecar
       // that came up anyway would serve an empty fleet and look healthy doing it.
@@ -1484,6 +1485,8 @@ export async function composeSidecar(
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer }, config.sidecar.laneAutoClose);
+  const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
+    options.fenceReadinessClock, options.fenceReadinessTimer);
   const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
     leaseResumeWindowMs: config.lease.resumeWindowMilliseconds,
     paneSources,
@@ -1507,18 +1510,7 @@ export async function composeSidecar(
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
-    checkStartPane: async (nodeId, paneId) => {
-      const read = machineAuthority.dispatch(nodeId, {
-        sessionKey: { nodeId, sessionId: "pane.occupancy" }, ownerId: "pane.occupancy", epoch: 0,
-      }, "pane.occupancy", { paneId },
-      { deadline: Deadline.after(config.input.deliveryTimeoutMilliseconds, monotonicNowMs), mutation: false });
-      if (read.kind === "refused") return "unknown";
-      const { settlement } = await read.settled;
-      if (settlement.outcome === "ok") return startPaneStatus(settlement.result.status);
-      if (settlement.outcome === "refused" && typeof settlement.reason === "object"
-        && settlement.reason !== null && "code" in settlement.reason && settlement.reason.code === "not-found") return "missing";
-      return "unknown";
-    },
+    checkStartPane,
     answerHandler,
     directoryListingPort,
     directoryResolverPort,
@@ -1741,7 +1733,8 @@ export async function composeSidecar(
   }
 
   void hostPushChecks.refresh();
-  const recoverLaneReservations = () => { void recoverReservations().catch(diagnostics); };
+  const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
+  const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
@@ -2107,7 +2100,9 @@ async function composeLaneReservations(options: Readonly<{
 }
 
 function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,
-  launchGeneration: (nodeId: string) => number | undefined) {
+  admittedGeneration: (nodeId: string) => number | undefined) {
+  let ready = false;
+  const launchGeneration = (nodeId: string) => ready ? admittedGeneration(nodeId) : undefined;
   reservations?.useLaunchGeneration(launchGeneration);
   const launchRecords = new LaunchRecordStore(reservations === undefined ? undefined : (nodeId, ...agent) => {
     const generation = launchGeneration(nodeId);
@@ -2119,7 +2114,13 @@ function composeLaunchRecords(reservations: LaneReservations | undefined, hostNo
     const management = role === "director" || role === "orchestrator";
     return generation === undefined ? (management ? null : undefined) : { nodeId, generation, management };
   };
-  return { launchRecords, launchTarget };
+  const reconcileRegistryLaunches = () => {
+    ready = false;
+    const generations = registry.admittedGenerations();
+    reservations?.launches.transaction(() => reservations.launches.reconcile(nodeId => generations.get(nodeId)));
+    ready = true;
+  };
+  return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
 }
 
 export function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
@@ -2152,6 +2153,59 @@ export function composeRestartLaunches(reservations: LaneReservations | undefine
           ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
       };
     },
+  };
+}
+
+function composeLaunchRecovery(reservations: LaneReservations | undefined, consumer: FeedConsumer, registry: RevocableMachineRegistry,
+  generationFor: (nodeId: string) => number | undefined, checkStartPane: ReturnType<typeof composeStartPaneCheck>, acceptingUsage: () => boolean) {
+  let reconciling = false;
+  return async () => {
+    if (reservations === undefined || reconciling || !acceptingUsage()) return;
+    reconciling = true;
+    try {
+      for (const nodeId of registry.admittedGenerations().keys()) {
+        const inventory = consumer.liveFleetInventory(nodeId);
+        if (inventory === undefined || inventory === "stale") continue;
+        for (const launch of reservations.withLaunchStore(false, launches => launches.held(nodeId)) ?? []) {
+          if ((launch.phase !== "live" && launch.phase !== "ended") || launch.paneId === null
+            || generationFor(nodeId) !== launch.generation || inventory.agents.some(agent => agent.paneId === launch.paneId)) continue;
+          if (await checkStartPane(nodeId, launch.paneId, launch.phase === "ended", launch.generation) === "missing"
+            && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+            reservations.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
+          }
+        }
+      }
+    } finally { reconciling = false; }
+  };
+}
+
+function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFor: (nodeId: string) => number | undefined, budget: number,
+  clock = monotonicNowMs, timer: FenceReadinessTimer = (callback, delayMs) => {
+    const timeout = setTimeout(callback, delayMs);
+    return () => clearTimeout(timeout);
+  },
+) {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number): Promise<"live" | "missing" | "unknown"> => {
+    if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
+    const deadline = Deadline.after(budget, clock);
+    const readPane = async () => {
+      const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
+      if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;
+      const read = authority.dispatch(nodeId, { sessionKey: { nodeId, sessionId: "pane.occupancy" }, ownerId: "pane.occupancy", epoch: 0 },
+        "pane.occupancy", { paneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return "unknown" as const;
+      const { settlement } = await read.settled;
+      if (!authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)
+        || (generation !== undefined && generationFor(nodeId) !== generation)) return "unknown" as const;
+      if (settlement.outcome === "ok") return startPaneStatus(settlement.result.status);
+      return settlement.outcome === "refused" && typeof settlement.reason === "object" && settlement.reason !== null
+        && "code" in settlement.reason && settlement.reason.code === "not-found" ? "missing" as const : "unknown" as const;
+    };
+    if (!fence) return await readPane();
+    // An empty pane can still have a start waiting for the daemon.
+    authority.flushUnresolvedMutations(nodeId);
+    return await withCurrentFenceReadiness<ReturnType<typeof readPane> | "unknown">({ authority, nodeId, deadline, timer,
+      runReady: readPane, onTimedOut: () => "unknown", onWaitRejected: () => "unknown" });
   };
 }
 
