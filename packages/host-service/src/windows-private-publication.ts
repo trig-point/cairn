@@ -275,7 +275,7 @@ ${WINDOWS_SECURITY_DESCRIPTOR_TYPE}
 '@
 ${VERIFY_DESCRIPTOR}`;
 
-const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false) {
+const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false, $administratorsOwner = $false) {
   try { $handle = [CairnPrivateFile]::OpenData($path) }
   catch {
     $native = $_.Exception.GetBaseException()
@@ -285,7 +285,7 @@ const SNAPSHOT_FILE = `function Read-PublicationFile($path, $capture = $false) {
   try {
     $info = [CairnNativeFileApi]::Information($handle)
     $identity = [CairnPrivateFile]::Identity($handle)
-    $strict = Assert-PrivateDescriptor $path $false $false $handle $true
+    $strict = Assert-PrivateDescriptor $path $false $false $handle $true $administratorsOwner
     $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
     $result = @{identity=$identity;strict=$strict;links=$info.Links}
     try {
@@ -349,10 +349,13 @@ function identityFrom(answer: FileAnswer): string {
   return answer.identity;
 }
 
-async function readPublicationFile(path: string, runner: WindowsPrivatePublicationProcess, capture = false): Promise<(FileReading & { bytes?: Buffer }) | null> {
+/** A `baseline` read comes before a write, so it accepts an Administrators owner when this process is elevated (CAI-6340). */
+async function readPublicationFile(path: string, runner: WindowsPrivatePublicationProcess, capture = false, baseline = false): Promise<(FileReading & { bytes?: Buffer }) | null> {
+  const elevation = baseline ? `$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
+` : "";
   const answer = await privateFileCommand(`${READ_TYPES}
-$path = ${quote(path)}
-$reading = Read-PublicationFile $path ${capture ? "$true" : "$false"}
+${elevation}$path = ${quote(path)}
+$reading = Read-PublicationFile $path ${capture ? "$true" : "$false"}${baseline ? " $elevated" : ""}
 if ($null -eq $reading) { $reading = @{status='absent'} } else { $reading.status = 'secured' }
 [Console]::Out.WriteLine('${RESULT_MARKER}' + (ConvertTo-Json $reading -Compress))`, runner);
   if (answer.status === "absent") return null;
@@ -561,7 +564,7 @@ export function createWindowsConfigWriteOperations(requested: WindowsPrivatePubl
         stillOwned: () => owned.get(source) === staged,
         publication: {
           ...(baseline === undefined ? {} : { baseline }),
-          snapshot: () => readPublicationFile(destination, runner).catch((error: unknown) => {
+          snapshot: () => readPublicationFile(destination, runner, false, true).catch((error: unknown) => {
             throw new NativeMoveError("confirmed-refused", "check baseline", errorMessage(error),
               error instanceof NativeMoveError ? error.nativeCode : undefined, { cause: error });
           }),
@@ -614,7 +617,7 @@ try {
     commitReplacing: (temporary, target, baseline) => commit(temporary, target, baseline),
     async readSnapshot(path, decode) {
       try {
-        const current = await readPublicationFile(resolve(path), runner, true);
+        const current = await readPublicationFile(resolve(path), runner, true, true);
         if (current === null) return { baseline: null, text: undefined, links: 0 };
         if (current.bytes === undefined) throw new Error("Private file bytes missing");
         const { identity, digest, links } = current;

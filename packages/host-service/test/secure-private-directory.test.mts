@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
@@ -90,4 +91,22 @@ void test("a standalone private write starts the System32 Windows PowerShell and
   await createWindowsConfigWriteOperations(undefined, {}, true).writeNewFile(join(root, "key.tmp"), "key");
   process.env.Path = path;
   assert.equal(await readFile(join(root, "key.tmp"), "utf8"), "key");
+}));
+
+void test("a read of the current file before a write passes this process's elevation, and a readback of a published file never does", async () => withRoot(async (root) => {
+  const scripts: string[] = [];
+  const bytes = Buffer.from("text", "utf8");
+  const frame = { status: "secured", identity: "1:2:3", links: 1, strict: true, bytes: bytes.toString("base64"), digest: createHash("sha256").update(bytes).digest("hex") };
+  const runner = (argumentsList: readonly string[]) => {
+    scripts.push(readFileSync(argumentsList.at(-1)!, "utf8").replace(/^\uFEFF/u, ""));
+    return Promise.resolve({ exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify(frame)}\n`, stderr: "" });
+  };
+  const operations = createWindowsConfigWriteOperations(runner);
+  await operations.readSnapshot!(join(root, "config.json"), (text) => text.toString("utf8"));
+  await operations.inspectPublishedFile!(join(root, "config.json"), { identity: frame.identity, digest: frame.digest }).catch(() => undefined);
+  const [snapshot, readback] = scripts;
+  assert.ok(snapshot!.includes("$elevated = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+  assert.ok(snapshot!.includes("$reading = Read-PublicationFile $path $true $elevated\n"), "the pre-write read passes this process's elevation");
+  assert.ok(readback!.includes("$reading = Read-PublicationFile $path $false\n"), "the readback of a published file takes no elevation");
+  assert.ok(!readback!.includes("IsInRole"));
 }));
