@@ -1,14 +1,13 @@
 import {randomUUID} from "node:crypto";
 
 import type {TermId, TopicId} from "./identity.ts";
+import type {SubjectLevel} from "./subject-level.ts";
 
 declare const SOURCE_ID_BRAND: unique symbol;
 
 export type SourceId = string & {readonly [SOURCE_ID_BRAND]: "source-id"};
 
 export type ObservationAxis = "follow" | "apply";
-
-export type SubjectLevel = "new" | "encountered" | "follows" | "fluent";
 
 export type TermFamiliarity = "unknown" | "known";
 

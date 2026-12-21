@@ -24,10 +24,10 @@ import {
   type ReliabilityWeight,
   type SourceId,
   type SourceKind,
-  type SubjectLevel,
   type TermFamiliarity,
   type TermObservationSubject,
 } from "./observation.ts";
+import {compareSubjectLevels, isSubjectLevel, type SubjectLevel} from "./subject-level.ts";
 import {appendSynced, syncLog} from "./synced-append.ts";
 import {
   assertExactFields,
@@ -202,14 +202,6 @@ interface MutableObservationState {
   readonly tombstones: SourceTombstonedEvent[];
 }
 
-export const SUBJECT_LEVEL_ORDER = Object.freeze({
-  new: 0,
-  encountered: 1,
-  follows: 2,
-  fluent: 3,
-} as const satisfies Record<SubjectLevel, number>);
-
-const SUBJECT_LEVELS = new Set<SubjectLevel>(["new", "encountered", "follows", "fluent"]);
 const TERM_FAMILIARITIES = new Set<TermFamiliarity>(["unknown", "known"]);
 const SOURCE_KINDS = new Set<SourceKind>(["live", "authored-artifact", "self-report", "mined"]);
 const OBSERVABLE_EVENTS: Readonly<Record<ObservableEvent, true>> = Object.freeze({
@@ -382,9 +374,7 @@ function parseSubject(value: unknown): ObservationSubject {
 }
 
 function parseSubjectLevel(value: unknown): SubjectLevel {
-  if (typeof value === "string" && SUBJECT_LEVELS.has(value as SubjectLevel)) {
-    return value as SubjectLevel;
-  }
+  if (isSubjectLevel(value)) return value;
   throw new ContractValidationError("invalid observation", [
     validationIssue("invalid-subject-level", `subject level ${String(value)} is not allowed`, "observedLevel"),
   ]);
@@ -433,7 +423,7 @@ function assertSubjectLevelCap(
   calibrationEra: boolean,
 ): void {
   const cap = subjectLevelCap(event, calibrationEra);
-  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[cap.maximumLevel]) return;
+  if (compareSubjectLevels(level, cap.maximumLevel) <= 0) return;
   const capScope = cap.loweredByCalibration ? " in a calibration-era observation" : "";
   throw new ContractValidationError("invalid observation", [
     validationIssue(

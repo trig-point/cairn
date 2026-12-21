@@ -32,7 +32,7 @@ against drift risk, and there is no read-speed problem here to buy, so storing t
 only a way to be wrong. Calibration exit is stored because it is a fact, an attestation or a
 demonstrated quiz floor, with no rule behind it to revise.
 
-Source tombstones and an explicit request to exclude calibration-era observations remove evidence from
+Source tombstones and the exclusion of calibration-era observations remove evidence from
 the fold while leaving the records readable. A fold revision or evidence retraction is not a new
 observation claiming that the subject regressed.
 
@@ -61,7 +61,8 @@ observation claiming that the subject regressed.
 The read path SHALL consult the stored forward-only calibration control for the target topic before
 folding observations. An `uncalibrated` topic MUST return `NO_DATA` for an ordinary read, even when its
 observation log contains records. A `calibrated` topic MAY use only eligible observations, excluding
-records stamped `calibrationEra: true` unless an explicit diagnostic read requests them.
+records stamped `calibrationEra: true`. A diagnostic read that includes those records is deferred until
+a consumer needs one.
 A calibrated topic whose exit observation is absent from an intact log SHALL return `NO_DATA`
 with reason `exit-observation-missing`. This applies to both attestation and placement-floor exits
 and is distinct from the uncalibrated-topic reason.
@@ -87,7 +88,7 @@ retroactive exception to let attestation reach `fluent`.
 - **THEN** the read returns `NO_DATA` with reason `exit-observation-missing`
 
 #### Scenario: A calibrated read excludes calibration-era records
-- **WHEN** a caller reads a calibrated topic without an explicit diagnostic request
+- **WHEN** a caller reads a calibrated topic
 - **THEN** the fold excludes observations stamped `calibrationEra: true`
 - **AND** it considers post-calibration observations, including the ordered exit observation
 
@@ -172,6 +173,21 @@ A read SHALL return the derived level, a confidence reflecting how well measured
 retrievability reflecting how long since the last evidence, and whether the evidence conflicts. A
 consumer MUST be able to act on each without inferring it from the others.
 
+A subject read is one of three results, told apart by its `status`: `measured`, `conflict` or `no-data`.
+Every result carries the fold version and echoes the requested subject and axis. A measured result
+returns as `evidence` exactly the observations its level rests on, in log order; an inherited result
+returns the topic's.
+
+Retrievability is computed from the newest date among those observations, and a lowering that the level
+rests on counts. Age is a whole number of UTC calendar days, and a date in the future has age 0. The
+score halves every 30 days, and retrievability is low at an age of 30 days or more. Both values are named
+constants to be re-checked on the first real observations.
+
+#### Scenario: Retrievability turns low at thirty days
+- **WHEN** the newest supporting observation is 29 days old on one read and 30 days old on the next
+- **THEN** retrievability is not low on the first read and is low on the second
+- **AND** both reads return the same level
+
 #### Scenario: Old but well measured
 - **WHEN** a subject has several agreeing observations, all long past
 - **THEN** retrievability is low and confidence is high
@@ -184,13 +200,19 @@ consumer MUST be able to act on each without inferring it from the others.
 Confidence MUST be a function of the reliability weights of the contributing observations, not of
 their count. A subject whose only evidence is weak MUST NOT read as confidently held.
 
+One observation supports a confidence set by its source: mined 0.25, self-report 0.50, authored artifact
+0.75, live 1.00. A read's confidence is the strongest support among the observations its level rests on,
+so a stronger observation of a lower level adds nothing. When the level rests on a lowering, the lowering
+is one of those observations and evidence before it is not. `fluent` from unprompted reasoning takes the
+weaker support of its strongest pair of distinct contexts.
+
 Reliability weights contribute to confidence only. They MUST NOT become promotion currency, a level
 threshold, or an accumulator.
 
 The estimate SHALL define one named **confidence floor**, a threshold on a read's confidence, and this
 is the only place it is defined; every consumer that refers to the floor or to low confidence refers to
-this one. A confidence at or above the floor meets it; a confidence below it does not. Its scale and
-value are left to task 2.2. The floor MUST NOT change the derived level: a read below the floor still
+this one. A confidence at or above the floor meets it; a confidence below it does not. Confidence runs
+from 0 to 1 and the floor is 0.50. The floor MUST NOT change the derived level: a read below the floor still
 returns its level, confidence, retrievability and conflict, and it is not `NO_DATA`. A read that rests
 on an eligible `attested` observation or on `level-lowered` MUST NOT be below
 the floor.
@@ -211,6 +233,10 @@ source a later task adds.
 #### Scenario: Bulk weak evidence does not become strong
 - **WHEN** many weak observations agree on one subject
 - **THEN** confidence stays below what a single high-reliability observation would produce
+
+#### Scenario: Strong evidence of a lower level does not lend confidence
+- **WHEN** a live observation demonstrates `encountered` and a mined one demonstrates `fluent`
+- **THEN** the read is `fluent` with confidence 0.25
 
 #### Scenario: Equality meets the floor
 - **WHEN** a read's confidence equals the confidence floor
@@ -237,7 +263,9 @@ source a later task adds.
 When confirmed observations for the same subject and axis contain incompatible claims, the derivation
 MUST report the conflict and lower confidence. It MUST expose the competing values and MUST NOT pick
 the higher reading or the lower one. The conflict variant MUST group each competing reading with its
-own supporting evidence. It MUST NOT contain a selected reading or a winner field. Different
+own supporting evidence. It MUST NOT contain a selected reading or a winner field, and a subject
+conflict carries no level. A familiarity conflict's confidence is the strongest support on its weaker
+side minus a penalty of 0.25, never below 0. No V1 event produces a subject conflict. Different
 `SubjectLevel` floors are not automatically a conflict: a higher floor includes the lower floor because
 each observation records a floor. A conflict remains a conflict rather than becoming a level move.
 `NO_DATA` MUST remain distinguishable from both a measured level and a conflict.
@@ -270,7 +298,10 @@ in force for the term at its position in the log,
 including a level inherited from its topic. While the resulting level is below the topic's,
 the read uses the term's level and evidence. Eligible term evidence later in log order can raise
 that level. Inheritance resumes under the higher-of rule when the term reaches or exceeds
-the topic's level, or the topic falls to or below the term's level. If a tombstone retracts the
+the topic's level, or the topic falls to or below the term's level. A lowering at or above the level in
+force changes no level and does not hold the term below a later topic rise. A lowering supplies no
+floor, so when the topic falls below a lowered term that has no own floor, the term follows its topic
+down. If a tombstone retracts the
 lowering, recompute from the remaining events and apply the higher-of rule unless another eligible
 lowering still keeps the term below its topic.
 
@@ -278,6 +309,16 @@ lowering still keeps the term below its topic.
 - **WHEN** a term inherits `fluent` and a confirmed `level-lowered` sets its ceiling to `follows`
 - **THEN** it reads the lowered level, `follows`
 - **AND** eligible evidence later in log order that raises the term to `fluent` restores the usual inheritance rule
+
+#### Scenario: The topic falls to a lowered term's level and rises again
+- **WHEN** a term lowered to `follows` sees its topic fall to `follows` and later rise to `fluent`
+- **THEN** it reads its own `follows` while the two are level
+- **AND** it inherits `fluent` after the rise
+
+#### Scenario: The topic falls below a lowered term with no own floor
+- **WHEN** a term with no own floor is lowered from an inherited `fluent` to `follows` and its topic then
+  falls to `encountered`
+- **THEN** the term reads `encountered`, marked inherited
 
 #### Scenario: A tombstone retracts a term lowering
 - **WHEN** the only lowering keeping a term below its topic is tombstoned
@@ -289,7 +330,8 @@ eligible subject-level observations, and term-familiarity observations never sup
 neither the topic nor the term has an eligible level, the result is `NO_DATA`.
 
 A result supplied by the topic MUST be marked inherited and carries the topic's confidence,
-retrievability and conflict, so a conflict in the topic's read propagates to the term. A result
+retrievability and conflict. When the topic's read is a conflict, a term whose own evidence determines a
+level reads its own result, and any other term inherits the conflict, marked inherited. A result
 supplied by the term's own floor carries the fields of the term's own evidence. When the two levels
 tie, the direct evidence supplies the fields and the result is not marked inherited.
 
@@ -415,6 +457,17 @@ from a containing topic" as a `NO_DATA` state distinguishable by type from every
 subject, which is different from a confirmed observation that demonstrates `new`. An inherited level is
 neither: it is marked inherited, so a consumer can tell it apart from the term's own measured level and
 from `NO_DATA`. Silence MUST NOT be read as ignorance.
+
+`NO_DATA` carries the first reason that applies, in this order: `inactive-term-in-topic` (the term is not
+an active member of the topic, including one tombstoned after it was observed), `uncalibrated-topic`,
+`exit-observation-missing`, and, for a familiarity lookup only, `no-eligible-evidence`. A topic or term
+id that identity does not hold, an invalid read time, and an axis other than `follow` are errors, not
+`NO_DATA`.
+
+#### Scenario: A tombstoned term-in-topic
+- **WHEN** a consumer reads a term-in-topic that identity tombstoned after it was observed
+- **THEN** the result is `NO_DATA` with reason `inactive-term-in-topic`
+- **AND** its observations remain in the log
 
 #### Scenario: Unmeasured subject
 - **WHEN** a consumer reads a subject with no eligible observations and no inherited level
