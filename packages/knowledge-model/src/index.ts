@@ -52,10 +52,12 @@ export {
   mintSourceId,
   SOURCE_EVENT_RELIABILITY,
   SOURCE_RELIABILITY_WEIGHTS,
+  type ContextKind,
   type ObservableEvent,
   type Observation,
   type ObservationAxis,
   type ObservationClaim,
+  type ObservationContext,
   type ObservationSubject,
   type ReliabilityWeight,
   type SourceEventReliability,
@@ -72,6 +74,7 @@ export {
 } from "./observation.ts";
 
 export {
+  AttestationBeforeCalibrationControlError,
   foldObservationEvents,
   JsonLinesObservationStore,
   MAX_OBSERVATION_EVENT_BYTES,

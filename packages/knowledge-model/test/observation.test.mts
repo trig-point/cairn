@@ -26,6 +26,7 @@ function topicClaim(overrides: Partial<Record<string, unknown>> = {}): Record<st
     evidence: "Answered the placement question correctly.",
     sourceKind: "live",
     date: "2026-08-25",
+    context: {kind: "conversation-session", reference: "session 2026-08-25 morning"},
     ...overrides,
   };
 }
@@ -38,6 +39,12 @@ function persistedObservation(overrides: Partial<Record<string, unknown>> = {}):
     calibrationEra: true,
     ...overrides,
   };
+}
+
+function withoutField(claim: Record<string, unknown>, field: string): Record<string, unknown> {
+  const copy = {...claim};
+  delete copy[field];
+  return copy;
 }
 
 function assertValidationCode(action: () => unknown, expectedCode: string): void {
@@ -55,49 +62,55 @@ void test("mints opaque source ids that survive serialization", () => {
   assert.equal(isSourceId("source-one"), false);
 });
 
-void test("defines one total reliability table with five supported pairs", () => {
-  const tableEntries = Object.values(SOURCE_EVENT_RELIABILITY)
-    .flatMap((eventTable) => Object.values(eventTable));
-  const supportedEntries = tableEntries.filter((entry) => entry.status === "supported");
-  const unsupportedEntries = tableEntries.filter((entry) => entry.status === "unsupported");
-
-  assert.equal(tableEntries.length, 16);
-  assert.equal(supportedEntries.length, 5);
-  assert.equal(unsupportedEntries.length, 11);
-  assert.ok(SOURCE_RELIABILITY_WEIGHTS.live > SOURCE_RELIABILITY_WEIGHTS["authored-artifact"]);
-  assert.ok(SOURCE_RELIABILITY_WEIGHTS["authored-artifact"] > SOURCE_RELIABILITY_WEIGHTS["self-report"]);
-  assert.ok(SOURCE_RELIABILITY_WEIGHTS["self-report"] > SOURCE_RELIABILITY_WEIGHTS.mined);
-});
-
-void test("the source and event reliability tables hold exactly the hand-listed pairs", () => {
-  const selfReportReason = "self-report has no V1 writer and no event defined to produce it.";
-  const minedReason = "mined has no V1 writer and no event defined to produce it.";
+void test("the source and event reliability table holds exactly the 28 hand-listed cells, 8 supported and 20 unsupported", () => {
+  const selfReportReason = "No V1 writer or event path is defined for this self-report pair.";
+  const minedReason = "mined has no V1 writer or event path.";
   const expectedEventReliability = {
     live: {
       "answered-question": {status: "supported", reliabilityWeight: 4},
       "corrected-model": {status: "supported", reliabilityWeight: 4},
       "asked-term-meaning": {status: "supported", reliabilityWeight: 4},
       "authored-artifact": {status: "supported", reliabilityWeight: 4},
+      attested: {status: "unsupported", reason: "No live-source producer is defined for an attestation."},
+      "unprompted-reasoning": {status: "supported", reliabilityWeight: 4},
+      "prompted-elaboration": {status: "supported", reliabilityWeight: 4},
     },
     "authored-artifact": {
       "answered-question": {status: "unsupported", reason: "An artifact cannot answer a question."},
       "corrected-model": {status: "unsupported", reason: "An artifact cannot correct a model."},
       "asked-term-meaning": {status: "unsupported", reason: "An artifact cannot ask what a term means."},
       "authored-artifact": {status: "supported", reliabilityWeight: 3},
+      attested: {status: "unsupported", reason: "An artifact cannot attest a level."},
+      "unprompted-reasoning": {
+        status: "unsupported",
+        reason: "An artifact cannot perform the operator's reasoning act.",
+      },
+      "prompted-elaboration": {
+        status: "unsupported",
+        reason: "An artifact cannot provide the operator's prompted elaboration.",
+      },
     },
     "self-report": {
       "answered-question": {status: "unsupported", reason: selfReportReason},
       "corrected-model": {status: "unsupported", reason: selfReportReason},
       "asked-term-meaning": {status: "unsupported", reason: selfReportReason},
       "authored-artifact": {status: "unsupported", reason: selfReportReason},
+      attested: {status: "supported", reliabilityWeight: 2},
+      "unprompted-reasoning": {status: "unsupported", reason: selfReportReason},
+      "prompted-elaboration": {status: "unsupported", reason: selfReportReason},
     },
     mined: {
       "answered-question": {status: "unsupported", reason: minedReason},
       "corrected-model": {status: "unsupported", reason: minedReason},
       "asked-term-meaning": {status: "unsupported", reason: minedReason},
       "authored-artifact": {status: "unsupported", reason: minedReason},
+      attested: {status: "unsupported", reason: minedReason},
+      "unprompted-reasoning": {status: "unsupported", reason: minedReason},
+      "prompted-elaboration": {status: "unsupported", reason: minedReason},
     },
   };
+  const tableEntries = Object.values(SOURCE_EVENT_RELIABILITY)
+    .flatMap((eventTable) => Object.values(eventTable));
 
   assert.deepEqual(SOURCE_RELIABILITY_WEIGHTS, {live: 4, "authored-artifact": 3, "self-report": 2, mined: 1});
   assert.deepEqual(Object.keys(SOURCE_EVENT_RELIABILITY).sort(), Object.keys(expectedEventReliability).sort());
@@ -105,6 +118,99 @@ void test("the source and event reliability tables hold exactly the hand-listed 
     const actualEvents = SOURCE_EVENT_RELIABILITY[source as keyof typeof SOURCE_EVENT_RELIABILITY];
     assert.deepEqual(Object.keys(actualEvents).sort(), Object.keys(events).sort(), source);
     assert.deepEqual(actualEvents, events, source);
+  }
+  assert.equal(tableEntries.length, 28);
+  assert.equal(tableEntries.filter((entry) => entry.status === "supported").length, 8);
+  assert.equal(tableEntries.filter((entry) => entry.status === "unsupported").length, 20);
+});
+
+void test("parses each of the seven observable events with an allowed source kind", () => {
+  const termSubject = {kind: "term-in-topic", termId: mintTermId(), topicId: mintTopicId()};
+  const validClaims = [
+    topicClaim({event: "answered-question", observedLevel: "encountered"}),
+    topicClaim({event: "corrected-model", observedLevel: "follows"}),
+    topicClaim({event: "asked-term-meaning", subject: termSubject, observedLevel: "unknown"}),
+    topicClaim({event: "authored-artifact", sourceKind: "authored-artifact", observedLevel: "follows"}),
+    topicClaim({event: "attested", sourceKind: "self-report", observedLevel: "follows"}),
+    topicClaim({event: "unprompted-reasoning", observedLevel: "follows"}),
+    topicClaim({event: "prompted-elaboration", observedLevel: "follows"}),
+  ];
+
+  assert.deepEqual(validClaims.map((claim) => claim.event), [
+    "answered-question",
+    "corrected-model",
+    "asked-term-meaning",
+    "authored-artifact",
+    "attested",
+    "unprompted-reasoning",
+    "prompted-elaboration",
+  ]);
+  for (const claim of validClaims) assert.deepEqual(parseObservationClaim(claim), claim);
+});
+
+const contextRefusals = [
+  {name: "is missing", claim: () => withoutField(topicClaim(), "context"), code: "missing-event-field"},
+  {name: "is not an object", claim: () => topicClaim({context: "session"}), code: "invalid-context"},
+  {
+    name: "has no kind",
+    claim: () => topicClaim({context: {reference: "session one"}}),
+    code: "missing-event-field",
+  },
+  {
+    name: "has no reference",
+    claim: () => topicClaim({context: {kind: "meeting"}}),
+    code: "missing-event-field",
+  },
+  {
+    name: "names an unknown kind",
+    claim: () => topicClaim({context: {kind: "chat-thread", reference: "thread one"}}),
+    code: "invalid-context-kind",
+  },
+  {
+    name: "names an inherited key as its kind",
+    claim: () => topicClaim({context: {kind: "toString", reference: "thread one"}}),
+    code: "invalid-context-kind",
+  },
+  {
+    name: "carries an extra field",
+    claim: () => topicClaim({context: {kind: "meeting", reference: "standup", minted: true}}),
+    code: "unknown-event-field",
+  },
+  {
+    name: "has a whitespace-only reference",
+    claim: () => topicClaim({context: {kind: "document", reference: "  \t "}}),
+    code: "empty-string",
+  },
+  {
+    name: "has a reference with surrounding whitespace",
+    claim: () => topicClaim({context: {kind: "document", reference: " design notes "}}),
+    code: "untrimmed-context-reference",
+  },
+];
+
+for (const refusal of contextRefusals) {
+  void test(`refuses a claim whose context ${refusal.name}`, () => {
+    assertValidationCode(() => parseObservationClaim(refusal.claim()), refusal.code);
+  });
+}
+
+void test("parses each of the six context kinds into a fresh frozen context", () => {
+  const contextKinds = [
+    "conversation-session",
+    "pull-request",
+    "tracker-issue",
+    "meeting",
+    "document",
+    "calibration-run",
+  ];
+
+  for (const kind of contextKinds) {
+    const suppliedContext = {kind, reference: `${kind} reference`};
+    const parsedContext = parseObservationClaim(topicClaim({context: suppliedContext})).context;
+
+    assert.deepEqual(parsedContext, suppliedContext);
+    assert.notEqual(parsedContext, suppliedContext);
+    assert.equal(Object.isFrozen(parsedContext), true);
   }
 });
 
@@ -196,6 +302,106 @@ void test("allows non-calibration authorship to demonstrate fluent", () => {
   );
 });
 
+const subjectLevelCapCases = [
+  {event: "unprompted-reasoning", sourceKind: "live", level: "follows", calibrationEra: false, accepted: true},
+  {event: "unprompted-reasoning", sourceKind: "live", level: "follows", calibrationEra: true, accepted: true},
+  {event: "unprompted-reasoning", sourceKind: "live", level: "fluent", calibrationEra: false, accepted: false},
+  {event: "unprompted-reasoning", sourceKind: "live", level: "fluent", calibrationEra: true, accepted: false},
+  {event: "prompted-elaboration", sourceKind: "live", level: "follows", calibrationEra: false, accepted: true},
+  {event: "prompted-elaboration", sourceKind: "live", level: "follows", calibrationEra: true, accepted: true},
+  {event: "prompted-elaboration", sourceKind: "live", level: "fluent", calibrationEra: false, accepted: false},
+  {event: "prompted-elaboration", sourceKind: "live", level: "fluent", calibrationEra: true, accepted: false},
+  {event: "attested", sourceKind: "self-report", level: "fluent", calibrationEra: false, accepted: true},
+  {event: "attested", sourceKind: "self-report", level: "fluent", calibrationEra: true, accepted: false},
+  {
+    event: "authored-artifact",
+    sourceKind: "authored-artifact",
+    level: "fluent",
+    calibrationEra: false,
+    accepted: true,
+  },
+  {
+    event: "authored-artifact",
+    sourceKind: "authored-artifact",
+    level: "fluent",
+    calibrationEra: true,
+    accepted: false,
+  },
+] as const;
+const sourceWeights = {live: 4, "authored-artifact": 3, "self-report": 2} as const;
+
+void test("caps each event's stored level by calibration era", () => {
+  for (const capCase of subjectLevelCapCases) {
+    const stored = persistedObservation({
+      event: capCase.event,
+      sourceKind: capCase.sourceKind,
+      observedLevel: capCase.level,
+      reliabilityWeight: sourceWeights[capCase.sourceKind],
+      calibrationEra: capCase.calibrationEra,
+    });
+    const label = JSON.stringify(capCase);
+    if (capCase.accepted) {
+      const parsed = parseObservation(stored);
+      assert.equal(parsed.observedLevel, capCase.level, label);
+      assert.equal(parsed.reliabilityWeight, sourceWeights[capCase.sourceKind], label);
+    } else {
+      assertValidationCode(() => parseObservation(stored), "observed-level-exceeds-event-cap");
+    }
+  }
+});
+
+void test("names calibration in a cap refusal only when calibration lowered the cap", () => {
+  const capMessage = (overrides: Partial<Record<string, unknown>>): string => {
+    try {
+      parseObservation(persistedObservation({observedLevel: "fluent", ...overrides}));
+    } catch (error: unknown) {
+      if (error instanceof ContractValidationError) return error.issues[0]?.message ?? "";
+    }
+    assert.fail("expected a cap refusal");
+  };
+
+  assert.equal(
+    capMessage({event: "unprompted-reasoning", calibrationEra: false}),
+    "unprompted-reasoning can demonstrate at most follows, not fluent",
+  );
+  assert.equal(
+    capMessage({event: "attested", sourceKind: "self-report", reliabilityWeight: 2, calibrationEra: true}),
+    "attested can demonstrate at most follows in a calibration-era observation, not fluent",
+  );
+});
+
+for (const attestationSource of [
+  {sourceKind: "live", reason: "No live-source producer is defined for an attestation."},
+  {sourceKind: "authored-artifact", reason: "An artifact cannot attest a level."},
+  {sourceKind: "mined", reason: "mined has no V1 writer or event path."},
+]) {
+  void test(`refuses a ${attestationSource.sourceKind} attestation with the spec reason`, () => {
+    assert.throws(
+      () => parseObservationClaim(topicClaim({
+        event: "attested",
+        sourceKind: attestationSource.sourceKind,
+        observedLevel: "follows",
+      })),
+      (error: unknown) => error instanceof UnsupportedObservationCombinationError
+        && error.sourceKind === attestationSource.sourceKind
+        && error.event === "attested"
+        && error.reason === attestationSource.reason,
+    );
+  });
+}
+
+void test("refuses known term familiarity on a term-in-topic attestation", () => {
+  assertValidationCode(
+    () => parseObservationClaim(topicClaim({
+      subject: {kind: "term-in-topic", termId: mintTermId(), topicId: mintTopicId()},
+      event: "attested",
+      sourceKind: "self-report",
+      observedLevel: "known",
+    })),
+    "invalid-subject-level",
+  );
+});
+
 void test("rejects unsupported source and event pairs with the table reason", () => {
   assert.throws(
     () => parseObservationClaim(topicClaim({sourceKind: "authored-artifact"})),
@@ -214,6 +420,7 @@ for (const field of [
   "evidence",
   "sourceKind",
   "date",
+  "context",
 ]) {
   void test(`requires claimable field ${field}`, () => {
     const claim = topicClaim();
@@ -225,6 +432,10 @@ for (const field of [
 void test("rejects the unpopulated apply axis", () => {
   assertValidationCode(
     () => parseObservationClaim(topicClaim({axis: "apply"})),
+    "unsupported-axis",
+  );
+  assertValidationCode(
+    () => parseObservationClaim(topicClaim({axis: "apply", event: "unprompted-reasoning", observedLevel: "follows"})),
     "unsupported-axis",
   );
 });
