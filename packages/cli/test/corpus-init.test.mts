@@ -43,6 +43,7 @@ import { treeBytes } from "./host-install-fixture.mts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
 import { sandbox, uninstall, put } from "./support/uninstall-fixture.mts";
 import { refusePublication } from "./support/publication-refusal.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const REMOTE = `${BACKUP_GITHUB_SSH_USER}@${BACKUP_GITHUB_SSH_HOST}:test-owner/test-corpus.git`;
 const NODE_ID = "test-host";
@@ -353,7 +354,7 @@ async function withFixture(body: (fixture: Fixture) => Promise<void>): Promise<v
   try {
     const home = join(root, "home Å space");
     const repositoryRoot = join(root, "release");
-    const environment = { ...(process.platform === "win32" ? { ProgramData: process.env.ProgramData, SystemRoot: process.env.SystemRoot, USERPROFILE: home } : {}), PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
+    const environment = { ...(process.platform === "win32" ? { ProgramData: process.env.ProgramData, ...windowsChildVariables(process.env), USERPROFILE: home } : {}), PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
     const paths = resolveHostInstallPaths(environment, NODE_ID);
     const peer = join(root, "peer.git");
     for (const directory of [home, dirname(paths.configPath), dirname(paths.publisherConfigPath), dirname(paths.keyPath), join(repositoryRoot, "packages", "mcp", "dist")]) await mkdir(directory, { recursive: true });
