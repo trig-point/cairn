@@ -78,7 +78,7 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 
 ### Requirement: The operator can move between levels
 
-Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes SHALL be drawn as one line. A breadcrumb SHALL return to any coarser level.
+Opening the Cairn system SHALL show the programs and stores level, and opening a program that has parts SHALL show that program's parts level. On every level, each end of a connection SHALL be drawn at its nearest ancestor visible on that level; a connection whose two ends land on the same box SHALL not be drawn; connections that land on the same pair of boxes SHALL be drawn as one line. A level SHALL draw only the connections with at least one end on one of its own boxes; a connection between two outside boxes is not drawn. A breadcrumb SHALL return to any coarser level.
 
 #### Scenario: Opening the sidecar's parts
 
