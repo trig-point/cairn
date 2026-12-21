@@ -98,6 +98,21 @@ void test("a reopened launch record store reads the saved model and effort", (co
   } finally { reader.close(); }
 });
 
+void test("a live Muse feed keeps its requested settings without a Cairn ID", context => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const launches = new Launches(database);
+  const settings = { agentName: AGENT_NAME, harness: "muse", model: "muse-wonder-full-1.0", effort: "high" } as const;
+  const launch = launches.transaction(() => launches.insert("muse-launch", { nodeId: NODE_ID, generation: 1, management: false }, settings));
+  assert.ok(launches.bind(launch, PANE_ID, "term_lane") && launches.arm(launch, PANE_ID, "00000000-0000-4000-8000-000000000001"));
+  launches.live(launch, PANE_ID, "term_lane", null);
+  const store = new LaunchRecordStore((nodeId, ...keys) => launches.lookup(nodeId, 1, ...keys));
+  store.record(NODE_ID, PANE_ID, settings);
+  const state = mapRawAgentSnapshot(snapshot({ agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: "muse-session" }, cairn_agent_id: null }),
+    "occurrence-1", undefined, undefined, undefined, { ...contextWith(store), launchRecordFor: store.lookup.bind(store, NODE_ID) });
+  assert.partialDeepStrictEqual(state, { model: "muse-wonder-full-1.0", effort: "high", launchSource: "requested" });
+});
+
 void test("a spawn record without model or effort falls back to observed launch values", () => {
   const store = new LaunchRecordStore();
   store.record(NODE_ID, PANE_ID, {

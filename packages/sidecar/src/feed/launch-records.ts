@@ -33,7 +33,7 @@ export class LaunchRecordStore {
   }
 
   public record(nodeId: string, paneId: string, launch: AgentLaunchRecord): void {
-    if (this.lookupDurable === undefined) this.#records.set(launchKey(nodeId, paneId), launch);
+    this.#records.set(launchKey(nodeId, paneId), launch);
   }
 
   public forget(nodeId: string, paneId: string): void {
@@ -51,12 +51,11 @@ export class LaunchRecordStore {
   }
 
   /**
-   * The name has to match: a pane outlives its occupant, so a later agent in the same pane would
-   * otherwise inherit a launch it was never started with.
+   * The feed matches durable records by ID and uses pane and name when the durable lookup or Cairn ID is unavailable.
    */
   public lookup(nodeId: string, paneId: string, agentName: string, terminalId?: string,
     agentIdentity?: string | null): AgentLaunchRecord | undefined {
-    if (this.lookupDurable !== undefined) return this.lookupDurable(nodeId, terminalId, agentIdentity);
+    if (this.lookupDurable !== undefined && agentIdentity != null) return this.lookupDurable(nodeId, terminalId, agentIdentity);
     return this.lookupInMemoryForFeed(nodeId, paneId, agentName);
   }
 
