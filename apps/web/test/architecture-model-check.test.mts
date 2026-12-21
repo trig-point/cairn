@@ -25,14 +25,25 @@ const serverPointer = { path: SERVER_PATH, symbol: "async function handleUpgrade
 const webPointer = { path: WEB_PATH, symbol: "createRoot(" };
 
 function box(id: string, kind: string, parent: string | null, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id, kind, name: id, technology: "TypeScript", description: `The ${id}.`, parent, pointers: [serverPointer], ...extra };
+  const details = `The ${id} in more words. It is a test box.`;
+  return { id, kind, name: id, technology: "TypeScript", description: `The ${id}.`, details, parent, pointers: [serverPointer], ...extra };
 }
 
 function connection(id: string, from: string, to: string, kind: string): Record<string, unknown> {
   return { id, from, to, kind, label: `${from} to ${to}`, pointers: [serverPointer] };
 }
 
-type LooseModel = { boxes: Record<string, unknown>[]; connections: Record<string, unknown>[] };
+type LooseGroup = { name: string; boxes: string[] };
+type LooseModel = { boxes: Record<string, unknown>[]; connections: Record<string, unknown>[]; levels?: { level: unknown; groups: LooseGroup[] }[] };
+
+/** One group per level holding every box on it, so a case about another rule never trips a group rule. */
+function groupEachLevel(model: LooseModel): void {
+  const levelIds = [...new Set(model.boxes.map((entry) => entry.parent))];
+  model.levels = levelIds.map((level) => ({
+    level,
+    groups: [{ name: `All of ${String(level ?? "the system")}`, boxes: model.boxes.filter((entry) => entry.parent === level).map((entry) => String(entry.id)) }],
+  }));
+}
 
 const BASE: LooseModel = {
   boxes: [
@@ -51,11 +62,40 @@ const BASE: LooseModel = {
     connection("web-server-to-registry", "web-server", "agent-registry", "call"),
   ],
 };
+groupEachLevel(BASE);
 
-function variant(edit: (model: LooseModel) => void): LooseModel {
+/** A copy of BASE after the edit, regrouped unless the edit is about groups. */
+function variant(edit: (model: LooseModel) => void, regroup = true): LooseModel {
   const copy = structuredClone(BASE);
   edit(copy);
+  if (regroup) groupEachLevel(copy);
   return copy;
+}
+
+function groupsOf(model: LooseModel, level: string | null): LooseGroup[] {
+  const found = model.levels?.find((entry) => entry.level === level);
+  if (found === undefined) throw new Error(`no level ${String(level)} in the test model`);
+  return found.groups;
+}
+
+/**
+ * A programs level where the group "Hub" holds only web-app, which reaches the operator, the sidecar and
+ * one store per count: 3 + storeCount boxes drawn. Every store but the last sits in "Stores"; the last sits in "Last".
+ */
+function hubModel(storeCount: number): LooseModel {
+  return variant((model) => {
+    const storeIds = Array.from({ length: storeCount }, (_unused, position) => `store-${position + 1}`);
+    for (const id of storeIds) {
+      model.boxes.push(box(id, "store", "cairn"));
+      model.connections.push(connection(`web-app-to-${id}`, "web-app", id, "file"));
+    }
+    groupEachLevel(model);
+    groupsOf(model, "cairn").splice(0, 1,
+      { name: "Hub", boxes: ["web-app"] },
+      { name: "Stores", boxes: ["sidecar", "state-db", ...storeIds.slice(0, -1)] },
+      { name: "Last", boxes: storeIds.slice(-1) },
+    );
+  }, false);
 }
 
 function boxIn(model: LooseModel, id: string): Record<string, unknown> {
@@ -260,6 +300,66 @@ const RULE_CASES: readonly RuleCase[] = [
     rejected: variant((model) => (boxIn(model, "github").pointers = [{ path: SERVER_PATH, symbol: "function handleDowngrade(" }])),
     problem: `box "github": ${SERVER_PATH} does not contain "function handleDowngrade("`,
   },
+  {
+    rule: "a box has details",
+    accepted: BASE,
+    rejected: variant((model) => delete boxIn(model, "github").details),
+    problem: 'box "github": has no details',
+  },
+  {
+    rule: "a box's details are not blank",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").details = " \n ")),
+    problem: 'box "github": has no details',
+  },
+  {
+    rule: "details are at most 600 characters",
+    accepted: variant((model) => (boxIn(model, "github").details = "d".repeat(600))),
+    rejected: variant((model) => (boxIn(model, "github").details = "d".repeat(601))),
+    problem: 'box "github": details is 601 characters, over 600',
+  },
+  {
+    rule: "a box is in a group on its level",
+    accepted: BASE,
+    rejected: variant((model) => groupsOf(model, null)[0]?.boxes.splice(2, 1), false),
+    problem: 'box "github": is in no group on its level',
+  },
+  {
+    rule: "a box is in only one group on its level",
+    accepted: variant((model) => {
+      groupsOf(model, null)[0]?.boxes.splice(2, 1);
+      groupsOf(model, null).push({ name: "Services", boxes: ["github"] });
+    }, false),
+    rejected: variant((model) => groupsOf(model, null).push({ name: "Services", boxes: ["github"] }), false),
+    problem: 'box "github": is in more than one group on its level: "All of the system", "Services"',
+  },
+  {
+    rule: "a group names only boxes that exist",
+    accepted: BASE,
+    rejected: variant((model) => groupsOf(model, null)[0]?.boxes.push("no-such-box"), false),
+    problem: 'group "All of the system" on the system level: "no-such-box" is not one of the level\'s own boxes',
+  },
+  {
+    rule: "a group names only its own level's boxes",
+    accepted: BASE,
+    rejected: variant((model) => groupsOf(model, null)[0]?.boxes.push("web-server"), false),
+    problem: 'group "All of the system" on the system level: "web-server" is not one of the level\'s own boxes',
+  },
+  {
+    rule: "a group has a name",
+    accepted: BASE,
+    rejected: variant((model) => {
+      const group = groupsOf(model, "sidecar")[0];
+      if (group !== undefined) group.name = " ";
+    }, false),
+    problem: 'a group on level "sidecar" has no name',
+  },
+  {
+    rule: "a group draws at most 12 boxes, its stand-ins included",
+    accepted: hubModel(9),
+    rejected: hubModel(10),
+    problem: 'group "Hub" on level "cairn": draws 13 boxes (1 own, 12 stand-ins), over 12',
+  },
 ];
 
 for (const ruleCase of RULE_CASES) {
@@ -268,6 +368,19 @@ for (const ruleCase of RULE_CASES) {
     assert.deepEqual(checkArchitectureModel(ruleCase.rejected, readFrom(FILES)), [ruleCase.problem]);
   });
 }
+
+void test("a model whose parents loop gets its problems back instead of hanging", () => {
+  const model = variant((edited) => {
+    boxIn(edited, "web-app").parent = "sidecar";
+    boxIn(edited, "sidecar").parent = "web-app";
+  });
+  assert.deepEqual(checkArchitectureModel(model, readFrom(FILES)), [
+    'box "web-app": a program needs a parent of kind system, not "program"',
+    'box "sidecar": a program needs a parent of kind system, not "program"',
+    'connection "operator-uses-web-app": end "web-app" has parts, so the connection belongs on one of them',
+    'connection "web-app-to-web-server": end "web-app" has parts, so the connection belongs on one of them',
+  ]);
+});
 
 void test("a file with CRLF line endings gives the same result as its LF copy", () => {
   const crlfFiles = new Map([...FILES].map(([path, text]) => [path, text.replace(/\n/g, "\r\n")]));
