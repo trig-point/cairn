@@ -109,7 +109,8 @@ export function isolateWindowsHome(platform: NodeJS.Platform, guardDirectory: st
       default: { const unclassified: never = name; throw new Error(`unclassified home variable ${String(unclassified)}`); }
     }
   }
-  return [home];
+  // turbo derives its global config folder from USERPROFILE\AppData\Roaming and needs it to exist.
+  return [home, join(home, "AppData", "Roaming")];
 }
 
 const MODULE_CACHE_FILE = "ModuleAnalysisCache";

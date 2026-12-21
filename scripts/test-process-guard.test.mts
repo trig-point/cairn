@@ -88,7 +88,7 @@ void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder
   const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache" };
   for (const inherited of [inheritedSet, {}]) {
     const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
-    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home]);
+    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, join(home, "AppData", "Roaming")]);
     assert.deepEqual(environment, { HOME: home, USERPROFILE: home, ...kept }, `inherited ${JSON.stringify(inherited)}`);
   }
   const posix: NodeJS.ProcessEnv = { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" };
