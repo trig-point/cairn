@@ -49,7 +49,7 @@ async function readPublishedBuild(page: string, request: typeof fetch): Promise<
   return pageBuildMarker(await response.text());
 }
 
-export async function missingBuildFile(downloads: string, keys: string[], request: typeof fetch, poll?: { signal: AbortSignal; nonce: string }): Promise<string> {
+async function missingBuildFile(downloads: string, keys: string[], request: typeof fetch, poll?: { signal: AbortSignal; nonce: string }): Promise<string> {
   for (const key of keys) {
     const url = `${downloads.replace(/\/$/u, "")}/${key}`;
     const probe = poll ? `${url}?verify=${poll.nonce}` : url;
