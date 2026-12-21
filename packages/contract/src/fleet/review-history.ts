@@ -40,11 +40,13 @@ const localJudgeRequest = zod.union([
   zod.strictObject({ ...localJudgeFields, credentialRef: zod.string().refine(isJudgeCredentialReference).optional(), subscription: zod.never().optional() }),
   zod.strictObject({ ...localJudgeFields, subscription: zod.literal(1), credentialRef: zod.never().optional() }),
 ]);
-/** The judge that scored a round: its model and effort, the pool that paid, and the route the request took. */
-const localJudgeTier = zod.strictObject({
-  model: zod.string().min(1).max(256), effort: zod.string().min(1).max(64),
-  pool: zod.enum(["dollars", "gateway-budget", "claude-cap"]), route: zod.enum(["direct", "openrouter", "gateway", "subscription"]),
-});
+const recordedJudgeFields = { model: zod.string().min(1).max(256), effort: zod.string().min(1).max(64) };
+/** The judge that scored a round. A replay names only model and effort; otherwise the paying pool and route come together. */
+const localJudgeTier = zod.union([
+  zod.strictObject({ ...recordedJudgeFields, pool: zod.enum(["dollars", "gateway-budget", "claude-cap"]),
+    route: zod.enum(["direct", "openrouter", "gateway", "subscription"]) }),
+  zod.strictObject(recordedJudgeFields),
+]);
 const localJudgeReply = zod.discriminatedUnion("kind", [
   zod.strictObject({ kind: zod.literal("judge"), invocationId: idSchema, result: reviewJudgeRoundResult,
     receipt: zod.union([subscriptionTerminalReceipt, judgeTerminalReceipt]).optional(), tier: localJudgeTier.optional(),
