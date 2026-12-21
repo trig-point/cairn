@@ -3,19 +3,14 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { loadConfig } from "@cairn/contract/config";
 import { JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
 import {
-  createCredentialDirectory, credentialOwnerRoot, credentialToken, judgeHandoffRoute, prepareOwnerCredential, sweepOwnerCredentials,
+  createCredentialDirectory, credentialOwnerRoot, credentialToken, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials,
+  type OwnerRoute,
 } from "./credential-owner-files.ts";
 import { readFleetCredential, withFleetCredentialDirectory } from "./fleet-credential-source.ts";
-import { credentialEndpoint, directoryStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, type CredentialKind } from "./seat-credential.ts";
+import { credentialRouteVariables, directoryStamp, HANDOFF_LIFETIME_MS, HEADER_NAME, type CredentialKind } from "./seat-credential.ts";
 
-const routeVariables: Record<CredentialKind, { header: string; base: string }> = {
-  gateway: { header: "CAIRN_REVIEW_GATEWAY_HEADER_FILE", base: "CAIRN_REVIEW_GATEWAY_BASE_URL" },
-  direct: { header: "CAIRN_REVIEW_GOOGLE_HEADER_FILE", base: "CAIRN_REVIEW_GOOGLE_BASE_URL" },
-  openrouter: { header: "CAIRN_REVIEW_OPENROUTER_HEADER_FILE", base: "CAIRN_REVIEW_OPENROUTER_BASE_URL" },
-};
 const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const windows = process.platform === "win32";
 class WindowsOwnerRefusal extends Error {}
@@ -77,39 +72,6 @@ function consumerEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
   const { CRITIC_BILLING, CODEX_HOME, CLAUDE_CONFIG_DIR, MODELS_ENV } = environment;
   return { HOME, USER, PATH, TMPDIR, LANG, LC_ALL, TERM, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME, CAIRN_RUN_ID,
     CRITIC_BILLING, CODEX_HOME, CLAUDE_CONFIG_DIR, MODELS_ENV };
-}
-
-type OwnerRoute = { endpoint: URL; baseUrl: string };
-
-function ownerRoutes(arguments_: string[], environment: NodeJS.ProcessEnv, fleet: boolean) {
-  const routes = new Map<CredentialKind, OwnerRoute | null>();
-  const addRoute = (kind: CredentialKind, baseUrl: string) => {
-    try { routes.set(kind, { endpoint: credentialEndpoint(kind, baseUrl), baseUrl }); }
-    catch { routes.set(kind, null); }
-  };
-  for (let index = 0; index < arguments_.length; index += 1) {
-    const option = arguments_[index];
-    const value = arguments_[index + 1];
-    const hasValue = value && !value.startsWith("--");
-    if (option === "--fleet-gateway" && !routes.has("gateway") && hasValue) {
-      const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1$/u.exec(value)?.[1];
-      if (!port || Number(port) === 80 || Number(port) > 65535) throw new Error("Invalid fleet gateway URL");
-      routes.set("gateway", { endpoint: credentialEndpoint("gateway", value), baseUrl: value });
-      index += 1;
-    } else if (option === "--gateway" && !fleet && !routes.has("gateway")) {
-      const origin = environment.YO_PROXY_URL ?? "http://127.0.0.1:4141";
-      addRoute("gateway", origin.replace(/\/$/u, "") + "/v1");
-    } else if (option === "--google" && !routes.has("direct") && hasValue) {
-      addRoute("direct", value);
-      index += 1;
-    } else if (option === "--openrouter" && !routes.has("openrouter") && hasValue) {
-      addRoute("openrouter", value);
-      index += 1;
-    } else {
-      throw new Error("Invalid credential owner arguments");
-    }
-  }
-  return routes;
 }
 
 function windowsConsumerCommand(command: string, childArgs: string[]): string {
@@ -192,15 +154,8 @@ function routeCredential(kind: CredentialKind, environment: NodeJS.ProcessEnv, t
   return token;
 }
 
-async function judgeStateRoot(routes: ReadonlyMap<CredentialKind, OwnerRoute | null>, environment: NodeJS.ProcessEnv): Promise<string> {
-  judgeHandoffRoute(routes);
-  const stateRoot = (await loadConfig({ environment })).connector?.paths.stateRoot;
-  if (stateRoot === undefined) throw new Error("Judge connector is not configured");
-  return stateRoot;
-}
-
 function handoffVariables(kind: CredentialKind, route: OwnerRoute, directory: string, reference: string | undefined) {
-  const { header, base } = routeVariables[kind];
+  const { header, base } = credentialRouteVariables[kind];
   return reference === undefined ? { [header]: join(directory, HEADER_NAME), [base]: route.baseUrl }
     : { [JUDGE_HANDOFF_ENV]: reference };
 }
@@ -260,8 +215,7 @@ async function ownerLaunch(arguments_: string[], environment: NodeJS.ProcessEnv,
   }
   const judgeHandoff = arguments_[0] === "--judge-handoff";
   if (judgeHandoff && fleet) throw new Error("Judge handoff requires an owner route");
-  const routes = ownerRoutes(arguments_.slice(judgeHandoff ? 1 : 0, separator), environment, fleet);
-  const stateRoot = judgeHandoff ? await judgeStateRoot(routes, environment) : undefined;
+  const { routes, stateRoot } = await ownerRoutes(arguments_.slice(judgeHandoff ? 1 : 0, separator), environment, fleet, judgeHandoff);
   return { command, childArgs, routes, stateRoot };
 }
 

@@ -67,7 +67,7 @@ void test("sends the legacy judge request over the selected route and accounts f
     assert.deepEqual(round.identity, { model: pricedModel, effort, pool });
     const result = await round.scorer.score("evidence", round.identity);
     assert.deepEqual(result, { content: scoreContent, usage: normalizedUsage, costUsd: cost,
-      rateCardId: cost === null ? null : "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-4-helium",
+      rateCardId: cost === null ? null : "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-helium",
       costUnavailable: cost === null ? "Gateway budget usage has no dollar rate" : null });
     assert.equal(round.readCost().costUsd, cost);
     await assert.rejects(round.scorer.score("evidence", { ...round.identity, effort: "low" }), /identity does not match/u);
@@ -360,41 +360,46 @@ void test("scores one finding at a time and stops on the first failed score", as
   }
 });
 
-const googleModel = "gemini-4-helium";
+const googleModel = "gemini-helium";
 const googleBase = "https://generativelanguage.googleapis.com/v1beta/openai";
-const googleCost = 0.000048225;
+// The usage shape Google returned for a gemini-helium chat call: thinking tokens appear only in total_tokens.
+const googleUsage = { prompt_tokens: 41, completion_tokens: 2, total_tokens: 56 };
+const googleTokens = { inputTokens: 41, cachedInputTokens: 0, outputTokens: 15 };
+const googleCost = 0.000174;
 
-function googleEnvironment(context: TestContext, billing: string, pool = "dollars") {
+function googleReply(usage: unknown = googleUsage, model: string | null = googleModel): Response {
+  return Response.json({ ...(model === null ? {} : { model }), choices: [{ message: { content: scoreContent } }], usage });
+}
+
+function googleEnvironment(context: TestContext, billing: string, pool = "dollars", budget = "0.1") {
   const directory = mkdtempSync(join(tmpdir(), "judge-registry-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "models.env");
-  writeFileSync(path, [`MODEL_JUDGE=${googleModel}`, "EFFORT_JUDGE=medium", `POOL_JUDGE=${pool}`, "BUDGET_JUDGE=0.1"].join("\n"));
+  writeFileSync(path, [`MODEL_JUDGE=${googleModel}`, "EFFORT_JUDGE=medium", `POOL_JUDGE=${pool}`, `BUDGET_JUDGE=${budget}`].join("\n"));
   return { MODELS_ENV: path, CRITIC_BILLING: billing,
     CAIRN_REVIEW_GOOGLE_BASE_URL: googleBase, CAIRN_REVIEW_GOOGLE_HEADER_FILE: join(directory, "fixture-header") };
 }
 
-void test("the Google judge model scores over the direct Google route on the dollars pool at its own rate", { skip: judgeScoringSkip }, async context => {
-  for (const billing of ["", "personal"]) {
+void test("the Google judge model scores over the direct Google route on the dollars pool at its own rate, whatever CRITIC_BILLING says", { skip: judgeScoringSkip }, async context => {
+  for (const billing of ["", "personal", "work"]) {
     const round = resolveFixture(googleEnvironment(context, billing), route => {
       assert.deepEqual({ kind: route.kind, baseUrl: route.baseUrl }, { kind: "direct", baseUrl: googleBase });
       return request => {
         if (typeof request.body !== "string") assert.fail("Judge request did not send JSON text");
         assert.deepEqual(JSON.parse(request.body), { model: googleModel, messages: [{ role: "user", content: "evidence" }],
           max_tokens: 2048, reasoning_effort: "medium", response_format: { type: "json_object" }, temperature: 0 });
-        return Promise.resolve(Response.json({ model: googleModel, choices: [{ message: { content: scoreContent } }], usage: billedUsage }));
+        return Promise.resolve(googleReply());
       };
     });
     assert.deepEqual(round.identity, { model: googleModel, effort: "medium", pool: "dollars" });
-    assert.deepEqual(await round.scorer.score("evidence", round.identity), { content: scoreContent, usage: normalizedUsage,
-      costUsd: googleCost, rateCardId: "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-4-helium",
+    assert.deepEqual(await round.scorer.score("evidence", round.identity), { content: scoreContent, usage: googleTokens,
+      costUsd: googleCost, rateCardId: "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-helium",
       costUnavailable: null });
   }
 });
 
-void test("the Google judge refuses work billing, another pool and an unconfigured or unpinned Google route", { skip: judgeScoringSkip }, context => {
+void test("the Google judge refuses another pool and an unconfigured or unpinned Google route", { skip: judgeScoringSkip }, context => {
   const neverOpen = () => assert.fail("Unexpected provider route");
-  assert.throws(() => resolveFixture(googleEnvironment(context, "work"), neverOpen),
-    (error: unknown) => error instanceof SeatRouteUnavailable && /CRITIC_BILLING=work/u.test(error.message));
   assert.throws(() => resolveFixture(googleEnvironment(context, "", "gateway-budget"), neverOpen),
     (error: unknown) => error instanceof SeatRouteUnavailable && /requires POOL_JUDGE=dollars/u.test(error.message));
   const environment = googleEnvironment(context, "");
@@ -405,12 +410,25 @@ void test("the Google judge refuses work billing, another pool and an unconfigur
       /does not match the configured route/u.test(error.message));
 });
 
-void test("a Google judge reply from another model or naming none is refused after its cost is counted", { skip: judgeScoringSkip }, async context => {
-  for (const [model, named] of [["gemini-4-hydrogen", "gemini-4-hydrogen"], [undefined, "an unnamed model"]] as const) {
-    const round = resolveFixture(googleEnvironment(context, ""), () => () =>
-      Promise.resolve(Response.json({ model, choices: [{ message: { content: scoreContent } }], usage: billedUsage })));
+void test("a Google judge reply from another model or naming none is refused, counted against the budget, and leaves the cost unknown", { skip: judgeScoringSkip }, async context => {
+  for (const [model, named] of [["gemini-4-hydrogen", "gemini-4-hydrogen"], [null, "an unnamed model"]] as const) {
+    const round = resolveFixture(googleEnvironment(context, ""), () => () => Promise.resolve(googleReply(googleUsage, model)));
+    const message = `Judge reply came from ${named}, not ${googleModel}`;
     await assert.rejects(round.scorer.score("evidence", round.identity), (error: unknown) => error instanceof InvalidScorerOutputError &&
-      error.message === `Judge reply came from ${named}, not ${googleModel}`);
-    assert.equal(round.readCost().ratedCostUsd, googleCost);
+      error.message === message);
+    assert.deepEqual(round.readCost(), { costUsd: null, ratedCostUsd: googleCost, costUnavailable: message });
   }
+});
+
+void test("a Google judge prices its thinking tokens as output, refuses usage that cannot show them, and holds the budget to that cost", { skip: judgeScoringSkip }, async context => {
+  for (const usage of [{ prompt_tokens: 41, completion_tokens: 2 }, { ...googleUsage, total_tokens: 42 }]) {
+    const round = resolveFixture(googleEnvironment(context, ""), () => () => Promise.resolve(googleReply(usage)));
+    await assert.rejects(round.scorer.score("evidence", round.identity), (error: unknown) => error instanceof InvalidScorerOutputError &&
+      /total_tokens must cover prompt_tokens and completion_tokens/u.test(error.message));
+    assert.deepEqual(round.readCost(), { costUsd: null, ratedCostUsd: 0, costUnavailable: "Judge request did not return usable billing data" });
+  }
+  // $0.0001 sits between the completion-only price ($0.0000765) and the full price ($0.000174).
+  const capped = resolveFixture(googleEnvironment(context, "", "dollars", "0.0001"), () => () => Promise.resolve(googleReply()));
+  await assert.rejects(capped.scorer.score("evidence", capped.identity), JudgeBudgetExhaustedError);
+  assert.equal(capped.readCost().ratedCostUsd, googleCost);
 });

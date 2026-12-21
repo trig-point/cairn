@@ -7,7 +7,7 @@ export interface JudgeUsage {
   readonly outputTokens: number;
 }
 
-const rateCardId = "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-4-helium";
+const rateCardId = "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-helium";
 const unitsPerDollar = 10_000_000_000;
 
 type Rates = readonly [input: number, cachedInput: number, output: number];
@@ -38,7 +38,7 @@ const rates = new Map<string, Rates | readonly RatePeriod[]>([
     { rates: [2, 0.1, 10], from: "2026-11-11", through: "2026-11-30" },
     { rates: [4, 0.2, 20], from: "2026-12-01" },
   ]],
-  // Google's paid Standard tier for "Gemini Helium", https://aistudio.google.com/docs/pricing (read 2026-12-21).
+  // The gemini-helium row of Google's paid Standard tier, https://aistudio.google.com/docs/pricing (read 2026-12-21).
   [GOOGLE_JUDGE_MODEL, [1.5, 0.075, 7.5]],
   ["gemini-3.8-flash", [{ rates: [0.75, 0.075, 3.75], through: "2026-12-31" }]],
 ]);
