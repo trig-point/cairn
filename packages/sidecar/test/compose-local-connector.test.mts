@@ -55,7 +55,7 @@ import {
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -1399,6 +1399,74 @@ void test("management starts reserve one slot and keep it after an uncertain del
       } finally { reader.close(); }
     } finally {
       try { await stop(); } finally { await daemon.close(); }
+    }
+  });
+});
+
+void test("load-timer recovery clears the slot after an operator releases a launch with an unknown pane", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    let sidecar: ComposedSidecar | undefined;
+    let connector: FleetConnector | undefined;
+    let browser: BrowserSocket | undefined;
+    let database: DatabaseSync | undefined;
+    let paneMissing = false;
+    try {
+      await daemon.ready();
+      const roster = join(world.root, "dispatch-roster.json");
+      await writeFile(roster, JSON.stringify({ version: 2, agents: {} }));
+      await mkdir(dirname(world.statePath), { recursive: true });
+      await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
+      const base = world.configWith([]);
+      const token = new SecretValue(LOCAL_SECRET);
+      const config = { ...base, sidecar: { ...base.sidecar, authToken: token,
+        fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
+          machines: [{ ...world.remoteRow, role: "director" as const, crew: "ops" }] } } };
+      const composed = await composeSidecar(world, config, { allowManagementRoles: true });
+      sidecar = composed;
+      connector = localActionConnector(world, roster, undefined, [], undefined, undefined, undefined, undefined, {}, (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (frame.type === "connector.action.reply" && frame.action === "pane.occupancy" && !paneMissing) {
+          send(serializeFrame({ ...frame, outcome: "ok", result: { status: "unknown", detail: "Pane state unavailable" } }));
+        } else send();
+      }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
+      connector.start();
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
+      const operator = await openBrowser(composed.address.port, "operator-release",
+        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+      browser = operator;
+      database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      const launches = new Launches(database);
+      const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+        { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "uncertain-start", harness: "codex" }));
+      assert.equal(launches.bind(launch, "spawned-local-pane", "spawned-local-terminal"), true);
+      assert.equal(launches.arm(launch, "spawned-local-pane"), true);
+      launches.finish(launch);
+      const release = async (requestId: string, confirmationToken?: string) => {
+        operator.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId, nodeId: REMOTE_NODE_ID,
+          startAttemptId: launch.id, confirmed: confirmationToken !== undefined, confirmationToken }));
+        const reply = () => operator.messages.find(frame => frame.requestId === requestId);
+        await waitForCondition(() => reply() !== undefined, requestId);
+        return reply();
+      };
+      const preview = await release("preview-unknown-pane");
+      assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken, JSON.stringify(preview));
+      assert.equal(preview.message, "Could not verify the pane");
+      assert.partialDeepStrictEqual(await release("confirm-unknown-pane", preview.confirmationToken),
+        { outcome: "operator-release", message: "Launch slot is still held" });
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 1 });
+      paneMissing = true;
+      context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+      await waitForCondition(() => launches.read(launch.id)?.held === 0, "load-timer recovery to clear the held slot");
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 0 });
+    } finally {
+      database?.close();
+      try { await browser?.close(); } finally {
+        try { await connector?.stop(); } finally {
+          try { await sidecar?.close(); } finally { await daemon.close(); }
+        }
+      }
     }
   });
 });

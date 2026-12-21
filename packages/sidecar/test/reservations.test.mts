@@ -395,6 +395,31 @@ void test("operator release clears a current launch slot when the pane is missin
   } finally { pool.close(); }
 });
 
+void test("lane release refuses a management reservation when launches cannot be read", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
+  const path = join(directory, "attempts.sqlite");
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const hold = claim(pool).reserve();
+    hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+      record: { agentName: request.name, harness: request.kind } });
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const database = new DatabaseSync(path);
+    try { database.exec("DROP TABLE launches"); } finally { database.close(); }
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: undefined, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+  } finally {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 void test("a failed management release leaves member reservations writable", async () => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
   const path = join(directory, "attempts.sqlite");
