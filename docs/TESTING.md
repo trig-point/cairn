@@ -17,15 +17,15 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 
 | Layer | Where it runs | When it starts | What it covers |
 |---|---|---|---|
-| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; every push to main (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks, changed-line coverage |
+| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; every push to main (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
 | `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests and typecheck on the native OS |
-| `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push | One pass or fail answer for the Linux jobs, and one for the platform jobs |
+| `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
 | `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
 | `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: PRs that touch the install workflows or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
 | `nightly.yml` | Linux, Windows, macOS, plus one self-hosted Windows test machine | Daily, or by hand | The slow suites below |
 | `install-hosted.yml`, `install-runs.yml` | Hosted runners; self-hosted test machines | Daily, or by hand | Installing a published build on clean machines |
 
-Two repository settings change this table, and neither is visible in the code. `STORYBOOK_CI=off` skips the `storybook` job. `CI_PILOT=on` runs `fast-ci.yml` beside CI and drops the `checks` job from PRs; `ci-result` then waits up to 40 minutes for the Fast CI run on the same head commit to pass. Both are described where they are used in `ci.yml`.
+Two repository settings change this table, and neither is visible in the code. `STORYBOOK_CI=off` skips the `storybook` job. `CI_PILOT=on` runs `fast-ci.yml` beside CI and drops the `checks` job from PRs; `ci-result` then waits up to 40 minutes for the Fast CI run on the same head commit to pass.
 
 ### Time ceilings
 
@@ -40,15 +40,15 @@ Two repository settings change this table, and neither is visible in the code. `
 | `coverage` | 5 | 1 | job limit 5 |
 | `route`, `ci-result`, `platform-result` | 10 | 0 | none (not test steps) |
 
-Two more limits apply to every test, from the same file. Node's test runner and Vitest both take their test timeout, `testTimeoutMs` (150 seconds), from that file. A test that waits on something never waits longer than `hangCeilingMs` (120 seconds); web tests read it from `ci/targets.json`, and the journeys hardcode 120 seconds. The test step in the Windows job also gives each package its own ceiling (11 minutes) so one hung package costs one row in the results table, not the whole job. macOS uses 7 minutes per package.
+Two more limits come from the same file. Node's test runner and Vitest both take their test timeout, `testTimeoutMs` (150 seconds), from that file. A web test or a PR journey never waits on anything longer than `hangCeilingMs` (120 seconds); web tests read it from `ci/targets.json`, and the journeys hardcode 120 seconds. The nightly Playwright journeys set no test timeout. The test step in the Windows job also gives each package its own ceiling (11 minutes) so one hung package costs one row in the results table, not the whole job. macOS uses 7 minutes per package.
 
 ### What the result jobs wait for
 
-`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`). It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for every Windows shard (up to 155 minutes) and fails unless all of them pass.
+`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for every Windows shard (up to 155 minutes) and fails unless all of them pass.
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
-`coverage` runs after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails only when its coverage input is unreadable. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
+`coverage` runs after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
 
 ### Guardrails
 
@@ -56,7 +56,7 @@ Two more limits apply to every test, from the same file. Node's test runner and 
 
 - `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, and that label events never rerun heavy CI.
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
-- `sibling-tests.mts` stops a module from growing a second test file (`name.test.mts` next to `name-controls.test.mts`). A PR that deletes a case must carry it into the kept file or list it under `Validity outcomes:` in the PR body.
+- `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
 ### Journeys
 
@@ -71,7 +71,7 @@ Two more limits apply to every test, from the same file. Node's test runner and 
 
 `scripts/ci-package-selection.mts` reads the PR's changed paths (`git diff HEAD^1 HEAD` on the merge commit) and applies these rules in order.
 
-1. A push to main, or a diff that is empty or unreadable, selects every package (the `full` mode).
+1. A push to main, or an empty diff, selects every package (the `full` mode). An unreadable PR diff fails `route`.
 2. Markdown files outside `packages/` and `apps/`, whose path has no segment containing `fixtures`, do not count as code. If nothing else changed, the PR is docs-only and selects no package.
 3. `scripts/lane-allowlist.json` is skipped as if it had not changed (`IGNORED_ROOT_DATA_FILES`).
 4. Any one of these selects every package:
@@ -96,7 +96,7 @@ Two more limits apply to every test, from the same file. Node's test runner and 
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
 | `macos` | The PR changes a macOS path (below) | No macOS path is touched |
 
-The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), in which case it lints the whole repository.
+The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
 ### Paths that start the Windows job
 
@@ -105,7 +105,7 @@ Any one of these paths starts it:
 - anything under `packages/host-service/`, `packages/sidecar/` or `packages/review-store/`;
 - anything under `packages/cli/src/setup/`;
 - anything under `src/` or `test/` in `packages/connector/`, `packages/herdr-client/` or `packages/knowledge-model/`;
-- a file under `src/` or `test/` of any package whose name contains `windows`;
+- a file whose name contains `windows`, at any depth under `src/` or `test/` of a package in `packages/`;
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
 
@@ -115,17 +115,17 @@ The job runs six shards. Each plans its packages with `turbo --affected`, unless
 
 Any one of these paths starts it:
 
-- a file under `src/` or `test/` of any package whose name contains `macos`, `darwin` or `launchd`;
+- a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/`;
 - any `.plist` file under `packages/`;
 - `packages/critic-harness/test/seat-launcher.test.mts`.
 
-The macOS job does not filter by package. It typechecks and tests every package except `web` and `journeys`.
+The macOS job does not filter by package. It typechecks every package and tests every package except `web` and `journeys`.
 
 ### Docs-only and ignored paths
 
 | Change | Result |
 |---|---|
-| Only markdown outside `packages/` and `apps/` | `build-test-*`, `web-tests`, `windows` and `macos` skip with `docs-only`. `checks` runs the config guard and the install guide command test. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
+| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `checks` runs the config guard and the install guide command test. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
 | Only `scripts/lane-allowlist.json` | Every `build-test-*` job and `web-tests` skip with `not-affected`. `checks` still runs |
 | Markdown under `packages/` or `apps/` | Counts as code: it selects the owning package and its dependents |
 
@@ -160,11 +160,11 @@ A PR pulls them into Windows when it changes a listed file, or a source file in 
 
 `install-hosted.yml` runs daily and by hand. It picks the newest published build and installs it on a fresh GitHub-hosted macOS machine and a fresh GitHub-hosted Windows machine, with no secrets. The macOS run fetches the published bootstrap and runtime, installs with the public installer, sets up, checks local health, uninstalls and checks that nothing is left. The Windows runner is elevated, so it runs only the fetch and a check that the installer refuses an elevated session; the other stages are reported as not tested. A last job writes one line per stage.
 
-`install-runs.yml` runs daily and by hand on self-hosted test machines that GitHub-hosted runners cannot replace: a Windows machine with a Hyper-V guest and a Mac with a guest virtual machine. Each installs the published build into a clean guest, sets up, checks the result and uninstalls, and writes a per-stage result through `install-stage-result.yml`. A pull request cannot start these runs. Forks do not have the machines, so the jobs do not run there.
+`install-runs.yml` runs daily and by hand on self-hosted test machines that GitHub-hosted runners cannot replace: a Windows machine with a Hyper-V guest and a Mac with a guest virtual machine. Each installs the published build into a clean guest, sets up, checks the result and uninstalls, and writes a per-stage result through `install-stage-result.yml`. A pull request cannot start these runs.
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. A package's `typecheck` runs in the same CI step as its tests.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. On the Linux `build-test-*` jobs a package's `typecheck` runs in the same step as its tests; the Windows and macOS jobs run it as its own step first.
 
 | Package | Where the tests are | What they cover |
 |---|---|---|
@@ -174,9 +174,9 @@ Package tests run through `scripts/run-package-tests.mts` (node:test with a per-
 | `packages/connector` | `test/` | The per-machine process: agent identity and launch (Claude and Codex trust, profiles, sessions), the action executor, corpus inbox and publication |
 | `packages/cli` | `test/` | The `cairn` command: `setup`, `install`, `uninstall`, `admit`, member handling, `backup`, `corpus`, `lane`, the gateways, and Windows paths |
 | `packages/host-service` | `test/` | Operating system services: Windows tasks and helpers (the most files), launchd, systemd, secure files, the service plane |
-| `packages/corpus-core` | `src/` and `test/`; `eval/` | The corpus engine: writes, inbox, search, embeddings, redaction. Runs Vitest on `src/`, Vitest on `eval/` (search quality), then node:test on `src/**/*.test.mts` |
+| `packages/corpus-core` | `src/`, `eval/` | The corpus engine: writes, inbox, search, embeddings, redaction. Runs Vitest on `src/`, Vitest on `eval/` (search quality), then node:test on `src/**/*.test.mts` |
 | `packages/core` | `src/` | Vitest tests for corpus document helpers: topics, slugs, wikilinks, frontmatter, BM25 ranking |
-| `packages/mcp` | `test/` | The MCP server: forwarding reads and writes to the host, read roots, relay recovery, bundle identity. Runs a tools-list smoke script, Vitest, then node:test |
+| `packages/mcp` | `test/`, `src/`, `build/` | The MCP server: forwarding reads and writes to the host, read roots, relay recovery, bundle identity. Runs a tools-list smoke script, Vitest, then node:test |
 | `packages/model-relay` | `test/` | The model gateway relay: pairing, credentials, health, byte handling, redaction |
 | `packages/herdr-client` | `test/` | The Herdr daemon client: socket client, reconnect backoff, pane geometry, directory listing |
 | `packages/notify` | `test/` | The optional webhook router: delivery, rules, store, worker, startup |
@@ -187,7 +187,7 @@ Package tests run through `scripts/run-package-tests.mts` (node:test with a per-
 | `packages/fleet-settings` | `test/` | Settings templates: merge, parse, and the pinned-value record |
 | `packages/knowledge-model` | `test/` | Topic and term identity, observations and their store |
 | `packages/agent-environment` | `test/` | Reporting missing agent programs, their resolved paths, and pinned Node versions |
-| `packages/journeys` | `test/`, `support/` | The black-box journeys described above, plus unit tests for the harness and the install drivers |
+| `packages/journeys` | `test/` | The black-box journeys described above, plus unit tests for the harness and the install drivers |
 | `scripts/` | `scripts/**/*.test.mts` | The CI scripts and workflows themselves: package selection, nightly selection, `ci-result`, runner rules, guardrails, config guards. Run by `pnpm test:scripts` in `checks` |
 
 ## Run it yourself
