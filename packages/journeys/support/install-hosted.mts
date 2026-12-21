@@ -5,6 +5,7 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { GITHUB_HOST, resolveConfigFilePath } from "@cairn/contract/config";
+import { SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
 import { readReceipt, receiptPath, type ReceiptRun } from "@cairn/contract/install-receipt";
@@ -115,7 +116,7 @@ async function localHealth(state: State, home: string, uid: number): Promise<voi
   let last = "no answer";
   // The sidecar reports ready a little after launchd starts it; poll its own answer rather than wait a fixed time.
   while (Date.now() - started < 120_000) {
-    const response = await fetch(`http://127.0.0.1:${port}/healthz`, { redirect: "error", signal: AbortSignal.timeout(10_000) }).catch((error: unknown) => error as Error);
+    const response = await fetch(`http://127.0.0.1:${port}${SIDECAR_HEALTHZ_PATH}`, { redirect: "error", signal: AbortSignal.timeout(10_000) }).catch((error: unknown) => error as Error);
     if (!(response instanceof Error)) {
       const body = await response.json().catch(() => ({})) as { ready?: unknown; build?: unknown };
       if (response.status === 200 && body.ready === true && body.build === build) return;

@@ -6,13 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fetchPublished } from "../support/install-download.mts";
-import { ELEVATED_REFUSAL, checkResult, followRedirects, hostAnswers, hostedMachine, refusedElevated, runStage, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
+import { ELEVATED_REFUSAL, STAGE_MINUTES, checkResult, followRedirects, hostAnswers, hostedMachine, refusedElevated, runStage, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
 import type { HostedOutcome, HostedStage } from "../support/install-hosted-result.mts";
 import { isInstallMachine } from "../support/install-stage-receipts.mts";
 
 const build = "b".repeat(40);
 const decisions = (platform: "macos" | "windows", state: PlanState, stages: DriverStage[]) =>
   Object.fromEntries(stages.map(stage => { const decision = stageDecision(platform, stage, state); return [stage, decision.run ? "run" : decision.reason]; }));
+
+void test("each stage limit is the reviewed number of minutes, and the table holds no other stage", () => {
+  const expected = new Map<string, number>([["plant", 2], ["gui-probe", 1], ["fetch", 8], ["installer-refusal", 5], ["install", 12], ["setup", 12],
+    ["health-local", 4], ["product-uninstall", 8], ["checks", 4]]);
+  assert.deepEqual(Object.keys(STAGE_MINUTES).sort(), [...expected.keys()].sort());
+  for (const [stage, minutes] of expected) assert.equal(STAGE_MINUTES[stage as keyof typeof STAGE_MINUTES], minutes, stage);
+});
 
 void test("hosted identities pass receipt validation and never carry RUNNER_NAME", () => {
   const environment = { GITHUB_RUN_ID: "9001", GITHUB_RUN_ATTEMPT: "2", ImageOS: "macos15", ImageVersion: "20261207.0585", RUNNER_NAME: "GitHub Actions 1000000123" };

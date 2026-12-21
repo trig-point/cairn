@@ -2,7 +2,7 @@
 // Picks the build the hosted install check runs: the newest complete, workflow-published build on main. A newer release that
 // is still uploading or does not qualify is skipped and named; an explicit build either qualifies or fails.
 import { appendFileSync } from "node:fs";
-import { REPOSITORY, archiveName, bootstrapName } from "../scripts/archive-names.mts";
+import { REPOSITORY, TAG_PREFIX, archiveName, bootstrapName } from "../scripts/archive-names.mts";
 import { isWorkflowBuild, pageStep } from "../scripts/build-archive.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
@@ -16,7 +16,7 @@ export const NO_BUILD = "No published build";
 export function disqualified(release: ReleaseListing): string | undefined {
   if (!isWorkflowBuild({ tag: release.tag_name, author: release.author?.login ?? "", createdAt: release.created_at })) return "not a workflow build";
   if (release.draft) return "draft";
-  const build = release.tag_name.slice("build-".length);
+  const build = release.tag_name.slice(TAG_PREFIX.length);
   const names = [archiveName(build), bootstrapName(build)].flatMap(name => [name, `${name}.sha256`]);
   const missing = names.filter(name => !release.assets.some(asset => asset.name === name && asset.state === "uploaded"));
   return missing.length > 0 ? `not uploaded: ${missing.join(", ")}` : undefined;
@@ -43,8 +43,8 @@ export async function selectHostedBuild(requested: string | undefined, request: 
   }
   const releases = await read("releases?per_page=30") as ReleaseListing[], skipped: string[] = [];
   for (const release of [...releases].sort((left, right) => right.created_at.localeCompare(left.created_at))) {
-    const reason = disqualified(release) ?? await offMain(release.tag_name.slice("build-".length));
-    if (!reason) return { build: release.tag_name.slice("build-".length), skipped };
+    const reason = disqualified(release) ?? await offMain(release.tag_name.slice(TAG_PREFIX.length));
+    if (!reason) return { build: release.tag_name.slice(TAG_PREFIX.length), skipped };
     skipped.push(`${release.tag_name}: ${reason}`);
   }
   throw new Error(`${NO_BUILD}: none of the newest ${releases.length} releases is a complete workflow build on main`);
