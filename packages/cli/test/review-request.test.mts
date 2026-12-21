@@ -341,6 +341,9 @@ void test("every paid reply without a settled cost prints unknown, and known 0 o
     "runner failed before any write": unavailable("runner-failed"),
     "round too large": unavailable("round-too-large"),
     "credential unavailable": unavailable("credential-unavailable"),
+    "connector refuses the handoff": { kind: "local-unavailable", reason: "credential-handoff-unsupported" },
+    "request too large for the connector": { kind: "local-unavailable", reason: "request-too-large" },
+    "history not configured": { kind: "not-configured" },
     "history unavailable": judged({ ok: false, status: "failed", code: "HISTORY_UNAVAILABLE", message: "Down", judgeRunId: null, costUsd: null, costStatus: "unknown" }),
     "run in progress": judged({ ok: true, status: "noop", runStatus: "claimed", judgeRunId: "run", message: "Claimed", costUsd: null, costStatus: "unknown" }),
     "round completed by its run": judged({ ok: true, status: "noop", runStatus: "completed", judgeRunId: "run", message: "Done", costUsd: 0.0123,
@@ -368,7 +371,8 @@ void test("every paid reply without a settled cost prints unknown, and known 0 o
   assert.deepEqual(Object.fromEntries(observed), {
     "in doubt": undecided, conflict: undecided, busy: refusal, "deadline before any write": refusal,
     "control link lost before any write": refusal, stopped: refusal, "runner failed before any write": refusal,
-    "round too large": refusal, "credential unavailable": refusal, "history unavailable": undecided,
+    "round too large": refusal, "credential unavailable": refusal, "connector refuses the handoff": refusal,
+    "request too large for the connector": refusal, "history not configured": refusal, "history unavailable": undecided,
     "run in progress": undecided, "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
   });
 });

@@ -6,7 +6,7 @@ import {
   judgeClaimReply, judgePreflightReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey, subscriptionClaimReply, subscriptionPreflightReply, subscriptionTerminalReceipt,
   type JudgeClaimDetails, type JudgeCompletionDetails, type JudgeFailureDetails,
   type SubscriptionClaimReply, type JudgeSkipDetails, type JudgeTerminalReceipt, type ReviewJudgeRoundResult, type SubscriptionTerminalReceipt,
-  judgeCostFields, noJudgeSpend, unknownJudgeCost, type JudgeReportedCost,
+  judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type JudgeReportedCost,
 } from "@cairn/contract/judge-history";
 import { judgeRoundInput } from "@cairn/contract/review-history-tools";
 import {
@@ -95,9 +95,9 @@ function unsettledJudgeCost(skip: boolean | undefined): JudgeReportedCost {
   return skip ? noJudgeSpend : unknownJudgeCost;
 }
 
-/** A refused claim claimed nothing, unless it conflicts with a claim this ID or run ID already made, which may have spent. */
-function refusedClaimCost(code: string, unsettledCost: JudgeReportedCost): JudgeReportedCost {
-  return code === "OPERATION_CONFLICT" || code === "JUDGE_RUN_CONFLICT" ? unsettledCost : noJudgeSpend;
+/** A skip never scores; a scored round's failure reports only what its receipt proves. */
+function unsettledFailureCost(scored: boolean, code: string, receipt?: "claim-reply"): JudgeReportedCost {
+  return scored ? paidFailureCost(code, receipt) : noJudgeSpend;
 }
 
 const unrecordedCost: JudgeReportedCost = { status: "unknown", unavailable: "Judge cost was not recorded" };
@@ -393,7 +393,7 @@ export async function runReviewJudgeRound(
   rawInput: unknown, callHistory: JudgeHistoryCall, options: ReviewJudgeRoundOptions = {},
 ): Promise<ReviewJudgeRoundResult> {
   const parsed = judgeRoundInput.safeParse(rawInput);
-  if (!parsed.success) return failed("BAD_INPUT", parsed.error.message, null, noJudgeSpend);
+  if (!parsed.success) return failed("BAD_INPUT", parsed.error.message, null, unsettledFailureCost(options.paidInvocationId !== undefined, "BAD_INPUT"));
   const { roundKey, repoRoot, skip } = parsed.data;
   const unsettledCost = unsettledJudgeCost(skip);
 
@@ -429,7 +429,10 @@ export async function runReviewJudgeRound(
     if (grant.status === "noop") return grant.roundKey === roundKey ? grant : undefined;
     return grant.judgeRunId === judgeRunId && grant.round.roundKey === roundKey && recordedJudgeRoundMatchesKey(grant.round) ? grant : undefined;
   }, options);
-  if (reply.kind === "refused") return failed(reply.reply.code, reply.reply.message, null, refusedClaimCost(reply.reply.code, unsettledCost));
+  if (reply.kind === "refused") {
+    const { code, message } = reply.reply;
+    return failed(code, message, null, unsettledFailureCost(!skip, code, "claim-reply"));
+  }
   const claimInDoubt = () => failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state",
     judgeRunId, unsettledCost);
   if (reply.kind === "unconfirmed") return claimInDoubt();

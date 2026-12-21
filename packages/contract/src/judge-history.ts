@@ -151,6 +151,21 @@ export type JudgeReportedCost =
 export const noJudgeSpend: JudgeReportedCost = Object.freeze({ status: "known", usd: 0 });
 export const unknownJudgeCost: JudgeReportedCost = Object.freeze({ status: "unknown" });
 
+/**
+ * Claim refusals the data host returns only after its operation ledger found no claim under the operation ID. A paid
+ * claim's operation ID comes from the caller and invocation ID, not the round, so the invocation claimed no run anywhere.
+ */
+const claimRefusalsAfterLedger: ReadonlySet<string> = new Set(["registry_missing", "JUDGE_ROUND_NOT_FOUND", judgeGrantTooLarge]);
+
+/**
+ * The cost of a paid failure that no settled run or terminal receipt recorded. An earlier request under the same
+ * operation ID may have spent, so the cost is unknown unless the receipt is the data host's reply to this claim with
+ * a code from claimRefusalsAfterLedger; that proves 0. A refusal code added later is unknown until it is listed.
+ */
+export function paidFailureCost(code: string, receipt: "claim-reply" | undefined): JudgeReportedCost {
+  return receipt === "claim-reply" && claimRefusalsAfterLedger.has(code) ? noJudgeSpend : unknownJudgeCost;
+}
+
 /** The result fields for a reported cost; an unknown cost has no amount. */
 export function judgeCostFields(cost: JudgeReportedCost) {
   return { costUsd: cost.status === "known" ? cost.usd : null, costStatus: cost.status,

@@ -982,6 +982,7 @@ void privateFixtureTest("every paid failure path reports a known cost only from 
   observed["conflict after a restart"] = reported(await judge.request(anotherRound, context.signal));
   await judge.stop();
   observed["refusal before claim"] = reported((await once({ registryMissing: true })).reply);
+  observed["claim refused before the operation ledger"] = reported((await once({ claimReply: { outcome: "denied", reason: "operation-denied" } })).reply);
   observed["settled completion"] = reported((await once({ complete: true })).reply);
   // Written from the contract, not the code: a cost is known only from a receipt, or as 0 when nothing was claimed.
   // A reply with no result carries no cost; the CLI reports both of those as unknown.
@@ -996,6 +997,7 @@ void privateFixtureTest("every paid failure path reports a known cost only from 
     conflict: { unavailable: "conflict" },
     "conflict after a restart": { code: "OPERATION_CONFLICT", ...unknown },
     "refusal before claim": { code: "registry_missing", costUsd: 0, costStatus: "known" },
+    "claim refused before the operation ledger": { code: "HISTORY_DENIED", ...unknown },
     "settled completion": { code: "completed", costUsd: 0.0123, costStatus: "known" },
   });
 });
