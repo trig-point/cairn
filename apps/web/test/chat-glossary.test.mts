@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import test, { after, before, type TestContext } from "node:test";
 import type { ReactNode } from "react";
 import { chromium, type Browser, type Page } from "playwright";
 
@@ -183,9 +183,6 @@ const away = async (page: Page) => page.mouse.move(5, 790);
 
 /** Events the browser dispatches outside act render a moment later, so the test waits for the popover to reach the state. */
 const until = (page: Page, open: boolean) => page.waitForFunction((want) => window.glossaryHarness.shown().open === want, open);
-/** Focus is handed back when the popover unmounts, so a focus check waits until it is gone. */
-const gone = (page: Page) => page.waitForFunction(() => document.querySelector("[data-glossary-popover]") === null);
-
 async function hoverOpen(page: Page, index = 0): Promise<void> {
   await away(page);
   await term(page, index).hover();
@@ -236,24 +233,41 @@ type Focused = "term" | "next" | "control" | "link" | "popover" | "body";
 /** One row of the popover's focus contract: how it opened, what closed it, where focus ends and whether it is open. */
 type FocusRow = readonly [name: string, steps: readonly Step[], focused: Focused, open: boolean];
 
-/** Radix hands focus back on a timer after the content unmounts, so a check waits two frames past that. */
-const settle = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-const focusedNow = (page: Page): Promise<string> => page.evaluate(() => {
-  const active = document.activeElement;
-  if (active === null || active === document.body) return "body";
-  if (active.hasAttribute("data-test-control")) return "control";
-  if (active.hasAttribute("data-glossary-link")) return "link";
-  return active.getAttribute("aria-label") ?? active.tagName;
-});
-const focusedLabel: Readonly<Record<Focused, string>> = { term: "Define EBUSY", next: "Define npm ci", control: "control", link: "link", popover: "Definition of EBUSY", body: "body" };
+const popoverSelector = "[data-glossary-popover]";
+const focusedSelector: Readonly<Record<Focused, string>> = {
+  term: '[aria-label="Define EBUSY"]',
+  next: '[aria-label="Define npm ci"]',
+  control: "[data-test-control]",
+  link: "[data-glossary-link]",
+  popover: popoverSelector,
+  body: "body",
+};
 
+async function waitForFocusState(page: Page, focus: string, open: boolean): Promise<void> {
+  await page.evaluate(({ focus, open, popoverSelector }) => new Promise<void>((resolve) => {
+    const check = () => {
+      const popover = document.querySelector(popoverSelector);
+      const ready = open ? popover?.getAttribute("data-state") === "open" : popover === null;
+      if (!ready || document.activeElement?.matches(focus) !== true) return;
+      observer.disconnect();
+      document.removeEventListener("focusin", check);
+      resolve();
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
+    document.addEventListener("focusin", check);
+    check();
+  }), { focus, open, popoverSelector });
+}
+
+const waitForFocusInside = (page: Page) => waitForFocusState(page, `${popoverSelector}, ${focusedSelector.link}`, true);
 const steps = {
   hover: (page: Page) => hoverOpen(page),
   focusTerm: (page: Page) => term(page, 0).focus(),
-  enter: async (page: Page) => { await page.keyboard.press("Enter"); await until(page, true); },
-  space: async (page: Page) => { await page.keyboard.press(" "); await until(page, true); },
-  tap: async (page: Page) => { await term(page, 0).tap(); await until(page, true); },
-  click: async (page: Page) => { await term(page, 0).click(); await until(page, true); },
+  enter: async (page: Page) => { await page.keyboard.press("Enter"); await waitForFocusInside(page); },
+  space: async (page: Page) => { await page.keyboard.press(" "); await waitForFocusInside(page); },
+  tap: async (page: Page) => { await term(page, 0).tap(); await waitForFocusInside(page); },
+  click: async (page: Page) => { await term(page, 0).click(); await waitForFocusInside(page); },
   link: async (page: Page) => {
     await harness.reply(page, { type: "error", code: "not-implemented", requestId: await lastRequestId(page), message: "unsupported" });
     await page.locator("[data-glossary-link]").waitFor();
@@ -269,7 +283,9 @@ const steps = {
   pointerOnPopover: async (page: Page) => { await page.locator("[data-glossary-popover]").hover(); await harness.advance(page, 200); },
   clickLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.locator("[data-glossary-link]").click(); await (await opened).close(); },
   enterOnLink: async (page: Page) => { const opened = page.context().waitForEvent("page"); await page.keyboard.press("Enter"); await (await opened).close(); },
-  closed: (page: Page) => gone(page),
+  closedWithControlFocused: (page: Page) => waitForFocusState(page, focusedSelector.control, false),
+  closedWithBodyFocused: (page: Page) => waitForFocusState(page, focusedSelector.body, false),
+  returnedToTerm: (page: Page) => waitForFocusState(page, focusedSelector.term, false),
   hiddenAfterTerm: (page: Page) => page.evaluate(() => {
     const hidden = document.createElement("button");
     hidden.style.display = "none";
@@ -293,7 +309,7 @@ const FOCUS_CONTRACT: readonly FocusRow[] = [
   ["Enter, Tab", [steps.focusTerm, steps.enter, steps.tab], "next", false],
   ["Enter, pending: focus on the popover", [steps.focusTerm, steps.enter], "popover", true],
   ["Enter, the reply arrives: focus moves to the link", [steps.focusTerm, steps.enter, steps.link], "link", true],
-  ["Enter on a cached answer: focus on the link", [steps.focusTerm, steps.enter, steps.link, steps.escape, steps.closed, steps.enter], "link", true],
+  ["Enter on a cached answer: focus on the link", [steps.focusTerm, steps.enter, steps.link, steps.escape, steps.returnedToTerm, steps.enter], "link", true],
   ["tap, the reply arrives: focus moves to the link", [steps.tap, steps.link], "link", true],
   ["Enter, the reply, Tab", [steps.focusTerm, steps.enter, steps.link, steps.tab], "next", false],
   ["Enter, the reply, Shift+Tab", [steps.focusTerm, steps.enter, steps.link, steps.shiftTab], "term", false],
@@ -314,38 +330,26 @@ const FOCUS_CONTRACT: readonly FocusRow[] = [
   ["hover, pointer moves onto the popover", [steps.hover, steps.pointerOnPopover], "body", true],
   ["hover, click the link", [steps.hover, steps.link, steps.clickLink], "link", true],
   ["Enter, the reply, Enter on the link", [steps.focusTerm, steps.enter, steps.link, steps.enterOnLink], "link", true],
-  ["hover, focus another control, Enter on the term, Escape", [steps.focusTerm, steps.hover, steps.focusControl, steps.closed, steps.focusTerm, steps.enter, steps.escape], "term", false],
-  ["Enter, press elsewhere, tap, Escape", [steps.focusTerm, steps.enter, steps.pressElsewhere, steps.closed, steps.tap, steps.escape], "term", false],
+  ["hover, focus another control, Enter on the term, Escape", [steps.focusTerm, steps.hover, steps.focusControl, steps.closedWithControlFocused, steps.focusTerm, steps.enter, steps.escape], "term", false],
+  ["Enter, press elsewhere, tap, Escape", [steps.focusTerm, steps.enter, steps.pressElsewhere, steps.closedWithBodyFocused, steps.tap, steps.escape], "term", false],
   ["Enter, focus the term again, Escape", [steps.focusTerm, steps.enter, steps.focusTerm, steps.escape], "term", false],
-  ["Enter, Escape, Space reopen, press elsewhere", [steps.focusTerm, steps.enter, steps.escape, steps.closed, steps.space, steps.pressElsewhere], "body", false],
-  ["hover with focus elsewhere, Escape, hover reopen, press elsewhere", [steps.focusControl, steps.hover, steps.escape, steps.closed, steps.hover, steps.pressElsewhere], "body", false],
+  ["Enter, Escape, Space reopen, press elsewhere", [steps.focusTerm, steps.enter, steps.escape, steps.returnedToTerm, steps.space, steps.pressElsewhere], "body", false],
+  ["hover with focus elsewhere, Escape, hover reopen, press elsewhere", [steps.focusControl, steps.hover, steps.escape, steps.closedWithControlFocused, steps.hover, steps.pressElsewhere], "body", false],
 ];
 
-void test("every way into and out of the popover leaves focus where its contract says", async () => {
-  const failures: string[] = [];
-  for (const [name, rowSteps, focused, open] of FOCUS_CONTRACT) {
-    // Each row runs on its own page and a failing row is recorded, so one run lists every row that breaks the contract.
-    await withPage(async (page) => {
-      try {
-        for (const step of rowSteps) await step(page);
-        // A close starts in the frame of the action that causes it, so a popover still open two frames later stays open.
-        await settle(page);
-        if (!open && (await harness.shown(page)).open) {
-          failures.push(`${name}: expected the popover closed, it is still open with focus on ${await focusedNow(page)}`);
-          return;
-        }
-        if (!open) await gone(page);
-        await settle(page);
-      } catch (error) {
-        failures.push(`${name}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-        return;
-      }
-      const actual = { focused: await focusedNow(page), open: (await harness.shown(page)).open };
-      const expected = { focused: focusedLabel[focused], open };
-      if (actual.focused !== expected.focused || actual.open !== expected.open) failures.push(`${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-    });
-  }
-  assert.deepEqual(failures, []);
+function testFocusRow(context: TestContext, [name, rowSteps, focused, open]: FocusRow): Promise<void> {
+  return context.test(name, { timeout: WEB_TEST_HANG_CEILING_MS }, async (row) => {
+    const page = await mountMessages();
+    row.after(() => page.context().close());
+    for (const step of rowSteps) await step(page);
+    await waitForFocusState(page, focusedSelector[focused], open);
+    assert.equal((await harness.shown(page)).open, open);
+    assert.equal(await page.evaluate((selector) => document.activeElement?.matches(selector), focusedSelector[focused]), true);
+  });
+}
+
+void test("every way into and out of the popover leaves focus where its contract says", async (context) => {
+  for (const row of FOCUS_CONTRACT) await testFocusRow(context, row);
 });
 
 void test("a definition reply shows the definition as plain text and its https link in a new tab", () => withPage(async (page) => {
