@@ -69,7 +69,7 @@ const failJudge = (owner: JudgeOwner): Extract<JudgeWriteRequest, { name: "judge
   ({ name: "judge.fail", ...terminal(owner, { subscription: 1 as const, code: "evidence_failed" as const, message: "Fixture failure" }) });
 const skipJudge = (owner: JudgeOwner): JudgeWriteRequest =>
   ({ name: "judge.skip", ...terminal(owner, { message: "Fixture skip" }) });
-const sonnetVersion = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+const sonnetVersion = "judge:sha256:b42e018ca82eaedc3661ac8188fe5cf21e322c13686a19c45459b6f14df40e3d";
 const completeJudge = (owner: JudgeOwner, findingIds: string[], judgeVersion = sonnetVersion): Extract<JudgeWriteRequest, { name: "judge.complete" }> => {
   const recommendations = findingIds.map((findingId, index) => ({
     findingId, recommendedRoute: index === 0 ? "publish" as const : "queue" as const, judgeVersion, rulesetVersion: "validity-rules:v2",

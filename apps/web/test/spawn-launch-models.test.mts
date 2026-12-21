@@ -9,6 +9,7 @@ import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 
 const OBSERVED_AT = "2026-09-25T06:00:00.000Z";
 const builtInCodex = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"];
+const builtInClaude = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"];
 
 function emptySnapshot(): FleetSnapshot {
   return {
@@ -47,6 +48,9 @@ void test("each machine offers its own list, and a kind it did not report falls 
   assert.deepEqual([...knownModelsForKind("codex", feedOf(snapshot, "mac"))], ["gpt-6.2-sol"]);
   assert.deepEqual([...knownModelsForKind("claude", feedOf(snapshot, "jetliner"))], ["fable"]);
   assert.deepEqual([...knownModelsForKind("codex", feedOf(snapshot, "jetliner"))], builtInCodex);
+
+  snapshot = reduceFleetMessage(snapshot, feedStatus("bare"), OBSERVED_AT);
+  assert.deepEqual([...knownModelsForKind("claude", feedOf(snapshot, "bare"))], builtInClaude);
 });
 
 void test("Spawn offers a Gemini catalog ID with its effort and no separate effort options", () => {

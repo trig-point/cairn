@@ -38,6 +38,16 @@ import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatReque
 import { discoverSeatTools, patchReceipt, seatToolDependencies, trustedSeatPath, verifyPatchDelivery } from "../src/seat-tools.ts";
 
 import { retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
+import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
+import { signedInReviewSeatPins } from "../src/seat-signed-in.ts";
+
+// Written by hand: a pin changed by mistake must fail here, not follow the table it is read from.
+void test("the Claude seats and the subscription judge are pinned to the 5.6 models", () => {
+  assert.equal(signedInReviewSeatPins.sonnet.model, "claude-sonnet-5-6");
+  assert.equal(signedInReviewSeatPins.conventions.model, "claude-sonnet-5-6");
+  assert.equal(approachSeats.find(seat => seat.id === "claude-opus")?.model, "claude-opus-5-6");
+  assert.equal(subscriptionJudgeIdentity.model, "claude-sonnet-5-6");
+});
 
 /** A drain clock that jumps to each scheduled poll, reaching a drain deadline without waiting in real time. */
 function steppedDrainClock(): SeatDrainClock {
@@ -647,7 +657,7 @@ process.stdin.on("end", async () => {
     emit({${claudeInitFixture}});
     const focus = prompt.includes("patterns already used for the same job") && prompt.includes("comparable code that predates the change") ? " Pattern focus." : "";
     const review = prompt.includes("follows-pattern fixture") ? "No findings." : "The review text can cite the words Not logged in and API error 429 without becoming a failure." + focus;
-    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-5":{inputTokens:15,outputTokens:20}}}));
+    console.log(JSON.stringify({type:"result", is_error:false, result:review, modelUsage:{"claude-sonnet-5-6":{inputTokens:15,outputTokens:20}}}));
   };
   if (prompt.includes("detached fixture")) {
     const fs = require("node:fs");
@@ -2267,7 +2277,7 @@ void test("review credentials use the required store and Windows reports contain
   assert.equal(codex("win32")?.platform, "supported");
 });
 
-const subscriptionModel = "claude-sonnet-5-5";
+const subscriptionModel = "claude-sonnet-5-6";
 const scoreInit = { type: "system", subtype: "init", model: subscriptionModel, tools: [], mcp_servers: [], plugins: [], skills: [] };
 const scoreMessage = { model: subscriptionModel, content: [{ type: "text", text: "score" }] };
 const scoreResult = { type: "result", subtype: "success", is_error: false, modelUsage: { [subscriptionModel]: {} }, result: '{"reasoning":"ok","confidence":1,"producer":null,"subject":"product"}', total_cost_usd: 123 };
@@ -2529,7 +2539,7 @@ require("node:fs").watch(__dirname, () => {});
   const rejected = await execute("gate-timeout", 2);
   assert.deepEqual([!rejected.result.ok && rejected.result.code, attempt, released.length, rejected.scores],
     ["budget_exhausted", 17, 16, 0]);
-  const expected = "judge:sha256:104bd942a04e073294c76de8f003b16b93f271d7be0ca5c440fa3c2ede25e844";
+  const expected = "judge:sha256:b42e018ca82eaedc3661ac8188fe5cf21e322c13686a19c45459b6f14df40e3d";
   const priorApiKey = process.env.ANTHROPIC_API_KEY;
   const priorEndpoint = process.env.ANTHROPIC_BASE_URL;
   process.env.ANTHROPIC_API_KEY = "fixture-inherited-key";
@@ -2544,7 +2554,7 @@ require("node:fs").watch(__dirname, () => {});
   assert.equal(result.result.decision.judgeVersion, expected);
   assert.deepEqual([result.result.cost.costUsd, result.scores, result.result.decision.judgments.length], [null, 2, 2]);
   for (const row of result.rows.slice(2)) {
-    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-5", "--effort", "high", "--permission-mode", "plan",
+    assert.deepEqual(row.args, ["-p", "--model", "claude-sonnet-5-6", "--effort", "high", "--permission-mode", "plan",
       "--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--disable-slash-commands", "--settings", JSON.stringify({
         disableAllHooks: true, enableAllProjectMcpServers: false, enabledPlugins: {
@@ -2687,7 +2697,7 @@ void test("native judge refuses a drifting registry or launcher before releasing
   fs.copyFileSync(realpathSync(process.execPath), command);
   chmodSync(command, 0o700);
   const registryPath = join(root, "models.env");
-  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-5\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
+  const pins = "MODEL_JUDGE_SONNET=claude-sonnet-5-6\nEFFORT_JUDGE_SONNET=high\nPOOL_JUDGE_SONNET=claude-cap\n";
   const fingerprint = reviewLauncherFingerprint(command);
   const work = { executeUntil: 105_000, drainUntil: 119_000, launchUntil: () => 2_000, now: () => 0, signal: context.signal,
     schedule: () => () => {}, gate: () => assert.fail("Started a child"), unverifiedDrain: () => assert.fail("No child to drain") };

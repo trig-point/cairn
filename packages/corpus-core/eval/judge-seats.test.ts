@@ -8,6 +8,7 @@ import {type Seat} from "./judge.ts";
 import {
 	assertOutsideRepositories,
 	assertSeatHasNoTools,
+	claudeInvocation,
 	codexAnswer,
 	isInsideFolder,
 	museApiAnswer,
@@ -43,6 +44,12 @@ describe("reading Claude's and grok's stream JSON", () => {
 		expect(() => streamAnswer("claude", {...ok, stdout: streamLines({...INIT, tools: undefined}, RESULT)})).toThrow(/^JUDGE_TOOLS_ON/);
 	});
 
+});
+
+describe("the Claude seat command", () => {
+	it("runs the Sonnet seat on claude-sonnet-5-6", () => {
+		expect(claudeInvocation("prompt", "sonnet").args.slice(0, 3)).toEqual(["-p", "--model", "claude-sonnet-5-6"]);
+	});
 });
 
 describe("reading Codex's output", () => {

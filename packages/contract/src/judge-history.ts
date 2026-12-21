@@ -46,7 +46,7 @@ export const judgeTerminalReceipt = legacyReceipt.pipe(z.discriminatedUnion("sta
 ]));
 
 const subscriptionIdentity = z.strictObject({
-  role: z.literal("JUDGE_SONNET"), model: z.literal("claude-sonnet-5-5"), effort: z.literal("high"),
+  role: z.literal("JUDGE_SONNET"), model: z.enum(["claude-sonnet-5-5", "claude-sonnet-5-6"]), effort: z.literal("high"),
   pool: z.literal("claude-cap"), judgeVersion: id, rulesetVersion: z.literal("validity-rules:v2"),
 });
 const subscriptionGrant = z.strictObject({ ...claimed.shape, ...subscription, identity: subscriptionIdentity });

@@ -94,7 +94,7 @@ A document is relevant at grade 1 or 2, and an unjudged document counts as grade
 
 ## Labeling (task 1.4)
 
-`labeling.ts` builds the judging pool, grades it with judge seats and turns three seats' grades into labels. The seats are `claude` (Opus), `sonnet` (`claude-sonnet-5-5` at high effort), `codex`, `grok` and `muse` (Muse Spark 1.3 over Meta's API, standard tier, high effort); `--seats` names the ones to run and `--judges` the three whose grades make the labels. The runner follows the contract in `queries/judge-prompt-v1.md`.
+`labeling.ts` builds the judging pool, grades it with judge seats and turns three seats' grades into labels. The seats are `claude` (Opus), `sonnet` (`claude-sonnet-5-6` at high effort), `codex`, `grok` and `muse` (Muse Spark 1.3 over Meta's API, standard tier, high effort); `--seats` names the ones to run and `--judges` the three whose grades make the labels. The runner follows the contract in `queries/judge-prompt-v1.md`.
 
 ```
 pnpm --filter @cairn/corpus-core labeling pool --today <today run.json> --keyword <today-keyword run.json> --corpus <root> --out pool.json
