@@ -2934,8 +2934,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
-      "count": 2,
-      "reason": "readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in writePrivateFile; readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
     },
     "packages/connector/src/process-table.ts": {
       "count": 15,
