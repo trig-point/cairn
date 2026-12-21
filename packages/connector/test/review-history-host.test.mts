@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { encodeReviewHistoryFrame, MAX_REVIEW_HISTORY_IN_FLIGHT, parseLocalReviewHistoryOperation, parseReviewHistoryConnectorFrame,
   ReviewHistoryTransfer, sendReviewHistoryText,
-  type CorpusReadResult, type ReviewHistoryResult } from "@cairn/contract/fleet";
+  type CorpusReadResult, type ReviewHistoryOperation,
+  type ReviewHistoryResult } from "@cairn/contract/fleet";
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
 import type { OwnedSocket } from "../src/uplink/socket.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
@@ -50,6 +51,80 @@ void test("tagged preflight stays on the authenticated writer leg", async contex
   for (const [request, current] of [[frame, false], [{ ...frame, judgeWriter: undefined }, true], [{ ...frame, callerNodeId: "writer" }, true]] as const) {
     assert.deepEqual(await route.serve!(request, () => current), { outcome: "denied", reason: "operation-denied" });
   }
+});
+
+const coldQuery = { name: "review_query", arguments: { repo: "example/repo" } } as const;
+
+const coldScorecard = "## Running totals\n\n| Gemini | 1 | 1 | 1 | 0 | 0 | 0 | 50% |\n\n## Scorecard\n\n" +
+  "| 2026-07-20 | #3 | example/project | Gemini | 1 | 1 | 0 | 0 | no | Synthetic. |\n\n## Cost\n";
+
+function coldHost(context: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "review-cold-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "history.sqlite");
+  const fixtures = new URL("../../review-store/test/", import.meta.url);
+  const database = new DatabaseSync(databasePath);
+  try {
+    for (const file of ["./revision-2.sql", "./judge-revision-2.sql"]) database.exec(readFileSync(new URL(file, fixtures), "utf8"));
+    database.exec("INSERT INTO store_meta VALUES ('schema_revision', '2'); PRAGMA journal_mode = WAL; SELECT 1 FROM store_meta");
+    provisionReviewReceipts({ databasePath, environment: {} });
+  } finally { database.close(); }
+  const config = { daemon: { nodeId: "writer" }, reviewHistory: { dataHostNodeId: "writer", databasePath,
+    serveOnDataHost: true, judgeWrites: true } } as CairnConfig;
+  const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
+    (path) => Promise.resolve({ outcome: "answered", isError: false, text: "Document read", structuredContent: {
+      path, content: coldScorecard, redactions: 0, provenance } }));
+  const serveCold = (operation: ReviewHistoryOperation) => {
+    for (const sidecar of ["-wal", "-shm"]) assert.equal(existsSync(databasePath + sidecar), false);
+    return route.serve!({ type: "connector.review-history.serve", requestId: "cold", dataHostNodeId: "writer",
+      callerNodeId: "caller", judgeWriter: true, operation }, () => true);
+  };
+  const succeeds = async (operation: ReviewHistoryOperation) => {
+    const outcome = await serveCold(operation);
+    assert.ok(outcome.outcome === "tool-result" && outcome.result.isError !== true, JSON.stringify(outcome));
+    return JSON.stringify(outcome.result.content);
+  };
+  return { databasePath, serveCold, succeeds };
+}
+
+void test("a cold store serves review_query twice", async context => {
+  const { succeeds } = coldHost(context);
+  await succeeds(coldQuery);
+  await succeeds(coldQuery);
+});
+
+void test("a cold store serves review_record", async context => {
+  const { succeeds } = coldHost(context);
+  await succeeds({ name: "review_record", operationId: "cold-record", arguments: {
+    repo: "example/repo", correlationId: "cold-round", targetRef: "head", changedFiles: [], findings: [],
+    census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }],
+  } });
+  assert.match(await succeeds(coldQuery), /cold-round/u);
+});
+
+void test("a cold store serves a judge preflight", async context => {
+  const { serveCold } = coldHost(context);
+  const outcome = await serveCold({ name: "judge.preflight",
+    arguments: { subscription: 1, check: "readiness", roundKey: "absent" } });
+  assert.equal(outcome.outcome, "judge-result");
+});
+
+void test("a cold store serves the Markdown scorecard", async context => {
+  const { serveCold } = coldHost(context);
+  // Only a completed store read can report that the ledger is empty.
+  assert.match(JSON.stringify(await serveCold({ name: "review_scorecard_markdown", arguments: {} })), /EMPTY_LEDGER/u);
+});
+
+void test("a cold store serves a backfill preview", async context => {
+  const { succeeds } = coldHost(context);
+  await succeeds({ name: "review_backfill", arguments: { sourcePaths: ["scorecard-preview.md"], supersede: 1 } });
+});
+
+void test("a missing history database is refused and not created", async context => {
+  const { databasePath, serveCold } = coldHost(context);
+  rmSync(databasePath);
+  assert.deepEqual(await serveCold(coldQuery), { outcome: "unavailable", reason: "data-host-unavailable" });
+  assert.equal(existsSync(databasePath), false);
 });
 
 void test("backfill preview reports an encoded reply that exceeds the review frame budget", async () => {

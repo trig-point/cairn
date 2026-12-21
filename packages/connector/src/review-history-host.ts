@@ -134,29 +134,39 @@ export function createReviewHistoryHost(
           throw cause;
         }
       };
-      const read = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result): Result => {
-        const reader = store.openReviewHistory(options());
+      // Held for one call only: a lasting handle would block replacing or uninstalling the file.
+      const withStore = <Result>(run: (opened: ReturnType<typeof options>) => Result): Result => {
+        const opened = options();
+        const keeper = store.warmColdReviewHistory(opened);
+        try {
+          return run(opened);
+        } finally {
+          keeper?.close();
+        }
+      };
+      const read = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result): Result => withStore((opened) => {
+        const reader = store.openReviewHistory(opened);
         try {
           return run(reader);
         } finally {
           reader.close();
         }
-      };
-      const write = <Result>(run: (writer: ReturnType<typeof store.openReviewRoundWriter>) => Result): Result => {
-        const writer = store.openReviewRoundWriter(options());
+      });
+      const write = <Result>(run: (writer: ReturnType<typeof store.openReviewRoundWriter>) => Result): Result => withStore((opened) => {
+        const writer = store.openReviewRoundWriter(opened);
         try {
           return run(writer);
         } finally {
           writer.close();
         }
-      };
+      });
       const serveJudge = (): ReviewHistoryResult => {
         // The lazy store import can finish after the authenticated leg has been replaced.
         if (!judgeWrites || judgeWriter !== true || isCurrent?.() !== true || callerNodeId === dataHostNodeId) {
           return { outcome: "denied", reason: "operation-denied" };
         }
         const result = operation.name === "judge.preflight"
-          ? store.readJudgePreflight(options(), callerNodeId, operation.arguments)
+          ? withStore((opened) => store.readJudgePreflight(opened, callerNodeId, operation.arguments))
           : write(writer => writer.writeJudge(callerNodeId, operation));
         return { outcome: "judge-result", result };
       };
@@ -180,7 +190,7 @@ export function createReviewHistoryHost(
         if (requiresJudgeWriter(operation)) return serveJudge();
         if (operation.name === "review_scorecard_markdown") {
           const result = await serveMarkdownScorecard(operation.arguments, store.dispatchScorecardMarkdown, readCanonical,
-            (filters) => store.readScorecardSnapshot(options(), filters), deadline);
+            (filters) => withStore((opened) => store.readScorecardSnapshot(opened, filters)), deadline);
           return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
         }
         const preview = operation.name === "review_backfill" && backfillMode(operation.arguments) === "preview";

@@ -2,7 +2,7 @@ export { ReviewHistoryError, resolveReviewStorePath } from "./history-path.ts";
 export type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 export { openReviewHistory, readJudgePreflight, readScorecardSnapshot } from "./history.ts";
 export type { HistoryKey, HistoryKeyPrefix, HistoryRead, HistoryRound, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
-export { openReviewRoundWriter, provisionReviewReceipts } from "./writer.ts";
+export { openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "./writer.ts";
 export type { ReviewRoundWriter } from "./writer.ts";
 export type { ReviewRecordResult } from "./types.ts";
 export type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
