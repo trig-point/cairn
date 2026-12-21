@@ -21,7 +21,8 @@ export type ObservableEvent =
   | "authored-artifact"
   | "attested"
   | "unprompted-reasoning"
-  | "prompted-elaboration";
+  | "prompted-elaboration"
+  | "level-lowered";
 
 export type ContextKind =
   | "conversation-session"
@@ -79,6 +80,7 @@ export const SOURCE_EVENT_RELIABILITY = Object.freeze({
     attested: unsupported("No live-source producer is defined for an attestation."),
     "unprompted-reasoning": supported(SOURCE_RELIABILITY_WEIGHTS.live),
     "prompted-elaboration": supported(SOURCE_RELIABILITY_WEIGHTS.live),
+    "level-lowered": unsupported("Only a confirmed self-report can lower a level."),
   }),
   "authored-artifact": Object.freeze({
     "answered-question": unsupported("An artifact cannot answer a question."),
@@ -90,6 +92,7 @@ export const SOURCE_EVENT_RELIABILITY = Object.freeze({
     "prompted-elaboration": unsupported(
       "An artifact cannot provide the operator's prompted elaboration.",
     ),
+    "level-lowered": unsupported("An artifact cannot state the operator's request to lower a level."),
   }),
   "self-report": Object.freeze({
     "answered-question": unsupported(SELF_REPORT_UNSUPPORTED_REASON),
@@ -99,6 +102,7 @@ export const SOURCE_EVENT_RELIABILITY = Object.freeze({
     attested: supported(SOURCE_RELIABILITY_WEIGHTS["self-report"]),
     "unprompted-reasoning": unsupported(SELF_REPORT_UNSUPPORTED_REASON),
     "prompted-elaboration": unsupported(SELF_REPORT_UNSUPPORTED_REASON),
+    "level-lowered": supported(SOURCE_RELIABILITY_WEIGHTS["self-report"]),
   }),
   mined: Object.freeze({
     "answered-question": unsupported(MINED_UNSUPPORTED_REASON),
@@ -108,6 +112,7 @@ export const SOURCE_EVENT_RELIABILITY = Object.freeze({
     attested: unsupported(MINED_UNSUPPORTED_REASON),
     "unprompted-reasoning": unsupported(MINED_UNSUPPORTED_REASON),
     "prompted-elaboration": unsupported(MINED_UNSUPPORTED_REASON),
+    "level-lowered": unsupported("Mined evidence cannot lower a level."),
   }),
 } as const satisfies Record<SourceKind, Record<ObservableEvent, SourceEventReliability>>);
 

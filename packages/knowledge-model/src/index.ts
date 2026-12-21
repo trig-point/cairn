@@ -38,6 +38,7 @@ export {
   JsonLinesIdentityStore,
   MAX_IDENTITY_EVENT_BYTES,
   parseIdentityEvent,
+  planIdentityEvents,
   type IdentityEvent,
   type IdentityStore,
   type TermCreatedEvent,
@@ -74,7 +75,6 @@ export {
 } from "./observation.ts";
 
 export {
-  AttestationBeforeCalibrationControlError,
   foldObservationEvents,
   JsonLinesObservationStore,
   MAX_OBSERVATION_EVENT_BYTES,
@@ -87,10 +87,28 @@ export {
   parseObservation,
   parseObservationClaim,
   parseObservationEvent,
+  TopicUncalibratedError,
   UnsupportedObservationCombinationError,
+  validateObservationAppend,
   type ObservationAppendedEvent,
   type ObservationEvent,
   type ObservationState,
   type ObservationStore,
   type SourceTombstonedEvent,
 } from "./observation-store.ts";
+
+export {
+  CalibrationEventTooLargeError,
+  CalibrationStoreAppendError,
+  CalibrationStoreCorruptionError,
+  CalibrationStoreReadError,
+  JsonLinesCalibrationStore,
+  MAX_CALIBRATION_EVENT_BYTES,
+  parseCalibrationEvent,
+  planCalibrationTransition,
+  type CalibrationExit,
+  type CalibrationState,
+  type CalibrationStore,
+  type TopicCalibratedEvent,
+  type TopicCalibration,
+} from "./calibration-store.ts";
