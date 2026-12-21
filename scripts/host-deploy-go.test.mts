@@ -294,7 +294,6 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
     ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
-    ["a start-guard Herdr on the cairn track", { track: "cairn", agents: [], launcher: startGuard }, /set "track": "herdr"/u],
   ];
   for (const [name, change, expected] of cases) {
     const problems = gateProblems({ ...facts(), ...change });
@@ -310,9 +309,15 @@ void test("the host facts read Herdr and its socket from either launcher shape",
   assert.deepEqual([pick(startGuard, LAUNCHER_HERDR), pick(startGuard, LAUNCHER_SOCKET)], [String.raw`D:\tools\herdr.exe`, String.raw`D:\tools\herdr.sock`]);
 });
 
-void test("the cairn track skips the agent gate, and the herdr track takes the start guard", () => {
+void test("both tracks refuse a legacy launcher and require readable launcher arguments", () => {
   assert.deepEqual(gateProblems({ ...facts(), track: "cairn", agents: [{ ...idle, sessionId: undefined, status: "working" }] }), []);
-  assert.deepEqual(gateProblems({ ...facts(), launcher: startGuard }), []);
+  for (const track of ["cairn", "herdr"] as const) {
+    const legacy = gateProblems({ ...facts(), track, launcher: startGuard });
+    assert.equal(legacy.length, 1, track);
+    assert.match(legacy[0]!, /Close its lanes and stop Herdr before running cairn install --role host --restart-herdr/u, track);
+    const malformed = gateProblems({ ...facts(), track, launcher: direct.replace("$programArguments", "$other") });
+    assert.deepEqual(malformed, ["cairn.herdr launcher has no readable $programArguments line"], track);
+  }
 });
 
 void test("--track is required, with no default", () => {

@@ -97,6 +97,9 @@ void test("operator release requires a fresh preview and allows disconnected nod
     return replies.pop()!;
   };
   assert.equal((await send({ nodeId: "different-node" })).type, "error");
+  pane = "live";
+  assert.partialDeepStrictEqual(await send({}), { type: "error", message: "Pane is still live" });
+  pane = "unknown";
   const preview = await send({});
   assert.equal(preview.type, "agent.spawn.release.result");
   assert.partialDeepStrictEqual(preview, { outcome: "confirm", nodeId, startAttemptId: pending.id,
@@ -303,6 +306,148 @@ void test("only the current matching fence releases an unobserved consumed slot"
       settlement: { kind: "no-write", attemptId: closing.id } }, isCurrent: () => true });
     assert.equal(pool.charge(nodeId), 0);
   } finally { pool.close(); }
+});
+
+void test("a management launch ignores cleanup for another launch or credential", async () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration?.(() => 7);
+    const hold = claim(pool).reserve();
+    hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+      record: { agentName: request.name, harness: request.kind } });
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const recover = (id: string, generation: number) => pool.recover(() => Promise.resolve({
+      outcome: { kind: "bound", pane: binding, start: "revoked", settlement: { kind: "no-write", attemptId: hold.id } },
+      isCurrent: () => true, launch: { id, nodeId, generation },
+    }));
+    await recover("other-launch", 7);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    await recover(hold.id, 6);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    await recover(hold.id, 7);
+    assert.equal(pool.previewStartRelease(nodeId, hold.id), undefined);
+    assert.equal(pool.launches.read(hold.id)?.held, 0);
+  } finally { pool.close(); }
+});
+
+void test("only the operator can confirm release of a management launch", async (context) => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  pool.useLaunchGeneration?.(() => 7);
+  const hold = claim(pool).reserve();
+  hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+    record: { agentName: request.name, harness: request.kind } });
+  hold.bind(binding);
+  hold.beforeStart(start);
+  hold.finish();
+  let pane: "unknown" | "missing" = "missing";
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+    assert.ifError, { startRelease: pool, checkStartPane: () => Promise.resolve(pane) });
+  context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const route = controller.createDispositionTable()["agent.spawn.release"];
+  assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    nodeIdDefault: nodeId, version: 45, peerCapabilities: [], send: reply => replies.push(reply),
+    sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+  const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true };
+  const send = async (sender: RouterHandlerContext, confirmationToken?: string) => {
+    await route.handle({ type: "agent.spawn.release", requestId: "release", nodeId, startAttemptId: hold.id,
+      confirmed: confirmationToken !== undefined, ...(confirmationToken === undefined ? {} : { confirmationToken }) }, sender);
+    return replies.pop();
+  };
+  for (const sender of [operator, lane]) controller.openConnection(sender);
+  const offer = await send(lane);
+  assert.ok(offer?.type === "agent.spawn.release.result" && offer.confirmationToken !== undefined);
+  assert.partialDeepStrictEqual(await send(lane, offer.confirmationToken), { type: "error", code: "unauthorized" });
+  assert.equal(pool.releaseStart(nodeId, hold.id, "lane"), false);
+  await context.test("matching missing pane proof still requires operator confirmation", () => {
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "uncertain", held: 1 });
+  });
+  pane = "unknown";
+  const operatorOffer = await send(operator);
+  assert.ok(operatorOffer?.type === "agent.spawn.release.result" && operatorOffer.confirmationToken !== undefined);
+  assert.partialDeepStrictEqual(await send(operator, operatorOffer.confirmationToken),
+    { outcome: "operator-release", message: "Launch slot is still held" });
+  assert.partialDeepStrictEqual(pool.launches.read(hold.id), { phase: "ended", held: 1 });
+});
+
+void test("operator release clears a current launch slot when the pane is missing", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const launch = pool.beginLaunch({ nodeId, generation: 7, management: true },
+      { agentName: request.name, harness: request.kind });
+    assert.ok(launch);
+    assert.equal(pool.launches.bind(launch, binding.paneId, binding.terminalId), true);
+    assert.equal(pool.launches.arm(launch, binding.paneId), true);
+    pool.launches.finish(launch);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "uncertain", held: 1 });
+    assert.equal(pool.releaseStart(nodeId, launch.id, "operator", {
+      paneId: binding.paneId, generation: 7, operatorConfirmed: true, pane: "missing",
+    }), true);
+    assert.partialDeepStrictEqual(pool.launches.read(launch.id), { phase: "ended", held: 0 });
+  } finally { pool.close(); }
+});
+
+void test("lane release refuses a management reservation when launches cannot be read", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
+  const path = join(directory, "attempts.sqlite");
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const hold = claim(pool).reserve();
+    hold.beforeCreate(undefined, undefined, undefined, { target: { nodeId, generation: 7, management: true },
+      record: { agentName: request.name, harness: request.kind } });
+    hold.bind(binding);
+    hold.beforeStart(start);
+    hold.finish();
+    const database = new DatabaseSync(path);
+    try { database.exec("DROP TABLE launches"); } finally { database.close(); }
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+    assert.equal(pool.releaseStart(nodeId, hold.id, "lane", {
+      paneId: binding.paneId, generation: undefined, operatorConfirmed: false, pane: "missing",
+    }), false);
+    assert.ok(pool.previewStartRelease(nodeId, hold.id));
+  } finally {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("a failed management release leaves member reservations writable", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-launch-release-"));
+  const path = join(directory, "attempts.sqlite");
+  const pool = LaneReservations.open(path, policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 7);
+    const management = pool.beginLaunch({ nodeId, generation: 7, management: true },
+      { agentName: request.name, harness: request.kind });
+    assert.ok(management);
+    assert.equal(pool.launches.bind(management, binding.paneId, binding.terminalId), true);
+    assert.equal(pool.launches.arm(management, binding.paneId), true);
+    pool.launches.finish(management);
+    const member = beginStart(pool);
+    member.finish();
+    const database = new DatabaseSync(path);
+    try {
+      database.exec(`CREATE TRIGGER reject_launch_end BEFORE UPDATE ON launches WHEN NEW.phase = 'ended'
+        BEGIN SELECT RAISE(ABORT, 'launch update failed'); END`);
+      assert.throws(() => pool.releaseStart(nodeId, management.id, "operator", {
+        paneId: binding.paneId, generation: 7, operatorConfirmed: true, pane: "missing",
+      }), /storage unavailable/i);
+      assert.equal(pool.releaseStart(nodeId, member.id, "operator"), true);
+      assert.equal(database.prepare("SELECT held FROM launches WHERE id = ?").get(management.id)?.held, 1);
+    } finally { database.close(); }
+  } finally {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 void test("a ready start becomes live only on its exact row and releases only on proven exit before conversion", async () => {

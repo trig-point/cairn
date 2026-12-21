@@ -55,7 +55,7 @@ import {
   type SpawnRelayRequest,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
-import { configSchema, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -1244,6 +1244,33 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
   });
 });
 
+void test("a failed launch reconciliation still removes a revoked connector", async () => {
+  await withLocalWorld(async world => {
+    const sidecar = await composeWith(world, [world.remoteRow]);
+    try {
+      await openRawControlLeg(sidecar, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "revoked");
+      const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      try {
+        const launches = new Launches(database);
+        const launch = launches.transaction(() => launches.insert("revoked-start",
+          { nodeId: REMOTE_NODE_ID, generation: 1, management: false }, { agentName: "revoked-start", harness: "codex" }));
+        database.exec(`CREATE TRIGGER reject_launch_end BEFORE UPDATE ON launches WHEN NEW.phase = 'ended'
+          BEGIN SELECT RAISE(ABORT, 'could not end launch'); END`);
+        const withoutRemote = world.configWith([]);
+        const failed = await sidecar.reloadFleet(withoutRemote);
+        assert.equal(sidecar.connectorUplink?.hasControlLeg(REMOTE_NODE_ID), false);
+        assert.equal((await feedNodeIds(sidecar.address.port, "after-revoke")).has(REMOTE_NODE_ID), false);
+        assert.partialDeepStrictEqual(failed, { kind: "applied-with-failed-effects",
+          removed: [REMOTE_NODE_ID], failures: ["launch reconciliation: could not end launch"] });
+        assert.equal(launches.read(launch.id)?.phase, "pending");
+        database.exec("DROP TRIGGER reject_launch_end");
+        assert.equal((await sidecar.reloadFleet(withoutRemote)).kind, "applied");
+        assert.equal(launches.read(launch.id)?.phase, "ended");
+      } finally { database.close(); }
+    } finally { await sidecar.close(); }
+  });
+});
+
 void test("management starts reserve one slot and keep it after an uncertain delivery", async () => {
   for (const scenario of ["director", "orchestrator", "unavailable", "management-store-failed", "member-no-store", "member-store-failed", "readiness-refused"] as const) await withLocalWorld(async (world) => {
     const role = scenario.startsWith("member") ? "member" : scenario === "orchestrator" ? "orchestrator" : "director";
@@ -1343,13 +1370,103 @@ void test("management starts reserve one slot and keep it after an uncertain del
       await stop();
       await boot();
       await checkRefused("management-after-restart");
+      if (role === "director") assert.equal((await sidecar!.reloadFleet(base)).kind, "applied");
+      else {
+        await stop();
+        await writeFile(world.remoteRow.credentialPath, JSON.stringify({ nodeId: REMOTE_NODE_ID, secret: LOCAL_SECOND_SECRET }));
+        sidecar = await composeSidecar(world, config, { allowManagementRoles: true });
+      }
       const reader = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
       try {
-        assert.partialDeepStrictEqual(reader.prepare("SELECT phase, held FROM launches WHERE node_id = ?").get(REMOTE_NODE_ID),
-          { phase: "uncertain", held: 1 });
+        const read = () => reader.prepare("SELECT id, phase, held FROM launches WHERE node_id = ?").get(REMOTE_NODE_ID);
+        const old = read();
+        assert.partialDeepStrictEqual(old,
+          { phase: "ended", held: 1 });
+        if (role === "orchestrator") {
+          browser = await openBrowser(sidecar!.address.port, "after-rotation", protocols);
+          const release = async (confirmed: boolean, confirmationToken?: string) => {
+            browser!.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: String(confirmed),
+              nodeId: REMOTE_NODE_ID, startAttemptId: old?.id, confirmed, confirmationToken }));
+            await waitForCondition(() => browser!.messages.some(frame => frame.requestId === String(confirmed)), "old launch release");
+            return browser!.messages.find(frame => frame.requestId === String(confirmed));
+          };
+          const preview = await release(false);
+          assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken);
+          assert.equal(read()?.held, 1);
+          assert.partialDeepStrictEqual(await release(true, preview.confirmationToken), { outcome: "operator-release" });
+          assert.equal(read()?.held, 0);
+        }
       } finally { reader.close(); }
     } finally {
       try { await stop(); } finally { await daemon.close(); }
+    }
+  });
+});
+
+void test("load-timer recovery clears the slot after an operator releases a launch with an unknown pane", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    let sidecar: ComposedSidecar | undefined;
+    let connector: FleetConnector | undefined;
+    let browser: BrowserSocket | undefined;
+    let database: DatabaseSync | undefined;
+    let paneMissing = false;
+    try {
+      await daemon.ready();
+      const roster = join(world.root, "dispatch-roster.json");
+      await writeFile(roster, JSON.stringify({ version: 2, agents: {} }));
+      await mkdir(dirname(world.statePath), { recursive: true });
+      await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
+      const base = world.configWith([]);
+      const token = new SecretValue(LOCAL_SECRET);
+      const config = { ...base, sidecar: { ...base.sidecar, authToken: token,
+        fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
+          machines: [{ ...world.remoteRow, role: "director" as const, crew: "ops" }] } } };
+      const composed = await composeSidecar(world, config, { allowManagementRoles: true });
+      sidecar = composed;
+      connector = localActionConnector(world, roster, undefined, [], undefined, undefined, undefined, undefined, {}, (text, send) => {
+        const frame = parseConnectorFrame(text);
+        if (frame.type === "connector.action.reply" && frame.action === "pane.occupancy" && !paneMissing) {
+          send(serializeFrame({ ...frame, outcome: "ok", result: { status: "unknown", detail: "Pane state unavailable" } }));
+        } else send();
+      }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
+      connector.start();
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
+      const operator = await openBrowser(composed.address.port, "operator-release",
+        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+      browser = operator;
+      database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+      const launches = new Launches(database);
+      const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+        { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "uncertain-start", harness: "codex" }));
+      assert.equal(launches.bind(launch, "spawned-local-pane", "spawned-local-terminal"), true);
+      assert.equal(launches.arm(launch, "spawned-local-pane"), true);
+      launches.finish(launch);
+      const release = async (requestId: string, confirmationToken?: string) => {
+        operator.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId, nodeId: REMOTE_NODE_ID,
+          startAttemptId: launch.id, confirmed: confirmationToken !== undefined, confirmationToken }));
+        const reply = () => operator.messages.find(frame => frame.requestId === requestId);
+        await waitForCondition(() => reply() !== undefined, requestId);
+        return reply();
+      };
+      const preview = await release("preview-unknown-pane");
+      assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken, JSON.stringify(preview));
+      assert.equal(preview.message, "Could not verify the pane");
+      assert.partialDeepStrictEqual(await release("confirm-unknown-pane", preview.confirmationToken),
+        { outcome: "operator-release", message: "Launch slot is still held" });
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 1 });
+      paneMissing = true;
+      context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+      await waitForCondition(() => launches.read(launch.id)?.held === 0, "load-timer recovery to clear the held slot");
+      assert.partialDeepStrictEqual(launches.read(launch.id), { phase: "ended", held: 0 });
+    } finally {
+      database?.close();
+      try { await browser?.close(); } finally {
+        try { await connector?.stop(); } finally {
+          try { await sidecar?.close(); } finally { await daemon.close(); }
+        }
+      }
     }
   });
 });

@@ -1,6 +1,7 @@
 import {isValidSlug, nearestSlugs, type ParsedTopic} from "@cairn/core";
 import {isCorpusLoadFailure, loadCorpus, type Corpus, type CorpusOptions} from "./corpus.ts";
 import {formatCorpusCoverageFailures, sanitizeFilesystemRefusalMessage} from "./errors.ts";
+import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {formatProvenanceHeader, formatProvenanceLine, readProvenance, type DocProvenance} from "./read-provenance.ts";
 
 const MAX_TOPIC_MEMBER_DOCS = 50;
@@ -60,7 +61,7 @@ function formatTopicRoster(topics: ParsedTopic[], corpus: Corpus): string {
 	const lines = topics.map((topic) => {
 		const description = firstNonEmptyBodyLine(topic.body);
 		const descriptionSuffix = description === undefined ? "" : ` | ${description}`;
-		return `${topic.slug}: ${topic.title} (${formatDocCount(topic.docs.length)})${descriptionSuffix}\n    ${formatProvenanceLine(topicProvenance(topic, corpus))}`;
+		return `${topic.slug}: ${topic.title} (${formatDocCount(topicMemberPaths(topic, corpus.root).length)})${descriptionSuffix}\n    ${formatProvenanceLine(topicProvenance(topic, corpus))}`;
 	});
 	return `${topics.length} topic(s):\n\n${lines.join("\n")}`;
 }
@@ -91,8 +92,7 @@ function formatTopicsPartial(rendered: string, corpus: Corpus): string {
 }
 
 function formatTopicInspection(topic: ParsedTopic, corpus: Corpus): string {
-	const members = topic.docs.map((rawPath, manifestIndex): TopicMember => {
-		const path = normalizeMemberPath(rawPath, corpus.root);
+	const members = topicMemberPaths(topic, corpus.root).map((path, manifestIndex): TopicMember => {
 		const matchingDoc = corpus.docs.find((doc) => doc.path === path);
 		return {path, mtimeMs: matchingDoc?.mtimeMs ?? null, manifestIndex};
 	});
@@ -136,6 +136,10 @@ function formatTopicInspectionUnavailable(topic: ParsedTopic, members: TopicMemb
 		`Tickets (${topic.tickets.length}):`,
 		topic.tickets.length > 0 ? topic.tickets.join("\n") : "(none)",
 	].join("\n");
+}
+
+function topicMemberPaths(topic: ParsedTopic, root: string): string[] {
+	return topic.docs.map((path) => normalizeMemberPath(path, root)).filter((path) => !isKnowledgePath(path));
 }
 
 function normalizeMemberPath(rawPath: string, root: string): string {
