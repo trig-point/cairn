@@ -77,6 +77,16 @@ afterEach(async () => {
 });
 
 describe("listInbox", () => {
+	it("omits reserved knowledge destinations and resolved aliases from inbox previews", async () => {
+		const privatePath = await put("_Knowledge/record.md", LIVE_BODY);
+		await symlink(dirname(privatePath), join(root, "knowledge-alias"));
+		await put("_inbox/_Knowledge/record.md", EDITED_BODY);
+		await put("_inbox/knowledge-alias/record.md",
+			`---\ninbox_op: update\nupdates_path: knowledge-alias/record.md\nbase_sha256: ${sha256(LIVE_BODY)}\n---\n${EDITED_BODY}`);
+		const publicPath = await stageCreate();
+		expect((await listInbox(root)).map(({entry}) => entry.path)).toEqual([publicPath]);
+	});
+
 	it("keeps listing when a public update destination is a dangling link", async () => {
 		const update = await stageUpdate();
 		const create = await stageCreate();
@@ -134,6 +144,17 @@ describe("listInbox", () => {
 });
 
 describe("promoteInbox", () => {
+	it("refuses a promotion whose destination resolves into the reserved knowledge folder", async () => {
+		const privatePath = await put("_Knowledge/record.md", LIVE_BODY);
+		await symlink(dirname(privatePath), join(root, "knowledge-alias"));
+		const stagedPath = await put("_inbox/knowledge-alias/pending.md", EDITED_BODY);
+		const before = await treeSnapshot();
+		await expect(promoteInbox(root, stagedPath, PROMOTE_OPTIONS)).rejects.toMatchObject({
+			code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
+		});
+		expect(await treeSnapshot()).toEqual(before);
+	});
+
 	it("moves a staged create into the live tree, marks it trusted and removes the staged copy", async () => {
 		const stagedPath = await stageCreate();
 		const result = await promoteInbox(root, stagedPath, PROMOTE_OPTIONS);

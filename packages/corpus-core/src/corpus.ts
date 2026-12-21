@@ -39,6 +39,7 @@ import {ReadError} from "./errors.ts";
 import {assertHtmlTextSafe} from "./html-document.ts";
 import {readHtmlFile, type HtmlRootIdentity} from "./html-file.ts";
 import {isCorpusHtmlPath, isHtmlPath} from "./read-path.ts";
+import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 
 
 // Mirrors aidb-index.ts SKIP_DIRS. `_topics` is handled separately (parsed as
@@ -242,6 +243,7 @@ async function walkDocuments(
 	const topicsRoot = join(root, TOPICS_DIR);
 	const isInsideTopics = isPathWithin(topicsRoot, dir);
 	for (const ent of entries) {
+		if (dir === root && isKnowledgePath(ent.name)) continue;
 		if (ent.isSymbolicLink()) {
 			if (isInsideTopics) {
 				const symlinkPath = join(dir, ent.name);

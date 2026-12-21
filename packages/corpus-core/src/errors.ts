@@ -130,6 +130,7 @@ export class WriteError extends Error {
 export type ReadErrorCode =
 	| "INVALID_PATH" // absolute, escaping, null byte, bad segment, not .md
 	| "IS_INBOX" // resolves into _inbox/: untrusted quarantine, never served
+	| "IS_KNOWLEDGE"
 	| "INVALID_HTML"
 	| "HTML_TOO_LARGE"
 	| "SECRET_DETECTED"

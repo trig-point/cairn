@@ -10,6 +10,7 @@ import {
   type ServerMessage,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
+import { isKnowledgePath } from "@cairn/corpus-core";
 import { isAgentProfilePath } from "@cairn/corpus-core/aidb-root";
 import { isInsideRoot } from "../directory/containment.ts";
 
@@ -134,7 +135,8 @@ export class HostFolderCorpusReader {
     if (message.nodeId !== this.#nodeId) return this.#notLocal(message.requestId);
     const pathSegments = parseDirectoryRelativePath(message.relativePath);
     if (pathSegments === null) return errorResponse(message.requestId, "path-outside-root", OUTSIDE_FOLDER_MESSAGE);
-    if (pathSegments[0] === "_inbox" || isAgentProfilePath(pathSegments.join("/"))) {
+    const relativePath = pathSegments.join("/");
+    if (pathSegments[0] === "_inbox" || isAgentProfilePath(relativePath) || isKnowledgePath(relativePath)) {
       return errorResponse(message.requestId, "not-found", NOT_FOUND_MESSAGE);
     }
     const folder = await this.#resolveFolder();
@@ -162,7 +164,8 @@ export class HostFolderCorpusReader {
     if (!isInsideRoot(folderPath, documentPath, this.#platform)) {
       return errorResponse(message.requestId, "path-outside-root", OUTSIDE_FOLDER_MESSAGE);
     }
-    if (isAgentProfilePath(this.#pathImplementation.relative(folderPath, documentPath))) {
+    const resolvedRelativePath = this.#pathImplementation.relative(folderPath, documentPath);
+    if (isAgentProfilePath(resolvedRelativePath) || isKnowledgePath(resolvedRelativePath)) {
       return errorResponse(message.requestId, "not-found", NOT_FOUND_MESSAGE);
     }
     let insideInbox: boolean;

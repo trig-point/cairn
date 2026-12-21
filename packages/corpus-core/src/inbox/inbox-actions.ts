@@ -10,6 +10,7 @@ import {
 	type PreTicketStatus,
 } from "@cairn/core";
 import type {InboxEntry} from "./inbox-parser.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./knowledge-path.ts";
 import {assertPromotionCandidateClean, type PromotionSecretScanner} from "./promotion-secret-scan.ts";
 import {
 	type ResearchAttachmentFingerprint,
@@ -305,6 +306,7 @@ export async function promoteInboxEntry(
 	 *  is legal, just rare. Never default it on; the whole point is that a wipe must be a decision. */
 	opts: PromoteInboxOptions,
 ): Promise<PromoteResult> {
+	if (isKnowledgePath(entry.promotesTo)) throw new Error(KNOWLEDGE_PATH_REFUSAL);
 	const dest = joinRoot(aidbRoot, entry.promotesTo);
 	const rawStaged = opts.stagedWrite?.content ?? await storage.readText(entry.path);
 	if (rawStaged === null) throw new Error(`staged file no longer exists: ${entry.path}`);

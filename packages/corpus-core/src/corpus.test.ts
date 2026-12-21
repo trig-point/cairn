@@ -136,6 +136,16 @@ describe("corpus change cache", () => {
 		clock = CORPUS_CHECK_INTERVAL_MS + 1;
 		expect((await readCached()).topicManifests?.get(join(root, topicPath))?.content).toContain("title: Changed");
 	});
+
+	it("does not scan the reserved knowledge folder when rechecking the corpus", async () => {
+		await writeFixture("_Knowledge/record.md", "# Original log\n");
+		await readCached();
+		await writeFixture("_Knowledge/record.md", "# Changed log\n");
+		vi.mocked(readdir).mockClear();
+		clock = CORPUS_CHECK_INTERVAL_MS;
+		expect((await readCached()).docs.map((document) => document.path)).toEqual(["cached.md"]);
+		expect(vi.mocked(readdir).mock.calls.map(([path]) => path)).not.toContain(join(root, "_Knowledge"));
+	});
 });
 
 describe("loadCorpus coverage", () => {

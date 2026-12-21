@@ -145,6 +145,20 @@ function sourceFilesUnder(directory: string): string[] {
 	return found;
 }
 
+it("keeps the reserved knowledge folder name in the shared path helper", () => {
+	const sidecarReaders = join(SRC_DIR, "../../sidecar/src/corpus");
+	const sources = [...sourceFilesUnder(SRC_DIR), ...sourceFilesUnder(sidecarReaders)];
+	const mentions = sources.filter((path) => {
+		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+		const namesFolder = (node: ts.Node): boolean =>
+			((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node))
+				&& /(?:^|[^\w])_knowledge(?=$|[^\w])/iu.test(node.text))
+			|| ts.forEachChild(node, namesFolder) === true;
+		return namesFolder(source);
+	});
+	expect(mentions).toEqual([join(SRC_DIR, "inbox/knowledge-path.ts")]);
+});
+
 /** Local name to the name its module exported, for every import shape. */
 type ImportBindings = Map<string, {exported: string; namespace: boolean}>;
 

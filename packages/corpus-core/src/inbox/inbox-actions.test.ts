@@ -98,6 +98,17 @@ function entry(overrides: Partial<InboxEntry> = {}): InboxEntry {
 
 const PROMOTION_OPTIONS = {secretScan: scanForSecrets};
 
+it("refuses promotion into the reserved knowledge folder in any case", async () => {
+	for (const directory of ["_knowledge", "_Knowledge", "_KNOWLEDGE"]) {
+		const target = `${directory}/record.md`;
+		const stagedPath = `${ROOT}/_inbox/${target}`;
+		const storage = fakeStorage({[stagedPath]: "# Pending\n"});
+		await expect(promoteInboxEntry(storage, entry({path: stagedPath, promotesTo: target}), ROOT, PROMOTION_OPTIONS))
+			.rejects.toThrow("_knowledge/ is reserved for the knowledge log");
+		expect([...storage.files]).toEqual([[stagedPath, "# Pending\n"]]);
+	}
+});
+
 /** sha256 hex of a UTF-8 string (matches the MCP + inbox-actions hashing). */
 async function sha256Hex(text: string): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
