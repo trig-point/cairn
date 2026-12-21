@@ -19,7 +19,7 @@ import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
-import { agentProblems, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
@@ -42,7 +42,7 @@ const PUBLICATION_READ_ATTEMPTS = 3;
 const PUBLICATION_READ_TIMEOUT_MS = 8_000;
 const PUBLICATION_READ_INTERVAL_MS = 1_000;
 const REVIEW_ROUND = /run-and-notify\.mts/u;
-/** The start guard's arguments, then the direct launcher's lines; the runner reads the same two shapes. */
+/** The facts read recognizes the old launcher so the deploy gate can report its migration. */
 export const LAUNCHER_HERDR = ["'--herdr', '((?:[^']|'')*)'", "^\\$program = '((?:[^']|'')*)'\\r?$"];
 export const LAUNCHER_SOCKET = ["'--socket-path', '((?:[^']|'')*)'", "^\\$env:HERDR_SOCKET_PATH = '((?:[^']|'')*)'\\r?$"];
 const MID_PUSH = /\bgit(?:\s+-C\s+\S+)?\s+push\b|git-remote-https?\b|\bgh\s+pr\s+(?:create|merge)\b/u;
@@ -169,7 +169,7 @@ export type Step = (typeof STEPS)[number];
 export type Reading = "confirmed" | "contradicted" | "unread";
 export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live"; exitCode: number };
 type Progress = { reached: Step; outcome?: string };
-const RECEIPT_OUTCOMES = ["DRY", "DONE", "REFUSED", "FAILED", "ROLLED-BACK"];
+const RECEIPT_OUTCOMES = Object.keys(EXIT_CODES);
 
 /** Task Scheduler also reports Queued and Unknown; only these two states show the runner is not running. */
 const STOPPED_STATES: unknown[] = ["Ready", "Disabled"];
@@ -234,6 +234,7 @@ export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: 
   else if (outcome === "REFUSED") plan = { watchdog: "restore", exitCode: 2 };
   // The runner put the rollback release back and saw it healthy, so the watchdog must not roll back again.
   else if (outcome === "ROLLED-BACK") plan = { watchdog: "restore", exitCode: 1 };
+  else if (mode === "run" && outcome === "RESUME-UNCONFIRMED") plan = { watchdog: "live", exitCode: EXIT_CODES[outcome] };
   else if (outcome === (mode === "run" ? "DONE" : "DRY")) plan = { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
   else plan = keep;
   if (mode === "dry") plan = { watchdog: "untouched", exitCode: plan.exitCode };
