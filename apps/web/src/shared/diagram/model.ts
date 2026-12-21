@@ -71,6 +71,11 @@ export type DiagramProps = {
   readonly onOpen: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
+  /**
+   * Fits the diagram again when its pane changes size or a new layout arrives, and sets data-fit-size on the
+   * canvas to the pane size once that fit is done (cleared while one is pending). Off by default.
+   */
+  readonly refit?: boolean;
 };
 
 export type Point = { readonly x: number; readonly y: number };

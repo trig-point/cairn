@@ -1,8 +1,8 @@
 import {
-  Background, Controls, Handle, Panel, Position, ReactFlow, type Edge, type FitViewOptions, type Node, type NodeProps,
+  Background, Controls, Handle, Panel, Position, ReactFlow, type Edge, type FitViewOptions, type Node, type NodeProps, type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { memo, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 
 import "./diagram.css";
 import type { LayoutOutcome } from "./layout-client.ts";
@@ -74,7 +74,7 @@ function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], pos
   return { flowNodes, flowEdges };
 }
 
-function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, positions }: DiagramProps & { readonly positions: ReadonlyMap<string, Point> }) {
+function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, refit, positions }: DiagramProps & { readonly positions: ReadonlyMap<string, Point> }) {
   const canvas = useRef<HTMLDivElement>(null);
   const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, preset), [nodes, edges, positions, preset]);
   const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
@@ -82,10 +82,27 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, focusId, positions }
   const fit = useMemo((): FitViewOptions => (focusId !== undefined && positions.has(focusId)
     ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
     : { padding: preset.fitPadding }), [focusId, positions, preset]);
+  const flow = useRef<ReactFlowInstance<CardNode, Edge> | null>(null);
+  const fitAgain = useCallback(() => {
+    const element = canvas.current;
+    if (element === null || flow.current === null) return;
+    const size = `${String(element.clientWidth)}x${String(element.clientHeight)}`;
+    delete element.dataset.fitSize;
+    void flow.current.fitView(fit).then((done) => { if (done) element.dataset.fitSize = size; });
+  }, [fit]);
+  useEffect(() => {
+    const element = canvas.current;
+    if (refit !== true || element === null) return undefined;
+    fitAgain();
+    const observer = new ResizeObserver(fitAgain);
+    observer.observe(element);
+    return () => { observer.disconnect(); };
+  }, [refit, positions, fitAgain]);
   return (
     <div ref={canvas} tabIndex={-1} role="group" aria-label={label} className="diagram" onKeyDown={(event) => { onKey({ key: event.key, target: event.target as Element, preventDefault: () => { event.preventDefault(); } }); }}>
       <ReactFlow
         nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} minZoom={preset.minZoom} maxZoom={preset.maxZoom} fitView fitViewOptions={fit}
+        onInit={(instance) => { flow.current = instance; if (refit === true) fitAgain(); }}
         onNodeClick={(_event, node) => { onOpen(node.id); }}
         ariaLabelConfig={ariaLabels}
         nodesConnectable={false} nodesDraggable={false} elementsSelectable={false} edgesFocusable={false} deleteKeyCode={null}
