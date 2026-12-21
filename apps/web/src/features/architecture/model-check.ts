@@ -1,5 +1,5 @@
 import { drawLevel } from "./levels.ts";
-import type { ArchitectureModel, BoxKind, ConnectionKind } from "./model.ts";
+import type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./model.ts";
 
 /** Returns a file's text by repository path (forward slashes), or undefined when there is no such file. */
 export type ArchitectureFileReader = (path: string) => string | undefined;
@@ -257,7 +257,7 @@ function checkText(problems: string[], where: string, field: string, value: unkn
 }
 
 /** The one line printed when the check passes. */
-export function describeCheckedModel(model: ArchitectureModel): string {
+export function describeCheckedModel(model: GroupedArchitectureModel): string {
   const pointerCount = [...model.boxes, ...model.connections].reduce((total, item) => total + item.pointers.length, 0);
   return `Checked ${model.boxes.length} boxes, ${model.connections.length} connections and ${pointerCount} pointers: no problems.`;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ArchitectureModel } from "../src/features/architecture/model.ts";
+import type { GroupedArchitectureModel } from "../src/features/architecture/model.ts";
 import {
   CONNECTION_KINDS,
   PARENT_KIND_BY_BOX_KIND,
@@ -41,7 +41,7 @@ function groupEachLevel(model: LooseModel): void {
   const levelIds = [...new Set(model.boxes.map((entry) => entry.parent))];
   model.levels = levelIds.map((level) => ({
     level,
-    groups: [{ name: `All of ${String(level ?? "the system")}`, boxes: model.boxes.filter((entry) => entry.parent === level).map((entry) => String(entry.id)) }],
+    groups: [{ name: `All of ${typeof level === "string" ? level : "the system"}`, boxes: model.boxes.filter((entry) => entry.parent === level).map((entry) => String(entry.id)) }],
   }));
 }
 
@@ -402,7 +402,7 @@ void test("a symbol written with CRLF line endings matches the same text in an L
 });
 
 void test("the passing line counts boxes, connections and pointers", () => {
-  const model = BASE as unknown as ArchitectureModel;
+  const model = BASE as unknown as GroupedArchitectureModel;
   assert.deepEqual(checkArchitectureModel(model, readFrom(FILES)), []);
   assert.equal(describeCheckedModel(model), "Checked 8 boxes, 3 connections and 12 pointers: no problems.");
 });
