@@ -43,6 +43,7 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
 - [ ] 3.10 Remove self-hosted runner jobs from public `trig-point/cairn` and reject `self-hosted` in every public workflow
 - [x] 3.11 Update an existing Windows install AWS stack to the reviewed template from setup instead of stopping on a template mismatch
 - [x] 3.12 Give the private nightly replica's Windows restart check a build input and name the build in the run title
+- [ ] 3.13 Turn on the private install-ops schedules for install runs, the nightly replica jobs and the silence check after cutover
 
 ## 4. Contributor testing documentation
 
@@ -84,9 +85,10 @@ Each checkbox tracks one ticket in the Public open-source cutover program.
     { "task": "3.7", "ticket": "CAI-6370", "noPr": null, "dependsOn": ["3.5", "3.6"], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6371", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6343", "noPr": null, "dependsOn": ["3.7", "3.8", "3.11", "3.12"], "complexity": "standard", "gate": "none" },
-    { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
+    { "task": "3.10", "ticket": "CAI-6344", "noPr": null, "dependsOn": ["3.9", "3.13"], "complexity": "standard", "gate": "none" },
     { "task": "3.11", "ticket": "CAI-6390", "noPr": null, "dependsOn": ["3.8"], "complexity": "standard", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-6393", "noPr": null, "dependsOn": ["3.7"], "complexity": "standard", "gate": "none" },
+    { "task": "3.13", "ticket": "CAI-6403", "noPr": null, "dependsOn": ["3.9"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6376", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
