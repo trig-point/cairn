@@ -145,6 +145,8 @@ using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 using System.Security.AccessControl;
 public static class CairnNativeFileApi {
+  // The longest path Windows returns, in UTF-16 units, for both final and long path reads.
+  const int PathBufferSize = 32768;
   [StructLayout(LayoutKind.Sequential)] public struct FileTime { public uint Low; public uint High; }
   [StructLayout(LayoutKind.Sequential)] public struct FileInformation {
     public uint Attributes; public FileTime CreationTime; public FileTime LastAccessTime; public FileTime LastWriteTime;
@@ -194,14 +196,14 @@ public static class CairnNativeFileApi {
     return info;
   }
   public static string FinalPath(SafeFileHandle handle) {
-    StringBuilder path = new StringBuilder(32768);
+    StringBuilder path = new StringBuilder(PathBufferSize);
     uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0u);
     if (length == 0u || length >= path.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
     return path.ToString();
   }
   // Expands 8.3 short names only; a junction keeps its own name. Empty when the path cannot be expanded.
   public static string LongPath(string path) {
-    StringBuilder longPath = new StringBuilder(32768);
+    StringBuilder longPath = new StringBuilder(PathBufferSize);
     uint length = GetLongPathNameW(path, longPath, (uint)longPath.Capacity);
     return length == 0u || length >= longPath.Capacity ? "" : longPath.ToString();
   }
