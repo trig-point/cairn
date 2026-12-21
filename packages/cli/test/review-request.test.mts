@@ -111,21 +111,23 @@ void test("a non-skip judge refusal names the existing run and round", async con
 });
 
 void test("an unconfigured judge request exits four with not-configured", async () => {
-  const output: string[] = [], warnings: string[] = [];
-  const exitCode = await runReviewRequest([], {
-    input: Readable.from([JSON.stringify({
-      name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "caller-judge",
-    })]),
-    write: value => output.push(value), warn: value => warnings.push(value),
-    dispatch: () => assert.fail("Judge reached generic dispatch"),
-    judge: () => Promise.resolve({ kind: "not-configured" }), judgeUnenrolled: () => Promise.resolve(false),
-  });
-  assert.equal(exitCode, 4);
-  assert.deepEqual(output, [JSON.stringify({
-    ok: false, status: "failed", code: "not-configured", message: "Review history is not configured",
-    judgeRunId: null, costUsd: 0, costStatus: "known",
-  })]);
-  assert.deepEqual(warnings, []);
+  const observed = [];
+  for (const operationId of ["caller-judge", undefined]) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+      write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"),
+      judge: () => Promise.resolve({ kind: "not-configured" }), judgeUnenrolled: () => Promise.resolve(false),
+    });
+    observed.push({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) });
+  }
+  // A caller's ID may name an earlier request that spent; an ID this CLI minted names none.
+  const failure = { ok: false, status: "failed", code: "not-configured", message: "Review history is not configured", judgeRunId: null };
+  assert.deepEqual(observed, [
+    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: null, costStatus: "unknown" }] },
+    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: 0, costStatus: "known" }] },
+  ]);
 });
 
 void test("a definite judge refusal exits four", async () => {
@@ -190,31 +192,47 @@ void test("a judge-unavailable reply names its reason and exits four", async () 
     });
     observed.push({ reason, exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) });
   }
-  assert.deepEqual(observed, cases.map(([reason, code, message]) => ({
+  const minted: string[] = [], mintedIds: string[] = [];
+  const busy = await runReviewRequest([], {
+    input: Readable.from([JSON.stringify({ ...input, operationId: undefined })]), write: value => minted.push(value), warn: assert.fail,
+    dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => Promise.resolve(false),
+    judge: request => {
+      mintedIds.push(request.invocationId);
+      return Promise.resolve({ kind: "judge-unavailable", invocationId: request.invocationId, reason: "busy" });
+    },
+  });
+  observed.push({ reason: "busy with a minted ID", exitCode: busy, warnings: [], output: minted.map(line => JSON.parse(line) as unknown) });
+  // A caller's ID may name an earlier request that spent, so no reply here proves a cost; an ID this CLI minted names none.
+  assert.deepEqual(observed, [...cases.map(([reason, code, message]) => ({
     reason, exitCode: 4, warnings: [],
-    output: [{ ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known",
-      ...(reason === "conflict" ? {} : { reason }), operationId,
-      ...(reason === "in-doubt" || reason === "conflict" ? { costUsd: null, costStatus: "unknown" } : {}) }],
-  })));
+    output: [{ ok: false, status: "failed", code, message, judgeRunId: null, costUsd: null, costStatus: "unknown",
+      ...(reason === "conflict" ? {} : { reason }), operationId }],
+  })), { reason: "busy with a minted ID", exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code: "JUDGE_BUSY",
+    message: "Judge is busy with another round. Retry with the same operation ID.", judgeRunId: null, costUsd: 0, costStatus: "known", reason: "busy", operationId: mintedIds[0] }] }]);
 });
 
 void test("a member without a judge handoff or subscriptionJudge fails JUDGE_CREDENTIAL_UNAVAILABLE without sending, naming the command", async () => {
-  const output: string[] = [], warnings: string[] = [];
-  const exitCode = await runReviewRequest([], {
-    input: Readable.from([JSON.stringify({
-      name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "caller-judge",
-    })]),
-    write: value => output.push(value), warn: value => warnings.push(value),
-    dispatch: () => assert.fail("Judge reached generic dispatch"),
-    judge: () => assert.fail("Unenrolled judge request was sent"),
-    judgeUnenrolled: () => Promise.resolve(true),
-  });
-  assert.deepEqual({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) }, {
-    exitCode: 4, warnings: [], output: [{ ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
-      message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. Run review_judge_round under the "
-        + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
-      judgeRunId: null, costUsd: 0, costStatus: "known" }],
-  });
+  const observed = [];
+  for (const operationId of ["caller-judge", undefined]) {
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId })]),
+      write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"),
+      judge: () => assert.fail("Unenrolled judge request was sent"),
+      judgeUnenrolled: () => Promise.resolve(true),
+    });
+    observed.push({ exitCode, warnings, output: output.map(line => JSON.parse(line) as unknown) });
+  }
+  const failure = { ok: false, status: "failed", code: "JUDGE_CREDENTIAL_UNAVAILABLE",
+    message: "No judge credential handoff, and this machine has no reviewHistory.subscriptionJudge. Run review_judge_round under the "
+      + "credential owner: cairn-review-credential-owner --judge-handoff --google <Google API base URL> -- cairn review-request",
+    judgeRunId: null };
+  // A plain retry with the caller's ID may follow a paid request that spent; an ID this CLI minted names none.
+  assert.deepEqual(observed, [
+    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: null, costStatus: "unknown" }] },
+    { exitCode: 4, warnings: [], output: [{ ...failure, costUsd: 0, costStatus: "known" }] },
+  ]);
 });
 
 void test("a skip request on an unenrolled member still sends", async () => {
@@ -282,12 +300,14 @@ void test("a judge handoff sends a paid request and prints its tier, an enrolled
 void test("a paid judge refused before its claim prints the connector's named cause and exits four", async () => {
   const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-judge" });
   const observed = [];
-  for (const [code, message] of [
-    ["JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found"],
-    ["registry_missing", "Judge model registry is unavailable"],
-    ["JUDGE_WRITES_DISABLED", "Judge writes are disabled"],
+  const none = { costUsd: 0, costStatus: "known" } as const, unknown = { costUsd: null, costStatus: "unknown" } as const;
+  for (const [code, message, cost] of [
+    ["JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found", none],
+    ["registry_missing", "Judge model registry is unavailable", none],
+    // Refused before the operation ledger, so the runner reports it unknown.
+    ["JUDGE_WRITES_DISABLED", "Judge writes are disabled", unknown],
   ] as const) {
-    const result = { ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known" } as const;
+    const result = { ok: false, status: "failed", code, message, judgeRunId: null, ...cost } as const;
     const output: string[] = [], warnings: string[] = [];
     const exitCode = await runReviewRequest([], {
       input: Readable.from([operation]), write: value => output.push(value), warn: value => warnings.push(value),
@@ -376,6 +396,7 @@ void test("every paid reply without a settled cost prints unknown, and known 0 o
     "run in progress": undecided, "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
   });
 });
+
 void test("a subscription request under a caller's operation ID prints unknown cost without a receipt, and a minted ID known 0 only where nothing was claimed", async () => {
   const cases = {
     busy: { kind: "judge-unavailable", reason: "busy" },
