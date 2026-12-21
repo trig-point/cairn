@@ -19,9 +19,10 @@ const positive = /^[1-9][0-9]*$/u;
 export const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
 const [repoOwner, repoName] = repo.split("/") as [string, string];
 const mainSubject = (owner: string, name: string) => `repo:${owner}/${name}:ref:refs/heads/main`;
-const subjectKey = "token.actions.githubusercontent.com:sub";
-const audienceKey = "token.actions.githubusercontent.com:aud";
-const githubProvider = "oidc-provider/token.actions.githubusercontent.com";
+const oidcIssuer = "token.actions.githubusercontent.com";
+const subjectKey = `${oidcIssuer}:sub`;
+const audienceKey = `${oidcIssuer}:aud`;
+const githubProvider = `oidc-provider/${oidcIssuer}`;
 export const files = { template: "ci/aws-windows-install-stack.yml", runner: "ci/aws-windows-install-runner.yml" };
 // Account-specific IDs stay out of the repo; only the public image the driver pins is allowed.
 const identifiers = /\b\d{12}\b|\b(?:subnet|vpc|sg|lt|i|vol|snap|igw|nat|ami)-[0-9a-f]{8,}\b/gu;
@@ -29,7 +30,6 @@ const at = (value: unknown, ...path: (string | number)[]): unknown =>
   path.reduce<unknown>((node, key) => (record(node) || Array.isArray(node) ? (node as Record<string, unknown>)[key] : undefined), value);
 const text = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 const list = (value: unknown) => (Array.isArray(value) ? value : []) as unknown[];
-/** IAM policy fields hold one value or a list of them. */
 /** IAM accepts a one-element list and its single value alike, so a policy is compared with such lists collapsed. */
 const collapsed = (value: unknown): unknown => (Array.isArray(value) ? (value.length === 1 ? collapsed(value[0]) : value.map(collapsed))
   : record(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, collapsed(inner)])) : value);
