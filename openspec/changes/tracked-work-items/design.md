@@ -6,7 +6,7 @@ The Dec 3 decision in CAI-5237 assigns Linear the issue workflow and Cairn the o
 
 **Goals.** A thin slice from one project through stored evidence, derived state, Linear mirror, and the operator's page. Orchestrators can maintain tracked items even when the project has no director. The director reads the same evidence to report at the operator's chosen time.
 
-**Deferred.** Standing obligations such as green nightlies need their own kind. Re-ask the operator in plain language before designing it. PR signals beyond the merge read, deploy status (CAI-5451 brings it back from release tags), the readiness-ledger link, and a general plugin interface are deferred. Rerun the web prior-art research before generalizing the interface. The board needs no multi-user features, leases, or permission model.
+**Deferred.** Standing obligations such as green nightlies need their own kind. Re-ask the operator in plain language before designing it. The operator approved linked PR check status for started tickets as an exception to the deferral of PR signals beyond the merge read. Other PR signals, deploy status (CAI-5451 brings it back from release tags), the readiness-ledger link, and a general plugin interface are deferred. Rerun the web prior-art research before generalizing the interface. The board needs no multi-user features, leases, or permission model.
 
 ## Decisions
 

@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 
 export const TAG_PREFIX = "build-";
+export const REPOSITORY = "trig-point/cairn";
 
 export function archiveName(commit: string): string {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error(`Not a full commit SHA: ${commit}`);
