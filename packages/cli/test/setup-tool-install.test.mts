@@ -18,9 +18,14 @@ const originalFetch = globalThis.fetch;
 
 const fixture = "#!/bin/sh\nprintf 'herdr 0.9.5\\n'\n";
 const originalSpec = await import("../src/setup-tool-spec.ts");
+let cloudflaredSha256: string | undefined;
 mock.module("../src/setup-tool-spec.ts", { namedExports: {
   ...originalSpec,
   herdrAsset: () => ({ asset: "fixture-herdr", sha256: createHash("sha256").update(fixture).digest("hex") }),
+  cloudflaredAsset: (context: SetupToolContext) => {
+    const pin = originalSpec.cloudflaredAsset(context);
+    return cloudflaredSha256 === undefined ? pin : { ...pin, sha256: cloudflaredSha256 };
+  },
 } });
 let inspectPublish: ((source: string, target: string) => Promise<void>) | undefined;
 const filesystem = await import("node:fs/promises");
@@ -263,25 +268,21 @@ void test("new tools and staging output stay private under umask 002", async () 
   });
 });
 
-void test("cloudflared downloads require the matching release asset digest", async () => {
-  for (const mode of ["mismatch", "missing", "valid"] as const) await sandbox(async (context, home) => {
-    await writeFile(join(home, "cloudflared"), "#!/bin/sh\nprintf 'cloudflared version 2026.10.0\\n'\n");
+void test("cloudflared downloads the pinned release asset without the GitHub API and refuses a payload that differs from the pin", async () => {
+  for (const mode of ["mismatch", "valid"] as const) await sandbox(async (context, home) => {
+    await writeFile(join(home, "cloudflared"), "#!/bin/sh\nprintf 'cloudflared version 2026.12.2\\n'\n");
     const payload = execFileSync(tarProgram, ["-czf", "-", "-C", home, "cloudflared"], { windowsHide: true });
-    const digest = mode === "missing" ? undefined : `sha256:${mode === "valid" ? createHash("sha256").update(payload).digest("hex") : "0".repeat(64)}`;
+    cloudflaredSha256 = mode === "valid" ? createHash("sha256").update(payload).digest("hex") : undefined;
     const requested: string[] = [];
     mock.method(globalThis, "fetch", (url: string) => {
       requested.push(url);
-      const release = { assets: [{
-        name: "cloudflared-darwin-arm64.tgz",
-        browser_download_url: "https://github.com/cloudflare/cloudflared/releases/download/current/fixture",
-        digest,
-      }] };
-      return Promise.resolve(new Response(url.includes("api.github.com") ? JSON.stringify(release) : payload));
+      return Promise.resolve(new Response(payload));
     });
-    if (mode === "valid") await installToolFiles(context, "cloudflared");
-    else await assert.rejects(installToolFiles(context, "cloudflared"), mode === "missing" ? /checksum is missing/u : /checksum differs/u);
-    assert.equal(requested[0], "https://api.github.com/repos/cloudflare/cloudflared/releases/latest");
-    assert.equal(requested.length, mode === "missing" ? 1 : 2);
+    try {
+      if (mode === "valid") await installToolFiles(context, "cloudflared");
+      else await assert.rejects(installToolFiles(context, "cloudflared"), /checksum differs/u);
+    } finally { cloudflaredSha256 = undefined; }
+    assert.deepEqual(requested, ["https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-darwin-arm64.tgz"]);
     assert.deepEqual(await readdir(join(home, ".local/share/cairn/tools")), mode === "valid" ? ["cloudflared"] : []);
   });
 });

@@ -4,6 +4,9 @@ import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 const SELECTION_BUDGET_MS = 120_000;
 const PUBLICATION_POLL_MS = 5_000;
 
+export const SCHEDULED_REVISION_REQUIRED = "Scheduled install requires the workflow revision";
+export const CAPTURE_BUILD_REQUIRED = "Mac capture requires an explicit published build";
+
 type Publisher = { repository: string; apiUrl: string; token: string };
 type ScheduledBuild = Publisher & { revision: string; wait?: (signal: AbortSignal) => Promise<void> };
 
@@ -94,8 +97,8 @@ export async function selectInstallBuild(page: string, downloads: string, reques
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("Install downloads require an anonymous HTTPS URL");
   }
-  if (schedule && (!requested || requested !== schedule.revision)) throw new Error("Scheduled install requires the workflow revision");
-  if (capture && !requested) throw new Error("Mac capture requires an explicit published build");
+  if (schedule && (!requested || requested !== schedule.revision)) throw new Error(SCHEDULED_REVISION_REQUIRED);
+  if (capture && !requested) throw new Error(CAPTURE_BUILD_REQUIRED);
   const build = requested || await readPublishedBuild(page, request);
   if (!build || !/^[a-f0-9]{40}$/u.test(build)) throw new Error("Published install build is missing or invalid");
   if (schedule) await waitForPublication(build, downloads, request, schedule);

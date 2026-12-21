@@ -2305,6 +2305,16 @@
       "result": [],
       "arguments": "launch",
       "reason": "unpack: a parameter reaches checkReleaseInstalls; stores a PowerShell value callers can reach"
+    },
+    "scripts/test-process-guard.mts#isolatedWindowsVariables": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "PSModuleAnalysisCachePath"
+      ],
+      "arguments": "launch",
+      "reason": "isolatedWindowsVariables: hands out a PowerShell value; a parameter reaches a PowerShell launch"
     }
   },
   "internal": {
@@ -3138,6 +3148,10 @@
     "scripts/host-deploy-runner.mts": {
       "count": 60,
       "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); agentLister in trackReads; check in checkReleaseInstalls (2); checkReleaseInstalls in unpack; deploy in module scope; deploy in runGo; herdrReader in trackReads; powershell in deploy (2); powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; powershell in trackReads; preflight in module scope; preflight in runGo; register in module scope; releaseRefusedTarget in deploy; rollBack in module scope; rollBack in runGo; runChild in agentLister; runChild in check; runChild in deploy; runChild in module scope; runChild in powershell; runChild in rollBack; runChild in trackedWork; runChild in trackReads; runChild in unpack (5); runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in rollBack; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+    },
+    "scripts/test-process-guard.mts": {
+      "count": 4,
+      "reason": "a PowerShell string in isolatedWindowsVariables (2); isolatedWindowsVariables in installGuard (2)"
     },
     "scripts/windows-spawn-smoke.mts": {
       "count": 5,
