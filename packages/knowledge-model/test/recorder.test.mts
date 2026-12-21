@@ -1,0 +1,326 @@
+import assert from "node:assert/strict";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+
+import {
+  JsonLinesCalibrationStore,
+  JsonLinesIdentityStore,
+  JsonLinesObservationStore,
+  KnowledgeRecorderError,
+  mintTermId,
+  mintTopicId,
+  recordKnowledgeStatement,
+  type CalibrationStore,
+  type KnowledgeRecorderDependencies,
+  type KnowledgeStatement,
+  type ObservationStore,
+  type RecordedSubject,
+  type TopicId,
+} from "../src/index.ts";
+
+const temporaryDirectories: string[] = [];
+
+void test.after(async () => {
+  for (const temporaryDirectory of temporaryDirectories) {
+    await rm(temporaryDirectory, {recursive: true, force: true});
+  }
+});
+
+interface Logs {
+  readonly dependencies: KnowledgeRecorderDependencies;
+  readonly identityStore: JsonLinesIdentityStore;
+  readonly clock: {current: Date};
+  readonly read: () => Promise<{readonly identity: string; readonly calibration: string; readonly observations: string}>;
+}
+
+async function readOrEmpty(filePath: string): Promise<string> {
+  return readFile(filePath, "utf8").catch(() => "");
+}
+
+async function createLogs(): Promise<Logs> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-recorder-"));
+  temporaryDirectories.push(directory);
+  const paths = {
+    identity: join(directory, "identity.jsonl"),
+    calibration: join(directory, "calibration.jsonl"),
+    observations: join(directory, "observations.jsonl"),
+  };
+  const identityStore = new JsonLinesIdentityStore(paths.identity);
+  const clock = {current: new Date("2026-12-21T10:00:00.000Z")};
+  return {
+    identityStore,
+    clock,
+    dependencies: {
+      identityStore,
+      calibrationStore: new JsonLinesCalibrationStore(paths.calibration),
+      observationStore: new JsonLinesObservationStore(paths.observations),
+      mintTopicId,
+      mintTermId,
+      now: () => clock.current,
+    },
+    read: async () => ({
+      identity: await readOrEmpty(paths.identity),
+      calibration: await readOrEmpty(paths.calibration),
+      observations: await readOrEmpty(paths.observations),
+    }),
+  };
+}
+
+function lines(text: string): readonly Record<string, unknown>[] {
+  return text.split("\n").filter((line) => line.length > 0).map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+const newTopic: RecordedSubject = {kind: "topic", topic: {name: "Distributed systems", newTopicConfirmed: true}};
+
+function statement(overrides: Partial<KnowledgeStatement> & Record<string, unknown> = {}): KnowledgeStatement {
+  return {
+    subject: newTopic,
+    event: "attested",
+    level: "fluent",
+    evidence: "I have run Raft clusters in production for years.",
+    context: {kind: "conversation-session", reference: "claude-code:session-1"},
+    ...overrides,
+  } as KnowledgeStatement;
+}
+
+function rejectsWith(code: string, topicId?: TopicId | null): (error: unknown) => boolean {
+  return (error) => {
+    assert.ok(error instanceof KnowledgeRecorderError);
+    assert.equal(error.code, code);
+    if (topicId !== undefined) assert.equal(error.topicId, topicId);
+    return true;
+  };
+}
+
+async function seedTopic(logs: Logs, displayName: string, surfaceForms: readonly string[], corpusSlug: string | null): Promise<TopicId> {
+  const topicId = mintTopicId();
+  await logs.identityStore.append({type: "topic-created", topicId, displayName, surfaceForms, corpusSlug});
+  return topicId;
+}
+
+void test("a confirmed attestation creates its topic, exits calibration, then appends a post-calibration exit observation", async () => {
+  const logs = await createLogs();
+
+  const recorded = await recordKnowledgeStatement(logs.dependencies, statement());
+
+  const written = await logs.read();
+  assert.deepEqual(lines(written.identity).map((event) => [event.type, event.topicId]), [["topic-created", recorded.topicId]]);
+  assert.deepEqual(lines(written.calibration), [
+    {type: "topic-calibrated", topicId: recorded.topicId, exit: "attested", at: "2026-12-21T10:00:00.000Z"},
+  ]);
+  const [observation] = lines(written.observations).map((event) => event.observation as Record<string, unknown>);
+  assert.deepEqual(
+    [observation?.sourceId, observation?.sourceKind, observation?.observedLevel, observation?.calibrationEra, observation?.date],
+    [recorded.sourceId, "self-report", "fluent", false, "2026-12-21"],
+  );
+  assert.deepEqual([recorded.calibration, recorded.alreadyRecorded], ["exited", false]);
+});
+
+void test("a re-submission after a failed exit observation writes it without a second transition", async () => {
+  const logs = await createLogs();
+  const realObservations = logs.dependencies.observationStore;
+  const failingObservations: ObservationStore = {
+    load: () => realObservations.load(),
+    append: () => Promise.reject(new Error("disk full")),
+    tombstoneSource: (sourceId, reason) => realObservations.tombstoneSource(sourceId, reason),
+    sync: () => realObservations.sync(),
+  };
+
+  let topicId: TopicId | null = null;
+  await assert.rejects(
+    () => recordKnowledgeStatement({...logs.dependencies, observationStore: failingObservations}, statement()),
+    (error) => {
+      topicId = error instanceof KnowledgeRecorderError ? error.topicId : null;
+      return rejectsWith("exit-observation-not-recorded")(error);
+    },
+  );
+  assert.ok(topicId !== null);
+  const recorded = await recordKnowledgeStatement(logs.dependencies, statement({subject: {kind: "topic", topic: {topicId}}}));
+
+  const written = await logs.read();
+  assert.equal(lines(written.identity).length, 1);
+  assert.equal(lines(written.calibration).length, 1);
+  assert.equal(lines(written.observations).length, 1);
+  assert.deepEqual([recorded.topicId, recorded.calibration, recorded.alreadyRecorded], [topicId, "exited", false]);
+});
+
+void test("a failed transition leaves the observation unwritten and a re-submission converges", async () => {
+  const logs = await createLogs();
+  const realCalibration = logs.dependencies.calibrationStore;
+  const failingCalibration: CalibrationStore = {
+    load: (identityState) => realCalibration.load(identityState),
+    append: () => Promise.reject(new Error("disk full")),
+  };
+
+  await assert.rejects(
+    () => recordKnowledgeStatement({...logs.dependencies, calibrationStore: failingCalibration}, statement()),
+    rejectsWith("knowledge-append-failed"),
+  );
+  const afterFailure = await logs.read();
+  assert.deepEqual([afterFailure.calibration, afterFailure.observations], ["", ""]);
+  await recordKnowledgeStatement(logs.dependencies, statement());
+
+  const written = await logs.read();
+  assert.deepEqual(
+    [lines(written.identity).length, lines(written.calibration).length, lines(written.observations).length],
+    [1, 1, 1],
+  );
+});
+
+void test("a re-submission after a lost reply returns the first source id and appends nothing, a day later", async () => {
+  const logs = await createLogs();
+  const first = await recordKnowledgeStatement(logs.dependencies, statement());
+  const before = await logs.read();
+
+  logs.clock.current = new Date("2026-12-22T01:00:00.000Z");
+  const replay = await recordKnowledgeStatement(logs.dependencies, statement());
+
+  assert.deepEqual([replay.sourceId, replay.topicId, replay.alreadyRecorded], [first.sourceId, first.topicId, true]);
+  assert.deepEqual(await logs.read(), before);
+});
+
+void test("a replayed first attestation after a later lowering returns the first source id", async () => {
+  const logs = await createLogs();
+  const attestation = await recordKnowledgeStatement(logs.dependencies, statement());
+  const existing: RecordedSubject = {kind: "topic", topic: {topicId: attestation.topicId}};
+  await recordKnowledgeStatement(logs.dependencies, statement({
+    subject: existing,
+    event: "level-lowered",
+    level: "encountered",
+    evidence: "It has been a while; take it down a notch.",
+  }));
+
+  const replay = await recordKnowledgeStatement(logs.dependencies, statement());
+
+  assert.deepEqual([replay.sourceId, replay.alreadyRecorded], [attestation.sourceId, true]);
+  assert.deepEqual(
+    lines((await logs.read()).observations).map((event) => (event.observation as Record<string, unknown>).event),
+    ["attested", "level-lowered"],
+  );
+});
+
+void test("an ordinary answer never exits calibration and a placement floor at new does", async () => {
+  const logs = await createLogs();
+  const answer = statement({event: "answered-question", level: "encountered", placementFloor: false, evidence: "Picked B."});
+  const ordinary = await recordKnowledgeStatement(logs.dependencies, answer);
+  assert.equal((await logs.read()).calibration, "");
+
+  const floor = await recordKnowledgeStatement(logs.dependencies, statement({
+    subject: {kind: "topic", topic: {topicId: ordinary.topicId}},
+    event: "answered-question",
+    level: "new",
+    placementFloor: true,
+    evidence: "Did not recognize any option.",
+    context: {kind: "calibration-run", reference: "placement:run-7"},
+  }));
+
+  const written = await logs.read();
+  assert.deepEqual(lines(written.calibration).map((event) => event.exit), ["placement-floor"]);
+  assert.deepEqual(
+    lines(written.observations).map((event) => {
+      const observation = event.observation as Record<string, unknown>;
+      return [observation.sourceKind, observation.observedLevel, observation.calibrationEra];
+    }),
+    [["live", "encountered", true], ["live", "new", false]],
+  );
+  assert.deepEqual([ordinary.calibration, floor.calibration], ["uncalibrated", "exited"]);
+});
+
+void test("a term statement resolves its written form within the topic and creates the term once", async () => {
+  const logs = await createLogs();
+  const term: RecordedSubject = {kind: "term-in-topic", topic: newTopic.topic, writtenForm: "Leader lease"};
+  const answer = {subject: term, event: "answered-question", level: "encountered", placementFloor: false} as const;
+  const first = await recordKnowledgeStatement(logs.dependencies, statement({...answer, evidence: "Picked A."}));
+  await recordKnowledgeStatement(logs.dependencies, statement({
+    ...answer,
+    subject: {kind: "term-in-topic", topic: {topicId: first.topicId}, writtenForm: "  leader   LEASE "},
+    evidence: "Picked C.",
+  }));
+
+  const written = await logs.read();
+  assert.deepEqual(
+    lines(written.identity).map((event) => event.type),
+    ["topic-created", "term-created", "term-in-topic-asserted"],
+  );
+  const subjects = lines(written.observations).map((event) => JSON.stringify((event.observation as Record<string, unknown>).subject));
+  assert.equal(new Set(subjects).size, 1);
+});
+
+void test("the recorder refuses an unresolvable subject or an uncalibrated self-report and writes nothing", async (context) => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], "distributed-systems");
+  await seedTopic(logs, "Replicated logs", ["raft"], null);
+  const before = await logs.read();
+  const refusals: readonly {readonly name: string; readonly statement: KnowledgeStatement; readonly code: string}[] = [
+    {name: "a name two topics share", statement: statement({subject: {kind: "topic", topic: {name: "RAFT"}}}), code: "ambiguous-topic"},
+    {
+      name: "a slug and a name for different topics",
+      statement: statement({subject: {kind: "topic", topic: {corpusSlug: "distributed-systems", name: "Replicated logs"}}}),
+      code: "conflicting-topic-identity",
+    },
+    {
+      name: "a lowering on a topic the store lacks",
+      statement: statement({event: "level-lowered", level: "encountered"}),
+      code: "unknown-topic",
+    },
+    {
+      name: "a new topic the operator did not confirm",
+      statement: statement({subject: {kind: "topic", topic: {name: "Gossip"}}}),
+      code: "new-topic-unconfirmed",
+    },
+    {
+      name: "a lowering on a term the topic lacks",
+      statement: statement({
+        subject: {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"},
+        event: "level-lowered",
+        level: "new",
+      }),
+      code: "unknown-term",
+    },
+    {
+      name: "a term attestation on an uncalibrated topic",
+      statement: statement({
+        subject: {kind: "term-in-topic", topic: {topicId: raftId}, writtenForm: "Leader lease"},
+        level: "follows",
+      }),
+      code: "attestation-topic-uncalibrated",
+    },
+    {
+      name: "a lowering on an uncalibrated topic",
+      statement: statement({subject: {kind: "topic", topic: {topicId: raftId}}, event: "level-lowered", level: "new"}),
+      code: "lowering-topic-uncalibrated",
+    },
+  ];
+
+  for (const refusal of refusals) {
+    await context.test(refusal.name, async () => {
+      await assert.rejects(() => recordKnowledgeStatement(logs.dependencies, refusal.statement), rejectsWith(refusal.code));
+      assert.deepEqual(await logs.read(), before);
+    });
+  }
+});
+
+void test("a malformed attestation leaves the identity and calibration control unchanged", async (context) => {
+  const malformed: readonly {readonly name: string; readonly overrides: Record<string, unknown>}[] = [
+    {name: "blank evidence", overrides: {evidence: "   "}},
+    {name: "a padded context reference", overrides: {context: {kind: "conversation-session", reference: " claude-code:s1"}}},
+    {name: "a level outside the scale", overrides: {level: "expert"}},
+    {
+      name: "a blank topic name under a term",
+      overrides: {subject: {kind: "term-in-topic", topic: {name: " ", newTopicConfirmed: true}, writtenForm: "Leader lease"}},
+    },
+  ];
+
+  for (const attempt of malformed) {
+    await context.test(attempt.name, async () => {
+      const logs = await createLogs();
+      await assert.rejects(
+        () => recordKnowledgeStatement(logs.dependencies, statement(attempt.overrides)),
+        rejectsWith("invalid-statement", null),
+      );
+      assert.deepEqual(await logs.read(), {identity: "", calibration: "", observations: ""});
+    });
+  }
+});

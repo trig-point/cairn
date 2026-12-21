@@ -1,0 +1,443 @@
+import {
+  planCalibrationTransition,
+  type CalibrationExit,
+  type CalibrationState,
+  type CalibrationStore,
+  type TopicCalibratedEvent,
+} from "./calibration-store.ts";
+import {
+  findTopicByCorpusSlug,
+  resolveSurfaceForm,
+  termInTopicMapKey,
+  type IdentityState,
+  type TermId,
+  type TopicId,
+} from "./identity.ts";
+import {normalizeSurfaceForm} from "./normalization.ts";
+import type {
+  ObservationClaim,
+  ObservationContext,
+  ObservationSubject,
+  SourceId,
+  SubjectLevel,
+} from "./observation.ts";
+import {
+  TopicUncalibratedError,
+  validateObservationAppend,
+  type ObservationState,
+  type ObservationStore,
+} from "./observation-store.ts";
+import {planIdentityEvents, type IdentityEvent, type IdentityStore} from "./store.ts";
+
+/** Names a topic by an id returned earlier, its corpus slug, or a name the store resolves uniquely. */
+export interface RecordedTopic {
+  readonly topicId?: TopicId;
+  readonly name?: string;
+  readonly corpusSlug?: string | null;
+  /** Written only when the topic is created. */
+  readonly surfaceForms?: readonly string[];
+  /** The operator confirmed creating the topic if nothing in the store matches it. */
+  readonly newTopicConfirmed?: boolean;
+}
+
+export type RecordedSubject =
+  | {readonly kind: "topic"; readonly topic: RecordedTopic}
+  | {readonly kind: "term-in-topic"; readonly topic: RecordedTopic; readonly writtenForm: string};
+
+interface StatementFields {
+  readonly subject: RecordedSubject;
+  readonly level: SubjectLevel;
+  readonly evidence: string;
+  readonly context: ObservationContext;
+}
+
+/** The operator's confirmed statement about his own level. */
+export interface SelfReportStatement extends StatementFields {
+  readonly event: "attested" | "level-lowered";
+}
+
+/** A confirmed quiz answer; only a topic's placement floor ends its calibration. */
+export interface QuizAnswerStatement extends StatementFields {
+  readonly event: "answered-question" | "prompted-elaboration";
+  readonly placementFloor: boolean;
+}
+
+export type KnowledgeStatement = SelfReportStatement | QuizAnswerStatement;
+
+/** `exited` means this call recorded the topic's exit observation. */
+export type CalibrationOutcome = "exited" | "calibrated" | "uncalibrated";
+
+export interface RecordedStatement {
+  readonly topicId: TopicId;
+  readonly sourceId: SourceId;
+  readonly calibration: CalibrationOutcome;
+  /** An earlier call already recorded this statement, so nothing was appended. */
+  readonly alreadyRecorded: boolean;
+}
+
+export interface KnowledgeRecorderDependencies {
+  readonly identityStore: IdentityStore;
+  readonly calibrationStore: CalibrationStore;
+  readonly observationStore: ObservationStore;
+  readonly mintTopicId: () => TopicId;
+  readonly mintTermId: () => TermId;
+  readonly now: () => Date;
+}
+
+export type KnowledgeRecorderErrorCode =
+  | "ambiguous-topic"
+  | "conflicting-topic-identity"
+  | "unknown-topic"
+  | "new-topic-unconfirmed"
+  | "ambiguous-term"
+  | "unknown-term"
+  | "term-in-topic-tombstoned"
+  | "attestation-topic-uncalibrated"
+  | "lowering-topic-uncalibrated"
+  | "invalid-statement"
+  | "knowledge-log-corrupt"
+  | "knowledge-log-unreadable"
+  | "knowledge-append-failed"
+  | "exit-observation-not-recorded"
+  | "delivery-unconfirmed";
+
+export class KnowledgeRecorderError extends Error {
+  readonly code: KnowledgeRecorderErrorCode;
+  /** The topic a re-submission should name, when one exists in the log. */
+  readonly topicId: TopicId | null;
+  override readonly cause: unknown;
+
+  constructor(code: KnowledgeRecorderErrorCode, message: string, topicId: TopicId | null, cause?: unknown) {
+    super(message);
+    this.name = "KnowledgeRecorderError";
+    this.code = code;
+    this.topicId = topicId;
+    this.cause = cause;
+  }
+}
+
+interface LoadedLogs {
+  readonly identityState: IdentityState;
+  readonly calibrationState: CalibrationState;
+  readonly observationState: ObservationState;
+}
+
+interface ResolvedSubject {
+  readonly topicId: TopicId;
+  readonly subject: ObservationSubject;
+  readonly identityEvents: readonly IdentityEvent[];
+}
+
+const REFUSED = "the statement was refused; nothing was written";
+
+function refuse(code: KnowledgeRecorderErrorCode, message: string, topicId: TopicId | null = null): never {
+  throw new KnowledgeRecorderError(code, `${message}; nothing was written`, topicId);
+}
+
+function isCorrupt(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "knowledge-log-corrupt";
+}
+
+async function loadLogs(dependencies: KnowledgeRecorderDependencies): Promise<LoadedLogs> {
+  try {
+    const identityState = await dependencies.identityStore.load();
+    const calibrationState = await dependencies.calibrationStore.load(identityState);
+    const observationState = await dependencies.observationStore.load();
+    return {identityState, calibrationState, observationState};
+  } catch (error: unknown) {
+    const code = isCorrupt(error) ? "knowledge-log-corrupt" : "knowledge-log-unreadable";
+    throw new KnowledgeRecorderError(code, "the knowledge log could not be loaded; nothing was written", null, error);
+  }
+}
+
+function resolveTopic(
+  state: IdentityState,
+  topic: RecordedTopic,
+  mayCreate: boolean,
+  mintTopicId: () => TopicId,
+): {readonly topicId: TopicId; readonly events: readonly IdentityEvent[]} {
+  const matchedIds = new Set<TopicId>();
+  if (topic.topicId !== undefined) {
+    if (!state.topics.has(topic.topicId)) refuse("unknown-topic", `topic ${topic.topicId} does not exist`);
+    matchedIds.add(topic.topicId);
+  }
+  const corpusSlug = topic.corpusSlug ?? null;
+  if (corpusSlug !== null) {
+    const slugTopic = findTopicByCorpusSlug(state, corpusSlug);
+    if (slugTopic !== undefined) matchedIds.add(slugTopic.id);
+  }
+  if (topic.name !== undefined) {
+    const resolution = resolveSurfaceForm(state, topic.name);
+    if (resolution.status === "match" && resolution.candidate.kind === "topic") {
+      matchedIds.add(resolution.candidate.id);
+    } else if (resolution.status !== "unknown") {
+      refuse("ambiguous-topic", `${topic.name} does not name exactly one topic`);
+    }
+  }
+  if (matchedIds.size > 1) {
+    refuse("conflicting-topic-identity", "the topic id, corpus slug and name name different topics");
+  }
+  const [matchedId] = matchedIds;
+  if (matchedId !== undefined) {
+    if (corpusSlug !== null && state.topics.get(matchedId)?.corpusSlug !== corpusSlug) {
+      refuse("conflicting-topic-identity", `topic ${matchedId} does not hold corpus slug ${corpusSlug}`, matchedId);
+    }
+    return {topicId: matchedId, events: []};
+  }
+  if (!mayCreate || topic.name === undefined) refuse("unknown-topic", "no existing topic matches the statement");
+  if (topic.newTopicConfirmed !== true) {
+    refuse("new-topic-unconfirmed", `the operator has not confirmed a new topic ${topic.name}`);
+  }
+  const topicId = mintTopicId();
+  return {
+    topicId,
+    events: [{
+      type: "topic-created",
+      topicId,
+      displayName: topic.name,
+      surfaceForms: topic.surfaceForms ?? [],
+      corpusSlug,
+    }],
+  };
+}
+
+function resolveTerm(
+  state: IdentityState,
+  topicId: TopicId,
+  writtenForm: string,
+  mayCreate: boolean,
+  mintTermId: () => TermId,
+): {readonly termId: TermId; readonly events: readonly IdentityEvent[]} {
+  const resolution = resolveSurfaceForm(state, writtenForm, topicId);
+  const resolved = resolution.status === "match" ? [resolution.candidate]
+    : resolution.status === "ambiguous" ? resolution.candidates : [];
+  const activeTermIds = resolved.flatMap((candidate) => candidate.kind === "term" ? [candidate.id] : []);
+  const ambiguous = `${writtenForm} names more than one term in topic ${topicId}`;
+  if (activeTermIds.length > 1) refuse("ambiguous-term", ambiguous, topicId);
+  if (activeTermIds[0] !== undefined) return {termId: activeTermIds[0], events: []};
+  if (!mayCreate) refuse("unknown-term", `${writtenForm} is not an active term in topic ${topicId}`, topicId);
+
+  const listedTerms = [...state.terms.values()].filter((term) => term.topicIds.includes(topicId)
+    && normalizeSurfaceForm(term.writtenForm) === normalizeSurfaceForm(writtenForm));
+  const assertable = listedTerms.filter((term) => !state.memberships.has(termInTopicMapKey(term.id, topicId)));
+  if (assertable.length > 1) refuse("ambiguous-term", ambiguous, topicId);
+  if (assertable[0] !== undefined) {
+    return {termId: assertable[0].id, events: [{type: "term-in-topic-asserted", termId: assertable[0].id, topicId}]};
+  }
+  if (listedTerms.length > 0) {
+    refuse("term-in-topic-tombstoned", `${writtenForm} is tombstoned in topic ${topicId}`, topicId);
+  }
+  const termId = mintTermId();
+  return {
+    termId,
+    events: [
+      {type: "term-created", termId, writtenForm, topicIds: [topicId]},
+      {type: "term-in-topic-asserted", termId, topicId},
+    ],
+  };
+}
+
+// A lowering may only name identity the store already holds.
+function resolveSubject(
+  dependencies: KnowledgeRecorderDependencies,
+  state: IdentityState,
+  statement: KnowledgeStatement,
+): ResolvedSubject {
+  const mayCreate = statement.event !== "level-lowered";
+  const topic = resolveTopic(state, statement.subject.topic, mayCreate, dependencies.mintTopicId);
+  if (statement.subject.kind === "topic") {
+    return {topicId: topic.topicId, subject: {kind: "topic", topicId: topic.topicId}, identityEvents: topic.events};
+  }
+  const stateWithTopic = topic.events.length === 0 ? state : planIdentityEvents(state, topic.events);
+  const {writtenForm} = statement.subject;
+  const term = resolveTerm(stateWithTopic, topic.topicId, writtenForm, mayCreate, dependencies.mintTermId);
+  return {
+    topicId: topic.topicId,
+    subject: {kind: "term-in-topic", termId: term.termId, topicId: topic.topicId},
+    identityEvents: [...topic.events, ...term.events],
+  };
+}
+
+function resolveStatementSubject(
+  dependencies: KnowledgeRecorderDependencies,
+  state: IdentityState,
+  statement: KnowledgeStatement,
+): ResolvedSubject {
+  try {
+    return resolveSubject(dependencies, state, statement);
+  } catch (error: unknown) {
+    if (error instanceof KnowledgeRecorderError) throw error;
+    throw new KnowledgeRecorderError("invalid-statement", REFUSED, null, error);
+  }
+}
+
+function exitOf(statement: KnowledgeStatement): CalibrationExit | null {
+  if (statement.event === "attested") return statement.subject.kind === "topic" ? "attested" : null;
+  if (statement.event !== "answered-question" && statement.event !== "prompted-elaboration") return null;
+  if (statement.placementFloor !== true) return null;
+  if (statement.subject.kind !== "topic") refuse("invalid-statement", "a placement floor must name a topic");
+  return "placement-floor";
+}
+
+function sameSubject(left: ObservationSubject, right: ObservationSubject): boolean {
+  return left.topicId === right.topicId
+    && (left.kind === "topic"
+      ? right.kind === "topic"
+      : right.kind === "term-in-topic" && left.termId === right.termId);
+}
+
+/** The dedupe key is subject, event, level, evidence and context; the date is left out. */
+function findRecorded(state: ObservationState, claim: ObservationClaim): SourceId | undefined {
+  const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
+  return state.observations.find((observation) => !tombstoned.has(observation.sourceId)
+    && sameSubject(observation.subject, claim.subject)
+    && observation.event === claim.event
+    && observation.observedLevel === claim.observedLevel
+    && observation.evidence === claim.evidence
+    && observation.context.kind === claim.context.kind
+    && observation.context.reference === claim.context.reference)?.sourceId;
+}
+
+// An earlier call may have made the transition and then failed before its exit observation.
+function hasExitObservation(state: ObservationState, topicId: TopicId, exit: CalibrationExit): boolean {
+  const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
+  return state.observations.some((observation) => !tombstoned.has(observation.sourceId)
+    && !observation.calibrationEra
+    && observation.subject.kind === "topic"
+    && observation.subject.topicId === topicId
+    && (exit === "attested" ? observation.event === "attested" : observation.sourceKind === "live"));
+}
+
+function validatePlan(
+  logs: LoadedLogs,
+  resolved: ResolvedSubject,
+  transition: TopicCalibratedEvent | null,
+  claim: ObservationClaim,
+): {readonly nextIdentity: IdentityState; readonly nextCalibration: CalibrationState} {
+  try {
+    const nextIdentity = planIdentityEvents(logs.identityState, resolved.identityEvents);
+    const nextCalibration = transition === null
+      ? logs.calibrationState
+      : planCalibrationTransition(logs.calibrationState, transition, nextIdentity);
+    validateObservationAppend([claim], nextIdentity, nextCalibration);
+    return {nextIdentity, nextCalibration};
+  } catch (error: unknown) {
+    const code = error instanceof TopicUncalibratedError ? error.code : "invalid-statement";
+    const knownTopic = logs.identityState.topics.has(resolved.topicId) ? resolved.topicId : null;
+    throw new KnowledgeRecorderError(code, REFUSED, knownTopic, error);
+  }
+}
+
+type Step = "identity" | "calibration" | "observation";
+
+interface StepFailure {
+  readonly step: Step;
+  readonly cause: unknown;
+  readonly topicExisted: boolean;
+  readonly exitPending: boolean;
+}
+
+/** Reads the failed step's log back to tell a confirmed failure from an uncertain one. */
+async function stepFailure(
+  dependencies: KnowledgeRecorderDependencies,
+  failure: StepFailure,
+  nextIdentity: IdentityState,
+  claim: ObservationClaim,
+): Promise<KnowledgeRecorderError> {
+  const {step, cause} = failure;
+  const topicId = claim.subject.topicId;
+  let topicInLog = failure.topicExisted || step !== "identity";
+  let landed = false;
+  try {
+    if (step === "identity") {
+      topicInLog ||= (await dependencies.identityStore.load()).topics.has(topicId);
+    } else if (step === "calibration") {
+      landed = (await dependencies.calibrationStore.load(nextIdentity)).has(topicId);
+    } else {
+      landed = findRecorded(await dependencies.observationStore.load(), claim) !== undefined;
+    }
+  } catch (readbackError: unknown) {
+    const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
+    const message = `the ${step} write could not be confirmed`;
+    return new KnowledgeRecorderError(code, message, topicInLog ? topicId : null, cause);
+  }
+  if (step === "observation" && landed) {
+    const message = "the observation was written but not confirmed durable";
+    return new KnowledgeRecorderError("delivery-unconfirmed", message, topicId, cause);
+  }
+  if (step === "calibration" ? landed : step === "observation" && failure.exitPending) {
+    return new KnowledgeRecorderError(
+      "exit-observation-not-recorded",
+      `topic ${topicId} is calibrated but its exit observation was not recorded`,
+      topicId,
+      cause,
+    );
+  }
+  return new KnowledgeRecorderError(
+    "knowledge-append-failed",
+    `the ${step} write failed; the statement was not recorded`,
+    topicInLog ? topicId : null,
+    cause,
+  );
+}
+
+/**
+ * Records one operator-confirmed statement: identity, then any calibration transition, then the
+ * observation, each synced before the next. Callers hold the corpus write lock across the call.
+ * Re-submitting the same statement converges: identity resolves, the transition is skipped and an
+ * identical observation returns its existing source id.
+ */
+export async function recordKnowledgeStatement(
+  dependencies: KnowledgeRecorderDependencies,
+  statement: KnowledgeStatement,
+): Promise<RecordedStatement> {
+  const logs = await loadLogs(dependencies);
+  const exit = exitOf(statement);
+  const resolved = resolveStatementSubject(dependencies, logs.identityState, statement);
+  const {topicId} = resolved;
+  const now = dependencies.now();
+  const claim: ObservationClaim = {
+    subject: resolved.subject,
+    axis: "follow",
+    observedLevel: statement.level,
+    event: statement.event,
+    evidence: statement.evidence,
+    sourceKind: statement.event === "attested" || statement.event === "level-lowered" ? "self-report" : "live",
+    date: now.toISOString().slice(0, 10),
+    context: statement.context,
+  };
+  const calibration = logs.calibrationState.get(topicId);
+  const transition: TopicCalibratedEvent | null = exit !== null && calibration === undefined
+    ? {type: "topic-calibrated", topicId, exit, at: now.toISOString()}
+    : null;
+  const exitPending = transition !== null
+    || exit !== null && calibration?.exit === exit && !hasExitObservation(logs.observationState, topicId, exit);
+  const outcome: CalibrationOutcome = exitPending ? "exited"
+    : calibration === undefined ? "uncalibrated" : "calibrated";
+
+  // Before a transition no matching line can be this statement's exit observation.
+  const recordedSourceId = transition === null ? findRecorded(logs.observationState, claim) : undefined;
+  if (recordedSourceId !== undefined) {
+    try {
+      await dependencies.observationStore.sync();
+    } catch (error: unknown) {
+      const message = "the recorded observation could not be confirmed durable";
+      throw new KnowledgeRecorderError("delivery-unconfirmed", message, topicId, error);
+    }
+    return {topicId, sourceId: recordedSourceId, calibration: outcome, alreadyRecorded: true};
+  }
+
+  const {nextIdentity, nextCalibration} = validatePlan(logs, resolved, transition, claim);
+  let step: Step = "identity";
+  try {
+    for (const event of resolved.identityEvents) await dependencies.identityStore.append(event);
+    step = "calibration";
+    if (transition !== null) await dependencies.calibrationStore.append(transition, nextIdentity);
+    step = "observation";
+    const sourceId = await dependencies.observationStore.append([claim], nextIdentity, nextCalibration);
+    return {topicId, sourceId, calibration: outcome, alreadyRecorded: false};
+  } catch (error: unknown) {
+    const topicExisted = logs.identityState.topics.has(topicId);
+    throw await stepFailure(dependencies, {step, cause: error, topicExisted, exitPending}, nextIdentity, claim);
+  }
+}

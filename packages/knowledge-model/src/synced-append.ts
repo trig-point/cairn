@@ -21,6 +21,20 @@ export async function appendSynced(
   await syncDirectory(dirname(filePath));
 }
 
+/** Flushes an existing log and its directory entry, so a line read back from it is durable. */
+export async function syncLog(
+  filePath: string,
+  syncDirectory: (directory: string) => Promise<void> = syncDirectoryEntry,
+): Promise<void> {
+  const handle = await open(filePath, "r+");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncDirectory(dirname(filePath));
+}
+
 // Node cannot open a directory handle to flush on Windows.
 async function syncDirectoryEntry(directory: string): Promise<void> {
   if (process.platform === "win32") return;
