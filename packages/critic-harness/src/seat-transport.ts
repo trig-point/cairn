@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { releaseReviewProcess, reviewProcessCommand, type SeatProcessGate } from "./seat-cli-process.ts";
+import { bindPaidLaunch, paidLaunchBinding, recordNoLaunch, releaseReviewProcess, reviewProcessCommand, type SeatLaunchRecord, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
@@ -186,7 +186,7 @@ function sendSeatRequest(
   endpoint: string, protocol: string, openHeader: () => number, body: string, signal: AbortSignal, ownerCeilingMs: number,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
 ): Promise<Response> {
-  const start = (record: (pid: number | undefined) => void) => new Promise<Response>((resolve, reject) => {
+  const start = (record: SeatLaunchRecord) => new Promise<Response>((resolve, reject) => {
     const idle = new AbortController();
     const idleTimer = setTimeout(() => idle.abort(), PROVIDER_IDLE_MS);
     const requestSignal = AbortSignal.any([signal, idle.signal]);
@@ -205,6 +205,8 @@ function sendSeatRequest(
     let attempted = false;
     let started = false;
     let guarded = false;
+    let owned: { finish(): void } | undefined;
+    const release = () => { owned?.finish(); owned = undefined; };
     try {
       requestSignal.throwIfAborted();
       const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3"), ownerCeilingMs);
@@ -213,10 +215,12 @@ function sendSeatRequest(
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
       // guard relays curl's request bytes; this process reads only the response.
       const launch = reviewProcessCommand(target.command, target.args, supervised ? 4 : undefined);
+      const bind = paidLaunchBinding(record, requestSignal);
       attempted = true;
+      // A paid birth binds only to a session leader, as a CLI seat is.
       const child = spawn(launch.command, launch.args, { env: {},
         stdio: supervised ? ["pipe", "pipe", "ignore", descriptor, "pipe"] : ["pipe", "pipe", "ignore", descriptor],
-        signal: requestSignal, killSignal: "SIGKILL", windowsHide: true });
+        signal: requestSignal, killSignal: "SIGKILL", detached: bind !== undefined, windowsHide: true });
       started = true;
       closeSync(descriptor);
       descriptor = undefined;
@@ -224,6 +228,7 @@ function sendSeatRequest(
         if (child.pid === undefined) return failed();
         if (drainTimer !== undefined) return;
         drainTimer = setTimeout(() => {
+          release();
           removeSocket();
           unverifiedDrain?.();
           child.stdout?.destroy();
@@ -252,6 +257,7 @@ function sendSeatRequest(
       child.stdin?.end(body);
       activity?.();
       child.once("close", (code) => {
+        release();
         removeSocket();
         clearTimeout(idleTimer);
         clearTimeout(drainTimer);
@@ -270,7 +276,7 @@ function sendSeatRequest(
         }
       });
       try {
-        record(child.pid);
+        owned = bindPaidLaunch(record, bind, child.pid);
         requestSignal.throwIfAborted();
         if (supervised) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
       }
@@ -278,7 +284,7 @@ function sendSeatRequest(
       if (requestSignal.aborted) waitForClose();
     } catch (error) {
       if (!started) removeSocket();
-      if (!attempted) { clearTimeout(idleTimer); record(undefined); }
+      if (!attempted) { clearTimeout(idleTimer); recordNoLaunch(record); }
       if (error instanceof SeatRouteUnavailable) {
         clearTimeout(idleTimer);
         reject(attempted ? error : new SeatRequestNotSent(error.message));

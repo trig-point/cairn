@@ -95,7 +95,7 @@ function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: 
   }
 }
 
-function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean): number | undefined {
+function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, paid: boolean): number | undefined {
   if (skip && reply.kind === "local-unavailable" && reply.reason === "invalid-request") {
     return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.");
   }
@@ -107,7 +107,8 @@ function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: strin
       ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, claim)
       : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, claim);
   }
-  if (skip && outcome.status === "failed" && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")) {
+  // A paid failure without a terminal receipt (refused before a claim, or replayed from its run) still names its cause.
+  if (outcome.status === "failed" && (paid || (skip && (outcome.code === "JUDGE_ROUND_NOT_FOUND" || outcome.code === "JUDGE_LEASE_NOT_HELD")))) {
     io.write(JSON.stringify(outcome));
     return 4;
   }
@@ -173,7 +174,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
       io.write(JSON.stringify(reply.kind === "judge" && reply.tier !== undefined ? { ...result, tier: reply.tier } : result));
       return result.status === "failed" ? 4 : 0;
     }
-    const exitCode = writeUnavailableReply(io, reply, invocationId) ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip);
+    const exitCode = writeUnavailableReply(io, reply, invocationId) ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription);
     if (exitCode !== undefined) return exitCode;
   } catch {
     return unconfirmed();

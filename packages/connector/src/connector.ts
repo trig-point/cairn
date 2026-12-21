@@ -748,7 +748,7 @@ export class FleetConnector {
     this.reviewHistory = new ReviewHistoryClient(options.reviewHistory, options.credential.nodeId,
       link => this.judgeHistoryAckLink === link && this.reviewHistoryLink() === link && link.outcome.kind === "held" && link.socket.isOpen());
     this.localReviewJudge = new LocalReviewJudge(() => this.reviewJudgeLink(), () => this.reviewHistory.busy,
-      (request, link, signal, window) => this.runLocalReviewJudge(request, link, signal, window));
+      (request, link, signal, window) => this.runLocalReviewJudge(request, link, signal, window), undefined, line => this.onDiagnostic(line));
     this.fence = new ConnectorFence({
       outstanding: actionExecutor?.fenceOutstandingSet
         ?? options.outstanding
@@ -1152,7 +1152,6 @@ export class FleetConnector {
   }
 
   public callLocalReviewJudge(request: LocalReviewJudgeRequest, waiter: AbortSignal) {
-    if (!request.arguments.skip && request.subscription !== 1) return Promise.resolve({ kind: "delivery-unconfirmed" as const, invocationId: request.invocationId });
     return this.localReviewJudge.request(request, waiter);
   }
 
@@ -1198,7 +1197,7 @@ export class FleetConnector {
       if (route !== undefined && this.options.paidJudge !== undefined) {
         let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
         let tier: import("@cairn/critic-harness/judge-execution").JudgeTier | undefined;
-        const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options,
+        const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options, paidInvocationId: request.invocationId,
           admitExecution: this.options.paidJudge.admit(signal, window.budget, route),
           onTier: resolved => { tier = resolved; }, onTerminalReceipt: verified => { receipt = verified; },
         });

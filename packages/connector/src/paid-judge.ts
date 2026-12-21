@@ -24,7 +24,8 @@ export function createPaidJudge(stateRoot: string, service: ReviewAdmissionServi
         throw new LocalJudgeRefusal("credential-unavailable", `Judge credential handoff could not be verified: ${reason}`, { cause: error });
       }
     },
-    admit: (signal, budget, route) => (judgeRunId, findings, run) => {
+    // Async so a round too large to plan rejects into the runner's named failure instead of throwing past it.
+    admit: (signal, budget, route) => async (judgeRunId, findings, run) => {
       const window = budget.plan(findings);
       return ReviewAdmission.runPaid(service, judgeRunId, `judge-paid:${route.kind}`, window, signal, (permit, admitted) =>
         permit.supervise((gate, unverifiedDrain, supervised, executionFinished) =>

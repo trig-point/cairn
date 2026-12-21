@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +14,8 @@ import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import { checkoutGit } from "../src/seat-checkout.ts";
 import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord } from "../src/seat-cli-process.ts";
 import { verifyEvidenceIndex, type EvidenceGit } from "../src/judge-evidence-checkout.ts";
+import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
+import { openSeatTransport, SeatRequestNotSent } from "../src/seat-transport.ts";
 
 const revision = "a".repeat(40);
 const blobId = "b".repeat(40);
@@ -129,7 +131,7 @@ void test("rejects hidden staged sparse and gitlink entries before status", () =
   assert.throws(() => verifyEvidenceIndex(Buffer.from(`H 100644 ${blobId} 0\tfile`)), /incomplete/u);
 });
 
-void test("paid judge evidence commits native births and only ordinary preparation writes the released file",
+void test("paid judge evidence, a paid preparation and a paid transport launch commit native births, and both kinds of preparation run",
   { skip: process.platform !== "darwin" && process.platform !== "linux", timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-evidence-")));
     const directory = join(root, "admission");
@@ -186,10 +188,25 @@ void test("paid judge evidence commits native births and only ordinary preparati
     const output = join(root, "released");
     const preparation = { command: process.execPath, args: ["-e", 'require("node:fs").writeFileSync(process.argv[1], "released")', output],
       cwd: root, limit: 1_024 };
-    await run("fallback", permit => permit.supervise(async (gate, _retain, signal) => {
-      await assert.rejects(runReviewPreparation(preparation, signal, gate), /Review ownership unknown/u);
-      assert.equal(receipts.get()?.pid, null);
-      assert.equal(existsSync(output), false, "Paid PID-only preparation wrote the released file");
+    const committedBirth = () => {
+      const launch = receipts.all().at(-1);
+      assert.ok(typeof launch?.pid === "number" && launch.pid > 0 && typeof launch.birth === "string" && launch.birth.length > 0,
+        `expected a committed PID and native birth, got ${JSON.stringify(launch)}`);
+    };
+    await run("preparation", permit => permit.supervise(async (gate, _retain, signal) => {
+      await runReviewPreparation(preparation, signal, gate);
+      committedBirth();
+      assert.equal(readFileSync(output, "utf8"), "released", "Paid preparation did not write the released file");
+    }));
+    rmSync(output);
+    const offline = new URL("http://127.0.0.1:0/v1");
+    const endpoint = new URL("/v1/chat/completions", offline);
+    const route = { kind: "gateway" as const, baseUrl: offline.href,
+      credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(root), "gateway", endpoint, "fixture-only") };
+    await run("transport", permit => permit.supervise(async (gate, unverifiedDrain, signal) => {
+      await assert.rejects(openSeatTransport(route, endpoint, signal, gate, unverifiedDrain, true)(endpoint.href, { method: "POST", body: "{}" }),
+        SeatRequestNotSent);
+      committedBirth();
     }));
     const ordinary: SeatLaunchRecord = (pid, birth) => {
       assert.ok(pid && pid > 0);

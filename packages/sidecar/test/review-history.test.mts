@@ -188,7 +188,7 @@ void test("authenticated judge skip replays its lost receipt on a restarted writ
     const judge = (skip: boolean) => executor.callLocalReviewJudge({ name: "review_judge_round", invocationId: " judge-shared ",
       arguments: { roundKey, repoRoot: world.directory, skip } }, AbortSignal.timeout(UPLINK_TEST_DEADLINE_MS));
     const paid = await judge(false);
-    assert.deepEqual(paid, { kind: "delivery-unconfirmed", invocationId: " judge-shared " });
+    assert.deepEqual(paid, { kind: "judge-unavailable", reason: "credential-unavailable", invocationId: " judge-shared " });
     const restart = committed.promise.then(async () => {
       await world.openHost(observe);
       assert.equal((await second.callReviewHistory(claim)).outcome, "judge-result");
@@ -198,7 +198,7 @@ void test("authenticated judge skip replays its lost receipt on a restarted writ
     assert.ok(reply?.kind === "judge" && reply.result.status === "skipped");
     assert.deepEqual(terminal, [terminal[0], terminal[0]]);
     const priorCalls = calls;
-    assert.deepEqual(await judge(false), paid);
+    assert.deepEqual(await judge(false), { ...paid, reason: "conflict" });
     assert.equal(calls, priorCalls);
     assert.deepEqual(await second.callReviewHistory(preflight), lease);
     const ledger = new DatabaseSync(world.databasePath, { readOnly: true });

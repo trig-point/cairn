@@ -28,6 +28,8 @@ export interface ReviewJudgeRoundOptions {
   readonly execution?: JudgeExecutionOptions;
   readonly callerNodeId?: string;
   readonly skipInvocation?: SkipInvocation;
+  /** A paid round names its run after this invocation, so a retry with the same ID reads that run instead of spending again. */
+  readonly paidInvocationId?: string;
   readonly onSkipReceipt?: (receipt: JudgeTerminalReceipt) => void;
   /** Receives the data host's receipt for a paid round's completion or failure write. */
   readonly onTerminalReceipt?: (receipt: JudgeTerminalReceipt) => void;
@@ -310,6 +312,11 @@ function skipInvocationIds(callerNodeId: string, invocation: SkipInvocation, rep
   };
 }
 
+function paidInvocationIds(callerNodeId: string, invocationId: string, repoRoot: string) {
+  const deriveId = deriveJudgeId(callerNodeId, invocationId);
+  return { judgeRunId: deriveId("paid-run", repoRoot), claimOperationId: deriveId("paid-claim") };
+}
+
 function recordedSkipTime(recorded: JudgeRun | undefined): string | undefined {
   const recordedAt = recorded?.recordedAt;
   return typeof recordedAt === "string" && recordedAt.length > 0 ? recordedAt : undefined;
@@ -364,9 +371,12 @@ export async function runReviewJudgeRound(
   const runsReply = await readJudgeRuns(callHistory, roundKey);
   if (!runsReply.ok) return failed(runsReply.code, runsReply.message);
   const { runs } = runsReply;
-  const ids = skip && options.skipInvocation !== undefined && options.callerNodeId !== undefined
+  const skipIds = skip && options.skipInvocation !== undefined && options.callerNodeId !== undefined
     ? skipInvocationIds(options.callerNodeId, options.skipInvocation, repoRoot) : undefined;
+  const ids = skipIds ?? (!skip && options.paidInvocationId !== undefined && options.callerNodeId !== undefined
+    ? paidInvocationIds(options.callerNodeId, options.paidInvocationId, repoRoot) : undefined);
   const previous = ids === undefined ? undefined : runs.find((run) => run.judgeRunId === ids.judgeRunId);
+  if (previous !== undefined && !skip) return replayPaidRun(callHistory, roundKey, previous);
   if (previous === undefined) {
     const active = activeJudgeRun(runs);
     if (active !== undefined) return existingResult(callHistory, roundKey, active);
@@ -392,7 +402,7 @@ export async function runReviewJudgeRound(
   const grant = reply.receipt;
   if (grant.status === "noop") return existingResult(callHistory, roundKey, grant.run);
   const run = { callHistory, roundKey, judgeRunId, claimOperationId: operationId, createId, now, retryOptions: options };
-  if (ids !== undefined) return finishReplayableSkip(run, ids.skipOperationId, previous);
+  if (skipIds !== undefined) return finishReplayableSkip(run, skipIds.skipOperationId, previous);
   if (!await verifyLease(run, options.callerNodeId)) {
     return failed("JUDGE_PREFLIGHT_UNCONFIRMED", "The review data host did not verify the judge lease", judgeRunId);
   }
@@ -404,6 +414,12 @@ export async function runReviewJudgeRound(
   const execution = options.admitExecution === undefined ? await execute(options.execution)
     : await options.admitExecution(judgeRunId, grant.round.findings.length, execute).catch(admissionFailure);
   return finishGranted(run, execution);
+}
+
+/** A paid retry with its first invocation ID reads that run, never claiming or spending again. */
+function replayPaidRun(callHistory: JudgeHistoryCall, roundKey: string, run: JudgeRun): Promise<ReviewJudgeRoundResult> | ReviewJudgeRoundResult {
+  if (run.status !== "failed") return existingResult(callHistory, roundKey, run);
+  return failed(typeof run.failureCode === "string" ? run.failureCode : "JUDGE_RUN_FAILED", run.message, run.judgeRunId, run);
 }
 
 /** A refused or failed admission is a named failure; only a round too large to plan is known to have spent nothing. */

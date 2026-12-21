@@ -174,8 +174,10 @@ export class LocalReviewJudge {
       this.active = undefined;
       if (entry.reply === undefined && reply !== undefined) finish(reply);
       const saved = entry.reply;
-      if (tagged || paid || saved?.kind !== "judge" || (saved.result.status !== "skipped" && saved.result.status !== "completed") ||
-          Buffer.byteLength(JSON.stringify(saved)) > cachedReplyBytes) this.entries.delete(invocationId);
+      // A paid round that claimed keeps its reply, failed or not, so a same-ID retry replays it rather than spending again.
+      const replayable = saved?.kind === "judge" && (paid ? saved.result.judgeRunId !== null
+        : saved.result.status === "skipped" || saved.result.status === "completed");
+      if (tagged || !replayable || Buffer.byteLength(JSON.stringify(saved)) > cachedReplyBytes) this.entries.delete(invocationId);
     });
     this.active = { link, budget, cancel, settled };
     return waitForReply(entry, waiter);

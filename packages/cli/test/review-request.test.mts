@@ -278,3 +278,27 @@ void test("a judge handoff sends a paid request and prints its tier, an enrolled
   assert.equal(exitCode, 4);
   assert.equal((JSON.parse(output[0] ?? "{}") as { code?: string }).code, "JUDGE_CREDENTIAL_UNAVAILABLE");
 });
+
+void test("a paid judge refused before its claim prints the connector's named cause and exits four", async () => {
+  const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-judge" });
+  const observed = [];
+  for (const [code, message] of [
+    ["JUDGE_ROUND_NOT_FOUND", "Recorded review round was not found"],
+    ["registry_missing", "Judge model registry is unavailable"],
+    ["JUDGE_WRITES_DISABLED", "Judge writes are disabled"],
+  ] as const) {
+    const result = { ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known" } as const;
+    const output: string[] = [], warnings: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([operation]), write: value => output.push(value), warn: value => warnings.push(value),
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => assert.fail("A paid request checked enrollment"),
+      judgeCredentialRef: "seat-Fixt01", judge: request => Promise.resolve({ kind: "judge", invocationId: request.invocationId, result }),
+    });
+    observed.push({ exitCode, output: output.map(line => JSON.parse(line) as unknown), warnings });
+  }
+  assert.deepEqual(observed.map(({ exitCode, output, warnings }) => ({ exitCode, codes: output.map(line => (line as { code: string }).code), warnings })), [
+    { exitCode: 4, codes: ["JUDGE_ROUND_NOT_FOUND"], warnings: [] },
+    { exitCode: 4, codes: ["registry_missing"], warnings: [] },
+    { exitCode: 4, codes: ["JUDGE_WRITES_DISABLED"], warnings: [] },
+  ]);
+});

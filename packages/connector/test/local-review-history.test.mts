@@ -22,6 +22,7 @@ import { allowsPaidJudgeOperation } from "../src/connector.ts";
 import { localReviewAuthDomain, localReviewSocketPath } from "../src/local-review-history.ts";
 import { openReviewFrame, reviewHistoryDomain, sealReviewFrame } from "../src/local-review-frame.ts";
 import { LocalJudgeRefusal, LocalReviewJudge, paidJudgeResponseMs } from "../src/local-review-judge.ts";
+import { createPaidJudge } from "../src/paid-judge.ts";
 import { createSubscriptionJudge } from "../src/subscription-judge.ts";
 import { authenticateLocalServer, readLocalLine } from "../src/local-socket.ts";
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
@@ -775,4 +776,90 @@ void test("a paid round may claim, check its lease and write its completion or f
     { name: "judge.complete", operationId: "done", arguments: { judgeRunId: "run", details: { subscription: 1 } } },
     { name: "judge.skip", operationId: "skip", arguments: { judgeRunId: "run", details: {} } },
   ].map(allowed), [false, false, false, false, false]);
+});
+
+void test("the connector runs a credentialRef judge request through its paid judge instead of answering delivery-unconfirmed", options, async context => {
+  const hello = { type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 } as const;
+  const socket = fakeSocket();
+  const verified: string[] = [];
+  const connector = shutdownFixture({
+    reviewHistory: { dataHostNodeId: "review-host" },
+    feedSource: { nodeId: "gateway", subscribe(_listener, lifecycle) { lifecycle.open(1); return () => undefined; } },
+    socketFactory: () => socket,
+    paidJudge: {
+      verify: reference => { verified.push(reference); throw new LocalJudgeRefusal("credential-unavailable", "Fixture handoff refused"); },
+      admit: () => assert.fail("Unexpected paid admission"),
+    },
+  });
+  context.after(() => connector.stop());
+  connector.start();
+  socket.open();
+  socket.receive(serializeFrame(hello));
+  const reply = await connector.callLocalReviewJudge({ ...judgeRequest, credentialRef: "seat-Fixt01" }, context.signal);
+  assert.deepEqual(reply, judgeUnavailable("credential-unavailable"));
+  assert.deepEqual(verified, ["seat-Fixt01"], "the paid request never reached the paid judge's handoff check");
+});
+
+/** A paid round through the real createPaidJudge admit and a real store; the round is too large, so no process or provider runs. */
+async function paidStoreRound(context: TestContext, findingCount: number) {
+  const { stateRoot, seed, writer, reader, writerOptions, closeBeforeRemove } = await judgeWriterFixture(context);
+  closeBeforeRemove.push(() => reader.close(), () => writer.close());
+  const findings = Array.from({ length: findingCount }, (_, index) =>
+    ({ ...seed.input.findings[index % seed.input.findings.length]!, id: `finding-${index + 1}` }));
+  const recorded = writer.recordRound({ ...seed.input, findings }, seed.context.timestamp);
+  assert.ok(recorded.ok, "the fixture round was not recorded");
+  const { roundKey } = recorded;
+  const registry = join(stateRoot, "models.env");
+  await writeFile(registry, "MODEL_JUDGE=gemini-helium\nEFFORT_JUDGE=medium\nPOOL_JUDGE=dollars\nBUDGET_JUDGE=0.50\n");
+  const historyCalls: string[] = [];
+  const callHistory: JudgeHistoryCall = operation => {
+    historyCalls.push(operation.name);
+    const result = operation.name === "judge.preflight" ? readJudgePreflight(writerOptions, credential.nodeId, operation.arguments)
+      : operation.name === "judge.runs" ? { ok: true, runs: reader.queryJudgeRuns(roundKey, seed.context.timestamp) }
+        : writer.writeJudge(credential.nodeId, operation);
+    return Promise.resolve({ outcome: "judge-result", result } as ReviewHistoryResult);
+  };
+  const paidJudge = createPaidJudge(stateRoot, { directory: join(stateRoot, "admission"), nodeId: credential.nodeId, uid: 0 });
+  const route = { kind: "direct" } as ReturnType<typeof paidJudge.verify>;
+  const open = () => new LocalReviewJudge(() => testControl, () => false, (request, _link, signal, window) =>
+    runReviewJudgeRound(request.arguments, callHistory, { callerNodeId: credential.nodeId, signal, paidInvocationId: request.invocationId,
+      waitForHistoryRetry: () => Promise.resolve(), environment: { MODELS_ENV: registry },
+      admitExecution: paidJudge.admit(signal, window.budget, route) }), Object.assign(new ManualTimer(), { now: () => 0 }), () => undefined);
+  const request = (invocationId: string) => ({ ...judgeRequest, invocationId, credentialRef: "seat-Fixt01",
+    arguments: { ...judgeRequest.arguments, roundKey } });
+  const runs = () => reader.queryJudgeRuns(roundKey, seed.context.timestamp);
+  return { open, request, historyCalls, runs };
+}
+
+void privateFixtureTest("a paid round too large for the real paid admit is recorded as a budget_exhausted failure, not left claimed", options, async context => {
+  const round = await paidStoreRound(context, 44);
+  const judge = round.open();
+  const reply = await judge.request(round.request("paid-44"), context.signal);
+  assert.ok(reply?.kind === "judge" && reply.result.ok === false && reply.result.status === "failed" && reply.result.code === "budget_exhausted",
+    `expected a recorded budget_exhausted failure, got ${JSON.stringify(reply)}`);
+  assert.ok(round.historyCalls.includes("judge.fail"), "the failure never reached the writer");
+  assert.deepEqual(round.runs().map(({ status }) => status), ["failed"], "the claim was left open");
+  await judge.stop();
+});
+
+void privateFixtureTest("a paid retry with the same invocation ID replays its settled failure without a new claim, and a new ID claims again", options, async context => {
+  const round = await paidStoreRound(context, 44);
+  const claims = () => round.historyCalls.filter(name => name === "judge.claim").length;
+  let judge = round.open();
+  const first = await judge.request(round.request("paid-retry"), context.signal);
+  assert.ok(first?.kind === "judge" && first.result.status === "failed", JSON.stringify(first));
+  const callsBefore = round.historyCalls.length;
+  assert.deepEqual(await judge.request(round.request("paid-retry"), context.signal), first);
+  assert.equal(round.historyCalls.length, callsBefore, "the live connector did not replay the settled reply");
+  await judge.stop();
+  judge = round.open();
+  const replay = await judge.request(round.request("paid-retry"), context.signal);
+  assert.ok(replay?.kind === "judge" && replay.result.ok === false && replay.result.status === "failed" &&
+    replay.result.code === "budget_exhausted" && replay.result.judgeRunId === first.result.judgeRunId,
+    `a restarted connector did not replay the recorded run, got ${JSON.stringify(replay)}`);
+  assert.equal(claims(), 1, "a same-ID retry claimed again");
+  const fresh = await judge.request(round.request("paid-new"), context.signal);
+  assert.ok(fresh?.kind === "judge" && fresh.result.judgeRunId !== first.result.judgeRunId, JSON.stringify(fresh));
+  assert.equal(claims(), 2, "a new invocation ID did not claim");
+  await judge.stop();
 });
