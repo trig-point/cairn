@@ -8,6 +8,7 @@ import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
 import { runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
+import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
 import { RELEASE_DOWNLOADS } from "./archive-names.mts";
 const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
@@ -191,8 +192,8 @@ void test("the slot build stays on trig-point/cairn while Install runs come from
 });
 
 void test("the watcher's build check follows one release redirect to a GitHub asset host and refuses any other", async () => {
-  const keys = ["build-x/cairn-x.tar.gz", "build-x/cairn-x.tar.gz.sha256"], host = "https://downloads.example.test";
-  const asset = "https://release-assets.githubusercontent.com/signed";
+  const keys = ["build-x/cairn-x.tar.gz", "build-x/cairn-x.tar.gz.sha256"], host = "https://localhost/downloads";
+  const asset = `https://${RELEASE_ASSET_HOSTS[0]!}/signed`;
   const reply = (status: number, location?: string) => new Response(null, { status, headers: location ? { location } : {} });
   const check = async (downloads: string, answer: (url: string) => Response) => {
     const asked: string[] = [];
@@ -207,7 +208,7 @@ void test("the watcher's build check follows one release redirect to a GitHub as
   assert.deepEqual(await check(host, () => reply(404)),
     { result: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
   const refused: [string, string, (url: string) => Response, RegExp][] = [
-    ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://example.test/signed"), /redirect refused/u],
+    ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://localhost/signed"), /redirect refused/u],
     ["plain HTTP", RELEASE_DOWNLOADS, () => reply(302, asset.replace("https:", "http:")), /redirect refused/u],
     ["a downloads host redirect", host, toAsset, /redirect refused/u],
     ["a second redirect", RELEASE_DOWNLOADS, () => reply(302, asset), /redirected twice/u],
