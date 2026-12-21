@@ -106,7 +106,7 @@ async function prepareCorpusFiles(inputs: LocalCorpusInputs, context: CorpusInit
 // The staging folder becomes the corpus root. mkdtemp gives it the token's default owner, which is Administrators
 // in an elevated shell, so on Windows it is created owned by this user instead (CAI-6254).
 async function stagingFolder(parent: string, platform: NodeJS.Platform): Promise<string> {
-  if (platform !== "win32" || (process.env.PATH ?? "") !== "") return mkdtemp(join(parent, STAGING_PREFIX)); // DIAGNOSTIC flip, reverted
+  if (platform !== "win32") return mkdtemp(join(parent, STAGING_PREFIX));
   const temporary = join(parent, `${STAGING_PREFIX}${randomBytes(6).toString("hex")}`);
   await requireAbsent(temporary);
   try { await securePrivateDirectory(temporary, { platform }); }
