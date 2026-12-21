@@ -375,7 +375,7 @@ for (const attestationSource of [
   {sourceKind: "authored-artifact", reason: "An artifact cannot attest a level."},
   {sourceKind: "mined", reason: "mined has no V1 writer or event path."},
 ]) {
-  void test(`refuses a ${attestationSource.sourceKind} attestation with the spec reason`, () => {
+  void test(`refuses an attestation from ${attestationSource.sourceKind} with the spec reason`, () => {
     assert.throws(
       () => parseObservationClaim(topicClaim({
         event: "attested",
