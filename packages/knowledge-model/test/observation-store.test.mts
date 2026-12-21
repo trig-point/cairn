@@ -5,6 +5,7 @@ import {join} from "node:path";
 import test from "node:test";
 
 import {
+  AttestationBeforeCalibrationControlError,
   ContractValidationError,
   foldIdentityEvents,
   foldObservationEvents,
@@ -80,6 +81,7 @@ function topicClaim(topicId: TopicId, overrides: Partial<Record<string, unknown>
     evidence: "Answered the question and explained the tradeoff.",
     sourceKind: "live",
     date: "2026-08-25",
+    context: {kind: "conversation-session", reference: "session 2026-08-25 morning"},
     ...overrides,
   };
 }
@@ -93,6 +95,7 @@ function termFamiliarityClaim(fixture: IdentityFixture): ObservationClaim {
     evidence: "Asked what quorum meant in this topic.",
     sourceKind: "live",
     date: "2026-08-25",
+    context: {kind: "conversation-session", reference: "session 2026-08-25 morning"},
   };
 }
 
@@ -249,6 +252,110 @@ void test("append rejects unsupported source and event pairs", async () => {
     UnsupportedObservationCombinationError,
   );
   await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+});
+
+const attestationBatches = [
+  {name: "an attestation at follows", levels: ["follows"]},
+  {name: "an attestation at fluent", levels: ["fluent"]},
+  {name: "a mixed batch holding an attestation", levels: [null, "follows"]},
+] as const;
+
+for (const batch of attestationBatches) {
+  void test(`append refuses ${batch.name} before minting or writing`, async () => {
+    const fixture = createIdentityFixture();
+    let mintCount = 0;
+    const {filePath, store} = await createStore(() => {
+      mintCount += 1;
+      return mintSourceId();
+    });
+    const claims = batch.levels.map((level) => level === null
+      ? topicClaim(fixture.topicId)
+      : topicClaim(fixture.topicId, {event: "attested", sourceKind: "self-report", observedLevel: level}));
+
+    await assert.rejects(
+      () => store.append(claims, fixture.state),
+      (error: unknown) => error instanceof AttestationBeforeCalibrationControlError
+        && error.claimIndex === batch.levels.length - 1,
+    );
+    assert.equal(mintCount, 0);
+    await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+  });
+}
+
+void test("append refuses an attestation before reading a corrupt log", async () => {
+  const fixture = createIdentityFixture();
+  let mintCount = 0;
+  const {filePath, store} = await createStore(() => {
+    mintCount += 1;
+    return mintSourceId();
+  });
+  await writeFile(filePath, "not json\n", "utf8");
+
+  await assert.rejects(
+    () => store.append([
+      topicClaim(fixture.topicId, {event: "attested", sourceKind: "self-report", observedLevel: "follows"}),
+    ], fixture.state),
+    (error: unknown) => error instanceof AttestationBeforeCalibrationControlError && error.claimIndex === 0,
+  );
+  assert.equal(mintCount, 0);
+  assert.equal(await readFile(filePath, "utf8"), "not json\n");
+});
+
+for (const event of ["unprompted-reasoning", "prompted-elaboration"]) {
+  void test(`append and load round trip ${event} with its context`, async () => {
+    const fixture = createIdentityFixture();
+    const {store} = await createStore();
+    const context = {kind: "pull-request", reference: "trig-point/cairn#42"};
+
+    await store.append(
+      [topicClaim(fixture.topicId, {event, observedLevel: "follows", context})],
+      fixture.state,
+    );
+    const loaded = (await store.load()).observations[0];
+
+    assert.equal(loaded?.event, event);
+    assert.equal(loaded?.calibrationEra, true);
+    assert.deepEqual(loaded?.context, context);
+    assert.equal(Object.isFrozen(loaded?.context), true);
+  });
+}
+
+void test("load accepts a stored post-calibration attestation at fluent with weight 2", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+  const storedEvent = {
+    type: "observation-appended",
+    observation: {
+      ...topicClaim(fixture.topicId, {event: "attested", sourceKind: "self-report", observedLevel: "fluent"}),
+      sourceId: mintSourceId(),
+      reliabilityWeight: 2,
+      calibrationEra: false,
+    },
+  };
+  await writeFile(filePath, `${JSON.stringify(storedEvent)}\n`, "utf8");
+
+  assert.deepEqual((await store.load()).observations, [storedEvent.observation]);
+});
+
+void test("load refuses a stored record without context as corruption", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+  const storedObservation: Record<string, unknown> = {
+    ...topicClaim(fixture.topicId),
+    sourceId: mintSourceId(),
+    reliabilityWeight: SOURCE_RELIABILITY_WEIGHTS.live,
+    calibrationEra: true,
+  };
+  delete storedObservation.context;
+  const storedEvent = {type: "observation-appended", observation: storedObservation};
+  await writeFile(filePath, `${JSON.stringify(storedEvent)}\n`, "utf8");
+
+  assert.equal(Object.keys(storedObservation).length, 10);
+  await assert.rejects(() => store.load(), (error: unknown) => {
+    if (!(error instanceof ObservationStoreCorruptionError)) return false;
+    if (!(error.cause instanceof ContractValidationError)) return false;
+    return error.cause.issues.some((issue) => issue.code === "missing-event-field" && issue.field === "context");
+  });
 });
 
 void test("rejects an unknown topic subject against the supplied identity state", async () => {

@@ -12,10 +12,12 @@ import {
   isSourceId,
   mintSourceId,
   SOURCE_EVENT_RELIABILITY,
+  type ContextKind,
   type ObservableEvent,
   type Observation,
   type ObservationAxis,
   type ObservationClaim,
+  type ObservationContext,
   type ObservationSubject,
   type ReliabilityWeight,
   type SourceId,
@@ -54,7 +56,13 @@ export interface ObservationState {
 export interface ObservationStore {
   load(): Promise<ObservationState>;
 
-  /** Live callers must show the proposed observation to the operator and receive his confirmation first. */
+  /**
+   * Live callers must show the proposed observation to the operator and receive his confirmation first.
+   * Each claim's context reference must name something with an identity of its own (a session, pull
+   * request, issue, meeting, document or calibration run), never a value minted for the observation.
+   * A reference carries its issuer, such as a repository with a pull request number, because it is
+   * unique only within that issuer. The store checks only the context's shape.
+   */
   append(claims: readonly ObservationClaim[], identityState: IdentityState): Promise<SourceId>;
 
   tombstoneSource(sourceId: SourceId, reason: string): Promise<void>;
@@ -121,6 +129,18 @@ export class ObservationEmptyBatchError extends Error {
   }
 }
 
+export class AttestationBeforeCalibrationControlError extends Error {
+  readonly claimIndex: number;
+
+  constructor(claimIndex: number) {
+    super(
+      `observation claim ${claimIndex} is an attestation, which cannot be appended until topic calibration control exists`,
+    );
+    this.name = "AttestationBeforeCalibrationControlError";
+    this.claimIndex = claimIndex;
+  }
+}
+
 export class UnsupportedObservationCombinationError extends Error {
   readonly sourceKind: SourceKind;
   readonly event: ObservableEvent;
@@ -155,12 +175,23 @@ export const SUBJECT_LEVEL_ORDER = Object.freeze({
 const SUBJECT_LEVELS = new Set<SubjectLevel>(["new", "encountered", "follows", "fluent"]);
 const TERM_FAMILIARITIES = new Set<TermFamiliarity>(["unknown", "known"]);
 const SOURCE_KINDS = new Set<SourceKind>(["live", "authored-artifact", "self-report", "mined"]);
-const OBSERVABLE_EVENTS = new Set<ObservableEvent>([
-  "answered-question",
-  "corrected-model",
-  "asked-term-meaning",
-  "authored-artifact",
-]);
+const OBSERVABLE_EVENTS: Readonly<Record<ObservableEvent, true>> = Object.freeze({
+  "answered-question": true,
+  "corrected-model": true,
+  "asked-term-meaning": true,
+  "authored-artifact": true,
+  attested: true,
+  "unprompted-reasoning": true,
+  "prompted-elaboration": true,
+});
+const CONTEXT_KINDS: Readonly<Record<ContextKind, true>> = Object.freeze({
+  "conversation-session": true,
+  "pull-request": true,
+  "tracker-issue": true,
+  meeting: true,
+  document: true,
+  "calibration-run": true,
+});
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 function requireString(value: unknown, field: string): string {
@@ -230,7 +261,7 @@ function parseObservableEvent(value: unknown): ObservableEvent {
       ),
     ]);
   }
-  if (typeof value === "string" && OBSERVABLE_EVENTS.has(value as ObservableEvent)) {
+  if (typeof value === "string" && Object.hasOwn(OBSERVABLE_EVENTS, value)) {
     return value as ObservableEvent;
   }
   throw new ContractValidationError("invalid observation", [
@@ -240,6 +271,31 @@ function parseObservableEvent(value: unknown): ObservableEvent {
       "event",
     ),
   ]);
+}
+
+function parseContext(value: unknown): ObservationContext {
+  if (!isRecord(value)) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue("invalid-context", "context must be an object", "context"),
+    ]);
+  }
+  assertExactFields(value, ["kind", "reference"], "observation context");
+  if (typeof value.kind !== "string" || !Object.hasOwn(CONTEXT_KINDS, value.kind)) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue("invalid-context-kind", `context kind ${String(value.kind)} is not allowed`, "kind"),
+    ]);
+  }
+  const reference = requireNonEmptyString(value.reference, "reference");
+  if (reference !== reference.trim()) {
+    throw new ContractValidationError("invalid observation", [
+      validationIssue(
+        "untrimmed-context-reference",
+        "context reference must not start or end with whitespace",
+        "reference",
+      ),
+    ]);
+  }
+  return Object.freeze({kind: value.kind as ContextKind, reference});
 }
 
 function parseSourceId(value: unknown): SourceId {
@@ -309,21 +365,41 @@ function parseTermFamiliarity(value: unknown): TermFamiliarity {
   ]);
 }
 
+type SubjectLevelEvent = Exclude<ObservableEvent, "asked-term-meaning">;
+
+interface SubjectLevelCap {
+  readonly maximumLevel: SubjectLevel;
+  readonly loweredByCalibration: boolean;
+}
+
+function subjectLevelCap(event: SubjectLevelEvent, calibrationEra: boolean): SubjectLevelCap {
+  switch (event) {
+    case "answered-question":
+      return {maximumLevel: "encountered", loweredByCalibration: false};
+    case "corrected-model":
+    case "prompted-elaboration":
+    case "unprompted-reasoning":
+      return {maximumLevel: "follows", loweredByCalibration: false};
+    case "attested":
+    case "authored-artifact":
+      return calibrationEra
+        ? {maximumLevel: "follows", loweredByCalibration: true}
+        : {maximumLevel: "fluent", loweredByCalibration: false};
+  }
+}
+
 function assertSubjectLevelCap(
-  event: Exclude<ObservableEvent, "asked-term-meaning">,
+  event: SubjectLevelEvent,
   level: SubjectLevel,
   calibrationEra: boolean,
 ): void {
-  const maximumLevel: SubjectLevel = event === "answered-question"
-    ? "encountered"
-    : event === "corrected-model" || calibrationEra
-      ? "follows"
-      : "fluent";
-  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[maximumLevel]) return;
+  const cap = subjectLevelCap(event, calibrationEra);
+  if (SUBJECT_LEVEL_ORDER[level] <= SUBJECT_LEVEL_ORDER[cap.maximumLevel]) return;
+  const capScope = cap.loweredByCalibration ? " in a calibration-era observation" : "";
   throw new ContractValidationError("invalid observation", [
     validationIssue(
       "observed-level-exceeds-event-cap",
-      `${event} cannot demonstrate ${level} in this calibration era`,
+      `${event} can demonstrate at most ${cap.maximumLevel}${capScope}, not ${level}`,
       "observedLevel",
     ),
   ]);
@@ -369,12 +445,14 @@ function reliabilityFor(sourceKind: SourceKind, event: ObservableEvent): Reliabi
 function parseClaimableFields(
   value: Record<string, unknown>,
   calibrationEra: boolean,
+  refuseAttestation: () => void = () => undefined,
 ): ParsedClaim {
   const subject = parseSubject(value.subject);
   const axis = parseAxis(value.axis);
   const event = parseObservableEvent(value.event);
   const sourceKind = parseSourceKind(value.sourceKind);
   const reliabilityWeight = reliabilityFor(sourceKind, event);
+  if (event === "attested") refuseAttestation();
   const observedLevel = parseObservedLevel(value.observedLevel, subject, event, calibrationEra);
   const sharedFields = {
     subject,
@@ -383,6 +461,7 @@ function parseClaimableFields(
     evidence: requireNonEmptyString(value.evidence, "evidence"),
     sourceKind,
     date: parseObservationDate(value.date),
+    context: parseContext(value.context),
   };
   const claim: ObservationClaim = observedLevel === "unknown" || observedLevel === "known"
     ? Object.freeze({...sharedFields, subject: subject as TermObservationSubject, observedLevel})
@@ -390,7 +469,18 @@ function parseClaimableFields(
   return {claim, reliabilityWeight};
 }
 
-export function parseObservationClaim(value: unknown): ObservationClaim {
+const CLAIM_FIELDS = [
+  "subject",
+  "axis",
+  "observedLevel",
+  "event",
+  "evidence",
+  "sourceKind",
+  "date",
+  "context",
+] as const;
+
+function parseClaimInput(value: unknown, refuseAttestation?: () => void): ParsedClaim {
   if (!isRecord(value)) {
     throw new ContractValidationError("invalid observation claim", [
       validationIssue("invalid-observation-claim", "observation claim must be an object"),
@@ -399,12 +489,12 @@ export function parseObservationClaim(value: unknown): ObservationClaim {
   for (const derivedField of ["sourceId", "reliabilityWeight", "calibrationEra"] as const) {
     if (Object.hasOwn(value, derivedField)) throw new ObservationDerivedFieldError(derivedField);
   }
-  assertExactFields(
-    value,
-    ["subject", "axis", "observedLevel", "event", "evidence", "sourceKind", "date"],
-    "observation claim",
-  );
-  return parseClaimableFields(value, true).claim;
+  assertExactFields(value, CLAIM_FIELDS, "observation claim");
+  return parseClaimableFields(value, true, refuseAttestation);
+}
+
+export function parseObservationClaim(value: unknown): ObservationClaim {
+  return parseClaimInput(value).claim;
 }
 
 export function parseObservation(value: unknown): Observation {
@@ -415,18 +505,7 @@ export function parseObservation(value: unknown): Observation {
   }
   assertExactFields(
     value,
-    [
-      "subject",
-      "axis",
-      "observedLevel",
-      "event",
-      "evidence",
-      "sourceKind",
-      "date",
-      "sourceId",
-      "reliabilityWeight",
-      "calibrationEra",
-    ],
+    [...CLAIM_FIELDS, "sourceId", "reliabilityWeight", "calibrationEra"],
     "observation",
   );
   if (typeof value.calibrationEra !== "boolean") {
@@ -602,6 +681,11 @@ export class JsonLinesObservationStore implements ObservationStore {
     return freezeState(state);
   }
 
+  /**
+   * A pre-control writer: it stamps every observation calibration-era because topic calibration control
+   * does not exist yet. It therefore handles neither calibration exit. It refuses attestations, and it
+   * must not receive the first confirmed placement floor, which it cannot recognize.
+   */
   async append(
     claims: readonly ObservationClaim[],
     identityState: IdentityState,
@@ -625,12 +709,11 @@ export class JsonLinesObservationStore implements ObservationStore {
         ]);
       }
       const claimValue: unknown = claims[claimIndex];
-      const parsedClaim = parseObservationClaim(claimValue);
-      assertSubjectExists(parsedClaim.subject, identityState);
-      parsedClaims.push({
-        claim: parsedClaim,
-        reliabilityWeight: reliabilityFor(parsedClaim.sourceKind, parsedClaim.event),
+      const parsedClaim = parseClaimInput(claimValue, () => {
+        throw new AttestationBeforeCalibrationControlError(claimIndex);
       });
+      assertSubjectExists(parsedClaim.claim.subject, identityState);
+      parsedClaims.push(parsedClaim);
     }
 
     await this.load();
