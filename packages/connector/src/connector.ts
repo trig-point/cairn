@@ -68,6 +68,7 @@ import {
   type ActionDaemonRequestClient,
   type ActionRosterMutation,
   type ActionExecutorOptions,
+  type ActionTimer,
 } from "./actions/executor.ts";
 import { BoundedFrameQueue, type SessionFrame, type SessionFrameSink } from "./session/queue.ts";
 import { ReobserveBudget } from "./session/reobserve-budget.ts";
@@ -310,6 +311,8 @@ export type FleetConnectorOptions = Readonly<{
   resizeDebounceMs?: number;
   resizeTimer?: PaneResizeTimer;
   actionClock?: MonotonicClock;
+  /** Paired with actionClock so a test steps readiness waits; absent uses real timers. */
+  actionTimer?: ActionTimer;
   dispatchRoster?: DispatchRosterReader;
   parentLinks?: AgentParentLinks;
   /** When absent, every agent is forwarded without a model or effort read from its pane. */
@@ -716,6 +719,7 @@ export class FleetConnector {
             : { directoryListing: options.directoryListing, directoryResolver: options.directoryListing }),
           ...corpusActionOptions(options),
           ...(options.actionClock === undefined ? {} : { clock: options.actionClock }),
+          ...(options.actionTimer === undefined ? {} : { timer: options.actionTimer }),
           ...this.parentActionOptions(),
           ...(options.seedTrust === undefined ? {} : { seedTrust: options.seedTrust }),
           ...promptAttachmentOptions(options),

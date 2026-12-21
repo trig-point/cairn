@@ -65,6 +65,18 @@ void test("the drain gives up at its window when an operation never settles", as
   assert.equal(await draining, "timed-out");
 });
 
+void test("CAI-6397: a drain with no timer, as composition passes an absent drainTimer, waits the full window on the real clock", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let outcome: string | undefined;
+  const draining = drainWithin(new Promise<void>(() => undefined), undefined).then((result) => { outcome = result; });
+  context.mock.timers.tick(SIDECAR_DRAIN_MS - 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(outcome, undefined, "the drain ended before its window");
+  context.mock.timers.tick(1);
+  await draining;
+  assert.equal(outcome, "timed-out");
+});
+
 void test("the hard deadline forces exit 1 and says so", () => {
   const { timer, scheduled } = steppedTimer();
   const exits: number[] = [];

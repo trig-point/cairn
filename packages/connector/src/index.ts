@@ -154,6 +154,7 @@ export { collectPublication, systemCollectorDependencies } from "./corpus/public
 export { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
 export {
   ActionExecutor,
+  realActionTimer,
   type ActionControlLink,
   type ActionDaemonRequestClient,
 } from "./actions/executor.ts";
