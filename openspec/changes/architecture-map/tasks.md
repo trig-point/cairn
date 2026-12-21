@@ -57,13 +57,13 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5 and 
     { "task": "3.1", "ticket": "CAI-6324", "noPr": null, "dependsOn": ["1.2"], "complexity": "mechanical", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6373", "noPr": "SPIKE", "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-6374", "noPr": "SPIKE", "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
-    { "task": "4.6", "ticket": null, "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
-    { "task": "4.7", "ticket": null, "noPr": null, "dependsOn": ["4.5"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.8", "ticket": null, "noPr": null, "dependsOn": ["4.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.9", "ticket": null, "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" }
+    { "task": "4.3", "ticket": "CAI-6414", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-6415", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-6416", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "4.6", "ticket": "CAI-6417", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
+    { "task": "4.7", "ticket": "CAI-6418", "noPr": null, "dependsOn": ["4.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
