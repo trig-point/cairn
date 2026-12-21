@@ -197,22 +197,25 @@ void test("the watcher's build check follows one release redirect to a GitHub as
   const reply = (status: number, location?: string) => new Response(null, { status, headers: location ? { location } : {} });
   const check = async (downloads: string, answer: (url: string) => Response) => {
     const asked: string[] = [];
-    const result = await unpublishedBuildFile(downloads, keys, AbortSignal.timeout(60_000), "n1", input => {
+    const outcome = await unpublishedBuildFile(downloads, keys, new AbortController().signal, "n1", input => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       asked.push(url);
       return Promise.resolve(answer(url));
-    }).catch((error: unknown) => (error as Error).message);
-    return { result, asked };
+    }).then(resolved => ({ resolved }), (error: unknown) => ({ rejected: (error as Error).message }));
+    return { ...outcome, asked };
   };
   const toAsset = (url: string) => url === asset ? reply(200) : reply(302, asset);
-  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { result: "", asked: keys.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: keys.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
+  // A 404 is a build not published yet; any other status is unreadable evidence, so it rejects.
   assert.deepEqual(await check(host, () => reply(404)),
-    { result: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+    { resolved: `Install build is not published: ${host}/${keys[0]} (HTTP 404)`, asked: [`${host}/${keys[0]}?verify=n1`] });
+  assert.deepEqual(await check(host, () => reply(500)),
+    { rejected: `Install build is not published: ${host}/${keys[0]} (HTTP 500)`, asked: [`${host}/${keys[0]}?verify=n1`] });
   const refused: [string, string, (url: string) => Response, RegExp][] = [
     ["another host", RELEASE_DOWNLOADS, () => reply(302, "https://localhost/signed"), /redirect refused/u],
     ["plain HTTP", RELEASE_DOWNLOADS, () => reply(302, asset.replace("https:", "http:")), /redirect refused/u],
     ["a downloads host redirect", host, toAsset, /redirect refused/u],
     ["a second redirect", RELEASE_DOWNLOADS, () => reply(302, asset), /redirected twice/u],
   ];
-  for (const [name, downloads, answer, message] of refused) assert.match(String((await check(downloads, answer)).result), message, name);
+  for (const [name, downloads, answer, message] of refused) assert.match(String((await check(downloads, answer)).rejected), message, name);
 });
