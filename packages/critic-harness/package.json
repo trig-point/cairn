@@ -23,7 +23,7 @@
   },
   "scripts": {
     "build": "tsc --project tsconfig.build.json",
-    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --import ../connector/test/diag-6382-preload.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
     "typecheck": "tsc --noEmit"
   },
   "files": [
