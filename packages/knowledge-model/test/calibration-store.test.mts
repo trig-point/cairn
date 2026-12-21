@@ -110,13 +110,20 @@ void test("load reports a torn tail and an oversized line as knowledge-log-corru
   const line = JSON.stringify(transition());
   const oversized = JSON.stringify({...transition(), at: "x".repeat(MAX_CALIBRATION_EVENT_BYTES)});
 
-  for (const contents of [line.slice(0, -4), `${line}\n${oversized}\n`]) {
-    await writeFile(filePath, contents, "utf8");
+  const corruptLogs = [
+    {contents: `${line}\n${line.slice(0, -4)}`, lineNumber: 2, cause: "truncated"},
+    {contents: `${line}\n${oversized}\n`, lineNumber: 2, cause: "byte cap"},
+  ];
+
+  for (const corruptLog of corruptLogs) {
+    await writeFile(filePath, corruptLog.contents, "utf8");
     await assert.rejects(
       () => store.load(identityState),
       (error) => error instanceof CalibrationStoreCorruptionError
         && error.code === "knowledge-log-corrupt"
-        && error.lineNumber === (contents.endsWith("\n") ? 2 : 1),
+        && error.lineNumber === corruptLog.lineNumber
+        && error.cause instanceof Error
+        && error.cause.message.includes(corruptLog.cause),
     );
   }
 });

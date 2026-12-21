@@ -81,14 +81,13 @@ export class CalibrationStoreAppendError extends Error {
   }
 }
 
-const UTC_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
-
 function invalid(code: string, message: string, field?: string): ContractValidationError {
   return new ContractValidationError("invalid calibration event", [validationIssue(code, message, field)]);
 }
 
+// Only a real instant written in exactly YYYY-MM-DDTHH:mm:ss.sssZ survives the round trip.
 function parseAt(value: unknown): string {
-  if (typeof value === "string" && UTC_TIMESTAMP_PATTERN.test(value)) {
+  if (typeof value === "string") {
     const parsed = new Date(value);
     if (!Number.isNaN(parsed.getTime()) && parsed.toISOString() === value) return value;
   }
