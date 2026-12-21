@@ -13,6 +13,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setImmediate as checkpoint } from "node:timers/promises";
+import { learnProcessDescendants } from "../src/review-admission/process-ownership.ts";
 import { inspectReviewProcess, reviewProcessCensus, reviewProcessRows, signalCalibrationProcess, type ReviewProcessRows } from "../src/review-admission/calibration-processes.ts";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
@@ -54,26 +55,16 @@ function steppedDrainClock(): SeatDrainClock {
 /**
  * Real process rows limited to init, this test's ancestors and its own descendants. A shared runner's other jobs start
  * daemons that init adopts, and the drain census cannot tell those from an escaped seat descendant (CAI-6358).
- * A descendant stays visible after it is orphaned once any census has seen it under this test.
  */
 function ownProcessTree(): ReviewProcessRows {
-  const descendants = new Set<string>();
   return () => {
     const rows = reviewProcessRows();
     const byPid = new Map(rows.flatMap(row => row ? [[row.pid, row] as const] : []));
     const ancestors = new Set<number>([1]);
     for (let row = byPid.get(process.pid); row && !ancestors.has(row.pid); row = byPid.get(row.parentPid ?? 0)) ancestors.add(row.pid);
     const self = byPid.get(process.pid);
-    if (self) descendants.add(self.birth);
-    for (let learned = true; learned;) {
-      learned = false;
-      for (const row of byPid.values()) {
-        const parent = byPid.get(row.parentPid ?? 0);
-        if (descendants.has(row.birth) || !parent || !descendants.has(parent.birth)) continue;
-        descendants.add(row.birth);
-        learned = true;
-      }
-    }
+    const descendants = new Set(self ? [self.birth] : []);
+    learnProcessDescendants(rows.filter(row => row !== undefined), descendants);
     return rows.filter(row => !row || ancestors.has(row.pid) || descendants.has(row.birth));
   };
 }
@@ -1441,12 +1432,17 @@ else if (args[0] === "exec") {
   const mode = ${JSON.stringify(mode)};
   const daemonReady = ${JSON.stringify(daemonReady)};
   const afterDaemon = answer => {
-    if (mode !== "reset" || !first || fs.existsSync(daemonReady)) return answer();
-    const watcher = fs.watch(require("node:path").dirname(daemonReady), () => {
-      if (!fs.existsSync(daemonReady)) return;
+    if (mode !== "reset" || !first) return answer();
+    const settled = () => fs.existsSync(daemonReady) || fs.existsSync(daemonReady + ".failed");
+    let waiting = true;
+    const release = () => {
+      if (!waiting || !settled()) return;
+      waiting = false;
       watcher.close();
       answer();
-    });
+    };
+    const watcher = fs.watch(require("node:path").dirname(daemonReady), release);
+    release();
   };
   process.stdin.resume().on("end", () => afterDaemon(() => {
     fs.appendFileSync(receipt, "exec\\n");
@@ -1478,7 +1474,10 @@ else if (args[0] === "exec") {
   const processGate: SeatProcessGate = start => {
     const seat = Promise.resolve(start(() => {}));
     // The daemon starts after the first attempt's launch census, as another job's would, and is still running at its drain.
-    if (mode === "reset") daemon ??= startUnrelatedDaemon(root, context).finally(() => writeFileSync(daemonReady, ""));
+    if (mode === "reset") daemon ??= startUnrelatedDaemon(root, context).then(() => writeFileSync(daemonReady, ""), (error: unknown) => {
+      writeFileSync(daemonReady + ".failed", "");
+      throw error;
+    });
     return seat.then(result => {
       if (mode === "abort") controller.abort();
       return result;
