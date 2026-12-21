@@ -660,13 +660,15 @@ export const fleetJoinAnswerSchema = zod.object({
   "requestId": zod.string().min(1),
   "joinRequestId": zod.string().regex(new RegExp("^[0-9a-f]{32}$", "u")),
   "decision": zod.enum(["approve", "deny"]),
+  "role": zod.enum(["member", "director", "orchestrator"]).optional(),
+  "crew": zod.string().min(1).regex(new RegExp("\\S", "u")).optional(),
 }).strip();
 export const fleetJoinResultSchema = zod.object({
   "type": zod.literal("fleet.join.result"),
   "requestId": zod.string().min(1).optional(),
   "joinRequestId": zod.string().regex(new RegExp("^[0-9a-f]{32}$", "u")),
   "status": zod.enum(["approved", "denied", "admitted", "incomplete", "failed"]),
-  "reason": zod.enum(["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Invalid admission request"]).optional(),
+  "reason": zod.enum(["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Only members can join", "Members cannot have a crew", "Invalid admission request"]).optional(),
   "refusal": zod.enum(["Unsafe protected path", "Protected ancestor unreadable", "Unsafe protected ancestor", "Protected directory unreadable", "Unsafe protected directory", "Protected file unreadable", "Unsafe protected file", "Protected file changed", "Protected read failed", "Invalid protected JSON", "Invalid host config", "Host config missing", "Install record changed", "Host service unavailable", "Host registry unavailable", "Host registry rejected admission", "Host install or admission busy", "Host repair required", "Member credential conflict", "Member credential missing", "Node already in use"]).optional(),
 }).strip();
 export const fleetJoinRequestsSchema = zod.object({

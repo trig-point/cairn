@@ -162,9 +162,13 @@ export type HerdrChangeCause = "definition-changed" | "task-host-changed" | "pen
   | "task-asset-unhealthy" | "not-running" | "antigravity-unverified" | "legacy-removal";
 
 export const HERDR_CONSENT_CODE = "herdr-change-needs-herdr-track";
+export const HERDR_RESTORE_UNAVAILABLE_CODE = "herdr-restore-unavailable";
 
 /** A refusal a runner can match without reading the text. */
-export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; cause: HerdrChangeCause }>;
+export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; cause: HerdrChangeCause }
+  | { code: typeof HERDR_RESTORE_UNAVAILABLE_CODE; cause: "missing-restore-handler" }>;
+
+export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted"; paneId: string; name: string; reason: string }>;
 
 export type CheckedHostInstall = Readonly<{ status: "checked" }>;
 
@@ -172,7 +176,10 @@ export type InstallOutcome = (
   | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; modelRegistry?: "installed" | "skipped" }>
   | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending"; gatewayKind?: "sign-in-required";
       reasonCode?: InstallReasonCode; publicationOutcome?: ConfigPublicationError["outcome"] }>
-) & Readonly<{ notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }> }>;
+) & Readonly<{
+  notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }>;
+  herdrResume?: readonly HerdrResumeIssue[];
+}>;
 
 export type MemberInstallRequest = Readonly<{
   gatewayClientExpected?: boolean;
