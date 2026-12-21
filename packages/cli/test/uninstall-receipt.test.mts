@@ -557,20 +557,20 @@ void test("CLI-only uninstall replays only its own files and PATH edit", { skip:
   assert.deepEqual(await Promise.all([connector, config, profile].map(path => readFile(path, "utf8"))), ["connector", "{}", "keep\n"]);
 }));
 
-const SETUP_SEQUENCES = [["CLI-only then setup", ["cli", "setup"]], ["setup then a later CLI-only run", ["bootstrap", "setup", "cli"]],
-  ["a CLI-only receipt with services only in the install record", ["cli"]]] as const;
-for (const [sequence, runs] of SETUP_SEQUENCES) void test(`uninstall stops setup's services and removes its file after ${sequence}`, { skip: process.platform === "win32" ? "CLI-only install requires macOS" : false }, () => bareHome(async (root, home) => {
+const SETUP_SEQUENCES = [["CLI-only then setup", ["cli", "setup"], true], ["setup then a later CLI-only run", ["bootstrap", "setup", "cli"], true],
+  ["a CLI-only receipt with services only in the install record", ["cli"], true], ["CLI-only then a setup run that recorded only a file", ["cli", "setupFile"], false]] as const;
+for (const [sequence, runs, withServices] of SETUP_SEQUENCES) void test(`uninstall stops setup's services and removes its file after ${sequence}`, { skip: process.platform === "win32" ? "CLI-only install requires macOS" : false }, () => bareHome(async (root, home) => {
   const output: string[] = [], launchctl = fixtureLaunchctl(join(root, "agents"));
   const context = bareUninstall(root, home, output, { manager: launchctl.manager, discoverLaunchdLabels: (prefix) =>
     Promise.resolve([...launchctl.loaded].filter((label) => typeof prefix === "string" ? label.startsWith(prefix) : prefix.test(label))) });
   const tools = join(home, ".local/share/cairn/tools"), launcher = join(home, ".local/bin/cairn"), setupFile = join(home, "cairn-setup.txt");
   const labels = ["cairn.connector", "cairn.herdr", "cairn.sidecar"], plists = labels.map((label) => join(root, "agents", `${label}.plist`));
-  const setupRan = runs.some((run) => run === "setup");
+  const setupRan = runs.some((run) => run === "setup" || run === "setupFile");
   await put(launcher, "cli"); await put(join(tools, "launcher.json"), JSON.stringify({ [launcher]: [sha256("cli")] }));
   if (setupRan) await put(setupFile, "setup");
-  for (const [index, label] of labels.entries()) { await put(plists[index]!, "agent"); launchctl.loaded.add(label); }
+  if (withServices) for (const [index, label] of labels.entries()) { await put(plists[index]!, "agent"); launchctl.loaded.add(label); }
   const services = Object.fromEntries(labels.map((label, index) => [label, { target: { kind: "launchd", label }, adopted: false, appliedDigest: null, recorded: [{ path: plists[index], text: "agent" }], pending: null }]));
-  await put(resolveHostInstallPaths(context.environment, "").recordPath, JSON.stringify({ version: 1, services, pendingRestarts: [], tunnelDigest: null, receiptPath: receiptPath(context.environment, "darwin") }));
+  if (withServices) await put(resolveHostInstallPaths(context.environment, "").recordPath, JSON.stringify({ version: 1, services, pendingRestarts: [], tunnelDigest: null, receiptPath: receiptPath(context.environment, "darwin") }));
   const marked = (writer: string, run: string, entries: readonly object[]) => [{ kind: "begin", writer, run }, ...entries.map((entry) => ({ writer, run, ownership: "created", ...entry })), { kind: "end", writer, run }];
   const recorded = {
     bootstrap: marked("bootstrap", "bootstrap-run", []),
@@ -578,6 +578,7 @@ for (const [sequence, runs] of SETUP_SEQUENCES) void test(`uninstall stops setup
     // Setup's install-host step records the services under its own writer inside setup's run.
     setup: [{ kind: "begin", writer: "setup", run: "setup-run" }, ...marked("install-host", "setup-run", labels.map((label, index) => ({ kind: "launchd", label, plist: plists[index] }))),
       { kind: "file", path: setupFile, writer: "setup", run: "setup-run", ownership: "created" }, { kind: "end", writer: "setup", run: "setup-run" }],
+    setupFile: marked("setup", "setup-run", [{ kind: "file", path: setupFile }]),
   };
   await writeReceipt(home, runs.flatMap((run) => recorded[run]));
   assert.equal(await runUninstallCommand(["--yes"], context), 0, output.join("\n"));

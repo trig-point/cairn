@@ -676,7 +676,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
       const defaultReceipt = await loadReceipt(context.environment, context.platform, undefined);
-      // Receipt-only only when the receipt has a run, every run is the CLI-only bootstrap, and the install record lists no services (CAI-6375).
+      // A CLI-only receipt cannot see what setup or a host install recorded, so any other run or a recorded service needs the full uninstall (CAI-6375).
       const runs = defaultReceipt.receipt?.runs ?? [];
       const receiptOnly = runs.length > 0 && runs.every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER) && Object.keys(record.services).length === 0;
       const loaded = receiptOnly && defaultReceipt.receipt !== undefined
