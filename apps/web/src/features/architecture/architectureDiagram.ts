@@ -13,6 +13,8 @@ export const ARCHITECTURE_PRESET = {
   elkOptions: { ...layeredPreset.elkOptions, "elk.layered.spacing.nodeNodeBetweenLayers": "48" },
   nodeWidth: 230,
   nodeHeight: 120,
+  // React Flow reads a number as pixels; the shared preset's 0.04 therefore pads nothing.
+  fitPadding: 24,
 };
 
 export const kindText = (box: Box) => box.kind.replace("-", " ");

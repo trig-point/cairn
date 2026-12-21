@@ -97,17 +97,8 @@ const WINDOW = { width: 1440, height: 900 };
 const PROGRAMS_SECTION_BOXES = [12, 11, 7, 10, 9];
 const PROGRAMS_BOXES = 49;
 
-async function openPrograms(page: Page): Promise<void> {
-  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-  await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
-  await mount(page);
-  // A section has laid out once it has cards and its canvas has fitted them into view; how many cards is asserted by the cases.
-  await page.waitForFunction(() => {
-    const sections = [...document.querySelectorAll("section[data-section]")];
-    const fitted = (viewport: Element) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform);
-    return sections.length > 0 && sections.every((section) => section.querySelector(".react-flow__node") !== null && [...section.querySelectorAll(".react-flow__viewport")].every(fitted));
-  });
-  // The space between sections is set from the laid-out cards, so wait until the canvas height holds still.
+// The space between sections is set from the laid-out cards, so wait until the canvas height holds still.
+async function settled(page: Page): Promise<void> {
   await page.evaluate(() => new Promise<void>((resolve) => {
     const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
     let last = -1;
@@ -120,6 +111,19 @@ async function openPrograms(page: Page): Promise<void> {
     };
     tick();
   }));
+}
+
+async function openPrograms(page: Page): Promise<void> {
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
+  await mount(page);
+  // A section has laid out once it has cards and its canvas has fitted them into view; how many cards is asserted by the cases.
+  await page.waitForFunction(() => {
+    const sections = [...document.querySelectorAll("section[data-section]")];
+    const fitted = (viewport: Element) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform);
+    return sections.length > 0 && sections.every((section) => section.querySelector(".react-flow__node") !== null && [...section.querySelectorAll(".react-flow__viewport")].every(fitted));
+  });
+  await settled(page);
 }
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
@@ -205,7 +209,7 @@ void test("an outside box stands in in each section that connects to it and in n
   }
 });
 
-void test("every card on a sectioned level shows its whole description inside the card", async () => {
+void test("every card on a sectioned level lies inside its section canvas and shows its whole description inside the card", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -214,10 +218,13 @@ void test("every card on a sectioned level shows its whole description inside th
     const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { boxes: { id: string; description: string }[] };
     const cards = await page.locator(".react-flow__node").evaluateAll((all) => all.map((card) => {
       const frame = card.querySelector(".diagram-card")?.getBoundingClientRect();
+      const canvas = card.closest(".diagram")?.getBoundingClientRect();
+      const bounds = card.getBoundingClientRect();
       const description = card.querySelector(".diagram-card-description");
       const chips = card.querySelector(".diagram-card-chips")?.getBoundingClientRect();
       return {
         id: card.getAttribute("data-id"),
+        inside: canvas !== undefined && bounds.left >= canvas.left + 16 && bounds.right <= canvas.right - 16,
         description: description?.textContent ?? null,
         cut: description === null ? true : description.scrollHeight > description.clientHeight,
         chipsInside: frame !== undefined && chips !== undefined && chips.bottom <= frame.bottom + 1,
@@ -226,6 +233,7 @@ void test("every card on a sectioned level shows its whole description inside th
     assert.equal(cards.length, PROGRAMS_BOXES);
     assert.deepEqual(cards.filter((card) => card.description !== model.boxes.find((box) => box.id === card.id)?.description), []);
     assert.deepEqual(cards.filter((card) => card.cut || !card.chipsInside).map((card) => card.id), []);
+    assert.deepEqual(cards.filter((card) => !card.inside).map((card) => card.id), [], "a card sits within 16 px of its canvas edge or past it");
   } finally {
     await context.close();
   }
@@ -279,6 +287,35 @@ void test("the wheel over a section scrolls the canvas instead of zooming that s
     await page.mouse.wheel(0, 300);
     await page.waitForFunction(() => (document.querySelector('[role="region"][aria-label="Architecture map"]')?.scrollTop ?? 0) > 0);
     assert.equal(await transform(), before);
+  } finally {
+    await context.close();
+  }
+});
+
+void test("dragging inside a section pans that diagram and moves no section", async () => {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await openPrograms(page);
+    const tops = () => page.evaluate(() => {
+      const canvas = document.querySelector('[role="region"][aria-label="Architecture map"]');
+      const origin = (canvas?.getBoundingClientRect().top ?? 0) - (canvas?.scrollTop ?? 0);
+      return [...document.querySelectorAll("section[data-section]")].map((section) => Math.round(section.getBoundingClientRect().top - origin));
+    });
+    const second = page.locator("section[data-section]").nth(1);
+    const view = () => second.locator(".react-flow__viewport").evaluate((element) => (element as HTMLElement).style.transform);
+    const before = { tops: await tops(), view: await view() };
+    await page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name: /^2\./u }).click();
+    const canvas = await second.locator(".diagram").boundingBox();
+    assert.ok(canvas !== null);
+    await page.mouse.move(canvas.x + 8, canvas.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(canvas.x + 208, canvas.y + 78, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction((previous) => document.querySelectorAll("section[data-section]")[1]?.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== previous, before.view);
+    await settled(page);
+    assert.deepEqual(await tops(), before.tops);
   } finally {
     await context.close();
   }

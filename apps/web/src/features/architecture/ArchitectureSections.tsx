@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Diagram } from "../../shared/diagram/index.tsx";
 import { ARCHITECTURE_PRESET, toNode } from "./architectureDiagram.ts";
-import { sectionGaps, type DrawnSection } from "./levels.ts";
+import { sectionGaps, type CardSpan, type DrawnSection } from "./levels.ts";
 import type { ArchitectureModel } from "./model.ts";
 
 type SectionsProps = {
@@ -12,6 +12,20 @@ type SectionsProps = {
 };
 
 const boxCount = (section: DrawnSection) => section.own.length + section.standIns.length;
+const UNFITTED_VIEW = /^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u;
+
+/** Where the cards sit in their section once the diagram has laid out and fitted them, or undefined before that. */
+function fittedSpans(section: HTMLElement, drawn: DrawnSection | undefined): CardSpan[] | undefined {
+  const cards = Array.from(section.querySelectorAll(".react-flow__node"));
+  const view = section.querySelector<HTMLElement>(".react-flow__viewport");
+  if (drawn === undefined || view === null || UNFITTED_VIEW.test(view.style.transform) || cards.length !== boxCount(drawn)) return undefined;
+  const top = section.getBoundingClientRect().top;
+  return cards.map((card) => {
+    const rect = card.getBoundingClientRect();
+    return { top: rect.top - top, bottom: rect.bottom - top };
+  });
+}
+
 const countText = (section: DrawnSection) => `${boxCount(section)} boxes`;
 
 function SectionCanvas({ model, section, onOpen }: { readonly model: ArchitectureModel; readonly section: DrawnSection; readonly onOpen: (id: string) => void }): React.JSX.Element {
@@ -40,20 +54,18 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
     return () => { canvas.removeEventListener("wheel", keepScrolling, { capture: true }); };
   }, []);
 
-  // The diagram gives no signal when it has laid out or fitted, so any change under the canvas, or to the window, measures again.
+  // The diagram gives no signal when it has fitted, so a change under the canvas looks for sections that now have. A
+  // section is measured once: a pan or zoom inside it moves its cards on screen but must not move the sections.
   useEffect(() => {
     const canvas = scroller.current;
     if (canvas === null) return undefined;
+    const fitted: (readonly CardSpan[] | undefined)[] = [];
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const measured = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]")).map((section) => {
-        const top = section.getBoundingClientRect().top;
-        const spans = Array.from(section.querySelectorAll(".react-flow__node")).map((card) => {
-          const rect = card.getBoundingClientRect();
-          return { top: rect.top - top, bottom: rect.bottom - top };
-        });
-        return { height: section.getBoundingClientRect().height, spans };
+      const measured = Array.from(canvas.querySelectorAll<HTMLElement>("[data-section]")).map((section, position) => {
+        fitted[position] ??= fittedSpans(section, sections[position]);
+        return { height: section.getBoundingClientRect().height, spans: fitted[position] ?? [] };
       });
       const next = sectionGaps(measured, window.innerHeight).map(Math.round);
       setGaps((previous) => (previous.length === next.length && previous.every((gap, position) => gap === next[position]) ? previous : next));
