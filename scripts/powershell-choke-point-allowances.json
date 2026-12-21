@@ -2326,6 +2326,14 @@
       "arguments": "launch",
       "reason": "rollBack: a parameter reaches checkHostInstall; stores a PowerShell value callers can reach"
     },
+    "scripts/host-deploy-runner.mts#runDeployCanary": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runDeployCanary: a parameter reaches runCanaryAttempts; stores a PowerShell value callers can reach"
+    },
     "scripts/host-deploy-runner.mts#runGo": {
       "value": [
         ""
@@ -3192,8 +3200,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 95,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (6); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope; runChild in powershell; runChild in rollBack (2); runChild in trackedWork; runChild in unpack (5); runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 102,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (2); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 4,

@@ -13,6 +13,7 @@ import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
+import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, selfRollbackProblem, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
@@ -31,6 +32,7 @@ const goFields = () => ({
   runnerSha256: "d".repeat(64), track: "herdr",
 });
 const encode = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
+const canaryHelp = "  cairn tracked-work restore <backup folder> --if-unchanged\n  cairn lane canary --kind claude|codex --json\n";
 const scratch = (context: { after: (done: () => void) => void }): string => {
   const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -247,7 +249,7 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   mkdirSync(paths.owned);
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
   const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n";
+  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -443,6 +445,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
     unpack: (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = "available"; return Promise.resolve({ releaseDir, bin: "bin.js" }); },
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
     deploy: () => Promise.resolve(),
+    canary: () => Promise.resolve(),
     rollBack: () => Promise.resolve(),
     ...overrides,
   };
@@ -562,6 +565,111 @@ void test("a post-install review history read must return a successful query rep
       assert.match(receipt?.reason ?? "", reply.reason ?? /review history/u);
     }
   }
+});
+
+const expectedCanaryFailures = {
+  "relay:start-only-unsupported": "rollback", "admission:start-only-unavailable": "rollback", "admission:spawn-unavailable": "rollback",
+  "workspace.create:internal": "rollback", "workspace.create:transport-failed": "rollback", "workspace.create:unsupported-action": "rollback",
+  "pane.readiness:internal": "rollback", "pane.readiness:transport-failed": "rollback",
+  "agent.start:internal": "rollback", "agent.start:transport-failed": "rollback", "agent.start:unsupported-action": "rollback",
+  "agent.start:invalid-payload": "rollback", "agent.start:not-authorized": "rollback", "agent.start:invalid-start-report": "rollback",
+  "agent.start:claude-signed-out": "external", "agent.start:codex-signed-out": "external",
+  "agent.start:claude-cli-missing": "external", "agent.start:codex-cli-missing": "external", "agent.start:gemini-cli-missing": "external",
+  "agent.start:muse-cli-missing": "external", "agent.start:codex-path-not-set": "external", "agent.start:agent-cli-resolved-to-script": "external",
+  "agent.start:agent-presence-unavailable": "external", "agent.start:codex-version-mismatch": "external", "agent.start:claude-home-folder": "external",
+  "agent.start:gateway-unreachable": "external", "agent.start:gateway_unreachable": "external", "agent.start:not-connected": "external",
+  "workspace.create:not-connected": "external", "pane.readiness:not-connected": "external",
+  "validation:agent-name-taken": "cleanup", "agent.start:agent-name-taken": "cleanup", "agent.start:name-taken": "cleanup",
+  "relay:machine-not-connected": "retry", "validation:machine-not-connected": "retry",
+  "workspace.create:stale-fence": "retry", "agent.start:stale-fence": "retry",
+};
+
+void test("the canary classification table has exactly the approved stage and code pairs", () => {
+  assert.deepEqual(runner.CANARY_FAILURES, expectedCanaryFailures);
+});
+for (const [key, disposition] of Object.entries(expectedCanaryFailures)) {
+  void test(`canary classifies ${key}`, () => {
+    const [stage, code] = key.split(":") as [string, string];
+    assert.equal(runner.classifyCanaryFailure({ stage, code, dispatch: "request=fixture", closed: true }), disposition);
+  });
+}
+
+void test("the runner canary orders the checks and only confirmed internal failures attempt rollback", async (context) => {
+  const cases = [
+    { stage: "agent.start", code: "claude-signed-out", outcome: "EXTERNAL-OUTAGE" },
+    { stage: "agent.start", code: "internal", outcome: "ROLLED-BACK" },
+    { stage: "relay", code: "relay-unconfirmed", outcome: "ROLLBACK-UNSAFE" },
+    { stage: "agent.start", code: "unlisted", outcome: "ROLLBACK-UNSAFE" },
+    { stage: "agent.start", code: "internal", outcome: "ROLLBACK-UNSAFE", dispatch: "dispatch unconfirmed" },
+    { stage: "agent.start", code: "internal", outcome: "ROLLBACK-UNSAFE", closed: false },
+    { stage: "relay", outcome: "ROLLBACK-UNSAFE", timedOut: true },
+    { stage: "complete", outcome: "ROLLBACK-UNSAFE", leaked: true },
+    { stage: "complete", outcome: "ROLLBACK-UNSAFE", cleanupUnreadable: true },
+    { stage: "complete", outcome: "DONE", retry: true },
+    { stage: "relay", code: "machine-not-connected", outcome: "ROLLBACK-UNSAFE", exhaust: true },
+  ];
+  for (const fixture of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const configPath = join(paths.root, "config.json");
+    const workingDirectory = win32.join(paths.root, ".cairn-lane-canary");
+    writeFileSync(configPath, JSON.stringify({ connector: { paths: { spawnRoot: paths.root } } }));
+    let cleanups = 0;
+    let rollbacks = 0;
+    let elapsed = 100;
+    const requests = new Set<string>();
+    const deadlines = new Set<number>();
+    const preflight = steps.preflight;
+    steps.preflight = async run => ({ ...await preflight(run), configPath,
+      readReviewHistory: () => Promise.resolve({ code: 0, stdout: '{"content":[{"type":"text","text":"[]"}]}', timedOut: false }),
+      readHerdr: (budget, includePanes) => {
+        if (budget === undefined) return Promise.resolve(herdrSnapshot());
+        assert.equal(includePanes, true);
+        cleanups += 1;
+        if (fixture.cleanupUnreadable) return Promise.reject(new Error("Herdr is unreadable"));
+        const panes = fixture.leaked ? [{ pane: "w01:p2", terminalId: "canary" }] : [];
+        return Promise.resolve(herdrSnapshot({ panes }));
+      },
+    });
+    steps.canary = (run, checked, bin) => runner.runDeployCanary({
+      ...run, left: ceiling => Math.min(ceiling, runner.CANARY_ROLLBACK_RESERVE_MS + 10_100 - elapsed),
+    }, checked, bin, releaseDir, { now: () => elapsed, pause: (milliseconds) => { elapsed += milliseconds; return Promise.resolve(); }, child: (_file, argv, timeout) => {
+      assert.deepEqual(argv.slice(0, 6), [bin, "lane", "canary", "--kind", "claude", "--json"]);
+      assert.ok(timeout <= Math.min(10_000, runner.CANARY_CEILING_MS));
+      const deadline = Number(argv[argv.indexOf("--deadline-at") + 1]);
+      assert.equal(deadline - elapsed, timeout);
+      deadlines.add(deadline);
+      const requestId = argv[argv.indexOf("--request-id") + 1]!;
+      assert.match(readFileSync(join(paths.receipts.run, `${run.digest}.steps.jsonl`), "utf8"), new RegExp(requestId, "u"));
+      const retries = [{ stage: "relay", code: "machine-not-connected" }, { stage: "agent.start", code: "stale-fence" }];
+      const { stage, code } = (fixture.retry ? retries[requests.size] : undefined) ?? fixture;
+      requests.add(requestId);
+      if (fixture.exhaust) elapsed = deadline - 1;
+      return Promise.resolve({ code: code === undefined ? 0 : 1, timedOut: fixture.timedOut ?? false, stdout: JSON.stringify({
+        relay: 1, outcome: "start-only", ok: code === undefined, stage, code, closed: fixture.closed ?? true,
+        dispatch: fixture.dispatch ?? "request=fixture", paneId: "w01:p2", occurrenceId: "observed",
+        nodeId: run.go.nodeId, name: "cairn-lane-canary", kind: "claude", requestId, workingDirectory,
+      }) });
+    } });
+    steps.rollBack = () => { rollbacks += 1; return Promise.resolve(); };
+    assert.equal(await runGo(paths, steps), fixture.outcome === "DONE" ? 0 : 1, fixture.outcome);
+    assert.equal(receiptOf(paths).outcome, fixture.outcome);
+    assert.equal(cleanups, 1);
+    assert.equal(rollbacks, Number(fixture.outcome === "ROLLED-BACK"));
+    assert.equal(requests.size, fixture.retry ? 3 : 1);
+    assert.equal(deadlines.size, 1);
+    const written = stepsIn(paths.receipts.run);
+    assert.ok(written.indexOf("review-history-read") < written.indexOf("canary"));
+    if (fixture.outcome === "DONE") assert.ok(written.indexOf("canary") < written.indexOf("herdr-check"));
+  }
+});
+
+void test("the target help requires both the canary and the guarded restore", () => {
+  const withBackup = "  cairn tracked-work backup <folder>\n  cairn tracked-work restore <folder>\n";
+  for (const missing of ["canary", "--if-unchanged"]) {
+    const stdout = withBackup + canaryHelp.split("\n").filter(line => !line.includes(missing)).join("\n");
+    assert.ok(runner.storeCommandProblem({ code: 0, stdout }), missing);
+  }
+  assert.equal(runner.storeCommandProblem({ code: 0, stdout: withBackup + canaryHelp }), undefined);
 });
 
 void test("a dry run removes the release it unpacked and nothing else, so the same staging can run next", async (context) => {
@@ -1492,7 +1600,7 @@ void test("the launcher's arguments are read only from one line exactly as the p
 });
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
-  const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n";
+  const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
   for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
     ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
     ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],

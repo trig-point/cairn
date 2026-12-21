@@ -239,3 +239,16 @@ void test("start-only replies preserve failure location, dispatch and cleanup se
   assert.deepEqual(parseSpawnRelayReply(JSON.stringify(result)), result);
   assert.deepEqual(parseSidecarFrame(JSON.stringify(reply)), reply);
 });
+
+void test("only the start-only relay arm carries a canary deadline", () => {
+  const { firstPrompt, ...ordinary } = request;
+  void firstPrompt;
+  const start = { ...ordinary, startOnly: true, requestId: "caller", deadlineAt: 42 };
+  const { relay, ...fields } = start;
+  void relay;
+  const frame = { ...fields, type: "connector.agent.spawn" };
+  assert.deepEqual(parseSpawnRelayRequest(JSON.stringify(start)), start);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...request, deadlineAt: 42 })));
+  assert.throws(() => parseSpawnRelayRequest(JSON.stringify({ ...start, deadlineAt: -1 })));
+});

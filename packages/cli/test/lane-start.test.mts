@@ -452,7 +452,9 @@ void test("lane canary prints one JSON receipt without creating a journal or ros
     assert.equal(unsupported.exit, 1);
     assert.partialDeepStrictEqual(JSON.parse(unsupported.stdout), { code: "start-only-unsupported", dispatch: "not dispatched" });
     const fields = ["keepOpen", "kind", "name", "nodeId", "relay", "requestId", "startOnly", "workingDirectory"];
-    assert.deepEqual(fixture.requests.map(value => Object.keys(value).sort()), [fields, fields, fields]);
+    assert.deepEqual(fixture.requests.map(value => Object.keys(value).sort()), [fields, fields, ["deadlineAt", ...fields]]);
+    const deadlineRequest = fixture.requests[2];
+    assert.equal(Number.isSafeInteger(deadlineRequest?.startOnly === true ? deadlineRequest.deadlineAt : undefined), true);
     assert.deepEqual((await readdir(fixture.stateRoot)).sort(), before);
   } finally { await fixture.close(); }
 }));
