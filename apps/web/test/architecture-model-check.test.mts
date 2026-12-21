@@ -36,12 +36,12 @@ function connection(id: string, from: string, to: string, kind: string): Record<
 type LooseGroup = { name: string; boxes: string[] };
 type LooseModel = { boxes: Record<string, unknown>[]; connections: Record<string, unknown>[]; levels?: { level: unknown; groups: LooseGroup[] }[] };
 
-/** One group per level holding every box on it, so a case about another rule never trips a group rule. */
+/** One group per level listing every box id on it once, so a case about another rule never trips a group rule. */
 function groupEachLevel(model: LooseModel): void {
   const levelIds = [...new Set(model.boxes.map((entry) => entry.parent))];
   model.levels = levelIds.map((level) => ({
     level,
-    groups: [{ name: `All of ${typeof level === "string" ? level : "the system"}`, boxes: model.boxes.filter((entry) => entry.parent === level).map((entry) => String(entry.id)) }],
+    groups: [{ name: `All of ${typeof level === "string" ? level : "the system"}`, boxes: [...new Set(model.boxes.filter((entry) => entry.parent === level).map((entry) => String(entry.id)))] }],
   }));
 }
 
@@ -353,6 +353,18 @@ const RULE_CASES: readonly RuleCase[] = [
       if (group !== undefined) group.name = " ";
     }, false),
     problem: 'a group on level "sidecar" has no name',
+  },
+  {
+    rule: "a group lists at least one box",
+    accepted: BASE,
+    rejected: variant((model) => groupsOf(model, null).push({ name: "Empty", boxes: [] }), false),
+    problem: 'group "Empty" on the system level: lists no boxes',
+  },
+  {
+    rule: "a group lists each box once",
+    accepted: BASE,
+    rejected: variant((model) => groupsOf(model, null)[0]?.boxes.push("github"), false),
+    problem: 'group "All of the system" on the system level: lists "github" more than once',
   },
   {
     rule: "a group draws at most 12 boxes, its stand-ins included",

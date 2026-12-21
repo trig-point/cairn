@@ -171,12 +171,16 @@ function groupEntries(levels: readonly Fields[]): GroupEntry[] {
   );
 }
 
-/** Each box sits in exactly one group of the level that shows it, and a group lists only that level's own boxes. */
+/** Each box sits in exactly one group of the level that shows it, and a group lists only that level's own boxes, each once. */
 function checkGroupMembership(boxes: readonly Fields[], levels: readonly Fields[]): string[] {
   const problems: string[] = [];
   const groups = groupEntries(levels);
   for (const group of groups) {
     if (group.name.trim() === "") problems.push(`a group on ${levelName(group.level)} has no name`);
+    if (group.boxIds.length === 0) problems.push(`${group.where}: lists no boxes`);
+    for (const id of new Set(group.boxIds.filter((id, position) => group.boxIds.indexOf(id) !== position))) {
+      problems.push(`${group.where}: lists ${quoted(id)} more than once`);
+    }
     for (const id of group.boxIds) {
       const own = boxes.some((box) => box.id === id && box.parent === group.level);
       if (!own) problems.push(`${group.where}: ${quoted(id)} is not one of the level's own boxes`);
