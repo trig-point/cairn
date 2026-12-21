@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const here = import.meta.dirname;
-const root = resolve(here, "..", "..");
+const root = resolve(here, "..", "..", "..");
+const packageRoot = resolve(here, "..");
 const time = (label: string, file: string, args: string[], env: NodeJS.ProcessEnv = process.env): void => {
   const started = performance.now();
   const result = spawnSync(file, args, { encoding: "utf8", env, windowsHide: true });
@@ -41,7 +42,7 @@ if (process.platform === "win32") {
     writeFileSync(log, "");
     const started = performance.now();
     const result = spawnSync(process.execPath, ["--import", guard, "--test", "--test-timeout=300000", "--test-name-pattern", pattern, file], {
-      cwd: here, encoding: "utf8", windowsHide: true, env: { ...process.env, DIAG_6379_LOG: log, NODE_OPTIONS: `--import=${preload}` },
+      cwd: packageRoot, encoding: "utf8", windowsHide: true, env: { ...process.env, DIAG_6379_LOG: log, NODE_OPTIONS: `--import=${preload}` },
     });
     const summary = `${result.stdout ?? ""}${result.stderr ?? ""}`.split(/\r?\n/u).filter((line) => /^ℹ (pass|fail)|^✖ /u.test(line)).join(" | ");
     console.log(`DIAG9 CASE "${pattern}": ${(performance.now() - started).toFixed(0)} ms exit=${String(result.status)} ${summary}`);
