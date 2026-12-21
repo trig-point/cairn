@@ -30,6 +30,19 @@ const captured = JSON.parse(
   ),
 ) as Readonly<{ bundleRevision: string; cases: readonly CapturedCase[] }>;
 
+void test("a knowledge receipt requires an audit with the same observation and calibration outcome", () => {
+  const receipt = {topicId: "11111111-1111-4111-8111-111111111111", sourceId: "22222222-2222-4222-8222-222222222222",
+    calibration: "exited", alreadyRecorded: false};
+  const reply = {isError: false, text: JSON.stringify(receipt), structuredContent: receipt};
+  const audit = {tool: "knowledge_record", outcome: "knowledge-recorded", receipt};
+  const parse = (stderr: string) => interpretPublisherReply("knowledge-record", {...reply, stderr});
+  assert.deepEqual(parse(`[cairn-mcp audit] ${JSON.stringify(audit)}`), {outcome: "knowledge-recorded", receipt});
+  for (const malformed of [{...audit, receipt: {...receipt, calibration: "calibrated"}}, {...audit, tool: "aidb_write"}]) {
+    assert.equal(parse(`[cairn-mcp audit] ${JSON.stringify(malformed)}`).outcome, "unreadable");
+  }
+  assert.equal(parse("").outcome, "unreadable");
+});
+
 function capturedCase(name: string): CapturedCase {
   const found = captured.cases.find((entry) => entry.name === name);
   if (found === undefined) {
