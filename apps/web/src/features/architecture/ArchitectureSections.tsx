@@ -31,8 +31,6 @@ type Placement = {
   readonly gaps: readonly number[];
   /** Every section has been fitted and measured, and its gap is applied. */
   readonly ready: boolean;
-  /** The pan and zoom of every section when it was last measured. */
-  readonly views: string;
 };
 
 const countText = (section: DrawnSection) => `${boxCount(section)} boxes`;
@@ -52,7 +50,7 @@ function SectionCanvas({ model, section, onOpen }: { readonly model: Architectur
 export function ArchitectureSections({ model, sections, onOpen }: SectionsProps): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(0);
-  const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false, views: "" });
+  const [placed, setPlaced] = useState<Placement>({ gaps: [], ready: false });
 
   // The diagram zooms on a wheel turn; here the wheel scrolls the canvas, and a pinch (ctrl) still zooms.
   useEffect(() => {
@@ -80,9 +78,8 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
       const next: Placement = {
         gaps: sectionGaps(measured, window.innerHeight).map(Math.round),
         ready: elements.length === sections.length && elements.every((_section, position) => fitted[position] !== undefined),
-        views: Array.from(canvas.querySelectorAll<HTMLElement>(".react-flow__viewport"), (view) => view.style.transform).join("|"),
       };
-      const unchanged = (previous: Placement) => previous.ready === next.ready && previous.views === next.views
+      const unchanged = (previous: Placement) => previous.ready === next.ready
         && previous.gaps.length === next.gaps.length && previous.gaps.every((gap, position) => gap === next.gaps[position]);
       setPlaced((previous) => (unchanged(previous) ? previous : next));
     };
@@ -124,7 +121,7 @@ export function ArchitectureSections({ model, sections, onOpen }: SectionsProps)
           ))}
         </ol>
       </nav>
-      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} data-sections-ready={placed.ready} data-seen-views={placed.views} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
+      <div ref={scroller} role="region" aria-label="Architecture map" tabIndex={0} data-sections-ready={placed.ready} onScroll={track} className="min-w-0 overflow-y-auto [container-type:size]">
         {sections.map((section, index) => (
           <section key={section.name} data-section="" aria-labelledby={`section-${String(index)}`} style={{ marginTop: placed.gaps[index] ?? 0 }}>
             <h2 id={`section-${String(index)}`} data-section-head="" className="m-0 flex h-8 items-center gap-2 text-step-0 font-semibold">

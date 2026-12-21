@@ -297,11 +297,10 @@ void test("dragging inside a section pans that diagram and moves no section", as
     await page.mouse.move(canvas.x + 208, canvas.y + 78, { steps: 8 });
     await page.mouse.up();
     await page.waitForFunction((previous) => document.querySelectorAll("section[data-section]")[1]?.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== previous, before.view);
-    // The pan is handled once the page has measured with every section's current pan and zoom.
-    await page.waitForFunction(() => {
-      const canvas = document.querySelector<HTMLElement>('[role="region"][aria-label="Architecture map"]');
-      return canvas?.dataset.seenViews === [...document.querySelectorAll<HTMLElement>(".react-flow__viewport")].map((view) => view.style.transform).join("|");
-    });
+    // Choosing another section scrolls and updates the index after the pan's frames, so the tops are read once the pan has been handled.
+    const index = page.getByRole("navigation", { name: "Sections" });
+    await index.getByRole("button", { name: /^3\./u }).click();
+    await index.locator('button[aria-current="location"]').filter({ hasText: /^3\./u }).waitFor();
     assert.deepEqual(await tops(), before.tops);
   } finally {
     await context.close();
