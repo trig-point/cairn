@@ -14,10 +14,10 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { inspectReviewProcess, reviewProcessCensus } from "../src/review-admission/calibration-processes.ts";
 import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import { checkoutGit } from "../src/seat-checkout.ts";
-import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord, type SeatProcessGate } from "../src/seat-cli-process.ts";
+import { bindPaidLaunch, DRAIN_MS, runReviewPreparation, type SeatLaunchRecord, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { verifyEvidenceIndex, type EvidenceGit } from "../src/judge-evidence-checkout.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
-import { openSeatTransport, SeatRequestNotSent } from "../src/seat-transport.ts";
+import { bindSeatLaunch, openSeatTransport, SeatRequestNotSent } from "../src/seat-transport.ts";
 
 const revision = "a".repeat(40);
 const blobId = "b".repeat(40);
@@ -257,4 +257,17 @@ void test("a paid seat transport launch leads its own session and commits its na
   const [launch] = launches;
   assert.ok(launch && typeof launch.pid === "number" && launch.pid > 0 && typeof launch.birth === "string" && launch.birth === launch.inspected &&
     launch.leader, `expected one session-leader launch with its native birth, got ${JSON.stringify(launches)}`);
+});
+
+void test("a paid launch with no PID records that no process started", () => {
+  const launches: [number | undefined, string | null | undefined][] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => { launches.push([pid, birth]); }, { paid: true as const });
+  const unusedBinding = (() => assert.fail("Bound a launch with no PID")) as unknown as Parameters<typeof bindPaidLaunch>[1];
+  assert.equal(bindPaidLaunch(record, unusedBinding, undefined), undefined);
+  assert.deepEqual(launches, [[0, null]]);
+});
+
+void test("a paid seat launch whose process census cannot bind it reports that nothing was sent", posixOnly, () => {
+  const record = Object.assign(() => assert.fail("Recorded a launch that never started"), { paid: true as const });
+  assert.throws(() => bindSeatLaunch(record, AbortSignal.abort()), SeatRequestNotSent);
 });

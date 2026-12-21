@@ -333,7 +333,11 @@ export function recordNoLaunch(record: SeatLaunchRecord): void {
 
 /** Records a launched PID, with its bound birth when the permit is paid; the caller finishes the returned binding at exit. */
 export function bindPaidLaunch(record: SeatLaunchRecord, bind: ReturnType<typeof paidLaunchBinding>, pid: number | undefined) {
-  if (bind === undefined || pid === undefined) {
+  if (pid === undefined) {
+    recordNoLaunch(record);
+    return undefined;
+  }
+  if (bind === undefined) {
     record(pid);
     return undefined;
   }

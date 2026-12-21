@@ -182,6 +182,12 @@ function sendWindowsSeatRequest(endpoint: string, header: string, check: () => v
   });
 }
 
+/** Binds a paid launch before it starts; a census that cannot bind one means nothing was sent. */
+export function bindSeatLaunch(record: SeatLaunchRecord, signal: AbortSignal) {
+  try { return paidLaunchBinding(record, signal); }
+  catch (cause) { throw new SeatRequestNotSent("Seat launch could not be bound", { cause }); }
+}
+
 function sendSeatRequest(
   endpoint: string, protocol: string, openHeader: () => number, body: string, signal: AbortSignal, ownerCeilingMs: number,
   gate?: SeatProcessGate, unverifiedDrain?: () => void, supervised = false, activity?: () => void,
@@ -215,7 +221,7 @@ function sendSeatRequest(
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
       // guard relays curl's request bytes; this process reads only the response.
       const launch = reviewProcessCommand(target.command, target.args, supervised ? 4 : undefined);
-      const bind = paidLaunchBinding(record, requestSignal);
+      const bind = bindSeatLaunch(record, requestSignal);
       attempted = true;
       // A paid birth binds only to a session leader, as a CLI seat is.
       const child = spawn(launch.command, launch.args, { env: {},

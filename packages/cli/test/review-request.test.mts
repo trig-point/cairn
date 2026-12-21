@@ -194,7 +194,7 @@ void test("a judge-unavailable reply names its reason and exits four", async () 
     reason, exitCode: 4, warnings: [],
     output: [{ ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known",
       ...(reason === "conflict" ? {} : { reason }), operationId,
-      ...(reason === "in-doubt" ? { costUsd: null, costStatus: "unknown" } : {}) }],
+      ...(reason === "in-doubt" || reason === "conflict" ? { costUsd: null, costStatus: "unknown" } : {}) }],
   })));
 });
 
@@ -326,4 +326,43 @@ void test("a paid retry answered from its settled run prints that outcome with i
     { exitCode: 4, printed: { status: "failed", code: "budget_exhausted", costUsd: 0, costStatus: "known", tier } },
     { exitCode: 4, printed: { status: "failed", code: "JUDGE_ALREADY_CLAIMED", costUsd: null, costStatus: "unknown", tier: undefined } },
   ]);
+});
+
+void test("every paid reply without a settled cost prints unknown, and known 0 only where nothing was claimed", async () => {
+  const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-cost" });
+  const unavailable = (reason: string) => ({ kind: "judge-unavailable", invocationId: "paid-cost", reason });
+  const judged = (result: object) => ({ kind: "judge", invocationId: "paid-cost", result });
+  const cases = {
+    "in doubt": unavailable("in-doubt"),
+    conflict: unavailable("conflict"),
+    busy: unavailable("busy"),
+    "deadline before any write": unavailable("deadline"),
+    "control link lost before any write": unavailable("control-unavailable"),
+    stopped: unavailable("stopped"),
+    "runner failed before any write": unavailable("runner-failed"),
+    "round too large": unavailable("round-too-large"),
+    "credential unavailable": unavailable("credential-unavailable"),
+    "history unavailable": judged({ ok: false, status: "failed", code: "HISTORY_UNAVAILABLE", message: "Down", judgeRunId: null, costUsd: null, costStatus: "unknown" }),
+    "run in progress": judged({ ok: true, status: "noop", runStatus: "claimed", judgeRunId: "run", message: "Claimed", costUsd: null, costStatus: "unknown" }),
+    "round completed by its run": judged({ ok: true, status: "noop", runStatus: "completed", judgeRunId: "run", message: "Done", costUsd: 0.0123,
+      costStatus: "known", published: 0, queued: 2, suppressRecommended: 0 }),
+  } as const;
+  const observed: [string, unknown][] = [];
+  for (const [name, reply] of Object.entries(cases)) {
+    const output: string[] = [];
+    await runReviewRequest([], {
+      input: Readable.from([operation]), write: value => output.push(value), warn: () => undefined,
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => assert.fail("A paid request checked enrollment"),
+      judgeCredentialRef: "seat-Fixt01", judge: () => Promise.resolve(reply) as never,
+    });
+    const printed = JSON.parse(output[0] ?? "{}") as { costUsd?: unknown; costStatus?: unknown };
+    observed.push([name, [printed.costUsd, printed.costStatus]]);
+  }
+  // Written from the contract: the connector reports in-doubt once any write was sent, so other refusals claimed nothing.
+  assert.deepEqual(Object.fromEntries(observed), {
+    "in doubt": [null, "unknown"], conflict: [null, "unknown"], busy: [0, "known"], "deadline before any write": [0, "known"],
+    "control link lost before any write": [0, "known"], stopped: [0, "known"], "runner failed before any write": [0, "known"],
+    "round too large": [0, "known"], "credential unavailable": [0, "known"], "history unavailable": [null, "unknown"],
+    "run in progress": [null, "unknown"], "round completed by its run": [0.0123, "known"],
+  });
 });

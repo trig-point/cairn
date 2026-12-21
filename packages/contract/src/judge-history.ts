@@ -139,6 +139,24 @@ const publicCost = { ...cost, costUsd: cost.costUsd.nullable(), costUnavailable:
 const publicRunId = z.string();
 const noop = { ok: z.literal(true), status: z.literal("noop"), judgeRunId: publicRunId, message: z.string(), ...publicCost };
 
+/**
+ * The cost a judge result reports. It is known only when a receipt or a settled run recorded it, or when nothing was
+ * claimed so nothing could be spent; anything that may have run after a claim without settling is unknown.
+ */
+export type JudgeReportedCost =
+  | { readonly status: "known"; readonly usd: number; readonly unavailable?: string | null }
+  | { readonly status: "unknown"; readonly unavailable?: string | null };
+
+/** Nothing was claimed, so nothing was spent. */
+export const noJudgeSpend: JudgeReportedCost = Object.freeze({ status: "known", usd: 0 });
+export const unknownJudgeCost: JudgeReportedCost = Object.freeze({ status: "unknown" });
+
+/** The result fields for a reported cost; an unknown cost has no amount. */
+export function judgeCostFields(cost: JudgeReportedCost) {
+  return { costUsd: cost.status === "known" ? cost.usd : null, costStatus: cost.status,
+    ...(cost.unavailable === undefined ? {} : { costUnavailable: cost.unavailable }) };
+}
+
 export const reviewJudgeRoundResult = z.union([
   z.strictObject({ ok: z.literal(true), status: z.literal("completed"), judgeRunId: publicRunId, judgments: count, routings: count,
     ...publicCost, ...routingCounts, runStatus: z.never().optional() }),

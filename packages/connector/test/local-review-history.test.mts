@@ -801,7 +801,8 @@ void test("the connector runs a credentialRef judge request through its paid jud
   assert.deepEqual(verified, ["seat-Fixt01"], "the paid request never reached the paid judge's handoff check");
 });
 
-type PaidVariant = Readonly<{ complete?: true; dropTerminal?: true; stripFailureCode?: true }>;
+type PaidVariant = Readonly<{ complete?: true; dropTerminal?: true; stripFailureCode?: true; registryMissing?: true;
+  runsReply?: ReviewHistoryResult; claimReply?: ReviewHistoryResult }>;
 
 /**
  * A paid round through runPaidJudgeRound and a real store. The real createPaidJudge admit refuses a round too large to plan,
@@ -820,6 +821,8 @@ async function paidStoreRound(context: TestContext, findingCount: number, varian
   const historyCalls: string[] = [];
   const callHistory: JudgeHistoryCall = operation => {
     historyCalls.push(operation.name);
+    if (operation.name === "judge.runs" && variant.runsReply) return Promise.resolve(variant.runsReply);
+    if (operation.name === "judge.claim" && variant.claimReply) return Promise.resolve(variant.claimReply);
     if (variant.dropTerminal && (operation.name === "judge.complete" || operation.name === "judge.fail")) {
       return Promise.resolve({ outcome: "delivery-unconfirmed" } as ReviewHistoryResult);
     }
@@ -841,7 +844,7 @@ async function paidStoreRound(context: TestContext, findingCount: number, varian
     recommendations: judgments.map(({ findingId }) => ({ findingId, judgeVersion, rulesetVersion, recommendedRoute: "queue" as const })) } };
   const open = () => new LocalReviewJudge(() => testControl, () => false, (request, _link, signal, window) =>
     runPaidJudgeRound(request, callHistory, { callerNodeId: credential.nodeId, signal,
-      waitForHistoryRetry: () => Promise.resolve(), environment: { MODELS_ENV: registry },
+      waitForHistoryRetry: () => Promise.resolve(), environment: { MODELS_ENV: variant.registryMissing ? join(stateRoot, "absent.env") : registry },
       admitExecution: variant.complete ? () => { admissions++; return Promise.resolve(scored); } : paidJudge.admit(signal, window.budget, route) }),
     Object.assign(new ManualTimer(), { now: () => 0 }), () => undefined);
   // The owner mints a fresh handoff directory for every launch, so each retry carries a new reference.
@@ -946,4 +949,54 @@ void privateFixtureTest("a paid failure recorded without a code replays as in do
   assert.deepEqual(await judge.request(round.request("paid-uncoded"), context.signal), judgeUnavailable("in-doubt", "paid-uncoded"));
   assert.equal(round.historyCalls.filter(name => name === "judge.claim").length, 1, "the retry claimed again");
   await judge.stop();
+});
+
+void privateFixtureTest("every paid failure path reports a known cost only from a receipt or where nothing was claimed", options, async context => {
+  const unconfirmed = { outcome: "delivery-unconfirmed" } as ReviewHistoryResult;
+  const reported = (reply: LocalReviewJudgeReply | undefined) => reply?.kind === "judge"
+    ? { code: reply.result.status === "failed" ? reply.result.code : reply.result.status, costUsd: reply.result.costUsd, costStatus: reply.result.costStatus }
+    : { unavailable: reply?.reason };
+  const once = async (variant: PaidVariant, findings = 2) => {
+    const round = await paidStoreRound(context, findings, variant);
+    const judge = round.open();
+    const reply = await judge.request(round.request("paid-cost"), context.signal);
+    await judge.stop();
+    return { round, reply };
+  };
+  const observed: Record<string, unknown> = {};
+  observed["history unavailable"] = reported((await once({ runsReply: { outcome: "unavailable", reason: "data-host-unavailable" } })).reply);
+  observed["history unconfirmed"] = reported((await once({ runsReply: unconfirmed })).reply);
+  observed["claim in doubt"] = reported((await once({ complete: true, claimReply: unconfirmed })).reply);
+  observed["terminal in doubt"] = reported((await once({ complete: true, dropTerminal: true })).reply);
+  const stale = await once({ complete: true, dropTerminal: true });
+  stale.round.advanceClock(2 * 3_600_000);
+  let judge = stale.round.open();
+  observed["stale claim"] = reported(await judge.request(stale.round.request("paid-cost"), context.signal));
+  await judge.stop();
+  const uncoded = await once({ stripFailureCode: true }, 44);
+  judge = uncoded.round.open();
+  observed["failed without a code"] = reported(await judge.request(uncoded.round.request("paid-cost"), context.signal));
+  await judge.stop();
+  const settled = await paidStoreRound(context, 44);
+  judge = settled.open();
+  await judge.request(settled.request("paid-cost"), context.signal);
+  const reused = settled.request("paid-cost");
+  observed.conflict = reported(await judge.request({ ...reused, arguments: { ...reused.arguments, roundKey: "another-round" } }, context.signal));
+  await judge.stop();
+  observed["refusal before claim"] = reported((await once({ registryMissing: true })).reply);
+  observed["settled completion"] = reported((await once({ complete: true })).reply);
+  // Written from the contract, not the code: a cost is known only from a receipt, or as 0 when nothing was claimed.
+  // A reply with no result carries no cost; the CLI reports both of those as unknown.
+  const unknown = { costUsd: null, costStatus: "unknown" };
+  assert.deepEqual(observed, {
+    "history unavailable": { code: "HISTORY_UNAVAILABLE", ...unknown },
+    "history unconfirmed": { code: "HISTORY_UNCONFIRMED", ...unknown },
+    "claim in doubt": { code: "JUDGE_CLAIM_IN_DOUBT", ...unknown },
+    "terminal in doubt": { code: "JUDGE_TERMINAL_IN_DOUBT", ...unknown },
+    "stale claim": { code: "JUDGE_RUN_STALE", ...unknown },
+    "failed without a code": { unavailable: "in-doubt" },
+    conflict: { unavailable: "conflict" },
+    "refusal before claim": { code: "registry_missing", costUsd: 0, costStatus: "known" },
+    "settled completion": { code: "completed", costUsd: 0.0123, costStatus: "known" },
+  });
 });

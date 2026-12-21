@@ -6,6 +6,7 @@ import {
   judgeClaimReply, judgePreflightReply, judgeTerminalReceipt, recordedJudgeRoundMatchesKey, subscriptionClaimReply, subscriptionPreflightReply, subscriptionTerminalReceipt,
   type JudgeClaimDetails, type JudgeCompletionDetails, type JudgeFailureDetails,
   type SubscriptionClaimReply, type JudgeSkipDetails, type JudgeTerminalReceipt, type ReviewJudgeRoundResult, type SubscriptionTerminalReceipt,
+  judgeCostFields, noJudgeSpend, unknownJudgeCost, type JudgeReportedCost,
 } from "@cairn/contract/judge-history";
 import { judgeRoundInput } from "@cairn/contract/review-history-tools";
 import {
@@ -68,15 +69,26 @@ function ledgerCost(cost: ExecutionCost) {
     costUnavailable: cost.costUnavailable };
 }
 
-function exposedCost(cost: LedgerCost) {
-  return { costUsd: cost.costStatus === "unknown" ? null : cost.costUsd, costStatus: cost.costStatus,
-    costUnavailable: cost.costUnavailable };
+/** A cost a receipt or a settled run recorded. */
+function recordedCost(cost: LedgerCost): JudgeReportedCost {
+  return cost.costStatus === "known" ? { status: "known", usd: cost.costUsd, unavailable: cost.costUnavailable }
+    : { status: "unknown", unavailable: cost.costUnavailable };
 }
 
-function failed(code: string, message: string, judgeRunId: string | null = null, cost?: LedgerCost): ReviewJudgeRoundResult {
-  return { ok: false as const, status: "failed" as const, code, message, judgeRunId,
-    ...(cost ? exposedCost(cost) : { costUsd: 0, costStatus: "known" }) };
+function exposedCost(cost: LedgerCost) {
+  return { costUnavailable: cost.costUnavailable, ...judgeCostFields(recordedCost(cost)) };
 }
+
+function failed(code: string, message: string, judgeRunId: string | null, cost: JudgeReportedCost): ReviewJudgeRoundResult {
+  return { ok: false as const, status: "failed" as const, code, message, judgeRunId, ...judgeCostFields(cost) };
+}
+
+/** Until a run settles, a scored round may have spent; a skip never scores. */
+function unsettledJudgeCost(skip: boolean | undefined): JudgeReportedCost {
+  return skip ? noJudgeSpend : unknownJudgeCost;
+}
+
+const unrecordedCost: JudgeReportedCost = { status: "unknown", unavailable: "Judge cost was not recorded" };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -138,10 +150,11 @@ function activeJudgeRun(runs: JudgeRun[]): JudgeRun | undefined {
 
 async function existingResult(callHistory: JudgeHistoryCall, roundKey: string, run: JudgeRun): Promise<ReviewJudgeRoundResult> {
   const result = { ok: true as const, status: "noop" as const, judgeRunId: run.judgeRunId, ...exposedCost(run), message: run.message };
-  if (run.status === "claimed") return { ...result, runStatus: "claimed" };
+  // A claimed run has not settled what it spends.
+  if (run.status === "claimed") return { ...result, ...judgeCostFields(unobservedCost), runStatus: "claimed" };
   const counts = await routingCounts(callHistory, roundKey);
   if (!counts.ok) return failed(counts.code === "HISTORY_INVALID_REPLY" ? counts.code : "persistence_failed",
-    counts.message, run.judgeRunId, run);
+    counts.message, run.judgeRunId, recordedCost(run));
   return { ...result, runStatus: "completed", published: counts.published, queued: counts.queued, suppressRecommended: counts.suppressRecommended };
 }
 
@@ -257,7 +270,7 @@ async function finishFailed(run: GrantedRound, code: JudgeFailureDetails["code"]
     updatedAt: run.now(), code, message: message.slice(0, 1024), ...ledgerCost(cost) };
   const result = await sendTerminal(run, transition(run, "judge.fail", details), "failed");
   if (result.ok) run.retryOptions.onTerminalReceipt?.(result.receipt);
-  return result.ok ? failed(code, message, run.judgeRunId, details) : failed(result.code, result.message, run.judgeRunId, details);
+  return result.ok ? failed(code, message, run.judgeRunId, recordedCost(details)) : failed(result.code, result.message, run.judgeRunId, unrecordedCost);
 }
 
 type Execution = Awaited<ReturnType<typeof executeRecordedJudgeRound>>;
@@ -278,7 +291,7 @@ async function finishGranted(run: GrantedRound, execution: Execution): Promise<R
   const result = await sendTerminal(run, transition(run, "judge.complete", details), "completed", details.judgments.length);
   if (!result.ok) {
     if (result.tooLarge) return finishFailed(run, "persistence_failed", result.message, execution.cost);
-    return failed(result.code, result.message, run.judgeRunId, details);
+    return failed(result.code, result.message, run.judgeRunId, unrecordedCost);
   }
   if (result.receipt.status !== "completed") throw new Error("Expected a completed judge receipt");
   run.retryOptions.onTerminalReceipt?.(result.receipt);
@@ -293,7 +306,8 @@ async function finishSkipped(run: GrantedRound, operationId = run.createId(), up
     updatedAt, message: operatorSkipMessage, ...ledgerCost(zeroJudgeCost) };
   const operation = { name: "judge.skip", operationId, arguments: { judgeRunId: run.judgeRunId, details } } satisfies TerminalOperation;
   const result = await sendTerminal(run, operation, "skipped");
-  if (!result.ok) return failed(result.code, result.message, run.judgeRunId, details);
+  // A skip never scores.
+  if (!result.ok) return failed(result.code, result.message, run.judgeRunId, noJudgeSpend);
   run.retryOptions.onSkipReceipt?.(result.receipt);
   return { ok: false as const, status: "skipped" as const, reason: "operator_requested" as const, message: operatorSkipMessage,
     judgeRunId: run.judgeRunId, costUsd: 0 as const, costStatus: "known" as const };
@@ -332,7 +346,7 @@ async function finishReplayableSkip(run: GrantedRound, operationId: string, prev
     const result = await retryHistoryOperation(run.callHistory, read, value =>
       recordedSkipTime(judgeRuns(value)?.find(({ judgeRunId }) => judgeRunId === run.judgeRunId)), run.retryOptions);
     if (result.kind !== "receipt") {
-      return failed("JUDGE_PREFLIGHT_UNCONFIRMED", "The review data host did not return the recorded skip claim", run.judgeRunId);
+      return failed("JUDGE_PREFLIGHT_UNCONFIRMED", "The review data host did not return the recorded skip claim", run.judgeRunId, noJudgeSpend);
     }
     recordedAt = result.receipt;
   }
@@ -367,11 +381,12 @@ export async function runReviewJudgeRound(
   rawInput: unknown, callHistory: JudgeHistoryCall, options: ReviewJudgeRoundOptions = {},
 ): Promise<ReviewJudgeRoundResult> {
   const parsed = judgeRoundInput.safeParse(rawInput);
-  if (!parsed.success) return failed("BAD_INPUT", parsed.error.message);
+  if (!parsed.success) return failed("BAD_INPUT", parsed.error.message, null, noJudgeSpend);
   const { roundKey, repoRoot, skip } = parsed.data;
+  const unsettledCost = unsettledJudgeCost(skip);
 
   const runsReply = await readJudgeRuns(callHistory, roundKey);
-  if (!runsReply.ok) return failed(runsReply.code, runsReply.message);
+  if (!runsReply.ok) return failed(runsReply.code, runsReply.message, null, unsettledCost);
   const { runs } = runsReply;
   const skipIds = skip && options.skipInvocation !== undefined && options.callerNodeId !== undefined
     ? skipInvocationIds(options.callerNodeId, options.skipInvocation, repoRoot) : undefined;
@@ -380,7 +395,8 @@ export async function runReviewJudgeRound(
   const previous = ids === undefined ? undefined : runs.find((run) => run.judgeRunId === ids.judgeRunId);
   if (previous !== undefined && !skip) {
     const replay = await replayPaidRun(callHistory, roundKey, previous, options.environment ?? process.env);
-    return replay.result ?? failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state", previous.judgeRunId);
+    return replay.result ?? failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state",
+      previous.judgeRunId, unknownJudgeCost);
   }
   if (previous === undefined) {
     const active = activeJudgeRun(runs);
@@ -401,15 +417,17 @@ export async function runReviewJudgeRound(
     if (grant.status === "noop") return grant.roundKey === roundKey ? grant : undefined;
     return grant.judgeRunId === judgeRunId && grant.round.roundKey === roundKey && recordedJudgeRoundMatchesKey(grant.round) ? grant : undefined;
   }, options);
-  if (reply.kind === "refused") return failed(reply.reply.code, reply.reply.message);
-  const claimInDoubt = () => failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state", judgeRunId);
+  // The data host refused the claim, so this request claimed nothing.
+  if (reply.kind === "refused") return failed(reply.reply.code, reply.reply.message, null, noJudgeSpend);
+  const claimInDoubt = () => failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state",
+    judgeRunId, unsettledCost);
   if (reply.kind === "unconfirmed") return claimInDoubt();
   const grant = reply.receipt;
   if (grant.status === "noop") return existingResult(callHistory, roundKey, grant.run);
   const run = { callHistory, roundKey, judgeRunId, claimOperationId: operationId, createId, now, retryOptions: options };
   if (skipIds !== undefined) return finishReplayableSkip(run, skipIds.skipOperationId, previous);
   if (!await verifyLease(run, options.callerNodeId)) {
-    return failed("JUDGE_PREFLIGHT_UNCONFIRMED", "The review data host did not verify the judge lease", judgeRunId);
+    return failed("JUDGE_PREFLIGHT_UNCONFIRMED", "The review data host did not verify the judge lease", judgeRunId, unsettledCost);
   }
   if (skip) return finishSkipped(run);
   if (!tier) return claimInDoubt();
@@ -427,7 +445,7 @@ export async function runReviewJudgeRound(
  */
 export type PaidJudgeReplay = Readonly<{ settled: boolean; result?: ReviewJudgeRoundResult; tier?: JudgeTier }>;
 
-const unobservedCost = { costUsd: 0, costStatus: "unknown", costUnavailable: "Original judge cost was never observed" } as const;
+const unobservedCost: JudgeReportedCost = { status: "unknown", unavailable: "Original judge cost was never observed" };
 
 /** The tier the registry names now, reported only when it is the model and effort the run recorded. */
 function recordedTier(run: JudgeRun, environment: NodeJS.ProcessEnv): { tier?: JudgeTier } {
@@ -442,11 +460,11 @@ async function replayPaidRun(callHistory: JudgeHistoryCall, roundKey: string, ru
     return { settled: false, result: run.stale
       ? failed("JUDGE_RUN_STALE", "This operation ID's judge run stopped without settling. Retry with a new operation ID to start a new spend.",
         run.judgeRunId, unobservedCost)
-      : { ok: true, status: "noop", runStatus: "claimed", judgeRunId: run.judgeRunId, message: run.message, ...exposedCost(unobservedCost) } };
+      : await existingResult(callHistory, roundKey, run) };
   }
   if (run.status === "failed") {
     return typeof run.failureCode === "string"
-      ? { settled: true, result: failed(run.failureCode, run.message, run.judgeRunId, run), ...recordedTier(run, environment) } : { settled: false };
+      ? { settled: true, result: failed(run.failureCode, run.message, run.judgeRunId, recordedCost(run)), ...recordedTier(run, environment) } : { settled: false };
   }
   if (run.status !== "completed") return { settled: false };
   const result = await existingResult(callHistory, roundKey, run);
@@ -460,7 +478,7 @@ export async function readPaidJudgeReplay(rawInput: unknown, callHistory: JudgeH
   if (!parsed.success || parsed.data.skip === true) return undefined;
   const { roundKey, repoRoot } = parsed.data;
   const runs = await readJudgeRuns(callHistory, roundKey);
-  if (!runs.ok) return { settled: false, result: failed(runs.code, runs.message) };
+  if (!runs.ok) return { settled: false, result: failed(runs.code, runs.message, null, unknownJudgeCost) };
   const { judgeRunId } = paidInvocationIds(options.callerNodeId, options.invocationId, repoRoot);
   const run = runs.runs.find(candidate => candidate.judgeRunId === judgeRunId);
   return run === undefined ? undefined : replayPaidRun(callHistory, roundKey, run, options.environment ?? process.env);
@@ -569,7 +587,7 @@ async function scoreFreshSubscription(callHistory: JudgeHistoryCall, options: Su
   const receipt = written.kind === "receipt" ? written.receipt : (await readSubscriptionReceipts(callHistory, ids, options))?.terminal;
   if (receipt == null || receipt.operationId !== operation.operationId) return;
   return receipt.status === "completed" ? completedSubscription(receipt, common)
-    : execution.ok ? undefined : { receipt, result: failed(execution.code, execution.message.slice(0, 1024), judgeRunId, common) };
+    : execution.ok ? undefined : { receipt, result: failed(execution.code, execution.message.slice(0, 1024), judgeRunId, recordedCost(common)) };
 }
 
 type SubscriptionIds = SubscriptionOwner & { completeOperationId: string; failOperationId: string };
@@ -633,7 +651,7 @@ export async function recoverSubscriptionJudgeRound(
   if (!stored) return;
   if (receipt.status === "failed") {
     if (typeof stored.failureCode !== "string") return;
-    return { receipt, result: failed(stored.failureCode, stored.message, judgeRunId, stored) };
+    return { receipt, result: failed(stored.failureCode, stored.message, judgeRunId, recordedCost(stored)) };
   }
   return completedSubscription(receipt, stored);
 }
