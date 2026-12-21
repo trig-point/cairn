@@ -742,6 +742,15 @@ function resumeSnapshot(restarted: boolean) {
   };
 }
 
+function queueHerdrReads(steps: Steps, ...snapshots: (HerdrSnapshot | Error)[]): void {
+  const preflight = steps.preflight;
+  steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => {
+    const next = snapshots.shift();
+    assert.ok(next, "Unexpected Herdr snapshot read");
+    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+  } });
+}
+
 void test("exit 5 records coded resume issues and checks the healthy target without calling rollback", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
   const issue = { status: "defaulted", paneId: "w01:p1", name: "darkroom", reason: "permission-defaulted" } as const;
@@ -842,6 +851,63 @@ void test("Herdr changes identity once and a preserving rollback keeps every rol
   assert.deepEqual(receipt.herdrAfterRollback, resumeSnapshot(true));
   const rollbackInstalls = fake.children.filter((args) => args[1] === "install" && args[0] !== "bin.js");
   assert.deepEqual(rollbackInstalls.map((args) => [args.includes("--check"), args.includes("--restart-herdr")]), [[true, false], [false, false]]);
+});
+
+void test("rollback fails if Herdr or any pane changes after the rollback-entry read", async (context) => {
+  const restored = resumeSnapshot(true);
+  const cases = [
+    { label: "pid", after: { ...restored, pid: restored.pid + 1 } },
+    { label: "creation time", after: { ...restored, createdAt: "2026-12-12T09:06:00Z" } },
+    { label: "shell terminal", after: { ...restored, panes: [restored.panes[0]!, { pane: "w01:p2", terminalId: "another-shell" }] } },
+    { label: "dropped pane", after: { ...restored, panes: restored.panes.slice(0, 1) } },
+  ];
+  for (const { label, after } of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target });
+    wire(steps, releaseDir, fake.io);
+    queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true), resumeSnapshot(true), after);
+    assert.equal(await runGo(paths, steps), 1, label);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "FAILED", label);
+    assert.equal(receipt.reason, "served stamp or health is wrong; rollback failed at rollback-herdr-check: Herdr identity or panes changed during rollback", label);
+    assert.deepEqual(receipt.herdrRollbackEntry, restored, label);
+    assert.deepEqual(receipt.herdrAfterRollback, after, label);
+  }
+});
+
+void test("rollback stops nothing when Herdr identity changed again or is unreadable at entry", async (context) => {
+  const restored = resumeSnapshot(true);
+  const cases = [
+    { label: "changed identity", entry: { ...restored, pid: restored.pid + 1 }, reason: "Herdr changed again before rollback" },
+    { label: "unreadable identity", entry: new Error("Fixture identity read unavailable"), reason: "Herdr rollback baseline: Fixture identity read unavailable" },
+  ];
+  for (const { label, entry, reason } of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target });
+    wire(steps, releaseDir, fake.io);
+    queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true), entry);
+    assert.equal(await runGo(paths, steps), 1, label);
+    const receipt = receiptOf(paths);
+    assert.equal(fake.scripts.filter(call => call.env.CAIRN_RUNNER_STOP !== undefined).length, 1, label);
+    assert.equal(stepsIn(paths.receipts.run).includes("rollback-stop"), false, label);
+    assert.equal(receipt.outcome, "FAILED", label);
+    assert.equal(receipt.reason, `served stamp or health is wrong; rollback failed at rollback-check: ${reason}`, label);
+  }
+});
+
+void test("a second Herdr restart during resume readback fails the run", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
+  const fake = fakeIo();
+  wire(steps, releaseDir, fake.io);
+  const installed = resumeSnapshot(true);
+  const restarted = { ...resumeSnapshot(true), pid: installed.pid + 1 };
+  queueHerdrReads(steps, resumeSnapshot(false), installed, restarted, restarted);
+  const code = await runGo(paths, steps);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "FAILED");
+  assert.equal(receipt.reason, "Herdr changed again after install; rollback failed at rollback-check: Herdr changed again before rollback");
+  assert.equal(code, 1);
+  assert.equal(stepsIn(paths.receipts.run).includes("rollback-stop"), false);
 });
 
 void test("rollback refuses a fresh Herdr replace plan or an unavailable check before stopping anything", async (context) => {

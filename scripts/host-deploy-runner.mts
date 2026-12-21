@@ -1305,7 +1305,7 @@ async function checkResumes({ go, step, receipt, left }: Run, checked: Checked, 
     problems = resumeProblems(go.allow, before, after);
     const installed = receipt.herdrAfter as HerdrRead | undefined;
     if (installed !== undefined && !("error" in installed) && !("error" in after) && !sameHerdr(installed, after)) {
-      return ["Herdr changed again after install"];
+      throw new Error("Herdr changed again after install");
     }
     if (problems.length === 0) break;
     if (attempt < 5 && budget(1_000) > 0) await pause(budget(1_000));
@@ -1380,7 +1380,8 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
 }
 
 /**
- * Runs one go file to a receipt. Returns the process exit code: 0 DONE or DRY, 2 REFUSED, 1 FAILED or ROLLED-BACK, 3 already claimed.
+ * Runs one go file to a receipt. Exits 0 for DONE or DRY, 1 for FAILED or ROLLED-BACK, 2 for REFUSED,
+ * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
 export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise<number> {

@@ -35,7 +35,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [ ] 5.3 CAI-6261: cairn install --role host --check plans a host install with zero writes, and the deploy runner runs it on the target and rollback before stopping anything
 - [ ] 5.4 CAI-6269: on a host install that replaces Herdr, a read-only restore preflight runs before anything stops, and unconfirmed lane resumes exit 5
 - [ ] 5.5a CAI-6402: a --track herdr host deploy runner never stops or starts Herdr itself, and refuses a legacy start-guard launcher before crossing
-- [ ] 5.5 CAI-6262: a --track herdr host deploy leaves Herdr's stop and restore to install-host --restart-herdr, and its rollback never restarts Herdr a second time
+- [ ] 5.5 CAI-6262: a --track herdr host deploy leaves Herdr's stop and restore to install-host --restart-herdr. A preserving rollback keeps Herdr's PID, creation time and every pane's terminal ID equal to the rollback-entry snapshot.
 - [ ] 5.6 CAI-6268: before a host install reports ready, the connector checks it can start an agent
 - [x] 5.7 CAI-6270: the nightly workflow gets a windows-only dispatch mode
 - [x] 5.8 CAI-6264: the host deploy go script requires green native Windows CI and Windows spawn evidence before staging a Windows host deploy
