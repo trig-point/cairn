@@ -2264,7 +2264,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "provisionTools: a parameter reaches refreshWindowsPath"
+      "reason": "provisionTools: a parameter reaches a PowerShell launch"
     },
     "scripts/check-powershell-choke-point.mts#check": {
       "value": [
@@ -2465,6 +2465,9 @@
     },
     "scripts/bootstrap-tools.mts#nativeRun": {
       "reason": "nativeRun starts PowerShell inside and hands callers data only"
+    },
+    "scripts/bootstrap-tools.mts#processListing": {
+      "reason": "processListing starts PowerShell inside and hands callers data only"
     }
   },
   "barrels": {
@@ -3177,11 +3180,11 @@
     },
     "scripts/bootstrap-checkout.mts": {
       "count": 21,
-      "reason": "a PowerShell string in command (4); a PowerShell string in windowsPath (3); command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; selectCheckout in prepareCheckout; updateProfile in persistPath; windowsPath in persistPath"
+      "reason": "a PowerShell string in powerShell; command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; selectCheckout in prepareCheckout; systemPowerShell in command (2); systemPowerShell in powerShell; systemPowerShell in windowsPath (3); updateProfile in persistPath; windowsPath in persistPath"
     },
     "scripts/bootstrap-tools.mts": {
-      "count": 25,
-      "reason": "a PowerShell string in firstLine; a PowerShell string in nativeRun; a PowerShell string in processListing (4); a PowerShell string in refreshWindowsPath (4); a PowerShell string in snapshot (2); bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; refreshWindowsPath in provisionTools; runResolvedAgentCli in runAgent; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+      "count": 18,
+      "reason": "a PowerShell string in provisionTools; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in provisionTools; systemPowerShell in refreshWindowsPath (2); validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
     },
     "scripts/check-powershell-choke-point.mts": {
       "count": 110,

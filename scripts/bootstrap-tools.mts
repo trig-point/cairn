@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface, type ReadLineOptions } from "node:readline/promises";
 import { checkOlderCorpusInstall, requireLegacySelection, validateLegacyCorpus } from "../packages/cli/src/corpus-older-install.ts";
 import { inspectNativeFile } from "../packages/host-service/src/native-file.ts";
+import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
@@ -42,7 +43,10 @@ async function requireSuccess(run: Run, command: string, argumentsList: string[]
 }
 
 async function refreshWindowsPath(runtime: Runtime, initialPath: string): Promise<void> {
-  const paths = await runtime.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  let program: string;
+  try { program = systemPowerShell(); }
+  catch (error) { throw new Error(`Cannot read Windows PATH: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+  const paths = await runtime.run(program, ["-NoProfile", "-NonInteractive", "-Command",
     "[Environment]::GetEnvironmentVariable('Path','User')+';'+[Environment]::GetEnvironmentVariable('Path','Machine')"]);
   if (paths.code !== 0) throw new Error(`Cannot read Windows PATH: ${firstLine(paths.output)}`);
   const entries = [dirname(runtime.node), ...paths.output.trim().split(";"), ...initialPath.split(";")];
@@ -79,7 +83,8 @@ export async function provisionTools(runtime: Runtime): Promise<string | undefin
   requirePrerequisites(await missingPrerequisites({ ...runtime, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
     gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine },
     resolveAgentCli: createAgentCliResolver(platform, async (program, args, lookupEnvironment) => {
-      const result = await runtime.run(program, [...args], false, platform === "win32" ? WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS, undefined, lookupEnvironment, "stdout");
+      // The lookup script names bare powershell.exe, which this runner would otherwise find through PATH.
+      const result = await runtime.run(program === "powershell.exe" ? systemPowerShell() : program, [...args], false, platform === "win32" ? WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS, undefined, lookupEnvironment, "stdout");
       return { exitCode: result.code, stdout: result.output, stderr: "" };
     }, environment),
     runAgent: (lookup, args, timeout) => runResolvedAgentCli(lookup, args, platform,
@@ -224,9 +229,14 @@ export async function bootstrapOutput(environment: NodeJS.ProcessEnv, stdout: { 
 type RunClock = { set: (callback: () => void, milliseconds: number) => unknown; clear: (timer: unknown) => void };
 const RUN_CLOCK: RunClock = { set: setTimeout, clear: (timer) => { clearTimeout(timer as NodeJS.Timeout); } };
 
-function processListing(): string {
+export function processListing(): string {
+  let program = "";
+  if (process.platform === "win32") {
+    try { program = systemPowerShell(); }
+    catch (error) { throw new Error("Process listing failed.", { cause: error }); }
+  }
   const listing = process.platform === "win32"
-    ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { [string]$_.ProcessId+' '+[string]$_.ParentProcessId+' R' }"], { encoding: "utf8", timeout: 3_000, windowsHide: true })
+    ? spawnSync(program, ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { [string]$_.ProcessId+' '+[string]$_.ParentProcessId+' R' }"], { encoding: "utf8", timeout: 3_000, windowsHide: true })
     : spawnSync("/bin/ps", ["-axo", "pid=,ppid=,stat="], { encoding: "utf8", timeout: 3_000 });
   if (listing.status !== 0 || listing.stdout.trim() === "") throw new Error("Process listing failed.");
   return listing.stdout;
