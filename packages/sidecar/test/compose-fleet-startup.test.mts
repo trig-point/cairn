@@ -220,7 +220,8 @@ async function composeSidecar(
   config: Parameters<typeof startSidecar>[0],
   options?: Parameters<typeof startSidecar>[1],
 ): Promise<ComposedSidecar> {
-  const composed = await startSidecar(config, options);
+  // The gateway folders resolve the default state home; keep them in this world's scratch folder.
+  const composed = await startSidecar(config, { stateEnvironment: { XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") }, ...options });
   if (composed.connectorUplink !== undefined) world.lastUplinkPort = composed.connectorUplink.address().port;
   return composed;
 }
