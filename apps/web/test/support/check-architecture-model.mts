@@ -42,7 +42,7 @@ function main(argv: readonly string[]): number {
     process.stderr.write(`${problems.length} problem(s) in ${modelPath}\n`);
     return 1;
   }
-  // The check found no problems, so the model has the shape the type describes.
+  // No problems means boxes, connections and every pointers list are arrays, which is all the counts line reads.
   process.stdout.write(`${describeCheckedModel(model as ArchitectureModel)}\n`);
   return 0;
 }

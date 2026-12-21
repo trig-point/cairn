@@ -97,6 +97,48 @@ const RULE_CASES: readonly RuleCase[] = [
     problem: 'box id "State_DB" is not kebab-case',
   },
   {
+    rule: "ids have no underscores",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "state-db").id = "state_db")),
+    problem: 'box id "state_db" is not kebab-case',
+  },
+  {
+    rule: "a box has a name",
+    accepted: BASE,
+    rejected: variant((model) => delete boxIn(model, "github").name),
+    problem: 'box "github": has no name',
+  },
+  {
+    rule: "a box name is not blank",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").name = "  ")),
+    problem: 'box "github": has no name',
+  },
+  {
+    rule: "a box has a technology",
+    accepted: BASE,
+    rejected: variant((model) => delete boxIn(model, "github").technology),
+    problem: 'box "github": has no technology',
+  },
+  {
+    rule: "a box technology is not blank",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").technology = "\t")),
+    problem: 'box "github": has no technology',
+  },
+  {
+    rule: "a program's libraries are a list",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "web-app").libraries = "@cairn/contract")),
+    problem: 'box "web-app": libraries is not a list',
+  },
+  {
+    rule: "a program's library names are not blank",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "web-app").libraries = ["@cairn/contract", " "])),
+    problem: 'box "web-app": a library name is blank',
+  },
+  {
     rule: "a box kind is in the closed set",
     accepted: BASE,
     rejected: variant((model) => (boxIn(model, "state-db").kind = "container")),
@@ -137,6 +179,12 @@ const RULE_CASES: readonly RuleCase[] = [
     accepted: BASE,
     rejected: variant((model) => (connectionIn(model, "operator-uses-web-app").to = "nowhere")),
     problem: 'connection "operator-uses-web-app": end "nowhere" does not exist',
+  },
+  {
+    rule: "a connection's from end exists",
+    accepted: BASE,
+    rejected: variant((model) => (connectionIn(model, "operator-uses-web-app").from = "nobody")),
+    problem: 'connection "operator-uses-web-app": end "nobody" does not exist',
   },
   {
     rule: "a connection end has no parts",
@@ -187,6 +235,18 @@ const RULE_CASES: readonly RuleCase[] = [
     problem: `box "github": the pointer to ${SERVER_PATH} has an empty symbol`,
   },
   {
+    rule: "a pointer has a path",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").pointers = [{ symbol: "createRoot(" }])),
+    problem: 'box "github": a pointer has no path',
+  },
+  {
+    rule: "a pointer path is not blank",
+    accepted: BASE,
+    rejected: variant((model) => (boxIn(model, "github").pointers = [{ path: " ", symbol: "createRoot(" }])),
+    problem: 'box "github": a pointer has no path',
+  },
+  {
     rule: "a pointed-at file exists",
     accepted: BASE,
     rejected: variant(
@@ -219,6 +279,13 @@ void test("a file with CRLF line endings gives the same result as its LF copy", 
   const lfResult = checkArchitectureModel(model, readFrom(FILES));
   assert.deepEqual(lfResult, [`box "cairn": ${SERVER_PATH} does not contain "function handleDowngrade("`]);
   assert.deepEqual(checkArchitectureModel(model, readFrom(crlfFiles)), lfResult);
+});
+
+void test("a symbol written with CRLF line endings matches the same text in an LF file", () => {
+  const model = variant((edited) => {
+    boxIn(edited, "github").pointers = [{ path: SERVER_PATH, symbol: "(request) {\r\n  return new WebSocketServer(" }];
+  });
+  assert.deepEqual(checkArchitectureModel(model, readFrom(FILES)), []);
 });
 
 void test("the passing line counts boxes, connections and pointers", () => {

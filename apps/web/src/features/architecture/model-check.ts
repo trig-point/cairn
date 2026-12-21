@@ -92,8 +92,11 @@ function checkIds(boxes: readonly Fields[], connections: readonly Fields[]): str
 function checkBox(box: Fields, index: BoxIndex): string[] {
   const problems: string[] = [];
   const where = `box ${quoted(box.id)}`;
+  checkRequiredText(problems, where, "name", box.name);
+  checkRequiredText(problems, where, "technology", box.technology);
   checkText(problems, where, "description", box.description, MAX_DESCRIPTION_LENGTH);
-  if (box.libraries !== undefined && box.kind !== "program") problems.push(`${where}: only a program lists libraries`);
+  const librariesProblem = checkLibraries(box);
+  if (librariesProblem !== undefined) problems.push(`${where}: ${librariesProblem}`);
   if (!isBoxKind(box.kind)) {
     problems.push(`${where}: kind ${quoted(box.kind)} is not one of ${Object.keys(PARENT_KIND_BY_BOX_KIND).join(", ")}`);
     return problems;
@@ -152,6 +155,17 @@ function pointerChecker(readFile: ArchitectureFileReader): (where: string, point
   };
 }
 
+function checkLibraries(box: Fields): string | undefined {
+  if (box.libraries === undefined) return undefined;
+  if (box.kind !== "program") return "only a program lists libraries";
+  if (!Array.isArray(box.libraries)) return "libraries is not a list";
+  if ((box.libraries as unknown[]).some((library) => typeof library !== "string" || library.trim() === "")) return "a library name is blank";
+  return undefined;
+}
+
+function checkRequiredText(problems: string[], where: string, field: string, value: unknown): void {
+  if (typeof value !== "string" || value.trim() === "") problems.push(`${where}: has no ${field}`);
+}
 
 function checkText(problems: string[], where: string, field: string, value: unknown, maxLength: number): void {
   if (typeof value !== "string") problems.push(`${where}: has no ${field}`);
