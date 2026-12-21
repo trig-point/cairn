@@ -67,7 +67,7 @@ void test("sends the legacy judge request over the selected route and accounts f
     assert.deepEqual(round.identity, { model: pricedModel, effort, pool });
     const result = await round.scorer.score("evidence", round.identity);
     assert.deepEqual(result, { content: scoreContent, usage: normalizedUsage, costUsd: cost,
-      rateCardId: cost === null ? null : "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods",
+      rateCardId: cost === null ? null : "openrouter+meta+google+primalabs-2026-11-11+gemini-4-carbon-periods+gemini-4-helium",
       costUnavailable: cost === null ? "Gateway budget usage has no dollar rate" : null });
     assert.equal(round.readCost().costUsd, cost);
     await assert.rejects(round.scorer.score("evidence", { ...round.identity, effort: "low" }), /identity does not match/u);
