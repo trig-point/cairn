@@ -682,8 +682,8 @@ function encodePlannedClaims(plannedClaims: readonly PlannedClaim[], sourceId: S
 const PLANNING_SOURCE_ID = "00000000-0000-4000-8000-000000000000" as SourceId;
 
 /**
- * Runs every check append runs before writing, with each claim's era derived from the given
- * control, and writes nothing.
+ * Runs append's claim checks without reading the log or writing: batch shape, claim fields,
+ * subject existence, the era from the given control with its refusals and cap, and the line size.
  */
 export function validateObservationAppend(
   claims: readonly ObservationClaim[],

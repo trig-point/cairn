@@ -25,6 +25,7 @@ import {
   SOURCE_RELIABILITY_WEIGHTS,
   TopicUncalibratedError,
   UnsupportedObservationCombinationError,
+  validateObservationAppend,
   type CalibrationState,
   type IdentityState,
   type Observation,
@@ -337,6 +338,38 @@ void test("append derives each claim's era from the control for its own topic", 
 
   assert.deepEqual(observations.map((observation) => observation.calibrationEra), [false, true]);
   assert.deepEqual(observations.map((observation) => observation.observedLevel), ["fluent", "encountered"]);
+});
+
+void test("append takes a term-in-topic claim's era from its topic's control", async () => {
+  const fixture = createIdentityFixture();
+  const {filePath, store} = await createStore();
+  const termAttestation = {
+    ...termFamiliarityClaim(fixture),
+    event: "attested",
+    sourceKind: "self-report",
+    observedLevel: "fluent",
+  } as ObservationClaim;
+
+  await assert.rejects(
+    () => store.append([termAttestation], fixture.state, uncalibrated),
+    (error: unknown) => error instanceof TopicUncalibratedError
+      && error.code === "attestation-topic-uncalibrated"
+      && error.topicId === fixture.topicId,
+  );
+  await assert.rejects(() => readFile(filePath), {code: "ENOENT"});
+  await store.append([termAttestation, termFamiliarityClaim(fixture)], fixture.state, calibratedControl(fixture.topicId));
+  assert.deepEqual((await store.load()).observations.map((observation) => observation.calibrationEra), [false, false]);
+});
+
+void test("validateObservationAppend refuses what append refuses and accepts a valid claim", () => {
+  const fixture = createIdentityFixture();
+  const attestation = topicClaim(fixture.topicId, {event: "attested", sourceKind: "self-report", observedLevel: "fluent"});
+
+  assert.throws(
+    () => validateObservationAppend([attestation], fixture.state, uncalibrated),
+    (error: unknown) => error instanceof TopicUncalibratedError && error.code === "attestation-topic-uncalibrated",
+  );
+  assert.equal(validateObservationAppend([attestation], fixture.state, calibratedControl(fixture.topicId)), undefined);
 });
 
 void test("append applies the era-true fluent cap only after deriving the era", async () => {

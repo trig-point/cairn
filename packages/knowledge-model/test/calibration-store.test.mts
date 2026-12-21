@@ -67,6 +67,8 @@ const refusedTransitions: readonly {
   {name: "a date without a time", event: transition({at: "2026-08-25"}), code: "invalid-calibration-at"},
   {name: "a time with an offset", event: transition({at: "2026-08-25T09:00:00.000+01:00"}), code: "invalid-calibration-at"},
   {name: "an impossible time", event: transition({at: "2026-02-30T09:00:00.000Z"}), code: "invalid-calibration-at"},
+  {name: "a six-digit year", event: transition({at: "+010000-01-01T00:00:00.000Z"}), code: "invalid-calibration-at"},
+  {name: "a negative year", event: transition({at: "-000001-01-01T00:00:00.000Z"}), code: "invalid-calibration-at"},
   {name: "another event type", event: transition({type: "topic-uncalibrated"}), code: "unknown-event-type"},
   {name: "an extra field", event: transition({sourceId: "caller"}), code: "unknown-event-field"},
 ];

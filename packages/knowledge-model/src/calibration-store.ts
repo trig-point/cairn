@@ -85,9 +85,9 @@ function invalid(code: string, message: string, field?: string): ContractValidat
   return new ContractValidationError("invalid calibration event", [validationIssue(code, message, field)]);
 }
 
-// Only a real instant written in exactly YYYY-MM-DDTHH:mm:ss.sssZ survives the round trip.
+// The fixed length excludes the expanded years that toISOString writes for years outside 0000 to 9999.
 function parseAt(value: unknown): string {
-  if (typeof value === "string") {
+  if (typeof value === "string" && value.length === 24) {
     const parsed = new Date(value);
     if (!Number.isNaN(parsed.getTime()) && parsed.toISOString() === value) return value;
   }

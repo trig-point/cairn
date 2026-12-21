@@ -1,13 +1,16 @@
-import {open, stat} from "node:fs/promises";
+import {open} from "node:fs/promises";
 import {dirname} from "node:path";
 
 /**
- * Appends text and flushes it before returning, so a record written next can depend on it. When the
- * append creates the file, its directory entry is flushed too. A failure can leave a torn tail, which
- * the next load reports as corruption.
+ * Appends text and flushes the file and its directory entry before returning, so a record written
+ * next can depend on it. The entry is flushed on every append, so one that failed earlier is
+ * confirmed by the next. A failure can leave a torn tail, which the next load reports as corruption.
  */
-export async function appendSynced(filePath: string, text: string): Promise<void> {
-  const created = await stat(filePath).then(() => false, () => true);
+export async function appendSynced(
+  filePath: string,
+  text: string,
+  syncDirectory: (directory: string) => Promise<void> = syncDirectoryEntry,
+): Promise<void> {
   const handle = await open(filePath, "a");
   try {
     await handle.writeFile(text, "utf8");
@@ -15,10 +18,10 @@ export async function appendSynced(filePath: string, text: string): Promise<void
   } finally {
     await handle.close();
   }
-  if (created) await syncDirectoryEntry(dirname(filePath));
+  await syncDirectory(dirname(filePath));
 }
 
-// Node cannot open a directory handle for flushing on Windows, where NTFS journals the new entry.
+// Node cannot open a directory handle to flush on Windows.
 async function syncDirectoryEntry(directory: string): Promise<void> {
   if (process.platform === "win32") return;
   const handle = await open(directory, "r");
