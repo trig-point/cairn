@@ -2,8 +2,9 @@
  * Loaded with `--import` by every package's `node --test` script and by the root and web test runners (CAI-3172); the
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
- * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. Windows
- * isolates LOCALAPPDATA from install receipts and uses the lane's native Git for local fixtures.
+ * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
+ * it gives the run its own LOCALAPPDATA, keeps an inherited PowerShell module cache path (else uses the one under the
+ * original LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,19 +75,36 @@ function installGuard(): { directory: string; created: boolean } {
     prependPath(directory);
   }
   process.env[DIRECTORY_VARIABLE] = directory;
-  const localAppData = isolatedLocalAppData(process.platform, directory);
-  if (localAppData !== undefined) {
-    mkdirSync(localAppData, { recursive: true });
+  const variables = isolatedWindowsVariables(process.platform, directory, process.env);
+  if (variables !== undefined) {
+    mkdirSync(variables.LOCALAPPDATA, { recursive: true });
     // Playwright finds its installed browsers under the real LOCALAPPDATA unless told where they are.
     if (process.env["LOCALAPPDATA"] !== undefined) process.env["PLAYWRIGHT_BROWSERS_PATH"] ??= join(process.env["LOCALAPPDATA"], "ms-playwright");
-    // A shared PowerShell helper that outlives this folder otherwise writes its module cache into the test's working directory.
-    Object.assign(process.env, { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(localAppData, "ModuleAnalysisCache") });
+    Object.assign(process.env, variables);
   }
   return { directory, created: true };
 }
 /** Windows keeps the install receipt under LOCALAPPDATA, so a test run gets its own and never the machine's (CAI-3789). */
 export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: string): string | undefined {
   return platform === "win32" ? join(guardDirectory, "AppData", "Local") : undefined;
+}
+
+const MODULE_CACHE_FILE = "ModuleAnalysisCache";
+
+/**
+ * On Windows, the test run's own LOCALAPPDATA and a PowerShell module cache path: the inherited one, else PowerShell's
+ * default under the original LOCALAPPDATA, else the run's own folder. The path is always set, never left to PowerShell.
+ * Windows CI images point the variable at a prebuilt cache. Without it, every PowerShell start that loads a module rescans
+ * all modules (about 12 s each on windows-latest), and a cache PowerShell writes itself does not help (CAI-6365).
+ */
+export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, inherited: { LOCALAPPDATA?: string | undefined; PSModuleAnalysisCachePath?: string | undefined }): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
+  const localAppData = isolatedLocalAppData(platform, guardDirectory);
+  if (localAppData === undefined) return undefined;
+  const inheritedCache = inherited.PSModuleAnalysisCachePath;
+  if (inheritedCache !== undefined && inheritedCache !== "") return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: inheritedCache };
+  const original = inherited.LOCALAPPDATA;
+  const moduleCacheFolder = original === undefined || original === "" ? localAppData : join(original, "Microsoft", "Windows", "PowerShell");
+  return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(moduleCacheFolder, MODULE_CACHE_FILE) };
 }
 
 const fixtureGitDirectory = process.env.CAIRN_TEST_GIT_DIRECTORY;

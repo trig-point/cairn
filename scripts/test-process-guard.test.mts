@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { isolatedLocalAppData } from "./test-process-guard.mts";
+import { isolatedLocalAppData, isolatedWindowsVariables } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -48,6 +48,30 @@ void test("CAI-3789: on Windows a test run's LOCALAPPDATA is under the guard fol
   assert.equal(isolatedLocalAppData("win32", "C:\\Temp\\cairn-test-guard-x"), join("C:\\Temp\\cairn-test-guard-x", "AppData", "Local"));
   assert.equal(isolatedLocalAppData("darwin", "/tmp/cairn-test-guard-x"), undefined);
   if (process.platform === "win32") assert.ok(process.env["LOCALAPPDATA"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["LOCALAPPDATA"]);
+});
+
+void test("CAI-6365: a Windows test run keeps its own LOCALAPPDATA but PowerShell's module cache stays the machine's", () => {
+  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
+  const isolated = join(guardDirectory, "AppData", "Local");
+  const original = "D:\\Profiles\\runner\\AppData\\Local";
+  const imageCache = "D:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache";
+  assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: imageCache }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: imageCache }, "an inherited cache path is kept exactly");
+  for (const unset of [undefined, ""]) {
+    assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: original, PSModuleAnalysisCachePath: unset }), {
+      LOCALAPPDATA: isolated,
+      PSModuleAnalysisCachePath: join(original, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
+    }, `cache path ${String(unset)} falls back to the per-user default`);
+    for (const missing of [undefined, ""]) {
+      assert.deepEqual(isolatedWindowsVariables("win32", guardDirectory, { LOCALAPPDATA: missing, PSModuleAnalysisCachePath: unset }), { LOCALAPPDATA: isolated, PSModuleAnalysisCachePath: join(isolated, "ModuleAnalysisCache") }, `no original ${String(missing)} falls back to the guard folder`);
+    }
+  }
+  assert.equal(isolatedWindowsVariables("darwin", "/tmp/cairn-test-guard-x", { LOCALAPPDATA: "/tmp/cairn-test-runner", PSModuleAnalysisCachePath: imageCache }), undefined);
+  if (process.platform === "win32") {
+    const guardFolder = process.env["CAIRN_TEST_PROCESS_GUARD_DIR"];
+    assert.ok(guardFolder !== undefined && guardFolder !== "", "the guard is loaded");
+    const cache = process.env["PSModuleAnalysisCachePath"] ?? "";
+    assert.ok(cache.endsWith("ModuleAnalysisCache") && !cache.startsWith(guardFolder), cache);
+  }
 });
 
 void test("CAI-3172: a process that starts no guarded program exits as it would without the guard", () => {
