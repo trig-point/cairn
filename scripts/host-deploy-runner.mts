@@ -1126,10 +1126,23 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 type StoreBackup = { folder: string; recoverRefusal?: () => Promise<{ skip?: string; problem?: string }> };
 
-async function trackedWork(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: [string, string], timeoutMs: number): Promise<string[]> {
+class TrackedWorkFailure extends Error {
+  readonly exitCode: number | null;
+  constructor(message: string, exitCode: number | null) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+class RollbackUnsafe extends Error {}
+
+async function trackedWork(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number): Promise<string[]> {
   const result = await io.runChild(process.execPath, [bin, "tracked-work", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
   const said = result.stderr?.trim().split(/\r?\n/u).at(-1);
-  if (result.timedOut || result.code !== 0) throw new Error(`tracked-work ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`);
+  if (result.timedOut || result.code !== 0) {
+    throw new TrackedWorkFailure(`tracked-work ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`,
+      result.timedOut ? null : result.code);
+  }
   return result.stdout.trim().split(/\r?\n/u);
 }
 
@@ -1196,6 +1209,25 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   }
 }
 
+async function restoreForRollback(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, stopped: string[],
+  budget: Run["left"], io: DeployIo): Promise<void> {
+  const { go, paths, step, receipt } = run;
+  step("rollback-restore");
+  try {
+    await trackedWork(io, paths, bin, releaseDir, ["restore", backup, "--if-unchanged"], budget(180_000));
+  } catch (error) {
+    // Exit 2 confirms the restore refused before changing any live store.
+    if (error instanceof TrackedWorkFailure && error.exitCode === 2) {
+      step("rollback-refused-restart");
+      try {
+        const started = await startAndCheck(io, go, checked, stopped, go.target.sha, budget(120_000));
+        receipt.rollbackRestart = { ...started, healthy: started.problem === undefined };
+      } catch (failure) { receipt.rollbackRestart = { healthy: false, problem: message(failure) }; }
+    }
+    throw new RollbackUnsafe(message(error), { cause: error });
+  }
+}
+
 /** Puts the rollback release back: the stores are restored before the reinstall, since install starts a sidecar that would refuse the newer store. */
 export async function rollBack(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, io: DeployIo = WINDOWS_IO): Promise<void> {
   const { go, paths, digest, left, step, receipt } = run;
@@ -1222,10 +1254,10 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     }
     baseline = { ...rollbackEntry, panes: rollbackEntry.panes };
   }
+  const stopped = cairnTasks(go);
   step("rollback-stop");
-  await stopCairnTasks(io, cairnTasks(go), budget(90_000));
-  step("rollback-restore");
-  await trackedWork(io, paths, bin, releaseDir, ["restore", backup], budget(180_000));
+  await stopCairnTasks(io, stopped, budget(90_000));
+  await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io);
   step("rollback-install");
   const log = win32.join(paths.owned, `${digest}.rollback-install.log`);
   const install = await io.runChild(process.execPath, argv, budget(480_000), { cwd: checked.rollbackDir, log, env: cairnEnv(paths) });
@@ -1342,11 +1374,19 @@ async function driftAfterFailure(receipt: Record<string, unknown>, before: Herdr
 export type Steps = { preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy; rollBack: typeof rollBack };
 const WINDOWS_STEPS: Steps = { preflight, unpack, saveStores, deploy, rollBack };
 
-export const EXIT_CODES = { DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5 } as const;
+export const EXIT_CODES = { DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5, "EXTERNAL-OUTAGE": 1, "ROLLBACK-UNSAFE": 1 } as const;
 type ReceiptOutcome = keyof typeof EXIT_CODES;
 
-/** A failure past the line is FAILED unless the runner's own rollback finished; one before it, or a backed-out backup, is REFUSED. */
-const failureOutcome = (crossed: boolean, rolledBack: boolean): ReceiptOutcome => (rolledBack ? "ROLLED-BACK" : crossed ? "FAILED" : "REFUSED");
+function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknown): { outcome: ReceiptOutcome; reason: string } {
+  const reason = message(failure);
+  if (failure instanceof RollbackUnsafe) {
+    receipt.rollbackFailure = { step: "rollback-restore", reason };
+    return { outcome: "ROLLBACK-UNSAFE", reason };
+  }
+  if (receipt.step === "rollback-check") receipt.rollBackSkipped = reason;
+  else receipt.rollbackFailure = { step: receipt.step, reason };
+  return { outcome: "FAILED", reason: `rollback failed at ${String(receipt.step)}: ${reason}` };
+}
 
 /** Why the runner leaves the rollback to the watchdog, or undefined when it rolls back itself. */
 const skippedRollback = (status: unknown): string | undefined => (status === "available" ? undefined : `runner rollback ${String(status)}`);
@@ -1380,7 +1420,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
 }
 
 /**
- * Runs one go file to a receipt. Exits 0 for DONE or DRY, 1 for FAILED or ROLLED-BACK, 2 for REFUSED,
+ * Runs one go file to a receipt. Exits 0 for DONE or DRY, 1 for failures and held outcomes, 2 for REFUSED,
  * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
@@ -1410,27 +1450,25 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       const recovery = await recoverRefusal();
       if (recovery.skip === undefined) {
         if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
-        crossed = false;
         await error.freeTarget();
-        return finish(failureOutcome(crossed, false), parts.filter(Boolean).join("; "));
+        return finish("REFUSED", parts.filter(Boolean).join("; "));
       }
       parts.push(`refused restart skipped: ${recovery.skip}`);
     }
     parts.push(rollBackSkipped ?? "");
-    let rolledBack = false;
+    let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
     if (rollBack !== undefined) {
       try {
         await rollBack();
-        rolledBack = true;
+        outcome = "ROLLED-BACK";
       } catch (failure) {
-        const reason = message(failure);
-        if (receipt.step === "rollback-check") receipt.rollBackSkipped = reason;
-        else receipt.rollbackFailure = { step: receipt.step, reason };
-        parts.push(`rollback failed at ${String(receipt.step)}: ${reason}`);
+        const result = recordRollbackFailure(receipt, failure);
+        outcome = result.outcome;
+        parts.push(result.reason);
       }
     }
-    if (rolledBack && error instanceof InstallRefused) await error.freeTarget();
-    return finish(failureOutcome(crossed, rolledBack), parts.filter((part) => part.length > 0).join("; "));
+    if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
+    return finish(outcome, parts.filter(Boolean).join("; "));
   };
   try {
     const go = parseGo(bytes, started);

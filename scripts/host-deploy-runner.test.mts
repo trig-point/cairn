@@ -15,7 +15,7 @@ import type { RecordedService } from "../packages/cli/src/install-shared-types.t
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, selfRollbackProblem, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
-  freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
+  EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
   readLiveJudgeRound, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, waitForLiveJudge, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
@@ -728,7 +728,7 @@ const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) 
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
   installChecks?: { rollback: unknown }; installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; watchdogHerdr?: string };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string } };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
@@ -765,8 +765,6 @@ void test("exit 5 records coded resume issues and checks the healthy target with
   assert.deepEqual(receiptOf(paths).herdrResumeIssues, [issue]);
   assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true);
   assert.ok(stepsIn(paths.receipts.run).includes("herdr-resume-check"));
-  const { EXIT_CODES } = await import("./host-deploy-runner.mts");
-  assert.deepEqual(EXIT_CODES, { DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5 });
 });
 
 void test("a confirmed replace gives restored panes new terminal IDs", async (context) => {
@@ -987,7 +985,7 @@ void test("the runner never stops or starts Herdr during rollback", async (conte
     const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
     const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
     assert.deepEqual(afterInstall, [`stop ${cairnTasks}`, "tracked-work restore", "install --role", `start ${cairnTasks}`], track);
-    assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup], `${track}: the target's bin restores`);
+    assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup, "--if-unchanged"], `${track}: the target's bin guards the restore`);
     const reinstall = fake.children.at(-1)!;
     assert.deepEqual(reinstall, [win32.join(neighbour, "packages", "cli", "dist", "bin.js"), "install", "--role", "host", "--herdr", "herdr", "--overwrite"], track);
     assert.equal(existsSync(releaseDir), true, `${track}: the target release stays for the record`);
@@ -1037,11 +1035,61 @@ void test("without a self-rollback a failure after the switch ends FAILED with t
   assert.equal(fake.children.filter((args) => args[1] === "install").length, 1, "only the target installs");
 });
 
+void test("every runner receipt has a fixed exit code", () => {
+  assert.deepEqual(EXIT_CODES, {
+    DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5, "EXTERNAL-OUTAGE": 1, "ROLLBACK-UNSAFE": 1,
+  });
+});
+
+void test("a refused restore leaves the candidate installed and restarts only the stopped Cairn tasks", async (context) => {
+  const cases = [
+    { track: "herdr", failure: "review history", restartFails: false },
+    { track: "cairn", failure: "Herdr check", restartFails: true },
+  ] as const;
+  for (const { track, failure, restartFails } of cases) {
+    const { paths, steps, releaseDir } = harness(context, trackGo(track));
+    const preflight = steps.preflight;
+    if (failure === "review history") steps.preflight = async (run) => ({ ...await preflight(run),
+      readReviewHistory: () => Promise.resolve({ code: 1, stdout: "", timedOut: false, stderr: "fixture read failed" }) });
+    else queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true));
+    const fake = fakeIo({ code: 0 }, {
+      child: (args) => args[2] === "restore"
+        ? { code: 2, stdout: "", timedOut: false, stderr: "Restore blocked by changes in tracked-work.items.\n" } : undefined,
+    });
+    const read = fake.io.loopbackRead;
+    fake.io.loopbackRead = async (configPath) => {
+      const served = await read(configPath);
+      return restartFails && fake.events.includes("tracked-work restore") ? { ...served, health: "unhealthy" } : served;
+    };
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, failure);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", failure);
+    assert.match(receipt.reason ?? "", failure === "review history" ? /review history/u : /Herdr PID changed/u);
+    assert.match(receipt.reason ?? "", /Restore blocked by changes in tracked-work\.items/u);
+    assert.equal(fake.children.find((args) => args[2] === "restore")?.at(-1), "--if-unchanged");
+    const tasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
+    assert.deepEqual(fake.events.slice(fake.events.indexOf("tracked-work restore") - 1), [`stop ${tasks}`, "tracked-work restore", `start ${tasks}`]);
+    assert.equal(receipt.rollbackRestart?.healthy, !restartFails);
+    assert.equal(receipt.rollbackRestart?.problem, restartFails ? "served stamp or health is wrong" : undefined);
+  }
+});
+
+void test("an unreadable guarded restore holds the deploy with no restart or reinstall", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => args[2] === "restore"
+    ? { code: 1, stdout: "", timedOut: false, stderr: "Cannot compare the tracked-work store.\n" } : undefined });
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLBACK-UNSAFE");
+  assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u);
+  assert.equal(receipt.rollbackRestart, undefined);
+  assert.equal(fake.events.at(-1), "tracked-work restore");
+});
+
 void test("a rollback that fails or runs out of time ends FAILED with its step named and the backup in the receipt, never ROLLED-BACK", async (context) => {
-  const failing = (step: string, result: ChildResult) => (args: string[]) => (args[1] === step || args[2] === step ? result : undefined);
   const cases: [string, FakeOptions, RegExp][] = [
-    ["the restore exits 1", { unhealthy: target, child: failing("restore", { code: 1, stdout: "", timedOut: false, stderr: "The backup folder has no operator-asks file.\n" }) },
-      /; rollback failed at rollback-restore: tracked-work restore exited 1: The backup folder has no operator-asks file\.$/u],
     ["the reinstall times out", { unhealthy: target, child: (args) => (args[1] === "install" && args[0] !== "bin.js" ? { code: null, stdout: "", timedOut: true, stderr: "" } : undefined) },
       /; rollback failed at rollback-install: install timed out$/u],
     ["the rollback is not served healthy", { unhealthy: target, notStarted: "cairn.tunnel" }, /; rollback failed at rollback-start: tasks not Running: cairn\.tunnel$/u],
