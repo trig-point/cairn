@@ -35,6 +35,23 @@ function evaluate(args: string[]) {
     return "implicitDeny";
   return "allowed";
 }
+type WaitState = { stack: string; rollback: boolean; updatedAt: string; deployed: string; changeSet: { status: string } };
+function waitFor(waiter: string | undefined, state: WaitState) {
+  if (waiter === "stack-delete-complete") { state.stack = ""; return undefined; }
+  if (waiter === "change-set-create-complete") {
+    if (state.changeSet.status === "FAILED") throw new Error("Waiter ChangeSetCreateComplete failed");
+    return undefined;
+  }
+  if (waiter === "stack-update-complete") {
+    state.updatedAt = "2026-01-04T00:00:00Z";
+    if (state.rollback) { state.stack = "UPDATE_ROLLBACK_COMPLETE"; throw awsError("Failure", "DescribeStacks"); }
+    Object.assign(state, { stack: "UPDATE_COMPLETE", deployed: template });
+    return undefined;
+  }
+  state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
+  if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
+  return undefined;
+}
 function fixture() {
   // Made-up repository IDs; a case replaces them to test a malformed GitHub reply.
   const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0,
@@ -83,21 +100,7 @@ function fixture() {
       case "cloudformation execute-change-set": writes.push(operation); state.stack = "UPDATE_IN_PROGRESS"; return undefined;
       case "cloudformation delete-change-set": writes.push(operation); return undefined;
       case "cloudformation delete-stack": writes.push(operation); state.stack = "DELETE_IN_PROGRESS"; return undefined;
-      case "cloudformation wait":
-        if (args[2] === "stack-delete-complete") { state.stack = ""; return undefined; }
-        if (args[2] === "change-set-create-complete") {
-          if (state.changeSet.status === "FAILED") throw new Error("Waiter ChangeSetCreateComplete failed");
-          return undefined;
-        }
-        if (args[2] === "stack-update-complete") {
-          state.updatedAt = "2026-01-04T00:00:00Z";
-          if (state.rollback) { state.stack = "UPDATE_ROLLBACK_COMPLETE"; throw awsError("Failure", "DescribeStacks"); }
-          Object.assign(state, { stack: "UPDATE_COMPLETE", deployed: template });
-          return undefined;
-        }
-        state.stack = state.rollback ? "ROLLBACK_COMPLETE" : "CREATE_COMPLETE";
-        if (state.rollback) { state.rollback = false; throw awsError("Failure", "DescribeStacks"); }
-        return undefined;
+      case "cloudformation wait": return waitFor(args[2], state);
       case "iam get-role": return { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
         Principal: { Federated: "arn:aws:iam::" + account + ":oidc-provider/token.actions.githubusercontent.com" }, Condition: { StringEquals: {
         "token.actions.githubusercontent.com:aud": GITHUB_AWS_OIDC_AUDIENCE,
