@@ -396,7 +396,7 @@ const githubWatcher = (downloads: string, token: string, step: Watcher["step"]):
     const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
     const keys = [...Object.values(publicKeys(build)), ...Object.values(bootstrapKeys(build))];
     const missing = await unpublishedBuildFile(downloads, keys, signal, String(Date.now()));
-    return !missing && await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token }, signal, fetch,
+    return !missing && await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
       url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)) === "verified";
   },
   dispatch: async (date, build, budget) => {
