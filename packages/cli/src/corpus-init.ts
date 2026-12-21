@@ -1,7 +1,7 @@
 import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { securePrivateDirectory } from "@cairn/host-service";
@@ -22,6 +22,8 @@ import { initializeCorpusWriteLock } from "./corpus-lock-init.ts";
 import { markInstallReceipt, recordInstallWrite } from "./install-receipt-writes.ts";
 import { nativeDirectoryProtection } from "./corpus-private-directories.ts";
 export type { CorpusInitContext } from "./corpus-context.ts";
+
+const STAGING_PREFIX = ".cairn-corpus-";
 
 export const CORPUS_USAGE = "  cairn corpus init (creates the installed host's corpus; destination must be absent or owned by this install)";
 
@@ -104,10 +106,15 @@ async function prepareCorpusFiles(inputs: LocalCorpusInputs, context: CorpusInit
 // The staging folder becomes the corpus root. mkdtemp gives it the token's default owner, which is Administrators
 // in an elevated shell, so on Windows it is created owned by this user instead (CAI-6254).
 async function stagingFolder(parent: string, platform: NodeJS.Platform): Promise<string> {
-  if (platform !== "win32") return mkdtemp(join(parent, ".cairn-corpus-"));
-  const temporary = join(parent, `.cairn-corpus-${randomBytes(6).toString("hex")}`);
+  if (platform !== "win32") return mkdtemp(join(parent, STAGING_PREFIX));
+  const temporary = join(parent, `${STAGING_PREFIX}${randomBytes(6).toString("hex")}`);
   await requireAbsent(temporary);
-  await securePrivateDirectory(temporary, { platform });
+  try { await securePrivateDirectory(temporary, { platform }); }
+  catch (error) {
+    // Nothing records the folder yet, so a failed owner or access check would strand it. Non-recursive: it is empty.
+    await rmdir(temporary).catch(() => undefined);
+    throw error;
+  }
   return temporary;
 }
 
@@ -123,7 +130,7 @@ async function localPending(inputs: LocalCorpusInputs, context: CorpusInitContex
   else {
     const mismatch = (cause?: unknown) => new Error(`CORPUS_PENDING_IDENTITY_MISMATCH: ${inputs.paths.corpusBootstrapPath} records ${record.root} for node ${record.nodeId}; move the record and folder away and rerun setup`, { cause });
     if (record.root !== inputs.root || dirname(record.temporary) !== dirname(inputs.root)
-      || !record.temporary.startsWith(join(dirname(inputs.root), ".cairn-corpus-"))
+      || !record.temporary.startsWith(join(dirname(inputs.root), STAGING_PREFIX))
       || (record.nodeId !== inputs.nodeId && !record.completed)) throw mismatch();
     if (record.nodeId !== inputs.nodeId) {
       try { await verifyLocalDirectory(record.root, record); }
