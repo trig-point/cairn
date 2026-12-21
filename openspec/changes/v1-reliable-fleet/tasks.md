@@ -43,6 +43,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [x] 5.10 CAI-6272: a PR that changes packages/connector or packages/herdr-client runs the Windows CI job
 - [ ] 5.11 CAI-6280: cairn lane canary starts and stops one disposable agent with no prompt and no records
 - [ ] 5.12 CAI-6281: cairn tracked-work restore --if-unchanged refuses when the live stores took a durable write since the backup
+- [ ] 5.13a CAI-6412: a host deploy that cannot roll back safely ends ROLLBACK-UNSAFE, an outside outage ends EXTERNAL-OUTAGE, and the M5 holds both as alert-only without publishing
 - [ ] 5.13 CAI-6263: before a host deploy reports DONE, a start-only spawn canary passes, and an outside outage gets its own non-DONE outcome
 - [ ] 5.14 CAI-6266: when the connector or control plane is degraded, a supported command starts or attaches to an agent directly in Herdr and registers its session
 
@@ -89,7 +90,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "5.10", "ticket": "CAI-6272", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.11", "ticket": "CAI-6280", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.12", "ticket": "CAI-6281", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
-    { "task": "5.13", "ticket": "CAI-6263", "noPr": null, "dependsOn": ["5.3", "5.8", "5.11", "5.12"], "complexity": "judgment", "gate": null },
+    { "task": "5.13a", "ticket": "CAI-6412", "noPr": null, "dependsOn": ["5.5"], "complexity": "judgment", "gate": null },
+    { "task": "5.13", "ticket": "CAI-6263", "noPr": null, "dependsOn": ["5.3", "5.8", "5.11", "5.12", "5.13a"], "complexity": "judgment", "gate": null },
     { "task": "5.14", "ticket": "CAI-6266", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.1", "ticket": "CAI-6299", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "7.1", "ticket": "CAI-6311", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null }

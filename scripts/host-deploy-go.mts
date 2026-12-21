@@ -4,12 +4,13 @@
  * scripts/host-deploy-runner.mts, polls for its receipt and unwinds. The runner or the watchdog rolls back, never this script.
  * Usage: host-deploy-go.mts --target <sha> --mode dry|run --node-id <id> --ssh-host <alias> --kit <dir> --watchdog-state <file> --track cairn|herdr [--target-stage <name>]
  * Retry release publication: host-deploy-go.mts --publish-only <go-digest> --ssh-host <alias> --watchdog-state <file>
+ * Adopt a held release: host-deploy-go.mts --adopt-held <go-digest> --ssh-host <alias> --watchdog-state <file>
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -167,9 +168,11 @@ export const STEPS = ["not-started", "staged", "placed", "armed", "published", "
 export type Step = (typeof STEPS)[number];
 /** What the retire's reading of the host says about the step reached; an unread host never confirms anything. */
 export type Reading = "confirmed" | "contradicted" | "unread";
-export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live"; exitCode: number };
+export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live" | "alert-only"; exitCode: number };
 type Progress = { reached: Step; outcome?: string };
 const RECEIPT_OUTCOMES = Object.keys(EXIT_CODES);
+type HeldOutcome = "EXTERNAL-OUTAGE" | "ROLLBACK-UNSAFE";
+const isHeldOutcome = (outcome: unknown): outcome is HeldOutcome => outcome === "EXTERNAL-OUTAGE" || outcome === "ROLLBACK-UNSAFE";
 
 /** Task Scheduler also reports Queued and Unknown; only these two states show the runner is not running. */
 const STOPPED_STATES: unknown[] = ["Ready", "Disabled"];
@@ -219,6 +222,7 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
 }
 
 function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+  if (isHeldOutcome(outcome)) return { watchdog: "alert-only", exitCode: 3 };
   if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
   if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
   if (mode === "run" && outcome === "RESUME-UNCONFIRMED") return { watchdog: "live", exitCode: EXIT_CODES[outcome] };
@@ -474,6 +478,47 @@ function replaceFile(path: string, body: string | Buffer): void {
   renameSync(temporary, path);
 }
 
+type HeldDeploy = { outcome: HeldOutcome; target: string; digest: string; beforePath: string; receiptDir: string };
+type WatchdogPlanFiles = { statePath: string; originalState: Buffer; outcome: string | undefined; target: string; digest: string; folder: string; receiptDir: string };
+const heldPath = (statePath: string): string => `${statePath}.held.json`;
+
+export function applyWatchdogPlan(plan: Plan, files: WatchdogPlanFiles, liveRecord: () => string): string | undefined {
+  const { statePath, originalState, outcome, target, digest, folder, receiptDir } = files;
+  if (plan.watchdog === "restore") replaceFile(statePath, originalState);
+  if (plan.watchdog === "alert-only") {
+    if (!isHeldOutcome(outcome)) throw new Error("Missing held deploy outcome");
+    const hold: HeldDeploy = { outcome, target, digest, beforePath: join(folder, "watchdog-before.json"), receiptDir };
+    try { replaceFile(heldPath(statePath), `${JSON.stringify(hold, null, 2)}\n`); }
+    finally {
+      // A metadata write failure must still disarm the watchdog rollback.
+      replaceFile(statePath, `${JSON.stringify({ expected: target, deploy: null }, null, 2)}\n`);
+    }
+  }
+  if (plan.watchdog !== "live") return undefined;
+  const record = liveRecord();
+  replaceFile(statePath, record);
+  return record;
+}
+
+function readHeldDeploy(statePath: string, expected: string): HeldDeploy | undefined {
+  const path = heldPath(statePath);
+  if (!existsSync(path)) return undefined;
+  const hold: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const fields = record(hold);
+  if (!fields || !isHeldOutcome(fields.outcome) || fields.target !== expected
+    || typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest)
+    || typeof fields.beforePath !== "string" || !isAbsolute(fields.beforePath) || basename(fields.beforePath) !== "watchdog-before.json"
+    || typeof fields.receiptDir !== "string" || basename(fields.receiptDir) !== fields.receiptDir || !fields.receiptDir) return undefined;
+  return { outcome: fields.outcome, target: expected, digest: fields.digest, beforePath: fields.beforePath, receiptDir: fields.receiptDir };
+}
+
+function requireLiveDeploy(statePath: string, watchdog: WatchdogState): WatchdogDeploy {
+  if (watchdog.deploy !== null) return watchdog.deploy;
+  const hold = readHeldDeploy(statePath, watchdog.expected);
+  if (hold === undefined) throw new Error("Watchdog has no live deploy");
+  throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}`);
+}
+
 type StageFile = { name: string; sha256: string; host: unknown };
 
 /**
@@ -542,16 +587,39 @@ export function readArgs(args: string[]) {
   return { target, mode: goMode, track: goTrack, kit, nodeId, alias, statePath, targetStage: values["target-stage"] };
 }
 
-const PUBLISH_ONLY_USAGE = "usage: host-deploy-go.mts --publish-only <go-digest> --ssh-host <alias> --watchdog-state <file>";
-
-export function readPublishOnlyArgs(args: string[]) {
-  const { values } = parseArgs({ args, options: { "publish-only": { type: "string" }, "ssh-host": { type: "string" }, "watchdog-state": { type: "string" } } });
-  const { "publish-only": digest, "ssh-host": alias, "watchdog-state": statePath } = values;
-  if (digest === undefined || !/^[a-f0-9]{64}$/u.test(digest) || !alias || alias.startsWith("-") || !statePath) throw new Error(PUBLISH_ONLY_USAGE);
+function readDigestArgs(args: string[], command: "publish-only" | "adopt-held") {
+  const { values } = parseArgs({ args, options: { [command]: { type: "string" }, "ssh-host": { type: "string" }, "watchdog-state": { type: "string" } } });
+  const { [command]: digest, "ssh-host": alias, "watchdog-state": statePath } = values;
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest) || typeof alias !== "string" || !alias || alias.startsWith("-")
+    || typeof statePath !== "string" || !statePath) throw new Error(`usage: host-deploy-go.mts --${command} <go-digest> --ssh-host <alias> --watchdog-state <file>`);
   return { digest, alias, statePath };
 }
 
+export const readPublishOnlyArgs = (args: string[]) => readDigestArgs(args, "publish-only");
+
 type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
+
+export function adoptHeld(statePath: string, originalState: Buffer, digest: string, readHost: () => Record<string, unknown>): void {
+  const state = JSON.parse(originalState.toString("utf8")) as WatchdogState;
+  const hold = state.deploy === null ? readHeldDeploy(statePath, state.expected) : undefined;
+  if (hold?.digest !== digest) throw new Error("No matching held deployment");
+  const goBytes = readFileSync(join(dirname(hold.beforePath), "go.json"));
+  if (sha256(goBytes) !== digest) throw new Error("Held go file digest changed");
+  // Adoption validates the recorded go without applying its original launch deadline.
+  const go = parseGo(goBytes, Date.parse((JSON.parse(goBytes.toString("utf8")) as { issuedAt: string }).issuedAt));
+  const before = JSON.parse(readFileSync(hold.beforePath, "utf8")) as WatchdogState;
+  const previous = before.deploy;
+  if (go.mode !== "run" || go.target.sha !== hold.target || previous?.mode !== "live" || previous.release !== go.rollback.sha
+    || before.expected !== previous.release || basename(previous.stage) !== go.rollback.stage) throw new Error("Held deployment records do not match");
+  const reading = readHost();
+  const receipt = reading.receipt as PublicationReceipt | undefined;
+  if (reading.served !== hold.target || reading.claimed !== true || !isStopped(reading.taskState)
+    || receipt?.digest !== digest || receipt.mode !== "run" || receipt.outcome !== hold.outcome
+    || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
+    || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
+  if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
+  replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, hold.receiptDir, Date.now(), digest));
+}
 
 function livePublicationReadback(live: WatchdogDeploy | null, expected: string, digest: string, reading: Record<string, unknown>): boolean {
   return live?.mode === "live" && live.goDigest === digest && expected === live.release && reading.served === live.release
@@ -636,6 +704,13 @@ function deployArgs(args: string[]) {
   return { ...options, targetStage: options.targetStage ?? `cairn-stage-${options.target.slice(0, 8)}-ci-${day}` };
 }
 
+export function readDeployRequest(args: string[]) {
+  const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
+  const watchdogBytes = readFileSync(request.statePath);
+  const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
+  return { request, watchdogBytes, watchdog, live: requireLiveDeploy(request.statePath, watchdog) };
+}
+
 export function readDeployFacts(
   { target, asset, mode, track, folder, evidenceDirectory }: {
     target: string; asset: Asset; mode: Go["mode"]; track: Track; folder: string; evidenceDirectory?: string;
@@ -658,11 +733,14 @@ export function readDeployFacts(
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
-  const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
-  const watchdogBytes = readFileSync(request.statePath);
-  const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
-  const live = watchdog.deploy;
-  if (live === null) throw new Error("watchdog has no live deploy");
+  if (args[0] === "--adopt-held") {
+    const { digest, alias, statePath } = readDigestArgs(args, "adopt-held");
+    adoptHeld(statePath, readFileSync(statePath), digest, () =>
+      hostJson(alias, "host-deploy-adopt-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, PUBLICATION_READ_TIMEOUT_MS));
+    console.log(JSON.stringify({ adopted: digest }));
+    return 0;
+  }
+  const { request, watchdogBytes, watchdog, live } = readDeployRequest(args);
   if ("digest" in request) return publishOnly(request, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
   const { target, mode, track, kit, nodeId, alias, statePath, targetStage } = request;
   const folder = join(homedir(), ".local", "state", "cairn", "host-deploy", `${new Date().toISOString().replaceAll(":", "")}-${target.slice(0, 8)}-${String(process.pid)}`);
@@ -722,9 +800,8 @@ async function main(): Promise<number> {
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired): Promise<number> => {
     const plan = decide(mode, step, reading, outcome, checked.problems.length);
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
-    if (mode === "run" && plan.watchdog === "restore") replaceFile(statePath, watchdogBytes);
-    const liveRecord = mode === "run" && plan.watchdog === "live" ? record("live", Date.now()) : undefined;
-    if (liveRecord !== undefined) replaceFile(statePath, liveRecord);
+    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receiptDir: basename(kit) },
+      () => record("live", Date.now()));
     const publication = await releasePublication(mode, plan.exitCode, outcome, () => {
       if (liveRecord === undefined) throw new Error("Publication requires the live watchdog record");
       const liveState = JSON.parse(liveRecord) as WatchdogState;
