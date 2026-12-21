@@ -7,6 +7,7 @@ import { quote, runScript, runToolProcess } from "./windows-powershell.ts";
 import type { ToolRunner } from "./launchd.ts";
 
 const PROTECT_OPERATION = "native-protect-directory";
+const ACCESS_LIST_CHANGED = "ACCESS_LIST_CHANGED";
 const SYSTEM_SID = "S-1-5-18";
 const ADMINISTRATORS_SID = "S-1-5-32-544";
 const INHERITED_ACE_FLAG = 0x10;
@@ -127,23 +128,34 @@ export async function protectPrivateDirectory(path: string, dependencies: Protec
   if ((dependencies.platform ?? process.platform) !== "win32") return "unchanged";
   const inspect = dependencies.inspect ?? ((target: string) => inspectNativeFile(target, "directory"));
   const userOnly = dependencies.userOnly === true;
-  const before = await inspect(path);
-  if (userOnly && before.kind === "read" && before.realPath.toLowerCase() !== path.toLowerCase()) {
-    throw new PrivateDirectoryRefusal(path, `it resolves to ${before.realPath}`, "unsafe");
+  // A list that changes between the plan and the write is planned once more against what is there now; a second change refuses.
+  for (let attempt = 1; ; attempt += 1) {
+    const before = await inspect(path);
+    if (userOnly && before.kind === "read" && before.realPath.toLowerCase() !== path.toLowerCase()) {
+      throw new PrivateDirectoryRefusal(path, `it resolves to ${before.realPath}`, "unsafe");
+    }
+    const plan = planPrivateDirectory(before, userOnly);
+    if (plan.kind === "refuse") throw new PrivateDirectoryRefusal(path, plan.reason, plan.refusal);
+    if (plan.kind === "unchanged") return "unchanged";
+    if (before.kind !== "read" || before.accessList === undefined) throw new PrivateDirectoryRefusal(path, "the plan to protect it came without an access list", "unreadable");
+    const sids = userOnly ? [before.user] : protectedAccessEntries(before.user).map((entry) => entry.sid);
+    const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
+      protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
+    if ("failure" in outcome) {
+      if (attempt === 1 && outcome.failure.step === "compare-access-list" && outcome.failure.message.startsWith(ACCESS_LIST_CHANGED)) continue;
+      throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
+    }
+    await requireProtectedReadback(path, before, userOnly, inspect);
+    return "protected";
   }
-  const plan = planPrivateDirectory(before, userOnly);
-  if (plan.kind === "refuse") throw new PrivateDirectoryRefusal(path, plan.reason, plan.refusal);
-  if (plan.kind === "unchanged") return "unchanged";
-  if (before.kind !== "read" || before.accessList === undefined) throw new PrivateDirectoryRefusal(path, "the plan to protect it came without an access list", "unreadable");
-  const sids = userOnly ? [before.user] : protectedAccessEntries(before.user).map((entry) => entry.sid);
-  const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
-    protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
-  if ("failure" in outcome) throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
+}
+
+async function requireProtectedReadback(path: string, before: Extract<NativeFileReading, { kind: "read" }>, userOnly: boolean,
+  inspect: (path: string) => Promise<NativeFileReading>): Promise<void> {
   const after = await inspect(path);
   if (planPrivateDirectory(after, userOnly).kind !== "unchanged" || !isPrivateNativeReading(after, before.realPath, before.identity)) {
     throw new PrivateDirectoryRefusal(path, "its access list did not read back protected and private", "unsafe");
   }
-  return "protected";
 }
 
 // Kept apart from the inspection's native type, which is near the Windows command-line limit.
@@ -222,7 +234,7 @@ ${PROTECT_API}
     }
     $protected = if ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) { 'P' } else { 'U' }
     $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($protected + '|' + ($rows -join ';')))).Replace('-', '')
-    if ($key -ne ${quote(expected)}) { throw 'ACCESS_LIST_CHANGED' }
+    if ($key -ne ${quote(expected)}) { throw '${ACCESS_LIST_CHANGED}' }
     $step = 'write-protected-access-list'
     $acl = [Security.AccessControl.RawAcl]::new(2, ${String(sids.length)})
     foreach ($sid in @(${sids.map(quote).join(", ")})) {
