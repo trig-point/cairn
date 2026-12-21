@@ -57,7 +57,7 @@ export type JudgeHistoryWindow = Readonly<{
   markWrite: () => void;
 }>;
 type Active = { link: JudgeLink; budget: JudgeRoundBudget; cancel: (reason: StopReason, remainingMs?: number) => void; settled: Promise<void> };
-type RoundOutcome = ReviewJudgeRoundResult | (SubscriptionJudgeResult & { tier?: LocalReviewJudgeTier });
+type RoundOutcome = ReviewJudgeRoundResult | (SubscriptionJudgeResult & { tier?: LocalReviewJudgeTier; replayed?: true });
 type Run = (request: LocalReviewJudgeRequest, link: JudgeLink, signal: AbortSignal, window: JudgeHistoryWindow) => Promise<RoundOutcome | undefined>;
 
 function unavailable(invocationId: string, reason: UnavailableReason): LocalReviewJudgeReply {
@@ -116,7 +116,8 @@ export class LocalReviewJudge {
     const refuse = (reason: UnavailableReason) => Promise.resolve(this.report(unavailable(invocationId, reason)));
     if (this.stopped) return refuse("stopped");
     if (waiter.aborted) return Promise.resolve(undefined);
-    const payload = [args.roundKey.trim(), args.repoRoot.trim(), args.skip ?? false, request.credentialRef ?? null, request.subscription ?? null];
+    // The owner mints a fresh handoff per launch, so a paid retry matches on being paid, not on its reference.
+    const payload = [args.roundKey.trim(), args.repoRoot.trim(), args.skip ?? false, request.credentialRef !== undefined, request.subscription ?? null];
     const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
     const existing = this.entries.get(invocationId);
     if (existing !== undefined) {
@@ -174,8 +175,8 @@ export class LocalReviewJudge {
       this.active = undefined;
       if (entry.reply === undefined && reply !== undefined) finish(reply);
       const saved = entry.reply;
-      // A paid round that claimed keeps its reply, failed or not, so a same-ID retry replays it rather than spending again.
-      const replayable = saved?.kind === "judge" && (paid ? saved.result.judgeRunId !== null
+      // Only a settled paid run is kept: a terminal receipt or a replay of one. Anything in doubt is read again on retry.
+      const replayable = saved?.kind === "judge" && (paid ? saved.receipt !== undefined || saved.replayed === true
         : saved.result.status === "skipped" || saved.result.status === "completed");
       if (tagged || !replayable || Buffer.byteLength(JSON.stringify(saved)) > cachedReplyBytes) this.entries.delete(invocationId);
     });

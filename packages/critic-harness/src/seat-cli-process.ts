@@ -171,7 +171,7 @@ export function runReviewPreparation(options: ReviewPreparation, signal: AbortSi
   role: NonNullable<Parameters<SeatProcessGate>[1]> = "preparation"): Promise<Buffer> {
   if (process.platform === "win32") return runWindowsPreparation(options, signal, gate, role);
   return gate(record => new Promise<Buffer>((resolve, reject) => {
-    if (signal.aborted) { record(undefined); signal.throwIfAborted(); }
+    if (signal.aborted) { recordNoLaunch(record); signal.throwIfAborted(); }
     let bind: ReturnType<typeof paidLaunchBinding>;
     try { bind = paidLaunchBinding(record, signal); }
     catch (error) { record(0, null); throw error; }

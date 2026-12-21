@@ -302,3 +302,28 @@ void test("a paid judge refused before its claim prints the connector's named ca
     { exitCode: 4, codes: ["JUDGE_WRITES_DISABLED"], warnings: [] },
   ]);
 });
+
+void test("a paid retry answered from its settled run prints that outcome with its recorded cost and tier, and a run in progress keeps its unknown cost", async () => {
+  const operation = JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: "." }, operationId: "paid-retry" });
+  const tier = { model: "gemini-helium", effort: "medium", pool: "dollars", route: "direct" } as const;
+  const completed = { ok: true, status: "noop", runStatus: "completed", judgeRunId: "run", message: "Judged", costUsd: 0.0123,
+    costStatus: "known", published: 0, queued: 2, suppressRecommended: 0 } as const;
+  const failed = { ok: false, status: "failed", code: "budget_exhausted", message: "Too large", judgeRunId: "run", costUsd: 0, costStatus: "known" } as const;
+  const running = { ok: true, status: "noop", runStatus: "claimed", judgeRunId: "run", message: "Claimed", costUsd: null, costStatus: "unknown" } as const;
+  const observed = [];
+  for (const reply of [{ result: completed, replayed: true, tier }, { result: failed, replayed: true, tier }, { result: running }] as const) {
+    const output: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([operation]), write: value => output.push(value), warn: () => undefined,
+      dispatch: () => assert.fail("Judge reached generic dispatch"), judgeUnenrolled: () => assert.fail("A paid request checked enrollment"),
+      judgeCredentialRef: "seat-Fixt01", judge: request => Promise.resolve({ kind: "judge", invocationId: request.invocationId, ...reply }),
+    });
+    const printed = JSON.parse(output[0] ?? "{}") as Record<string, unknown>;
+    observed.push({ exitCode, printed: { status: printed.status, code: printed.code, costUsd: printed.costUsd, costStatus: printed.costStatus, tier: printed.tier } });
+  }
+  assert.deepEqual(observed, [
+    { exitCode: 0, printed: { status: "noop", code: undefined, costUsd: 0.0123, costStatus: "known", tier } },
+    { exitCode: 4, printed: { status: "failed", code: "budget_exhausted", costUsd: 0, costStatus: "known", tier } },
+    { exitCode: 4, printed: { status: "failed", code: "JUDGE_ALREADY_CLAIMED", costUsd: null, costStatus: "unknown", tier: undefined } },
+  ]);
+});

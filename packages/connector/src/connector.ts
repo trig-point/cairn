@@ -12,7 +12,7 @@ import {
   type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { LocalJudgeRefusal, LocalReviewJudge, type JudgeHistoryWindow } from "./local-review-judge.ts";
-import { paidJudgeTier, subscriptionJudgeTier } from "./paid-judge.ts";
+import { runPaidJudgeRound, subscriptionJudgeTier } from "./paid-judge.ts";
 import { supportsReviewSeatProtocol, REVIEW_SEAT_REPLY, REVIEW_SEAT_REQUEST, ReviewSeatRequestError, reviewSeatRefusal,
   reviewSeatReply, type ReviewSeatRequest, type ReviewSeatReply, type ReviewSeatResult, type ReviewSeatStart } from "@cairn/contract/fleet";
 import { ReviewSeatClient, reviewSeatHubName, type ReviewSeatWorker } from "./uplink/review-seat.ts";
@@ -1195,13 +1195,7 @@ export class FleetConnector {
           window.budget.historyRetry(operation, milliseconds * 4, retrySignal),
       };
       if (route !== undefined && this.options.paidJudge !== undefined) {
-        let receipt: import("@cairn/contract/judge-history").JudgeTerminalReceipt | undefined;
-        let tier: import("@cairn/critic-harness/judge-execution").JudgeTier | undefined;
-        const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options, paidInvocationId: request.invocationId,
-          admitExecution: this.options.paidJudge.admit(signal, window.budget, route),
-          onTier: resolved => { tier = resolved; }, onTerminalReceipt: verified => { receipt = verified; },
-        });
-        return { result, ...(receipt === undefined ? {} : { receipt }), ...(tier === undefined ? {} : { tier: paidJudgeTier(tier) }) };
+        return runPaidJudgeRound(request, callHistory, { ...options, admitExecution: this.options.paidJudge.admit(signal, window.budget, route) });
       }
       if (!skip) {
         const recovered = await recoverSubscriptionJudgeRound(request.arguments, callHistory, {

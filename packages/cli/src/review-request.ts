@@ -71,8 +71,9 @@ const handoffAdvice = "Run review_judge_round under the credential owner: "
 
 type UnavailableDetail = { reason?: UnavailableReason; operationId: string; costUsd?: null; costStatus?: "unknown" };
 
-function writeJudgeFailure(io: RequestIO, code: string, message: string,
-  claim?: { judgeRunId: string; roundKey: string } | UnavailableDetail): number {
+type ClaimDetail = { judgeRunId: string; roundKey: string; costUsd?: number | null; costStatus?: "known" | "unknown" };
+
+function writeJudgeFailure(io: RequestIO, code: string, message: string, claim?: ClaimDetail | UnavailableDetail): number {
   const result: Extract<ReviewJudgeRoundResult, { status: "failed" }> & { roundKey?: string; reason?: UnavailableReason; operationId?: string } = {
     ok: false, status: "failed", code, message, judgeRunId: null, costUsd: 0, costStatus: "known", ...claim,
   };
@@ -95,6 +96,13 @@ function verifiedJudgeResult(reply: JudgeReply, invocationId: string, roundKey: 
   }
 }
 
+/** A paid retry the connector answered from the run its operation ID settled: no receipt exists to check, so the run is the outcome. */
+function replayedPaidResult(reply: JudgeReply, invocationId: string, paid: boolean) {
+  if (!paid || reply.kind !== "judge" || reply.invocationId !== invocationId || reply.replayed !== true) return undefined;
+  const { result } = reply;
+  return result.status === "failed" || (result.status === "noop" && result.runStatus === "completed") ? result : undefined;
+}
+
 function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, paid: boolean): number | undefined {
   if (skip && reply.kind === "local-unavailable" && reply.reason === "invalid-request") {
     return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.");
@@ -102,7 +110,9 @@ function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: strin
   if (reply.kind !== "judge" || reply.invocationId !== invocationId) return undefined;
   const outcome = reply.result;
   if (outcome.status === "noop" && reply.receipt === undefined) {
-    const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey };
+    // A paid run still in progress may already have spent, so its own unknown cost stands.
+    const claim = skip ? undefined : { judgeRunId: outcome.judgeRunId, roundKey,
+      ...(paid ? { costUsd: outcome.costUsd, costStatus: outcome.costStatus } : {}) };
     return outcome.runStatus === "completed"
       ? writeJudgeFailure(io, "JUDGE_ALREADY_COMPLETED", `Round is already complete. ${outcome.message}`, claim)
       : writeJudgeFailure(io, "JUDGE_ALREADY_CLAIMED", `Round already has an active judge. ${outcome.message}`, claim);
@@ -169,7 +179,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
     if (reply.kind === "not-configured") {
       return writeJudgeFailure(io, reply.kind, "Review history is not configured");
     }
-    const result = verifiedJudgeResult(reply, invocationId, roundKey, skip, subscription);
+    const result = verifiedJudgeResult(reply, invocationId, roundKey, skip, subscription) ?? replayedPaidResult(reply, invocationId, !skip && !subscription);
     if (result !== undefined) {
       io.write(JSON.stringify(reply.kind === "judge" && reply.tier !== undefined ? { ...result, tier: reply.tier } : result));
       return result.status === "failed" ? 4 : 0;

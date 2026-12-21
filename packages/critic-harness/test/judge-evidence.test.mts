@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { acquireFileLineEvidence, collectEvidence, type EvidenceFinding } from "../src/judge-evidence.ts";
@@ -12,7 +14,7 @@ import { provisionReviewAdmission, ReviewAdmission } from "../src/review-admissi
 import { inspectReviewProcess, reviewProcessCensus } from "../src/review-admission/calibration-processes.ts";
 import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import { checkoutGit } from "../src/seat-checkout.ts";
-import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord } from "../src/seat-cli-process.ts";
+import { DRAIN_MS, runReviewPreparation, type SeatLaunchRecord, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { verifyEvidenceIndex, type EvidenceGit } from "../src/judge-evidence-checkout.ts";
 import { createCredentialDirectory, writeOwnerCredential } from "../src/credential-owner-files.ts";
 import { openSeatTransport, SeatRequestNotSent } from "../src/seat-transport.ts";
@@ -215,3 +217,44 @@ void test("paid judge evidence, a paid preparation and a paid transport launch c
     await runReviewPreparation(preparation, context.signal, start => Promise.resolve(start(ordinary)));
     assert.equal(readFileSync(output, "utf8"), "released", "Ordinary preparation did not write the released file");
   });
+
+const posixOnly = { skip: process.platform !== "darwin" && process.platform !== "linux" };
+
+void test("a paid preparation whose signal is already aborted records that no process started", posixOnly, async () => {
+  const launches: [number | undefined, string | null | undefined][] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => { launches.push([pid, birth]); }, { paid: true as const });
+  await assert.rejects(runReviewPreparation({ command: process.execPath, args: ["-e", ""], cwd: tmpdir(), limit: 16 },
+    AbortSignal.abort(), start => Promise.resolve(start(record))));
+  assert.deepEqual(launches, [[0, null]]);
+});
+
+void test("a paid seat transport launch leads its own session and commits its native birth before it reaches a stub endpoint", posixOnly, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paid-transport-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "");
+    request.resume();
+    request.on("end", () => { response.writeHead(200, { "content-type": "application/json" }); response.end('{"ok":true}'); });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+  const endpoint = new URL("/v1/chat/completions", base);
+  const route = { kind: "gateway" as const, baseUrl: base.href,
+    credentialHeaderFile: writeOwnerCredential(createCredentialDirectory(root), "gateway", endpoint, "fixture-only") };
+  const launches: { pid: number | undefined; birth: string | null | undefined; leader: boolean; inspected: string | undefined }[] = [];
+  const record = Object.assign((pid: number | undefined, birth?: string | null) => {
+    const row = pid ? inspectReviewProcess(pid) : undefined;
+    launches.push({ pid, birth, leader: row !== undefined && row.session === pid && row.group === pid, inspected: row?.birth });
+  }, { paid: true as const });
+  const gate = (start => Promise.resolve(start(record))) as SeatProcessGate;
+  const response = await openSeatTransport(route, endpoint, context.signal, gate, () => assert.fail("Unverified drain"), true)(
+    endpoint.href, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests, ["/v1/chat/completions"]);
+  assert.equal(launches.length, 1);
+  const [launch] = launches;
+  assert.ok(launch && typeof launch.pid === "number" && launch.pid > 0 && typeof launch.birth === "string" && launch.birth === launch.inspected &&
+    launch.leader, `expected one session-leader launch with its native birth, got ${JSON.stringify(launches)}`);
+});

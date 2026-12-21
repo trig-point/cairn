@@ -1,8 +1,9 @@
 import { ReviewAdmission, verifyJudgeCredentialHandoff, type ReviewAdmissionService } from "@cairn/critic-harness";
 import type { JudgeRoundBudget, JudgeTier } from "@cairn/critic-harness/judge-execution";
 import { subscriptionJudgeIdentity } from "@cairn/critic-harness/judge-identity-node";
-import type { LocalReviewJudgeTier } from "@cairn/contract/fleet";
-import type { ReviewJudgeRoundOptions } from "@cairn/review-store/judge-round";
+import type { LocalReviewJudgeRequest, LocalReviewJudgeTier } from "@cairn/contract/fleet";
+import type { JudgeHistoryCall, ReviewJudgeRoundOptions } from "@cairn/review-store/judge-round";
+import type { JudgeTerminalReceipt } from "@cairn/contract/judge-history";
 import { LocalJudgeRefusal } from "./local-review-judge.ts";
 
 type JudgeRoute = ReturnType<typeof verifyJudgeCredentialHandoff>;
@@ -32,6 +33,26 @@ export function createPaidJudge(stateRoot: string, service: ReviewAdmissionServi
           run({ signal: AbortSignal.any([admitted, supervised]), gate, unverifiedDrain, route }).finally(executionFinished)));
     },
   };
+}
+
+/**
+ * Runs one paid round for a request. A retry whose operation ID already claimed a run answers from that run and never
+ * claims or spends again; a fresh round reports its tier and the data host's terminal receipt.
+ */
+export async function runPaidJudgeRound(request: LocalReviewJudgeRequest, callHistory: JudgeHistoryCall,
+  options: ReviewJudgeRoundOptions & { callerNodeId: string; admitExecution: AdmitExecution }) {
+  const { readPaidJudgeReplay, runReviewJudgeRound } = await import("@cairn/review-store/judge-round");
+  const replay = await readPaidJudgeReplay(request.arguments, callHistory,
+    { callerNodeId: options.callerNodeId, invocationId: request.invocationId, ...(options.environment ? { environment: options.environment } : {}) });
+  if (replay !== undefined) {
+    return replay.result === undefined ? undefined : { result: replay.result, ...(replay.settled ? { replayed: true as const } : {}),
+      ...(replay.tier === undefined ? {} : { tier: paidJudgeTier(replay.tier) }) };
+  }
+  let receipt: JudgeTerminalReceipt | undefined;
+  let tier: JudgeTier | undefined;
+  const result = await runReviewJudgeRound(request.arguments, callHistory, { ...options, paidInvocationId: request.invocationId,
+    onTier: resolved => { tier = resolved; }, onTerminalReceipt: verified => { receipt = verified; } });
+  return { result, ...(receipt === undefined ? {} : { receipt }), ...(tier === undefined ? {} : { tier: paidJudgeTier(tier) }) };
 }
 
 export function paidJudgeTier(tier: JudgeTier): LocalReviewJudgeTier {

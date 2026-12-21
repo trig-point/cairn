@@ -47,7 +47,9 @@ const localJudgeTier = zod.strictObject({
 });
 const localJudgeReply = zod.discriminatedUnion("kind", [
   zod.strictObject({ kind: zod.literal("judge"), invocationId: idSchema, result: reviewJudgeRoundResult,
-    receipt: zod.union([subscriptionTerminalReceipt, judgeTerminalReceipt]).optional(), tier: localJudgeTier.optional() }),
+    receipt: zod.union([subscriptionTerminalReceipt, judgeTerminalReceipt]).optional(), tier: localJudgeTier.optional(),
+    /** Set when a paid retry is answered from the run its operation ID already settled, which has no terminal receipt to send. */
+    replayed: zod.literal(true).optional() }),
   zod.strictObject({ kind: zod.literal("judge-unavailable"), invocationId: idSchema, reason: zod.enum([
     "busy", "conflict", "control-unavailable", "deadline", "stopped", "runner-failed", "reply-too-large", "replay-capacity", "in-doubt",
     "round-too-large", "not-enrolled", "credential-unavailable",

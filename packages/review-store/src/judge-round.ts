@@ -54,6 +54,8 @@ interface JudgeRun {
   readonly message: string;
   readonly recordedAt?: unknown;
   readonly failureCode?: unknown;
+  readonly model?: unknown;
+  readonly effort?: unknown;
 }
 
 type Reply = { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -376,7 +378,10 @@ export async function runReviewJudgeRound(
   const ids = skipIds ?? (!skip && options.paidInvocationId !== undefined && options.callerNodeId !== undefined
     ? paidInvocationIds(options.callerNodeId, options.paidInvocationId, repoRoot) : undefined);
   const previous = ids === undefined ? undefined : runs.find((run) => run.judgeRunId === ids.judgeRunId);
-  if (previous !== undefined && !skip) return replayPaidRun(callHistory, roundKey, previous);
+  if (previous !== undefined && !skip) {
+    const replay = await replayPaidRun(callHistory, roundKey, previous, options.environment ?? process.env);
+    return replay.result ?? failed("JUDGE_CLAIM_IN_DOUBT", "The judge claim may have been recorded; retry later to read its state", previous.judgeRunId);
+  }
   if (previous === undefined) {
     const active = activeJudgeRun(runs);
     if (active !== undefined) return existingResult(callHistory, roundKey, active);
@@ -416,10 +421,49 @@ export async function runReviewJudgeRound(
   return finishGranted(run, execution);
 }
 
-/** A paid retry with its first invocation ID reads that run, never claiming or spending again. */
-function replayPaidRun(callHistory: JudgeHistoryCall, roundKey: string, run: JudgeRun): Promise<ReviewJudgeRoundResult> | ReviewJudgeRoundResult {
-  if (run.status !== "failed") return existingResult(callHistory, roundKey, run);
-  return failed(typeof run.failureCode === "string" ? run.failureCode : "JUDGE_RUN_FAILED", run.message, run.judgeRunId, run);
+/**
+ * What a paid invocation's own run says on a retry. Only a completed run, or a failure that kept its code, is settled;
+ * a failure without a code has no result, so the caller reports it as in doubt rather than inventing one.
+ */
+export type PaidJudgeReplay = Readonly<{ settled: boolean; result?: ReviewJudgeRoundResult; tier?: JudgeTier }>;
+
+const unobservedCost = { costUsd: 0, costStatus: "unknown", costUnavailable: "Original judge cost was never observed" } as const;
+
+/** The tier the registry names now, reported only when it is the model and effort the run recorded. */
+function recordedTier(run: JudgeRun, environment: NodeJS.ProcessEnv): { tier?: JudgeTier } {
+  try {
+    const tier = resolveJudgeTier(environment);
+    return tier.identity.model === run.model && tier.identity.effort === run.effort ? { tier } : {};
+  } catch { return {}; }
+}
+
+async function replayPaidRun(callHistory: JudgeHistoryCall, roundKey: string, run: JudgeRun, environment: NodeJS.ProcessEnv): Promise<PaidJudgeReplay> {
+  if (run.status === "claimed") {
+    return { settled: false, result: run.stale
+      ? failed("JUDGE_RUN_STALE", "This operation ID's judge run stopped without settling. Retry with a new operation ID to start a new spend.",
+        run.judgeRunId, unobservedCost)
+      : { ok: true, status: "noop", runStatus: "claimed", judgeRunId: run.judgeRunId, message: run.message, ...exposedCost(unobservedCost) } };
+  }
+  if (run.status === "failed") {
+    return typeof run.failureCode === "string"
+      ? { settled: true, result: failed(run.failureCode, run.message, run.judgeRunId, run), ...recordedTier(run, environment) } : { settled: false };
+  }
+  if (run.status !== "completed") return { settled: false };
+  const result = await existingResult(callHistory, roundKey, run);
+  return result.status === "noop" ? { settled: true, result, ...recordedTier(run, environment) } : { settled: false, result };
+}
+
+/** Reads the run this paid invocation already claimed; undefined when it claimed none, so a fresh round may run. */
+export async function readPaidJudgeReplay(rawInput: unknown, callHistory: JudgeHistoryCall,
+  options: Readonly<{ callerNodeId: string; invocationId: string; environment?: NodeJS.ProcessEnv }>): Promise<PaidJudgeReplay | undefined> {
+  const parsed = judgeRoundInput.safeParse(rawInput);
+  if (!parsed.success || parsed.data.skip === true) return undefined;
+  const { roundKey, repoRoot } = parsed.data;
+  const runs = await readJudgeRuns(callHistory, roundKey);
+  if (!runs.ok) return { settled: false, result: failed(runs.code, runs.message) };
+  const { judgeRunId } = paidInvocationIds(options.callerNodeId, options.invocationId, repoRoot);
+  const run = runs.runs.find(candidate => candidate.judgeRunId === judgeRunId);
+  return run === undefined ? undefined : replayPaidRun(callHistory, roundKey, run, options.environment ?? process.env);
 }
 
 /** A refused or failed admission is a named failure; only a round too large to plan is known to have spent nothing. */

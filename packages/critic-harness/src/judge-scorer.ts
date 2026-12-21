@@ -1,4 +1,4 @@
-import { resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
+import { checkJudgeRoute, resolveJudgeRoute, resolveJudgeTier, type JudgeTier } from "./judge-config.ts";
 import { budgetDifference, priceJudgeUsage, unitsToDollars, type JudgeUsage } from "./judge-pricing.ts";
 import { googleThinkingTokens, servedModelIdentity } from "./core/usage.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, type CredentialProviderRoute } from "./seat-transport.ts";
@@ -148,8 +148,7 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
   const { signal } = options;
   checkCancelled(signal);
   const { identity, requestModel, budgetUsd } = tier;
-  const route = options.route ?? resolveJudgeRoute(options.environment ?? process.env, tier);
-  if (route.kind !== tier.route) throw new SeatRouteUnavailable("Judge credential handoff does not match the judge tier");
+  const route = options.route === undefined ? resolveJudgeRoute(options.environment ?? process.env, tier) : checkJudgeRoute(options.route, tier);
   const request = openJudgeTransport(options, route);
   const personal = identity.pool === "dollars";
   const google = route.kind === "direct";

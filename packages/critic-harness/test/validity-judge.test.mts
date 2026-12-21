@@ -443,3 +443,15 @@ void test("a verified handoff route of another kind than the judge tier is refus
   assert.throws(() => resolveJudgeScorer({ environment: googleEnvironment(context, ""), signal: new AbortController().signal, route }),
     (error: unknown) => error instanceof SeatRouteUnavailable && /does not match the judge tier/u.test(error.message));
 });
+
+void test("an explicit gateway handoff must name the registry's gateway URL, as an environment route must", { skip: judgeScoringSkip }, context => {
+  const environment = judgeEnvironment(context, "gateway-budget");
+  const route = (baseUrl: string) => ({ kind: "gateway" as const, baseUrl, credentialHeaderFile: environment.CAIRN_REVIEW_GATEWAY_HEADER_FILE });
+  let opened = 0;
+  const openTransport = () => { opened++; return () => assert.fail("Unexpected judge request"); };
+  assert.throws(() => resolveJudgeScorer({ environment, signal: new AbortController().signal, route: route(gatewayBase.replace("4141", "4142")), openTransport }),
+    (error: unknown) => error instanceof SeatRouteUnavailable && /does not match the configured route/u.test(error.message));
+  assert.equal(opened, 0, "a handoff to another gateway opened a transport");
+  resolveJudgeScorer({ environment, signal: new AbortController().signal, route: route(gatewayBase), openTransport });
+  assert.equal(opened, 1, "the registry's own gateway was refused");
+});
