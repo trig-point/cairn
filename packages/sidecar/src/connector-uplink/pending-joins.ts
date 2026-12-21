@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { formatJoinComparisonValue, type ConnectorJoinFrame, type JoinCloseName, type JoinOs, type JoinAdmissionPhase } from "@cairn/contract/fleet";
+import { formatJoinComparisonValue, memberAdmissionRefusal, type ConnectorJoinFrame, type JoinCloseName, type JoinOs, type JoinAdmissionPhase } from "@cairn/contract/fleet";
 import type { MachineAdmission, MachineCredentialVerifier } from "./registry.ts";
 import type { FenceReadinessTimer } from "./fence-readiness.ts";
-import type { FleetJoinResultMessage } from "@cairn/contract";
+import type { FleetJoinAnswerMessage, FleetJoinResultMessage } from "@cairn/contract";
 
 export interface PendingJoinRequest {
   readonly requestId: string;
@@ -30,16 +30,18 @@ const systemJoinClock: JoinClock = {
     return () => clearTimeout(handle);
   },
 };
+type JoinAssignment = Pick<FleetJoinAnswerMessage, "role" | "crew">;
 type Entry = {
   request: PendingJoinRequest;
   lastAcceptedDialAt: number;
   state: "waiting" | "approved" | "denied" | "queued" | "claimed";
   phase?: JoinAdmissionPhase;
+  assignment?: JoinAssignment;
 };
 export type JoinAdmissionResult =
   | Readonly<{ status: "admitted" }>
   | Readonly<{ status: "failed"; reason: NonNullable<FleetJoinResultMessage["reason"]>; refusal?: NonNullable<FleetJoinResultMessage["refusal"]> }>;
-export type JoinAdmitter = (request: PendingJoinRequest, secret: string, onPhase?: (phase: JoinAdmissionPhase) => void,
+export type JoinAdmitter = (request: PendingJoinRequest & JoinAssignment, secret: string, onPhase?: (phase: JoinAdmissionPhase) => void,
   onCompletionRecorded?: () => void) => Promise<JoinAdmissionResult>;
 type FinalJoinResult = JoinAdmissionResult | Readonly<{ status: "incomplete"; reason: "Host setup unconfirmed" }>;
 export type JoinSubmission =
@@ -97,7 +99,7 @@ export class PendingJoinStore implements PendingJoinSource {
     return () => { this.resultListeners.delete(listener); };
   }
 
-  public answer(requestId: string, decision: "approve" | "deny", current: () => boolean = () => true): Promise<JoinAnswer> {
+  public answer(requestId: string, decision: "approve" | "deny", current: () => boolean = () => true, { role = "member", crew }: JoinAssignment = {}): Promise<JoinAnswer> {
     return this.mutate(() => {
       if (!current() || !this.available()) return { status: "failed", reason: "Host unavailable" };
       const found = [...this.entries].find(([, entry]) => entry.request.requestId === requestId);
@@ -111,8 +113,13 @@ export class PendingJoinStore implements PendingJoinSource {
       if (this.resolve(hash).kind !== "unknown" || decision === "approve" && this.admitter === undefined) {
         return { status: "failed", reason: "Host unavailable" };
       }
+      if (decision === "approve") {
+        const reason = memberAdmissionRefusal({ role, crew });
+        if (reason !== undefined) return { status: "failed", reason };
+        entry.assignment = { role, ...(crew === undefined ? {} : { crew }) };
+        entry.phase = "approved";
+      }
       entry.state = decision === "approve" ? "approved" : "denied";
-      if (decision === "approve") entry.phase = "approved";
       this.record(decision === "approve" ? "approved" : "denied", entry.request);
       return { status: decision === "approve" ? "approved" : "denied" };
     });
@@ -136,7 +143,7 @@ export class PendingJoinStore implements PendingJoinSource {
           if (entry.state !== "queued" || this.resolve(hash).kind !== "unknown") return "Host unavailable" as const;
           entry.state = "claimed";
           this.runningRequestId = requestId;
-          return { hash, request: entry.request };
+          return { hash, request: { ...entry.request, ...entry.assignment } };
         });
         if (typeof claim !== "string") claimed = claim;
         // Reload publishes through this store, so admission must run after the mutation queue releases.
@@ -150,7 +157,8 @@ export class PendingJoinStore implements PendingJoinSource {
       finally { this.runningRequestId = undefined; }
       await this.mutate(() => {
         // Publication precedes live reload effects and the record that revoke needs.
-        if (result.status === "failed" && claimed !== undefined) {
+        // A credential conflict refuses the binding before publication.
+        if (result.status === "failed" && result.refusal !== "Member credential conflict" && claimed !== undefined) {
           const admission = this.resolve(claimed.hash);
           if (admission.kind === "admitted" && admission.nodeId === claimed.request.nodeId) {
             result = completionRecorded && result.refusal === undefined

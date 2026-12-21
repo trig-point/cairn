@@ -2245,13 +2245,15 @@ void test("join answers and results validate public handles and fixed outcomes",
     direction: "client-to-server", fields: {
       type: { kind: "literal", value: "fleet.join.answer" }, requestId: { kind: "string", minLength: 1 },
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" }, decision: { kind: "enum", values: ["approve", "deny"] },
+      role: { kind: "enum", values: ["member", "director", "orchestrator"], optional: true },
+      crew: { kind: "string", minLength: 1, pattern: "\\S", optional: true },
     },
   });
   assert.deepEqual(wireMessageTable["fleet.join.result"], {
     direction: "server-to-client", fields: {
       type: { kind: "literal", value: "fleet.join.result" }, requestId: { kind: "string", minLength: 1, optional: true },
       joinRequestId: { kind: "string", pattern: "^[0-9a-f]{32}$" }, status: { kind: "enum", values: ["approved", "denied", "admitted", "incomplete", "failed"] },
-      reason: { kind: "enum", values: ["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Invalid admission request"], optional: true },
+      reason: { kind: "enum", values: ["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Only members can join", "Members cannot have a crew", "Invalid admission request"], optional: true },
       refusal: { kind: "enum", optional: true, values: ["Unsafe protected path", "Protected ancestor unreadable", "Unsafe protected ancestor", "Protected directory unreadable", "Unsafe protected directory", "Protected file unreadable", "Unsafe protected file",
         "Protected file changed", "Protected read failed", "Invalid protected JSON", "Invalid host config", "Host config missing", "Install record changed", "Host service unavailable", "Host registry unavailable",
         "Host registry rejected admission", "Host install or admission busy", "Host repair required", "Member credential conflict", "Member credential missing", "Node already in use",
@@ -2260,7 +2262,11 @@ void test("join answers and results validate public handles and fixed outcomes",
   });
   const answer = { type: "fleet.join.answer", requestId: "answer-1", joinRequestId: "a".repeat(32), decision: "approve" };
   for (const decision of ["approve", "deny"]) assert.equal(clientMessageSchema.safeParse({ ...answer, decision }).success, true);
-  for (const change of [{ joinRequestId: undefined }, { joinRequestId: "bad" }, { decision: "admit" }]) assert.equal(clientMessageSchema.safeParse({ ...answer, ...change }).success, false);
+  const assignedAnswer = { ...answer, role: "director", crew: "crew-a" };
+  assert.deepEqual(clientMessageSchema.parse(assignedAnswer), assignedAnswer);
+  for (const change of [{ joinRequestId: undefined }, { joinRequestId: "bad" }, { decision: "admit" }, { role: "host" }, { crew: " " }]) {
+    assert.equal(clientMessageSchema.safeParse({ ...answer, ...change }).success, false);
+  }
   const response = { type: "fleet.join.result", joinRequestId: answer.joinRequestId };
   for (const [status, accepted] of [["approved", true], ["denied", true], ["admitted", true], ["incomplete", true], ["failed", true], ["repaired", false]])
     assert.equal(serverMessageSchema.safeParse({ ...response, status }).success, accepted);
@@ -2280,6 +2286,9 @@ void test("join frames, close outcomes and comparison values are a separate brow
   const frame = { type: "connector.join", protocolVersion: 29, nodeId: "node-a", machineName: "Machine A", os: "darwin" };
   assert.equal(validInstallerNodeId(frame.nodeId), true);
   assert.deepEqual(connectorJoinSchema.parse(frame), frame);
+  for (const assignment of [{ role: "member" }, { crew: "crew-a" }]) {
+    assert.equal(connectorJoinSchema.safeParse({ ...frame, ...assignment }).success, false);
+  }
   assert.equal(connectorJoinSchema.safeParse({ ...frame, machineName: "a".repeat(65) }).success, false);
   assert.throws(() => parseConnectorFrame(JSON.stringify(frame)));
   assert.throws(() => parseSidecarFrame(JSON.stringify(frame)));
