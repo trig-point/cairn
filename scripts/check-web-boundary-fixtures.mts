@@ -176,12 +176,12 @@ function dependencyProofs(boundaryInventory: BoundaryInventory): DependencyProof
     {
       fixturePath: join(fixtureRoot, "sidecar-import.ts"),
       ruleName: "no-web-sidecar-imports",
-      expectedRuleHits: 1,
+      expectedRuleHits: 2,
     },
     {
       fixturePath: join(fixtureRoot, "sidecar-relative-import.ts"),
       ruleName: "no-web-sidecar-imports",
-      expectedRuleHits: 1,
+      expectedRuleHits: 2,
     },
     {
       fixturePath: join(fixtureRoot, "cross-package-source-import.ts"),

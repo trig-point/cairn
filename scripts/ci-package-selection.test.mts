@@ -30,7 +30,7 @@ void test("each package belongs to exactly one build-test job", () => {
   const docs = selectionOutputs(["docs/setup.md"], selectPackages(["docs/setup.md"], packages));
   assert.equal(docs.cli_reason, "docs-only");
   assert.equal(docs.sidecar_reason, "docs-only");
-  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
+  const owners = { cli: ["cli"], sidecar: ["sidecar"], rest: ["agent-environment", "connector", "contract", "core", "corpus-core", "critic-harness", "fleet-settings", "herdr-client", "host-service", "journeys", "knowledge-model", "mcp", "model-relay", "movement", "notify", "readiness", "review-store", "web"] };
   const real = readPackages(process.cwd()).map((entry) => entry.name).sort();
   assert.deepEqual(Object.values(owners).flat().map((name) => `@cairn/${name}`).sort(), real);
   for (const [job, names] of Object.entries(owners)) {
@@ -65,6 +65,14 @@ for (const path of [
     assert.equal(selectionOutputs(paths, selectPackages(paths, packages)).windows, "true");
   });
 }
+
+void test("a knowledge model source or test change alone selects Windows CI", () => {
+  const selected = ["packages/knowledge-model/src/store.ts", "packages/knowledge-model/test/identity.test.mts"].map(path => {
+    const paths = [path];
+    return selectionOutputs(paths, selectPackages(paths, packages)).windows;
+  });
+  assert.deepEqual(selected, ["true", "true"]);
+});
 
 void test("a diff that touches only a CLI file with a Windows branch skips Windows CI", () => {
   const paths = ["packages/cli/src/release-link.ts"];

@@ -1,0 +1,93 @@
+## ADDED Requirements
+
+### Requirement: An unknown subject is placed by asking, not by guessing
+When a subject under discussion resolves to no known topic, the system SHALL ask the operator to confirm what
+is being discussed, offering the closest existing topics as candidates, and SHALL create the topic
+only on his answer.
+
+Nothing may register a topic without this confirmation. The operator's own examples of what he wants to learn
+(refrigerator repair, mechanical engineering, going deeper on data science) are by definition subjects
+nobody seeded in advance, so a store that can only act on a pre-registered list is inert exactly where
+he wants it.
+
+#### Scenario: A new subject comes up
+- **WHEN** the subject under discussion resolves to no known topic
+- **THEN** the operator is asked to confirm the subject, with the nearest existing topics offered as candidates
+- **AND** a topic is created only after he answers
+
+#### Scenario: It was an existing topic under a new name
+- **WHEN** the operator confirms that the subject is one of the offered candidates
+- **THEN** the surface form is recorded as another name for that existing topic
+- **AND** no new topic is created
+
+#### Scenario: Placement declined
+- **WHEN** the operator declines to place the subject
+- **THEN** no topic is created, no observation is appended, and the exchange proceeds under `NO_DATA`
+
+### Requirement: A newly placed topic is measured by a short quiz, not assumed
+On creating a topic, the system SHALL ask a small number of questions to establish a starting level,
+and MUST NOT assume a level from the fact that the subject came up.
+
+The bounded form matters: the operator will sit for a real assessment when entering a genuinely new subject,
+and will accept a few questions mid-explanation, but not a full quiz on anything he already has a
+baseline for.
+
+#### Scenario: Entering a genuinely new subject
+- **WHEN** a topic is created for a subject the operator says he is starting on
+- **THEN** an assessment is offered, and its confirmed answers are written back as observations
+
+#### Scenario: Mid-explanation placement
+- **WHEN** a topic is created while an explanation is already in progress
+- **THEN** at most a small stated number of questions are asked
+- **AND** the ceiling is not exceeded even if the level remains unresolved
+
+#### Scenario: Quiz declined
+- **WHEN** the operator declines the questions
+- **THEN** the topic exists at `NO_DATA` and this is not recorded as a low level
+- **AND** no observation is appended
+
+### Requirement: Placement questions are written back as observations
+Placement writes through the live path, so an observation is appended only after the operator
+confirms it, as the observation-recording contract requires ("Live observations require the
+operator's confirmation"). Every placement answer the operator confirms MUST append one observation
+with source kind `live` for the resolved subject. A recognition item's answer records the
+`answered-question` event; an actual elaboration on a generative item records `prompted-elaboration`.
+An explicit "I do not know" on either item type MUST be recorded as `answered-question` at `new`, a
+measured level and not absence of data.
+
+A declined placement or quiz, and a proposed observation the operator does not confirm, MUST append
+nothing. A topic with no confirmed placement answer, no other eligible measurement (such as an
+attestation) and no inherited level stays `NO_DATA`.
+
+The first confirmed placement floor on an uncalibrated topic, including `new`, is the topic's
+calibration exit, a demonstrated quiz floor. The calibration control MUST transition to `calibrated`
+before that observation is appended, so it and every later placement answer are stamped
+post-calibration. A topic that is already calibrated makes no second exit.
+
+#### Scenario: A recognition answer
+- **WHEN** the operator answers a recognition placement item and confirms the proposed observation
+- **THEN** an observation with source `live` and event `answered-question` is appended for the resolved
+  subject
+
+#### Scenario: A generative answer
+- **WHEN** the operator gives an actual elaboration on a generative placement item and confirms the
+  proposed observation
+- **THEN** an observation with source `live` and event `prompted-elaboration` is appended
+
+#### Scenario: Answer of "I do not know"
+- **WHEN** the answer given on either item type is an explicit "I do not know" and the operator
+  confirms the proposed observation
+- **THEN** an observation with source `live` and event `answered-question` records `new`
+- **AND** the subject reads a measured `new`, not `NO_DATA`, when no higher eligible floor is recorded
+- **AND** an earlier higher eligible floor still stands, because floors never fall
+
+#### Scenario: An answer the operator does not confirm
+- **WHEN** the operator answers a placement item but does not confirm the proposed observation
+- **THEN** no observation is appended for that answer
+
+#### Scenario: The first confirmed answer exits calibration
+- **WHEN** the operator confirms the first placement answer on an uncalibrated topic
+- **THEN** the topic's calibration control transitions to `calibrated` before the observation is
+  appended
+- **AND** the observation carries `calibrationEra: false` and the topic reads a measured level, not
+  `NO_DATA`

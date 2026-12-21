@@ -15,14 +15,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
-import { archiveName } from "./archive-names.mts";
+import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { isWorkflowBuild, KEEP_NEWEST } from "./build-archive.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
 import { agentProblems, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
-const REPOSITORY = "trig-point/cairn";
 const STAGE_ROOT_WIN = (process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work").replace(/[\\/]+$/u, "");
 const STAGE_ROOT_POSIX = STAGE_ROOT_WIN.replace(/\\/gu, "/");
 const STAGE_ROOT_SFTP = STAGE_ROOT_POSIX.startsWith("/") ? STAGE_ROOT_POSIX : `/${STAGE_ROOT_POSIX}`;
