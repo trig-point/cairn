@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { isolatedLocalAppData, isolatedWindowsVariables } from "./test-process-guard.mts";
+import { isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -79,4 +79,19 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(run.stderr, /Cairn test guard/u);
   assert.equal(run.stdout.trim().split(delimiter)[0] === run.directory, process.platform === "win32");
+});
+
+void test("CAI-6384: on Windows a test run's HOME and XDG_STATE_HOME are under the guard folder, whether or not HOME was set", () => {
+  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
+  const home = join(guardDirectory, "home");
+  const state = join(home, ".local", "state");
+  for (const inherited of [{ HOME: "C:\\Users\\runner", XDG_STATE_HOME: "C:\\Users\\runner\\.local\\state" }, {}]) {
+    const environment: NodeJS.ProcessEnv = { ...inherited, LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local" };
+    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, state]);
+    assert.deepEqual(environment, { HOME: home, XDG_STATE_HOME: state, LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local" }, `inherited ${JSON.stringify(inherited)}`);
+  }
+  const posix: NodeJS.ProcessEnv = { HOME: "/home/runner" };
+  assert.deepEqual(isolateWindowsHome("darwin", "/tmp/cairn-test-guard-x", posix), []);
+  assert.deepEqual(posix, { HOME: "/home/runner" });
+  if (process.platform === "win32") assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
 });

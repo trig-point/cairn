@@ -3,8 +3,8 @@
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
- * it gives the run its own LOCALAPPDATA, keeps an inherited PowerShell module cache path (else uses the one under the
- * original LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures.
+ * it gives the run its own LOCALAPPDATA, HOME and XDG_STATE_HOME, keeps an inherited PowerShell module cache path (else
+ * uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,11 +82,25 @@ function installGuard(): { directory: string; created: boolean } {
     if (process.env["LOCALAPPDATA"] !== undefined) process.env["PLAYWRIGHT_BROWSERS_PATH"] ??= join(process.env["LOCALAPPDATA"], "ms-playwright");
     Object.assign(process.env, variables);
   }
+  for (const folder of isolateWindowsHome(process.platform, directory, process.env)) mkdirSync(folder, { recursive: true });
   return { directory, created: true };
 }
 /** Windows keeps the install receipt under LOCALAPPDATA, so a test run gets its own and never the machine's (CAI-3789). */
 export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: string): string | undefined {
   return platform === "win32" ? join(guardDirectory, "AppData", "Local") : undefined;
+}
+
+/**
+ * On Windows, points HOME and XDG_STATE_HOME into the guard folder, replacing any inherited HOME, and returns the folders to
+ * create. Cairn resolves its state folder from them, so a test never writes into the machine's, and code that needs HOME
+ * works on runners that leave it unset (CAI-6384).
+ */
+export function isolateWindowsHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
+  if (platform !== "win32") return [];
+  const home = join(guardDirectory, "home");
+  environment["HOME"] = home;
+  environment["XDG_STATE_HOME"] = join(home, ".local", "state");
+  return [home, environment["XDG_STATE_HOME"]];
 }
 
 const MODULE_CACHE_FILE = "ModuleAnalysisCache";
