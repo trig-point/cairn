@@ -14,15 +14,15 @@ import {isCalibrationExitWitness, type ObservationState} from "./observation-sto
 import {compareSubjectLevels, isSubjectLevel, type SubjectLevel} from "./subject-level.ts";
 import {ContractValidationError, validationIssue} from "./validation.ts";
 
-/** Raise this whenever a change to the fold can change what an existing log reads as. */
+/** Raise this whenever a fold change can alter how an existing log reads. */
 export const ESTIMATE_FOLD_VERSION = 1;
 
-/** The inclusive floor every consumer means by low confidence. */
+/** Inclusive: a score equal to the floor meets it. Every consumer's "low confidence" means below it. */
 export const CONFIDENCE_FLOOR = 0.5;
 
 export const CONFLICT_PENALTY = 0.25;
 
-/** The confidence that one observation of each stamped reliability weight supports. */
+/** Confidence supported by one observation at each stamped reliability weight. */
 export const RELIABILITY_CONFIDENCE = Object.freeze({
   1: 0.25,
   2: 0.5,
@@ -130,7 +130,7 @@ type GatedObservations =
   | {readonly blocked: SubjectNoDataReason}
   | {readonly blocked: null; readonly eligible: readonly Observation[]};
 
-/** Eligible means of this topic, on the follow axis, post-calibration and not tombstoned. */
+/** Eligible means: of this topic, on the follow axis, post-calibration, and not tombstoned. */
 function gateObservations(logs: KnowledgeLogs, subject: ObservationSubject): GatedObservations {
   const {topics, terms, memberships} = logs.identityState;
   if (!topics.has(subject.topicId)) {
@@ -226,7 +226,7 @@ function higher(first: Support | null, second: Support | null): Support | null {
   return compareSubjectLevels(first.level, second.level) >= 0 ? first : second;
 }
 
-/** Ends a hold once the topic has fallen below the term, or has moved up again after meeting it. */
+/** Ends a hold once the topic drops below the term or moves up after meeting it. */
 function settleHold(topic: Support | null, term: Track, hold: TermHold | null): TermHold | null {
   const held = higher(term.floor, hold);
   if (hold === null || held === null || topic === null) return null;

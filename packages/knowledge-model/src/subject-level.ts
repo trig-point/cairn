@@ -3,7 +3,7 @@ interface SubjectLevelBand {
   readonly description: string;
 }
 
-/** The one subject level scale; every order comparison and every plain meaning comes from here. */
+/** The sole subject level scale; all order comparisons and plain meanings come from here. */
 export const SUBJECT_LEVEL_SCALE = Object.freeze({
   new: Object.freeze({rank: 0, description: "never encountered"}),
   encountered: Object.freeze({rank: 1, description: "met it, has not landed"}),
@@ -20,7 +20,7 @@ export function isSubjectLevel(value: unknown): value is SubjectLevel {
   return typeof value === "string" && Object.hasOwn(SUBJECT_LEVEL_SCALE, value);
 }
 
-/** Negative when `left` is the lower band, zero when they are the same band. */
+/** Negative when `left` is lower, zero when both are the same band. */
 export function compareSubjectLevels(left: SubjectLevel, right: SubjectLevel): number {
   return SUBJECT_LEVEL_SCALE[left].rank - SUBJECT_LEVEL_SCALE[right].rank;
 }
