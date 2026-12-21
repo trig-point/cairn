@@ -33,6 +33,22 @@ void test("CI layout accepts only the two supported ci-result conditions", () =>
     assert.throws(() => checkCiLayout(withCondition(job, condition)), /must run after failures and cancellations/u, `${job}: ${condition}`);
   }
 });
+void test("CI layout accepts a shard in the Windows group only when the Windows job has a shard matrix", () => {
+  const source = readFileSync(".github/workflows/ci.yml", "utf8");
+  const variant = (group: string, shards?: unknown) => {
+    const workflow = parse(source) as { jobs: Record<string, { concurrency: { group: string }; strategy?: unknown }> };
+    workflow.jobs.windows!.concurrency.group = group;
+    if (shards === undefined) delete workflow.jobs.windows!.strategy;
+    else workflow.jobs.windows!.strategy = { "fail-fast": false, matrix: { shard: shards } };
+    return stringify(workflow);
+  };
+  const plain = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
+  const sharded = `${plain}-${"${{ matrix.shard }}"}`;
+  assert.doesNotThrow(() => checkCiLayout(variant(sharded, [1, 2, 3])));
+  for (const [group, shards] of [[plain, [1, 2, 3]], [sharded, undefined], [sharded, []], ["ci-windows-${{ matrix.shard }}", [1, 2]]] as const) {
+    assert.throws(() => checkCiLayout(variant(group, shards)), /Windows concurrency must queue each PR or push separately/u, `${group} ${JSON.stringify(shards)}`);
+  }
+});
 void test("guardrails workflow uses the base runner without event filters", () => {
   const source = readFileSync(".github/workflows/guardrails.yml", "utf8");
   checkGuardrailsLayout(source);

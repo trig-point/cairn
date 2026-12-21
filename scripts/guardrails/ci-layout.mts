@@ -62,7 +62,17 @@ export function checkTestTimeouts(source: string, targetsSource: string): void {
   }
 }
 
-type WorkflowJob = { needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean } };
+type WorkflowJob = { needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
+
+const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
+
+/** A sharded Windows job needs the shard in its group, or its shards would queue behind each other. */
+function windowsConcurrencyAccepted(job: WorkflowJob | undefined): boolean {
+  const shards = job?.strategy?.matrix?.shard;
+  const sharded = Array.isArray(shards) && shards.length > 0;
+  const expected = sharded ? `${windowsGroup}-${"${{ matrix.shard }}"}` : windowsGroup;
+  return job?.concurrency?.group === expected && job.concurrency["cancel-in-progress"] === false;
+}
 
 function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets): void {
   const target = targets.prMinutes.coverage, setup = targets.setupMinutes.coverage;
@@ -94,8 +104,7 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   }
   if (workflow.concurrency["cancel-in-progress"] !== "${{ github.event_name == 'pull_request' }}") throw new Error("Main runs must not cancel each other");
   if (workflow.concurrency.group !== "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}") throw new Error("Main concurrency groups must include github.sha");
-  const windowsConcurrency = workflow.jobs.windows?.concurrency;
-  if (windowsConcurrency?.group !== "ci-windows-${{ github.event.pull_request.number || github.sha }}" || windowsConcurrency["cancel-in-progress"] !== false) throw new Error("Windows concurrency must queue each PR or push separately");
+  if (!windowsConcurrencyAccepted(workflow.jobs.windows)) throw new Error("Windows concurrency must queue each PR or push separately");
   if (!Array.isArray(workflow.on.pull_request.types) || !workflow.on.pull_request.types.includes("ready_for_review")) throw new Error("Ready PRs must start CI");
   if (workflow.on.pull_request.types.some((event: unknown) => event === "labeled" || event === "unlabeled")) throw new Error("Label events must not rerun heavy CI");
   if ("paths-ignore" in workflow.on.pull_request) throw new Error("Docs-only PRs must produce a result");

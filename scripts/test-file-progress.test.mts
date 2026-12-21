@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
-import { summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
+import { recordEmptyShard, summarizeTestFileProgress, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
 
 const reporter = resolve("scripts/test-file-progress.mts");
 const reporterArguments = [
@@ -127,6 +127,27 @@ void test("a completed record with every file passed still reads as passed with 
 });
 
 
+
+void test("a shard that held none of a package's files passes the report, unlike a run that started nothing", () => {
+  const directory = mkdtempSync(join(tmpdir(), "test-file-progress-empty-shard-"));
+  try {
+    assert.equal(recordEmptyShard(directory, "@cairn/fixture", "2/6"), undefined);
+    assert.deepEqual(readOnlyProgress(directory), { package: "@cairn/fixture", complete: true, started: 0, unfinishedOrFailed: [], emptyShard: "2/6" });
+    assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), { exitCode: 0, text: "Every started package test file passed (1 test runs).\n" });
+    const records = join(directory, TEST_FILE_PROGRESS_DIRECTORY);
+    const [record] = readdirSync(records);
+    writeFileSync(join(records, record!), JSON.stringify({ package: "@cairn/fixture", complete: true, started: 0, unfinishedOrFailed: [] }));
+    assert.deepEqual(summarizeTestFileProgress(directory, ["@cairn/fixture"]), {
+      exitCode: 1, text: `Test file progress is incomplete:\n@cairn/fixture ran the progress reporter but started no test files (${record!})\n`,
+    });
+    writeFileSync(join(records, record!), JSON.stringify({ package: "@cairn/fixture", complete: true, started: 1, unfinishedOrFailed: [], emptyShard: "2/6" }));
+    const malformed = summarizeTestFileProgress(directory, ["@cairn/fixture"]);
+    assert.equal(malformed.exitCode, 1);
+    assert.match(malformed.text, new RegExp(`malformed progress record ${record!}`, "u"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 void test("a selected package fails the report even when no record directory exists", () => {
   const directory = mkdtempSync(join(tmpdir(), "test-file-progress-none-expected-"));

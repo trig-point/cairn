@@ -2,8 +2,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
+import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
+import { recordEmptyShard } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -80,7 +82,14 @@ function main(): void {
     process.stdout.write("All package test files are reserved for nightly.\n");
     return;
   }
-  process.exitCode = runBatch(options, selected, "node-test.lcov");
+  const shard = readTestShard();
+  const sharded = shard === undefined ? selected : selectShardFiles(selected, shard);
+  if (shard !== undefined && sharded.length === 0) {
+    process.stdout.write(`${emptyShardLine(shard)}\n`);
+    process.stdout.write(recordEmptyShard(process.env.RUNNER_TEMP, process.env.npm_package_name ?? basename(process.cwd()), formatTestShard(shard)) ?? "");
+    return;
+  }
+  process.exitCode = runBatch(options, sharded, "node-test.lcov");
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();

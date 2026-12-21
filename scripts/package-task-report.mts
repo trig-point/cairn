@@ -3,15 +3,16 @@ import { spawn } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { touchedNightlyPackageLaunches } from "./ci-nightly-selection.mts";
+import { reportsEmptyShard } from "./ci-test-shard.mts";
 import { TOUCHED_NIGHTLY_PROGRESS_SCOPE } from "./test-file-progress.mts";
 import { isMainModule } from "./main-module.mts";
 
 /**
- * Runs packages with individual ceilings (--task) or one shared budget (--touched-nightly-only) and
+ * Runs packages with individual ceilings (--task, optionally also under one shared budget) or one shared budget (--touched-nightly-only) and
  * writes a per-package results table. CI's Windows job uses it so a hung suite costs one row
  * instead of the whole report (CAI-1982).
  *
- *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--exclude <package>]... [--allow-empty]
+ *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--budget-minutes 20] [--exclude <package>]... [--allow-empty]
  *   node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
  *
  * Exits 1 when a package fails, times out, misses the shared deadline, or counts no tests in test mode.
@@ -20,7 +21,7 @@ import { isMainModule } from "./main-module.mts";
 
 /** A count the output never printed stays undefined rather than reading as zero. */
 export type TestCounts = Readonly<{ tests: number; pass: number | undefined; fail: number | undefined; cancelled: number | undefined; skipped: number | undefined }>;
-export type PackageOutcome = "passed" | "failed" | "timed out" | "no tests" | "not started";
+export type PackageOutcome = "passed" | "empty shard" | "failed" | "timed out" | "no tests" | "not started";
 export type PackageResult = Readonly<{
   packageName: string;
   outcome: PackageOutcome;
@@ -95,6 +96,7 @@ export function parseTestCounts(output: string): TestCounts | undefined {
 function outcomeOf(run: RunOutput, counts: TestCounts | undefined, requireTests: boolean): PackageOutcome {
   if (run.timedOut) return "timed out";
   if (run.exitCode !== 0) return "failed";
+  if (reportsEmptyShard(run.output)) return "empty shard";
   // An exit 0 that ran nothing (a glob that matched no files, a script that skipped its runner) is not a pass.
   if (requireTests && (counts === undefined || counts.tests === 0)) return "no tests";
   return "passed";
@@ -139,8 +141,12 @@ export function renderRow(result: PackageResult): string {
   return `| ${result.packageName} | ${outcome} | ${cell(counts?.tests)} | ${cell(counts?.pass)} | ${cell(counts?.fail)} | ${cell(counts?.cancelled)} | ${cell(counts?.skipped)} | ${String(result.seconds)} |\n`;
 }
 
+function succeeded(result: PackageResult): boolean {
+  return result.outcome === "passed" || result.outcome === "empty shard";
+}
+
 export function renderClosing(results: readonly PackageResult[]): string {
-  const passed = results.filter((result) => result.outcome === "passed").length;
+  const passed = results.filter(succeeded).length;
   return `\n${String(passed)} of ${String(results.length)} passed.\n`;
 }
 
@@ -225,7 +231,8 @@ function timerCeiling(milliseconds: number): Ceiling {
   };
 }
 
-type Timing = Readonly<{ budgetMinutes: number } | { ceilingMinutes: number }>;
+/** A shared budget bounds the whole run, so a package cut off by it still gets a row before the step's own timeout. */
+type Timing = Readonly<{ budgetMinutes: number } | { ceilingMinutes: number; budgetMinutes?: number | undefined }>;
 
 type ReportOptions = RunOptions & Readonly<{
   ceilingFactory?: (milliseconds: number) => Ceiling;
@@ -239,20 +246,20 @@ export async function reportPackages(launches: ReadonlyMap<string, Launch>, task
   const ceilingFactory = options.ceilingFactory ?? timerCeiling;
   const launch = options.launch ?? runLaunch;
   const write = options.write ?? ((text: string) => { process.stdout.write(text); });
-  const shared = "budgetMinutes" in timing;
-  const minutes = shared ? timing.budgetMinutes : timing.ceilingMinutes;
-  const milliseconds = minutes * 60_000;
-  const deadline = shared ? clock() + milliseconds : undefined;
-  const budgetLabel = `shared ${String(minutes)}-minute budget`;
+  const ceiling = "ceilingMinutes" in timing ? timing.ceilingMinutes * 60_000 : undefined;
+  const budgetMinutes = timing.budgetMinutes;
+  const deadline = budgetMinutes === undefined ? undefined : clock() + budgetMinutes * 60_000;
+  const budgetLabel = `shared ${String(budgetMinutes)}-minute budget`;
   const runPackage: RunPackage = async (packageName, started) => {
-    const remaining = deadline === undefined ? milliseconds : deadline - started;
-    if (remaining <= 0) {
+    const left = deadline === undefined ? undefined : deadline - started;
+    if (left !== undefined && left <= 0) {
       write(`${packageName} ${task}: not started (${budgetLabel} expired)\n`);
       return undefined;
     }
+    const budgetBinds = left !== undefined && (ceiling === undefined || left < ceiling);
     write(`::group::${packageName} ${task}\n`);
-    const run = await launch(launches.get(packageName)!, ceilingFactory(remaining), write);
-    const timeout = shared ? `timed out at the ${budgetLabel}` : `timed out after ${String(minutes)} minutes`;
+    const run = await launch(launches.get(packageName)!, ceilingFactory(budgetBinds ? left : ceiling!), write);
+    const timeout = budgetBinds ? `timed out at the ${budgetLabel}` : `timed out after ${String(ceiling! / 60_000)} minutes`;
     const status = run.timedOut ? timeout : `exit ${String(run.exitCode)}`;
     write(`::endgroup::\n${packageName} ${task}: ${status}\n`);
     return run;
@@ -260,12 +267,12 @@ export async function reportPackages(launches: ReadonlyMap<string, Launch>, task
   const results = await runPackages([...launches.keys()], runPackage, { ...options, clock });
   write(`\n${renderHeader(task)}${results.map(renderRow).join("")}${renderClosing(results)}`);
   if (options.finish) await options.finish(renderClosing(results));
-  return results.every((result) => result.outcome === "passed") ? 0 : 1;
+  return results.every(succeeded) ? 0 : 1;
 }
 
 type Arguments = Readonly<
   { touchedNightlyOnly: true; budgetMinutes: number }
-  | { touchedNightlyOnly: false; ceilingMinutes: number; task: string; selection: string; excluded: ReadonlySet<string>; allowEmpty: boolean }
+  | { touchedNightlyOnly: false; ceilingMinutes: number; budgetMinutes: number | undefined; task: string; selection: string; excluded: ReadonlySet<string>; allowEmpty: boolean }
 >;
 
 export function parseArguments(argv: readonly string[]): Arguments {
@@ -305,13 +312,10 @@ export function parseArguments(argv: readonly string[]): Arguments {
     }
     return { touchedNightlyOnly, budgetMinutes };
   }
-  if (budgetMinutes !== undefined) {
-    throw new Error("--budget-minutes requires --touched-nightly-only");
-  }
   if (task === undefined || selection === undefined || ceilingMinutes === undefined) {
     throw new Error("--task, --selection and --ceiling-minutes are required");
   }
-  return { touchedNightlyOnly, task, selection, ceilingMinutes, excluded, allowEmpty };
+  return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, allowEmpty };
 }
 
 async function packageLaunches(parsed: Arguments): Promise<Map<string, Launch>> {
