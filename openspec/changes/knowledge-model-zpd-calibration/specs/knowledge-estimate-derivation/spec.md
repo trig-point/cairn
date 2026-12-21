@@ -96,7 +96,7 @@ of evidence, because authorship and unprompted reasoning are generative while co
 repeated corrections therefore do not become `fluent` by accumulation. One eligible
 `unprompted-reasoning` observation has a ceiling of `follows`. The same subject reaches `fluent` from
 unprompted reasoning only when such observations exist in at least two distinct contexts. One eligible
-`attested` observation can reach `fluent` directly. The attestation is the calibration exit, and the
+`attested` observation can reach `fluent` directly. The attestation is the calibration exit when its topic is still uncalibrated, and the
 write ordering makes it post-calibration before the fold sees it. A `prompted-elaboration` observation
 can demonstrate `follows`, but cannot reach `fluent`; this is what makes a generative quiz answer
 representable without making quiz completion a top-rung shortcut. No universal observation count is
@@ -173,9 +173,22 @@ their count. A subject whose only evidence is weak MUST NOT read as confidently 
 Reliability weights contribute to confidence only. They MUST NOT become promotion currency, a level
 threshold, or an accumulator.
 
-Without this, one mined "he used the word once" reads the same as an answered question, and the action
-policy's optimism then treats it as knowledge, which is the original failure re-entering through the
-derivation.
+The estimate SHALL define one named **confidence floor**, a threshold on a read's confidence, and this
+is the only place it is defined; every consumer that refers to the floor or to low confidence refers to
+this one. A confidence at or above the floor meets it; a confidence below it does not. Its scale and
+value are left to task 2.2. The floor MUST NOT change the derived level: a read below the floor still
+returns its level, confidence, retrievability and conflict, and it is not `NO_DATA`. A read that rests
+on an eligible `attested` observation or on the operator's lowering event (task 2.4) MUST NOT be below
+the floor.
+
+The term-familiarity lookup SHALL return its own reliability-weighted confidence and, when its
+observations disagree, its own conflict variant, computed from that term-in-topic's familiarity
+observations only. It MUST NOT take a confidence or a conflict from the topic's read.
+
+Without this, weak admissible evidence, such as a read whose confidence a retained conflict lowered,
+reads the same as strong evidence, and the action policy's optimism then treats it as knowledge, which
+is the original failure re-entering through the derivation. The rule also guards any low-reliability
+source a later task adds.
 
 #### Scenario: One weak observation
 - **WHEN** a subject's only evidence is a single mined observation
@@ -184,6 +197,27 @@ derivation.
 #### Scenario: Bulk weak evidence does not become strong
 - **WHEN** many weak observations agree on one subject
 - **THEN** confidence stays below what a single high-reliability observation would produce
+
+#### Scenario: Equality meets the floor
+- **WHEN** a read's confidence equals the confidence floor
+- **THEN** the read meets the floor
+
+#### Scenario: The floor does not change the level
+- **WHEN** a read's confidence is below the floor
+- **THEN** the read returns the same derived level, retrievability and conflict it would return above
+  the floor
+- **AND** it is distinguishable from `NO_DATA`
+
+#### Scenario: An attestation is never below the floor
+- **WHEN** a subject's derived level rests on an eligible `attested` observation or on the operator's
+  lowering event
+- **THEN** its confidence is at or above the floor
+
+#### Scenario: Familiarity carries its own confidence
+- **WHEN** a caller looks up a term-in-topic's familiarity in a topic whose subject read has high
+  confidence
+- **THEN** the lookup returns a confidence computed from that pair's familiarity observations only
+- **AND** it does not report the topic's confidence or conflict
 
 ### Requirement: Conflicting observations are retained, never resolved into a winner
 When confirmed observations for the same subject and axis contain incompatible claims, the derivation
@@ -211,14 +245,24 @@ with its own evidence preserves the information needed for a later decision.
 - **AND** the result has no selected reading or winner field
 
 #### Scenario: No data is not a conflict
-- **WHEN** a subject has no eligible observations
+- **WHEN** a subject has no eligible observations and inherits no level from a containing topic
 - **THEN** the result is `NO_DATA`
 - **AND** it is not represented as a conflict with an empty or missing winning reading
 
 ### Requirement: A term inherits its containing topic's subject level
-A term-in-topic's `SubjectLevel` estimate SHALL inherit the derived subject level of its containing topic
-when the term has no own subject-level observation. A term-specific subject-level observation overrides
-that inherited value. If the containing topic has no eligible level, the inherited result is `NO_DATA`.
+A term-in-topic's `SubjectLevel` estimate SHALL be the higher of its containing topic's derived subject
+level and the term's own eligible subject-level floor. Only the operator's lowering event (task 2.4)
+MAY put a term below its topic; no other observation lowers a term beneath the level it inherits.
+
+The calibration gate and the eligibility rules run before inheritance. An uncalibrated topic returns
+`NO_DATA` for its terms as for itself. "Own" means eligible: a term's own floor comes only from its
+eligible subject-level observations, and term-familiarity observations never supply a level. When
+neither the topic nor the term has an eligible level, the result is `NO_DATA`.
+
+A result supplied by the topic MUST be marked inherited and carries the topic's confidence,
+retrievability and conflict, so a conflict in the topic's read propagates to the term. A result
+supplied by the term's own floor carries the fields of the term's own evidence. When the two levels
+tie, the direct evidence supplies the fields and the result is not marked inherited.
 
 This inheritance does not conflict with the identity contract's `NO_DATA` rule. That rule forbids a
 term's binary familiarity from bleeding across topics. Inheriting a `SubjectLevel` from the containing
@@ -230,10 +274,33 @@ is the flow from the concept to its terms; it does not create a second subject a
 - **WHEN** a containing topic has a derived `SubjectLevel` and the term-in-topic has no own subject-level
   observation
 - **THEN** the term-in-topic uses the containing topic's level
+- **AND** the result is marked inherited and carries the topic's confidence, retrievability and conflict
 
-#### Scenario: A term observation overrides inheritance
-- **WHEN** a term-in-topic has its own subject-level observation
-- **THEN** its derived `SubjectLevel` uses that observation rather than the containing topic's level
+#### Scenario: A lower own floor does not lower an inherited level
+- **WHEN** a term-in-topic inherits `fluent` from its topic and then gains its first own eligible
+  observation, with a `follows` floor
+- **THEN** its derived `SubjectLevel` stays `fluent`, marked inherited
+- **AND** the `follows` observation remains readable
+
+#### Scenario: An own floor above the topic raises the term
+- **WHEN** a containing topic derives `encountered` and the term-in-topic has an own eligible `follows`
+  floor
+- **THEN** the term's derived `SubjectLevel` is `follows`
+- **AND** the result carries the term's own confidence, retrievability and conflict and is not marked
+  inherited
+
+#### Scenario: A tie takes the direct evidence
+- **WHEN** the term's own eligible floor equals the containing topic's derived level
+- **THEN** the term's own evidence supplies the confidence, retrievability and conflict
+- **AND** the result is not marked inherited
+
+#### Scenario: Familiarity observations supply no level
+- **WHEN** a term-in-topic's only own observations are term-familiarity observations
+- **THEN** its derived `SubjectLevel` is the inherited topic level, or `NO_DATA` when the topic has none
+
+#### Scenario: The calibration gate runs first
+- **WHEN** a term-in-topic has own subject-level observations and its topic is uncalibrated
+- **THEN** the term's read returns `NO_DATA` with the uncalibrated-topic reason
 
 #### Scenario: Familiarity remains scoped to the topic
 - **WHEN** a term has `known` familiarity in one topic and no familiarity observation in another topic
@@ -267,6 +334,8 @@ plus one subordinate lookup represents the founding case without creating a new 
 The derived `SubjectLevel` MUST NOT fall because a later admissible event carries a lower floor or
 because time has passed. The admissible events evidence floors only: a lower floor remains readable
 without demoting a higher demonstrated floor, and asking what a term meant never writes the subject.
+The same holds for a term-in-topic: an own floor below the level it inherits from its topic does not
+lower it.
 Agents assume the operator is at the same level until he says otherwise. Only an explicit statement from him
 (for example "it's been a while, take it down a notch") lowers a level. It is recorded through the
 AIDB write path as a new event type, not as a new interpretation of the existing events; the AIDB
@@ -302,15 +371,24 @@ retraction and rule revision, not an admissible event that evidences regression.
 - **AND** the result is not described as a regression event
 
 ### Requirement: Absence is a distinct state
-The estimate type MUST represent "no eligible observations for this subject" as a `NO_DATA` state
-distinguishable by type from every measured `SubjectLevel`, including `new`. `NO_DATA` is not a rung:
-it means the store has not observed the subject, which is different from a confirmed observation that
-demonstrates `new`. Silence MUST NOT be read as ignorance.
+The estimate type MUST represent "no eligible observations for this subject, and no level inherited
+from a containing topic" as a `NO_DATA` state distinguishable by type from every measured
+`SubjectLevel`, including `new`. `NO_DATA` is not a rung: it means the store has not observed the
+subject, which is different from a confirmed observation that demonstrates `new`. An inherited level is
+neither: it is marked inherited, so a consumer can tell it apart from the term's own measured level and
+from `NO_DATA`. Silence MUST NOT be read as ignorance.
 
 #### Scenario: Unmeasured subject
-- **WHEN** a consumer reads a subject with no observations
+- **WHEN** a consumer reads a subject with no eligible observations and no inherited level
 - **THEN** the result is `NO_DATA` and carries no level
 
 #### Scenario: Measured low level
-- **WHEN** a consumer reads a subject whose observations demonstrate `new`
-- **THEN** the result carries `new` and is not `NO_DATA`
+- **WHEN** a consumer reads a subject whose own eligible observations demonstrate `new` and that
+  inherits no higher level
+- **THEN** the result carries `new`, is not marked inherited, and is not `NO_DATA`
+
+#### Scenario: Inherited new is not measured new
+- **WHEN** a term-in-topic has no own eligible subject-level observation and its topic derives `new`
+- **THEN** the result carries `new` marked inherited
+- **AND** it is distinguishable both from a term whose own observations demonstrate `new` and from
+  `NO_DATA`

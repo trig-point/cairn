@@ -34,7 +34,9 @@ admissible event.
 
 The event identifiers SHALL remain claims about observable acts, not stored judgments. The attestation
 event is `attested`; it records the operator stating his own level in a confirmed conversation, uses the
-`self-report` source kind, and is the calibration exit. The unprompted reasoning event is
+`self-report` source kind, and is the calibration exit when its topic is still uncalibrated. Whichever
+comes first, an attestation or the first confirmed placement floor, is the topic's one calibration
+exit. The unprompted reasoning event is
 `unprompted-reasoning`; it records the operator applying a concept to produce a design, inference, explanation,
 or tradeoff during a task whose primary purpose is not testing his knowledge of that concept. Agreement,
 paraphrase, a requested definition, a quiz answer, and a bare claim to know the concept do not qualify.
@@ -66,7 +68,7 @@ union is erased at runtime.
 #### Scenario: The operator attests his own level
 - **WHEN** the operator states his level for a subject in a conversation and confirms the proposed observation
 - **THEN** an observation is appended with the `attested` event and `self-report` source kind
-- **AND** that attestation is the calibration exit for its topic
+- **AND** that attestation is the calibration exit for its topic when the topic is still uncalibrated
 
 #### Scenario: The operator applies a concept without being tested
 - **WHEN** the operator applies a concept to produce a design, inference, explanation, or tradeoff during a task
@@ -208,7 +210,7 @@ On the `follow` axis, the observable event sets the highest floor that its obser
 | The operator answered a question | `encountered` |
 | The operator corrected the assistant or another model | `follows` |
 | The operator authored the artifact under discussion | `fluent` when the observation is not calibration-era |
-| The operator attested his own level | `fluent`; the attestation is also the calibration exit |
+| The operator attested his own level | `fluent`; the attestation is also the calibration exit when its topic is still uncalibrated |
 | The operator applied the subject in unprompted reasoning | `follows` for one observation |
 | The operator elaborated after a prompt | `follows` |
 
@@ -325,32 +327,32 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 
 | SourceKind | ObservableEvent | Grammatical pair | Producer today | Ceiling | Table entry | Reason when unsupported |
 | --- | --- | --- | --- | --- | --- | --- |
-| `live` | `answered-question` | yes | live observer | `encountered` | `live` position | |
+| `live` | `answered-question` | yes | live observer or quiz writer | `encountered` | `live` position | |
 | `live` | `corrected-model` | yes | live observer | `follows` | `live` position | |
 | `live` | `asked-term-meaning` | yes | live observer | `unknown` term familiarity only; no subject floor | `live` position | |
 | `live` | `authored-artifact` | yes | live observer | `fluent` when not calibration-era | `live` position | |
-| `live` | `attested` | yes | none for this pair; attestation uses `self-report` | `fluent`; calibration exit | `unsupported` | No live-source producer is defined for an attestation. |
+| `live` | `attested` | yes | none for this pair; attestation uses `self-report` | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | No live-source producer is defined for an attestation. |
 | `live` | `unprompted-reasoning` | yes | live observer | `follows` for one observation | `live` position | |
 | `live` | `prompted-elaboration` | yes | quiz writer or live observer | `follows` | `live` position | |
 | `authored-artifact` | `answered-question` | no | none | `encountered` | `unsupported` | An artifact cannot answer a question. |
 | `authored-artifact` | `corrected-model` | no | none | `follows` | `unsupported` | An artifact cannot correct a model. |
 | `authored-artifact` | `asked-term-meaning` | no | none | `unknown` term familiarity only; no subject floor | `unsupported` | An artifact cannot ask what a term means. |
 | `authored-artifact` | `authored-artifact` | yes | none until a later task names one; the importer (CAI-1162) was cancelled on Dec 20 | `fluent` when not calibration-era | `authored-artifact` position | |
-| `authored-artifact` | `attested` | no | none | `fluent`; calibration exit | `unsupported` | An artifact cannot attest a level. |
+| `authored-artifact` | `attested` | no | none | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | An artifact cannot attest a level. |
 | `authored-artifact` | `unprompted-reasoning` | no | none | `follows` for one observation | `unsupported` | An artifact cannot perform the operator's reasoning act. |
 | `authored-artifact` | `prompted-elaboration` | no | none | `follows` | `unsupported` | An artifact cannot provide the operator's prompted elaboration. |
 | `self-report` | `answered-question` | yes | none for this event | `encountered` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `corrected-model` | yes | none for this event | `follows` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `asked-term-meaning` | yes | none for this event | `unknown` term familiarity only; no subject floor | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `authored-artifact` | yes | none for this event | `fluent` when not calibration-era | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
-| `self-report` | `attested` | yes | operator attestation in a confirmed conversation | `fluent`; calibration exit | `self-report` position | |
+| `self-report` | `attested` | yes | operator attestation in a confirmed conversation | `fluent`; calibration exit if the topic is still uncalibrated | `self-report` position | |
 | `self-report` | `unprompted-reasoning` | yes | none for this event | `follows` for one observation | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `self-report` | `prompted-elaboration` | yes | none for this event | `follows` | `unsupported` | No V1 writer or event path is defined for this self-report pair. |
 | `mined` | `answered-question` | yes | none in V1 | `encountered` | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `corrected-model` | yes | none in V1 | `follows` | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `asked-term-meaning` | yes | none in V1 | `unknown` term familiarity only; no subject floor | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `authored-artifact` | yes | none in V1 | `fluent` when not calibration-era | `unsupported` | `mined` has no V1 writer or event path. |
-| `mined` | `attested` | yes | none in V1 | `fluent`; calibration exit | `unsupported` | `mined` has no V1 writer or event path. |
+| `mined` | `attested` | yes | none in V1 | `fluent`; calibration exit if the topic is still uncalibrated | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `unprompted-reasoning` | yes | none in V1 | `follows` for one observation | `unsupported` | `mined` has no V1 writer or event path. |
 | `mined` | `prompted-elaboration` | yes | none in V1 | `follows` | `unsupported` | `mined` has no V1 writer or event path. |
 
@@ -468,7 +470,10 @@ Sparse, self-written, importer-seeded early data is anchoring debt. A wrong prio
 
 #### Scenario: A later consumer excludes early data
 - **WHEN** a consumer requests estimates excluding calibration-era observations
-- **THEN** subjects whose only evidence is calibration-era read as `NO_DATA`
+- **THEN** subjects whose only evidence is calibration-era, and that inherit no level from a containing
+  topic, read as `NO_DATA`
+- **AND** a term-in-topic that inherits a level reads it marked inherited, distinct from both a
+  measured `new` and `NO_DATA`
 
 ### Requirement: Retraction is expressed as a source tombstone
 Every observation MUST carry a minted `SourceId`. The write path SHALL stamp the `SourceId` for the

@@ -38,9 +38,11 @@ emitted the word bare. The second design made terms first-class but kept them gl
 in linear algebra would have leaked into event sourcing and produced the same miss. Two panel seats
 found that independently. The pair is the smallest key that cannot leak.
 
-**Topic ids join the corpus topic slugs.** The research and review surfaces already key on those. A
-separate id space would make this store unjoinable to the very consumers that justify calling it a
-substrate, and would have to be migrated before they could use it.
+**Topics carry the corpus topic slug as their join.** The research and review surfaces already key on
+those slugs. Every topic has a minted opaque id, and its corpus slug is a nullable, mutable, unique
+attribute; a null slug means not yet joined. Without the join this store would be unreachable from the
+very consumers that justify calling it a substrate, and binding identity to the slug instead would
+make an upstream rename an identity change here.
 
 **A live observation requires an observable event.** This is the strongest available answer to the
 self-dealing problem, and the previous revision missed it: reliability weights fixed the passive and
@@ -58,14 +60,18 @@ and gives the store a growth path that does not depend on guessing.
 find out is to ask, which is what the prior art does. What that prior art lacks, and what this adds,
 is that the answer is kept.
 
-**Conflicts are retained; the optimism lives in the action policy, above a confidence floor.** the operator's
+**Conflicts are retained; the optimism lives in the action policy, at or above a confidence floor.** the operator's
 preference for being talked over rather than condescended to is a policy about acting, so baking it
 into the stored belief destroys the record's ability to report a conflict. But an unbounded optimism
-bias re-creates the founding failure through weak evidence, so it governs depth only, never whether an
-unfamiliar word is introduced bare, and it switches off below a confidence floor.
+bias re-creates the founding failure through weak evidence, so it governs depth and register only,
+never whether a word is introduced bare, and below the confidence floor register and depth follow the
+`NO_DATA` rules. Whether a word is glossed follows one precedence on that word's own familiarity in
+the topic: `unknown` or conflicted is glossed, `known` at or above the floor is used bare, and
+`NO_DATA` or `known` below the floor applies the import test.
 
-**Confidence is reliability-weighted, not count-weighted.** Otherwise one mined "he used the word"
-reads like an answered question, and the action policy treats it as knowledge.
+**Confidence is reliability-weighted, not count-weighted.** Otherwise weak admissible evidence, such as
+a read whose confidence a retained conflict lowered, reads like strong evidence, and the action policy
+treats it as knowledge. The rule also guards any low-reliability source a later task adds.
 
 **A level never falls with time; only the operator's explicit statement lowers it.** Settled by the operator on
 Dec 20, 2026, replacing the August rule that recency outweighs age. Agents assume he is at the same
@@ -76,8 +82,10 @@ without being repeated. Staleness shows in retrievability, never in the level.
 **Early observations are flagged calibration-era.** Sparse, self-written, importer-seeded data is
 anchoring debt, and a wrong prior is worse than `NO_DATA` because `NO_DATA` still admits a guess.
 
-**Mining requires a positive authorship signal, and usually will not find one.** The previous revision
-banned assistant-authored artifacts without any way to identify them, in a corpus that is co-authored,
+**Mining (cancelled; kept as history).** The operator cancelled mining with CAI-1162 on Dec 20, 2026,
+because almost every corpus document is written by an AI, and the bootstrap spec was deleted. The
+decision as it stood: mining requires a positive authorship signal, and usually will not find one.
+The previous revision banned assistant-authored artifacts without any way to identify them, in a corpus that is co-authored,
 dictated into assistant-written files, and agent-committed under the operator's name. An empty importer run is
 therefore a correct run, and the design says so rather than treating zero as failure.
 
@@ -103,10 +111,12 @@ follow/apply split, and decay of accessibility rather than of competence.
 ## Risks / Trade-offs
 
 - **A wrong high estimate produces confident talking-over.** → Reliability-weighted confidence, the
-  gloss forced at low confidence, retrievability reported apart from the level, and evidence attached
-  to every estimate.
+  `NO_DATA` rules below the confidence floor, a gloss for every `unknown` or conflicted term and for an
+  imported term not known at or above the floor, retrievability reported apart from the level, and
+  evidence attached to every estimate.
 - **A wrong low estimate reads as condescension.** → The optimism bias on depth, `NO_DATA` at peer
-  register, and the import test so ordinary vocabulary is never glossed.
+  register, and the import test so ordinary vocabulary is glossed only when its familiarity reads
+  `unknown` or conflicted.
 - **The record is written by the agent it governs.** → Observable events only; no admissible
   self-assessment; mined evidence weak and flagged.
 - **The contract silently not running.** → Honest reporting rather than a false detector, and a manual
@@ -125,5 +135,12 @@ follow/apply split, and decay of accessibility rather than of competence.
 - Whether tombstones earn their machinery, or whether a bad source should be superseded observation by
   observation. The spec requires them; if the answer turns out to be no, that requirement goes before
   task 2.1 is built rather than after.
-- What the confidence floor actually is. It is stated as a named constant for the same reason as the
-  half-life.
+- What the confidence floor's scale and value are. The floor is defined once, in the
+  estimate-derivation spec ("Confidence is reliability-weighted"), and task 2.2 sets it as a named
+  constant for the same reason as the half-life.
+- How the higher-of rule for a term's level combines when the topic's read is a conflict and the term
+  also has its own eligible floor. Task 2.2 decides.
+- How the calibration transition and its exit observation commit together, for both exits (an
+  attestation and the first confirmed placement floor). The spec fixes only the order, transition
+  before append (observation-recording, "Per-topic calibration is stored forward-only control
+  state"); the task that builds the calibration control decides.
