@@ -8,6 +8,7 @@ import type { InstallRecord } from "../../src/install-shared-types.ts";
 import type { MemberInstallContext } from "../../src/member-install-types.ts";
 import { fixtureLauncherText, legacyActionLines } from "./windows-task-definitions.mts";
 import type { WindowsPrivateWriteOperations } from "../../src/windows-private-publication.ts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 type Fixture = Readonly<{ root: string; context: MemberInstallContext }>;
 
 const TASK_USER = "S-1-5-21-1000-2000-3000-1001";
@@ -172,7 +173,7 @@ export async function windowsMember(fixture: Fixture, { missing = [], elevated =
     ...fixture.context,
     platform: "win32",
     environment: {
-      ...fixture.context.environment, SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT, LOCALAPPDATA: localAppData,
+      ...fixture.context.environment, ...windowsChildVariables(process.env), LOCALAPPDATA: localAppData,
     },
     writeOperations: fixture.context.writeOperations ?? writeOperations,
     member: {

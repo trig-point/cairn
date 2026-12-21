@@ -20,6 +20,7 @@ import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contrac
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const { readSetupDocument, readSavedSetupAnswers } = savedAnswers;
 const { runSetupSteps } = runner;
@@ -131,7 +132,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
     observed = [];
     const lines: string[] = [];
-    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), SystemRoot: process.env.SystemRoot };
+    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
     const options = { docker: ABSENT_DOCKER, environment, platform, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);

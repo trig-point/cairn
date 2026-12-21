@@ -10,6 +10,7 @@ import type { OwnedCorpusDefinition } from "../src/corpus-launch.ts";
 import type { RestartClock } from "../src/corpus-restart-clock.ts";
 import { MuxSession, openCorpusControl, readConsistentSnapshot, systemRestartClock } from "../src/corpus-restart-control.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const owner = (id: string) => ({ server_id: id });
 const pair = (statusIds: readonly string[], listIds: readonly string[] | null) => ({ status: { servers: statusIds.map(owner) }, list: listIds === null ? null : listIds.map(owner) });
@@ -88,7 +89,7 @@ void test("R8 a child that stops reading its input fails the request instead of 
   const root = await mkdtemp(join(tmpdir(), "cairn-mux-session-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const marker = join(root, "closed");
-  const session = new MuxSession(process.platform === "win32" ? { command: join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"), args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`Add-Type 'using System; using System.Runtime.InteropServices; public static class ClosedInput { [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int kind); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool CloseHandle(IntPtr handle); }'; if (-not [ClosedInput]::CloseHandle([ClosedInput]::GetStdHandle(-10))) { throw 'stdin close failed' }; [IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', 'x'); [Threading.ManualResetEvent]::new($false).WaitOne() | Out-Null`, "utf16le").toString("base64")], env: {} } : invoke("require('fs').closeSync(0); require('fs').writeFileSync(process.argv[1], 'x'); setInterval(() => undefined, 1e6)", marker), tmpdir());
+  const session = new MuxSession(process.platform === "win32" ? { command: join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"), args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`Add-Type 'using System; using System.Runtime.InteropServices; public static class ClosedInput { [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int kind); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool CloseHandle(IntPtr handle); }'; if (-not [ClosedInput]::CloseHandle([ClosedInput]::GetStdHandle(-10))) { throw 'stdin close failed' }; [IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', 'x'); [Threading.ManualResetEvent]::new($false).WaitOne() | Out-Null`, "utf16le").toString("base64")], env: windowsChildVariables(process.env) } : invoke("require('fs').closeSync(0); require('fs').writeFileSync(process.argv[1], 'x'); setInterval(() => undefined, 1e6)", marker), tmpdir());
   while (!existsSync(marker)) await pollAgain(5);
   await assert.rejects(session.initialize(), /Mux session closed/u);
   await session.close(instantly, 0);

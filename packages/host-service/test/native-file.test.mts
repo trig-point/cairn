@@ -16,6 +16,7 @@ import {
 } from "../src/native-file.ts";
 import * as nativeFile from "../src/native-file.ts";
 import { runToolProcess } from "../src/windows-powershell.ts";
+import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
@@ -370,4 +371,28 @@ void test("a batch inspection answers each path in order, and a malformed or sho
     assert.deepEqual((await batch(readings)).map((reading) => reading.kind), ["unreadable", "unreadable"]);
   }
   assert.deepEqual(await nativeFile.inspectNativeFiles([], { platform: "win32", runTool: () => Promise.reject(new Error("never runs")) }), []);
+});
+
+void test("a private folder is accepted under its 8.3 short spelling and its long spelling, and a different folder or a path through a junction is refused", { skip: process.platform !== "win32" }, async (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-native-short-spelling-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, "parent-folder-with-a-long-name");
+  const folder = join(parent, "private-folder-with-a-long-name");
+  const other = join(root, "another-private-folder-name");
+  const junction = join(root, "junction-to-the-parent-folder");
+  await secureWindowsDirectories([parent, folder, other]);
+  await symlink(parent, junction, "junction");
+  const spelling = await runToolProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('${folder}').ShortPath; $fso.GetFolder('${junction}').ShortPath`]);
+  const [short, junctionShort] = spelling.stdout.trim().split(/\r?\n/u);
+  if (short === undefined || junctionShort === undefined || short.toLowerCase() === folder.toLowerCase()) {
+    context.skip("this volume keeps no 8.3 short names, so a folder has only its long spelling");
+    return;
+  }
+  const accepted = async (path: string, inspected = path) => nativeFile.isPrivateNativeReading(await inspectNativeFile(inspected, "directory"), path);
+  assert.equal(await accepted(folder), true, "the long spelling");
+  assert.equal(await accepted(short), true, `the short spelling ${short}`);
+  assert.equal(await accepted(short, other), false, "a different private folder read under this folder's spelling");
+  const throughJunction = join(junctionShort, "private-folder-with-a-long-name");
+  assert.equal(await accepted(throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
 });

@@ -51,6 +51,25 @@ function beginStart(pool: LaneReservations, requestId?: string, identity: Parame
   return hold;
 }
 
+void test("a changed launch leaves management starts and member release available", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+  try {
+    pool.useLaunchGeneration(() => 8);
+    const member = claim(pool).reserve();
+    const target = { nodeId, generation: 7, management: false };
+    const record = { agentName: request.name, harness: request.kind };
+    member.beforeCreate(undefined, undefined, undefined, { target, record });
+    member.bind(binding);
+    member.beforeStart(start);
+    assert.equal(pool.launches.read(member.id)?.armed, 0);
+    member.finish();
+    const pending = beginStart(pool, "plain-member");
+    pending.finish();
+    assert.equal(pool.releaseStart(nodeId, pending.id, "operator"), true);
+    assert.ok(pool.beginLaunch({ ...target, generation: 8, management: true }, record));
+  } finally { pool.close(); }
+});
+
 void test("operator release requires a fresh preview and allows disconnected nodes", async (context) => {
   let occupiedSlots = 0;
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, occupiedSlots));

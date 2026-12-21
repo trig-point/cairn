@@ -5,11 +5,12 @@ import { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
-import { LaneReservations, type ReservationPolicy } from "./spawn/reservations.ts";
+import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
+import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentClosedLanes } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
-import { LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
@@ -24,7 +25,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
-import { askOwner, openTicketAsks, operatorAskDisposition, type DirectorDesignation } from "./operator-asks.ts";
+import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore } from "./sender-identity.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -136,7 +137,7 @@ import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions }
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
-import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "./restart/index.ts";
+import { AgentRestartHandler, RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS, type RestartHandlerOptions } from "./restart/index.ts";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -999,9 +1000,8 @@ export async function composeSidecar(
   // The epoch is stamped into every questionId on the wire, so it is minted once for the process
   // here and nowhere else: a later rotation would refuse every answer already in flight.
   questionIdentityTracker.beginSession();
-  // One store, written by the spawn handler and read by the feed, so a spawn's model and effort
-  // reach every later agent.state for that agent (CAI-1879).
-  const launchRecords = new LaunchRecordStore();
+  const { launchRecords, launchTarget } =
+    composeLaunchRecords(reservations, hostNodeId, machineRegistry, admittedGeneration);
   const machineNameFor = (nodeId: string): string | undefined => {
     const { admitted } = machineRegistry.snapshot;
     const member = admitted.find(row => row.nodeId === nodeId);
@@ -1012,7 +1012,54 @@ export async function composeSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const asksPath = `${statePath}.operator-asks`;
+  let readDesignatedDirector: () => DirectorDesignation | null = () => {
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    readDesignatedDirector = () => designation;
+    return designation;
+  };
+  const senderIdentity = new SenderIdentityStore({
+    path: `${statePath}.sender-identity.sqlite`,
+    readDesignatedDirector: () => readDesignatedDirector(),
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  let loggedDirectorReadFailure = false;
+  let loggedParentRoleReadFailure = false;
+  const readParentRoles = (): ReadonlyMap<string, AgentRole> => {
+    const roles = new Map<string, AgentRole>();
+    try {
+      const director = readDesignatedDirector();
+      if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
+      loggedDirectorReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedDirectorReadFailure) {
+        loggedDirectorReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
+      }
+    }
+    try {
+      const entries = senderIdentity.listRoles().map(({ ref, role }) =>
+        [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
+      for (const [key, role] of entries) roles.set(key, role);
+      loggedParentRoleReadFailure = false;
+    } catch (error: unknown) {
+      if (!loggedParentRoleReadFailure) {
+        loggedParentRoleReadFailure = true;
+        const detail = error instanceof Error ? error.message : "store error";
+        diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
+      }
+    }
+    return roles;
+  };
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    roleForRef: (ref) => {
+      try {
+        return senderIdentity.roleForRef(ref);
+      } catch {
+        return readParentRoles().get(fleetParentRefKey(fleetParentRefFromWire(ref)));
+      }
+    },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
     launchRecords,
@@ -1227,12 +1274,6 @@ export async function composeSidecar(
       daemonClient.setFeedGeneration(undefined);
     }
   });
-  let readDesignatedDirector: () => DirectorDesignation | null = () => null;
-  const senderIdentity = new SenderIdentityStore({
-    path: `${statePath}.sender-identity.sqlite`,
-    readDesignatedDirector: () => readDesignatedDirector(),
-    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
-  });
   const resolvePromptSender = (message: SessionPromptMessage, context: RouterHandlerContext): PromptSender | undefined =>
     senderIdentity.resolvePromptSender({
       isOperator: isLiveOperator(context),
@@ -1344,7 +1385,8 @@ export async function composeSidecar(
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     geminiRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId, fleetModelGateway.modelGatewayFor())?.gemini,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
-    launchRecordFor: (nodeId, paneId, agentName) => launchRecords.lookup(nodeId, paneId, agentName),
+    launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
+    ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     stopWaitMs: RESTART_STOP_WAIT_MS,
     startWaitMs: config.spawn.startTimeoutMilliseconds,
@@ -1361,11 +1403,11 @@ export async function composeSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     reservations,
+    launchTarget,
     bulkMoves,
     config,
     consumer,
-    senderIdentity,
-    readDesignatedDirector: () => readDesignatedDirector(),
+    readParentRoles,
     launchRecords,
     diagnostics,
     uplink,
@@ -1496,7 +1538,7 @@ export async function composeSidecar(
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
   const directorCopyCrews = configuredDirectorCopyCrews(config.sidecar, diagnostics);
-  const asks = operatorAskDisposition(`${statePath}.operator-asks`, askOrigin, configuredUplink !== undefined,
+  const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, directorCopyCrews),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
@@ -2063,13 +2105,62 @@ async function composeLaneReservations(options: Readonly<{
   };
 }
 
+function composeLaunchRecords(reservations: LaneReservations | undefined, hostNodeId: string, registry: RevocableMachineRegistry,
+  launchGeneration: (nodeId: string) => number | undefined) {
+  reservations?.useLaunchGeneration(launchGeneration);
+  const launchRecords = new LaunchRecordStore(reservations === undefined ? undefined : (nodeId, ...agent) => {
+    const generation = launchGeneration(nodeId);
+    return generation === undefined ? undefined : reservations.withLaunchStore(false, launches => launches.lookup(nodeId, generation, ...agent));
+  });
+  const launchTarget = (nodeId: string): LaunchTarget | null | undefined => {
+    const generation = launchGeneration(nodeId);
+    const role = effectiveFleetRole(hostNodeId, nodeId, registry.snapshot.admitted);
+    const management = role === "director" || role === "orchestrator";
+    return generation === undefined ? (management ? null : undefined) : { nodeId, generation, management };
+  };
+  return { launchRecords, launchTarget };
+}
+
+export function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
+  Pick<RestartHandlerOptions, "requireLaunchSlot" | "trackLaunch"> {
+  const requireLaunchStore = (nodeId: string) => {
+    const target = targetFor(nodeId);
+    if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");
+    return reservations === undefined || target === undefined ? undefined : { store: reservations, target };
+  };
+  return {
+    requireLaunchSlot: nodeId => {
+      const tracking = requireLaunchStore(nodeId);
+      if (tracking?.target.management) tracking.store.requireLaunchSlot(tracking.target);
+    },
+    trackLaunch: (nodeId, payload, terminalId, priorOccurrence) => {
+      const tracking = requireLaunchStore(nodeId);
+      if (tracking === undefined) return undefined;
+      const { store, target } = tracking;
+      const { paneId, name, kind, model, effort, cairnAgentId } = payload;
+      const launch = store.beginLaunch(target, { agentName: name, harness: kind,
+        ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) });
+      if (launch === undefined) return undefined;
+      const bound = store.withLaunchStore(target.management, launches =>
+        launches.bind(launch, paneId, terminalId) && launches.arm(launch, paneId, cairnAgentId, priorOccurrence));
+      if (bound !== true && target.management) {
+        throw new ReservationRefused("Launch changed");
+      }
+      return identity => {
+        store.withLaunchStore(false, launches => identity === undefined
+          ? launches.finish(launch) : launches.live(launch, paneId, terminalId, identity));
+      };
+    },
+  };
+}
+
 function composedSpawnHandler(options: Readonly<{
   reservations: LaneReservations | undefined;
+  launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
   config: CairnConfig;
   consumer: FeedConsumer;
-  senderIdentity: SenderIdentityStore;
-  readDesignatedDirector: () => DirectorDesignation | null;
+  readParentRoles: () => ReadonlyMap<string, AgentRole>;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
@@ -2081,8 +2172,6 @@ function composedSpawnHandler(options: Readonly<{
   fenceReadinessClock?: MonotonicClock | undefined;
 }>) {
   options.reservations?.useLiveFleet(nodeId => options.consumer.liveFleetInventory(nodeId));
-  let loggedDirectorReadFailure = false;
-  let loggedParentRoleReadFailure = false;
   const uplink = options.uplink;
   const machineAuthority = options.machineAuthority;
   const isManagedKind = (kind: string) => kind === "claude" || kind === "codex" || kind === "muse";
@@ -2094,6 +2183,7 @@ function composedSpawnHandler(options: Readonly<{
   };
   const remotePort = new RemoteSpawnPort({
     managedRouteFor: managedRoute,
+    launchTracking: { reservations: options.reservations, target: options.launchTarget },
     authority: machineAuthority,
     records: options.consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -2163,30 +2253,7 @@ function composedSpawnHandler(options: Readonly<{
       options.launchRecords.forget(nodeId, paneId);
     },
     parentRoster: () => {
-      const roles = new Map<string, AgentRole>();
-      try {
-        const director = options.readDesignatedDirector();
-        if (director !== null) roles.set(fleetParentRefKey(fleetParentRefFromWire(director.ref)), "director");
-        loggedDirectorReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedDirectorReadFailure) {
-          loggedDirectorReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Director designation failed to load for spawn parents: ${detail}`);
-        }
-      }
-      try {
-        const entries = options.senderIdentity.listRoles().map(({ ref, role }) =>
-          [fleetParentRefKey(fleetParentRefFromWire(ref)), role] as const);
-        for (const [key, role] of entries) roles.set(key, role);
-        loggedParentRoleReadFailure = false;
-      } catch (error: unknown) {
-        if (!loggedParentRoleReadFailure) {
-          loggedParentRoleReadFailure = true;
-          const detail = error instanceof Error ? error.message : "store error";
-          options.diagnostics(`Sender identity store failed to read spawn parent roles: ${detail}`);
-        }
-      }
+      const roles = options.readParentRoles();
       return options.consumer.getRoster().map(({ nodeId, message: { parentRef, role, ...message } }) => {
         // Parent lookup uses the raw Herdr name instead of the row's display label.
         const agent = { ...message, nodeId, name: message.agentName ?? "" };

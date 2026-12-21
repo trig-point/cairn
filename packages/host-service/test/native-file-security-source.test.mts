@@ -25,6 +25,7 @@ public static class CairnNativeFileApi {
   public static SafeFileHandle Open(string path, bool directory) { return CairnRealNativeFileApi.Open(path, directory); }
   public static CairnRealNativeFileApi.FileInformation Information(SafeFileHandle handle) { return CairnRealNativeFileApi.Information(handle); }
   public static string FinalPath(SafeFileHandle handle) { return CairnRealNativeFileApi.FinalPath(handle); }
+  public static string LongPath(string path) { return CairnRealNativeFileApi.LongPath(path); }
   public static byte[] Security(object target) {
     System.IO.File.Move(Target, Parked);
     System.IO.File.Move(Decoy, Target);

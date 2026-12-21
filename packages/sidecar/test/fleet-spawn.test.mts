@@ -9,6 +9,7 @@ import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, 
   PROFILE_SPAWN_PROTOCOL_VERSION, START_READY_PROTOCOL_VERSION, START_SETTLEMENT_PROTOCOL_VERSION,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import {
@@ -166,12 +167,22 @@ void test("a legacy connector refuses managed workspace admission without dispat
   assert.deepEqual(harness.dispatcher.payloads, [{ workingDirectory: WORKING_DIRECTORY, label: "cairn-spawn test-marker" }]);
 });
 
-void test("legacy Claude resumes recover from a lost reply while pinned resumes require verification", async () => {
+void test("legacy Claude resumes recover from a lost reply while pinned resumes require verification", async context => {
   const sessionId = "11111111-1111-4111-8111-111111111111";
+  const keptId = "22222222-2222-4222-8222-222222222222";
   const claudeResume = { sessionId, permissionMode: "default" as const };
-  const requester = { ...SPAWN_REQUESTER, profile: null, claudeResume };
+  const launchRecord = { agentName: START_OPTIONS.name, harness: "claude", model: "opus" };
+  const requester = { ...SPAWN_REQUESTER, profile: null, claudeResume, launchRecord };
+  const directory = await mkdtemp(join(tmpdir(), "replyless-resume-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  let reservations = open();
+  context.after(async () => {
+    try { reservations.close(); } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   for (const pinned of [false, true]) {
-    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      launchTracking: { reservations, target: nodeId => ({ nodeId, generation: 1, management: false }) } });
     if (pinned) harness.dispatcher.queue("workspace.create", { outcome: "ok", result: {
       workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1", claudeProfilePinned: true,
     } });
@@ -181,13 +192,19 @@ void test("legacy Claude resumes recover from a lost reply while pinned resumes 
     harness.dispatcher.queue("agent.start", { outcome: "unknown" });
     harness.dispatcher.onDispatch = () => harness.records.emit(harness.observation({
       agent: "claude", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+      cairn_agent_id: keptId, cairn_agent_id_status: "bound",
     }));
     const start = harness.port.startAgent(SPAWN_NODE_ID, created, {
-      ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, deadlineMs: performance.now() + 5_000,
+      ...START_OPTIONS, kind: "claude", args: [], resumeSessionId: sessionId, cairnAgentId: sessionId,
+      deadlineMs: performance.now() + 5_000,
     }, requester);
     if (pinned) await assert.rejects(start);
     else assert.equal((await start).sessionId, sessionId);
   }
+  reservations.close();
+  reservations = open();
+  assert.deepEqual(reservations.withLaunchStore(true, launches =>
+    launches.lookup(SPAWN_NODE_ID, 1, "terminal-1", keptId)), launchRecord);
 });
 
 void test("verified Claude resumes keep a blocked feed status", async () => {

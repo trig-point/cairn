@@ -8,7 +8,7 @@ import { LastOutputLine } from "../components/LastOutputLine.tsx";
 import { cardStatus } from "../dashboard/dashboardModel.ts";
 import { preSessionTarget } from "../preSessionTarget.ts";
 import { countNoun } from "../rollup.ts";
-import { directoryText, laneStatus, overviewCards, type LaneStatus, type LaneStatusCounts, type OverviewCard } from "./overviewModel.ts";
+import { directoryText, laneStatus, overviewCards, overviewCardTree, type LaneStatus, type LaneStatusCounts, type OverviewCard } from "./overviewModel.ts";
 // The last line is the rail's own element, and its styles live with the rail.
 import "../components/FleetRail.css";
 import "../../../shared/components/statusDot.css";
@@ -176,24 +176,24 @@ function LabelRow({ card }: { readonly card: OverviewCard }): React.JSX.Element 
 
 function CardView({
   card,
-  highlighted,
+  targetKey,
   context,
 }: {
   readonly card: OverviewCard;
-  readonly highlighted: boolean;
+  readonly targetKey: string | undefined;
   readonly context: RowContext;
 }): React.JSX.Element {
   return (
     <section
       aria-label={card.label}
       className="fleet-overview__card"
-      data-highlighted={highlighted}
+      data-highlighted={card.key === targetKey}
       data-overview-anchor={card.anchor}
       data-overview-card={card.key}
     >
       {card.head === null ? <LabelRow card={card} /> : (
         <div className="fleet-overview__head-line">
-          <AgentRowView row={card.head} head={{ label: card.label, lanes: card.lanes }} rollup={card.rollup} context={context} />
+          <AgentRowView row={card.head} head={{ label: card.label, lanes: card.descendantLanes }} rollup={card.rollup} context={context} />
           {context.renderNewLane === undefined || !opensAgent(card.head)
             ? null
             : <span className="fleet-overview__head-action">{context.renderNewLane(card.head)}</span>}
@@ -204,6 +204,7 @@ function CardView({
           {card.lanes.map((lane) => <AgentRowView key={`${lane.machine}\u0000${lane.id}`} row={lane} context={context} />)}
         </div>
       )}
+      {card.childGroups?.map((child) => <CardView key={child.key} card={child} targetKey={targetKey} context={context} />)}
     </section>
   );
 }
@@ -232,7 +233,7 @@ export function FleetOverview({
   empty,
 }: FleetOverviewProps): React.JSX.Element {
   const cards = overviewCards(rows);
-  const target = fragment.length === 0 ? undefined : cards.find((card) => card.anchor === fragment);
+  const target = fragment.length === 0 ? undefined : overviewCardTree(cards).find((card) => card.anchor === fragment);
   useScrollToCard(fragment, target?.key);
   const context: RowContext = {
     renderNewLane,
@@ -255,7 +256,7 @@ export function FleetOverview({
           <span />
         </div>
         {cards.map((card) => (
-          <CardView key={card.key} card={card} highlighted={card.key === target?.key} context={context} />
+          <CardView key={card.key} card={card} targetKey={target?.key} context={context} />
         ))}
       </div>
     </div>

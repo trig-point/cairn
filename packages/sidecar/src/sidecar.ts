@@ -11,6 +11,7 @@ import {
   isLoopbackBind,
   JOIN_REQUESTS_CAPABILITY,
   JOIN_ANSWER_CAPABILITY,
+  JOIN_ANSWER_ROLE_CAPABILITY,
   GEMINI_KIND_CAPABILITY,
   RAIL_GROUPS_CAPABILITY,
   TRACKED_WORK_SLICES_CAPABILITY,
@@ -301,7 +302,9 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);
       return joinRequestsEligible
         ? [...supported, JOIN_REQUESTS_CAPABILITY,
-          ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [JOIN_ANSWER_CAPABILITY] : [])]
+          ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [
+            JOIN_ANSWER_CAPABILITY, ...(hello.capabilities.includes(JOIN_ANSWER_ROLE_CAPABILITY) ? [JOIN_ANSWER_ROLE_CAPABILITY] : []),
+          ] : [])]
         : supported;
     },
     timeoutMilliseconds: options.helloTimeoutMilliseconds,
