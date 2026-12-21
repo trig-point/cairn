@@ -17,7 +17,7 @@ export const subscriptionJudgeResponseMs = 540_000;
 /** The ceiling for one paid round, which scores each finding with one model call: room for 43 findings at the per-finding reserve. */
 export const paidJudgeResponseMs = 900_000;
 /** The earliest reply deadline of a subscription or paid round, before `plan` sets it from the finding count. */
-export const judgeReplyFloorMs = 120_000;
+const judgeReplyFloorMs = 120_000;
 const replayCapacity = 1024;
 const cachedReplyBytes = 64 * 1024;
 const systemTimer: JudgeClock = {

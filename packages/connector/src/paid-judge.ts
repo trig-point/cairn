@@ -55,7 +55,7 @@ export async function runPaidJudgeRound(request: LocalReviewJudgeRequest, callHi
   return { result, ...(receipt === undefined ? {} : { receipt }), ...(tier === undefined ? {} : { tier: paidJudgeTier(tier) }) };
 }
 
-export function paidJudgeTier(tier: JudgeTier): LocalReviewJudgeTier {
+function paidJudgeTier(tier: JudgeTier): LocalReviewJudgeTier {
   const { model, effort, pool } = tier.identity;
   return { model, effort, pool, route: tier.route };
 }
