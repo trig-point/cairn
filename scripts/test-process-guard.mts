@@ -9,6 +9,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
 
 const GUARDED_PROGRAMS = ["docker", "launchctl", "systemctl", "gh"] as const;
 const GUARD_EXIT_CODE = 97;
@@ -100,8 +101,9 @@ const MODULE_CACHE_FILE = "ModuleAnalysisCache";
 export function isolatedWindowsVariables(platform: NodeJS.Platform, guardDirectory: string, inherited: { LOCALAPPDATA?: string | undefined; PSModuleAnalysisCachePath?: string | undefined }): { LOCALAPPDATA: string; PSModuleAnalysisCachePath: string } | undefined {
   const localAppData = isolatedLocalAppData(platform, guardDirectory);
   if (localAppData === undefined) return undefined;
-  const inheritedCache = inherited.PSModuleAnalysisCachePath;
-  if (inheritedCache !== undefined && inheritedCache !== "") return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: inheritedCache };
+  const kept = inheritedModuleCachePath(inherited).PSModuleAnalysisCachePath;
+  if (kept !== undefined) return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: kept };
+  // Guard-only step on top of the shared rule: with no inherited path, point PowerShell at a computed one rather than leave it unset.
   const original = inherited.LOCALAPPDATA;
   const moduleCacheFolder = original === undefined || original === "" ? localAppData : join(original, "Microsoft", "Windows", "PowerShell");
   return { LOCALAPPDATA: localAppData, PSModuleAnalysisCachePath: join(moduleCacheFolder, MODULE_CACHE_FILE) };

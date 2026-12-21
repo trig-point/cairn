@@ -23,6 +23,7 @@ import { windowsHostConfig } from "../src/windows-host-config.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { fixtureLauncherText, legacyActionLines } from "./support/windows-task-definitions.mts";
 import { spawnCairnBin } from "./support/installation-home-guard.mts";
+import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 
 const sidecarName = `${HOST_INSTALL_SERVICE_PREFIX}sidecar`;
 const connectorName = `${HOST_INSTALL_SERVICE_PREFIX}connector`;
@@ -195,7 +196,7 @@ void test("Windows host upgrade repoints the PATH launcher even when Claude regi
       windowsKeyCheck: () => Promise.resolve(undefined), readiness: () => Promise.resolve({ ready: true }) } });
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.equal(outcome.claudeRegistrationFailed, true);
-  const options = { cwd: state.root, encoding: "utf8" as const, env: { ...state.context.environment, SystemRoot: process.env.SystemRoot, PATH: bin, PATHEXT: ".CMD" } };
+  const options = { cwd: state.root, encoding: "utf8" as const, env: { ...state.context.environment, ...windowsChildVariables(process.env), PATH: bin, PATHEXT: ".CMD" } };
   const version = process.platform === "win32"
     ? spawnCairnBin(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "cairn --version"], options)
     : spawnCairnBin(process.execPath, [script, "--version"], options);
