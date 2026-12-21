@@ -22,7 +22,7 @@ void test("the watcher alert checks exactly the latest Eastern slot", async () =
     const sent: string[] = [], queries: string[][] = [];
     const outcome = await checkWatcherSilence(args => { queries.push(args); return Promise.resolve(response); },
       alert => { sent.push(alert.message); return Promise.resolve(true); }, () => Date.parse(checkedAt));
-    assert.deepEqual(queries, [["api", "--paginate", "--slurp", `repos/trig-point/cairn/actions/workflows/install-runs.yml/runs?branch=main&event=workflow_dispatch&per_page=100&created=%3E%3D${slot}`]]);
+    assert.deepEqual(queries, [["api", "--paginate", "--slurp", `repos/trig-point/cairn-install-ops/actions/workflows/install-runs.yml/runs?branch=main&event=workflow_dispatch&per_page=100&created=%3E%3D${slot}`]]);
     assert.deepEqual([outcome, sent], [status, status === "found" ? [] : [status === "silent" ? `No Install run for ${slot}` : "Could not read the Install run list"]], checkedAt);
   }
   await assert.rejects(checkWatcherSilence(() => Promise.resolve(listing()), () => Promise.resolve(false), () => Date.parse(run.created_at)), /INSTALL_WATCH_SILENCE_ALERT_NOT_SENT/u);

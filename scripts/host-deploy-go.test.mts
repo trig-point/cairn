@@ -44,7 +44,7 @@ const facts = (candidate = target): GateFacts => ({
 
 void test("the Windows deploy gates require Linux CI, Windows CI and spawn evidence", () => {
   const clean = facts();
-  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const dispatch = 'gh workflow run nightly-replica.yml --repo trig-point/cairn-install-ops --ref main -f windows-restart=true -f build=' + target;
   const missingEvidence = { kind: "missing" as const, path: "receipt.json", error: "receipt file is missing" };
   assert.deepEqual({
     redWindows: gateProblems({ ...clean, windows: { ...successfulWindows, conclusion: "failure" } }),
@@ -130,15 +130,15 @@ void test("deploy preflight refuses a live run with missing spawn evidence and r
   });
 });
 
-const actionsPath = "repos/trig-point/cairn/actions";
-const nightlyPath = `${actionsPath}/workflows/nightly.yml/runs?head_sha=${target}&per_page=100`;
+const actionsPath = "repos/trig-point/cairn-install-ops/actions";
+const nightlyPath = `${actionsPath}/workflows/nightly-replica.yml/runs?event=workflow_dispatch&branch=main&per_page=100`;
 const jobsPath = (id: number, attempt: number) => `${actionsPath}/runs/${String(id)}/attempts/${String(attempt)}/jobs?per_page=100`;
 const nightlyRun = (id: number) => ({
   id, run_attempt: 1, html_url: runUrl(id), status: "completed",
   created_at: new Date(Date.UTC(2026, 11, 15, 18, 0, id)).toISOString(),
-  head_sha: target, head_branch: "main", event: "schedule", display_title: "Nightly",
+  head_branch: "main", event: "workflow_dispatch", display_title: `Windows restart ${target}`,
 });
-const windowsJob = (status = "completed", conclusion: string | null = "success") => ({ id: 81, name: "windows", status, conclusion });
+const windowsJob = (status = "completed", conclusion: string | null = "success") => ({ id: 81, name: "windows-restart", status, conclusion });
 const windowsFrom = (workflowRuns: unknown[], jobPages: Record<string, unknown[]>) =>
   readWindowsResult(target, (path) => {
     if (path === nightlyPath) return JSON.stringify({ workflow_runs: workflowRuns });
@@ -147,12 +147,12 @@ const windowsFrom = (workflowRuns: unknown[], jobPages: Record<string, unknown[]
     return JSON.stringify({ jobs });
   });
 
-void test("the Windows reader ignores probes, other SHAs and runs with skipped Windows jobs", () => {
+void test("the Windows reader ignores probes, other builds and runs with skipped Windows jobs", () => {
   const green = nightlyRun(42);
   const skipped = nightlyRun(43);
-  const otherSha = { ...nightlyRun(44), head_sha: live };
-  const probe = { ...nightlyRun(45), display_title: "Runner probe", event: "workflow_dispatch" };
-  const wrongEvent = { ...nightlyRun(46), event: "push" };
+  const otherSha = { ...nightlyRun(44), display_title: `Windows restart ${live}` };
+  const probe = { ...nightlyRun(45), display_title: "Runner probe" };
+  const wrongEvent = { ...nightlyRun(46), event: "schedule" };
   const pages = { [jobsPath(42, 1)]: [windowsJob()], [jobsPath(43, 1)]: [windowsJob("completed", "skipped")] };
   assert.deepEqual({
     chosen: windowsFrom([skipped, green, otherSha, probe, wrongEvent], pages),
@@ -163,31 +163,36 @@ void test("the Windows reader ignores probes, other SHAs and runs with skipped W
   });
 });
 
-void test("a Windows-only nightly dispatch on the candidate SHA counts across refs", () => {
-  const buildTag = { ...nightlyRun(42), event: "workflow_dispatch", display_title: "Nightly Windows only", head_branch: `build-${target}` };
-  const branch = { ...buildTag, head_branch: "agent/nightly-check" };
-  const fullDispatch = { ...nightlyRun(42), event: "workflow_dispatch" };
+void test("only a Windows restart dispatch on the install repository's main with the build's exact title counts", () => {
   const pages = { [jobsPath(42, 1)]: [windowsJob()] };
-  assert.deepEqual([buildTag, branch, fullDispatch].map((run) => windowsFrom([run], pages)),
-    [successfulWindows, successfulWindows, { kind: "missing", error: "no eligible nightly run" }]);
+  const missing = { kind: "missing", error: "no eligible nightly run" };
+  const cases: [string, Record<string, unknown>, unknown][] = [
+    ["the build's restart run", {}, successfulWindows],
+    ["another branch", { head_branch: "agent/nightly-check" }, missing],
+    ["the nightly title", { display_title: "Nightly replica" }, missing],
+    ["the title with no build", { display_title: "Windows restart " }, missing],
+    ["the title with more after the build", { display_title: `Windows restart ${target} again` }, missing],
+    ["the old public title", { display_title: "Nightly Windows only" }, missing],
+  ];
+  assert.deepEqual(cases.map(([name, change]) => [name, windowsFrom([{ ...nightlyRun(42), ...change }], pages)]), cases.map(([name, , reading]) => [name, reading]));
 });
 
 void test("a pending or failed nightly Windows job refuses with the run URL or dispatch command", () => {
   const clean = facts();
-  const dispatch = 'gh workflow run nightly.yml --repo trig-point/cairn --ref build-' + target + ' -f windows-only=true';
+  const dispatch = 'gh workflow run nightly-replica.yml --repo trig-point/cairn-install-ops --ref main -f windows-restart=true -f build=' + target;
   const wait = `Wait for ${successfulWindows.runUrl}`;
   const cases: [string, ReturnType<typeof windowsJob>[], string, string][] = [
-    ["queued", [], "nightly run is queued with no windows job", wait],
-    ["pending", [], "nightly run is pending with no windows job", wait],
-    ["in_progress", [], "nightly run is in_progress with no windows job", wait],
-    ["completed", [], "nightly run is completed with no windows job", dispatch],
-    ["queued", [windowsJob("queued", null)], "windows job is queued", wait],
-    ["in_progress", [windowsJob("in_progress", null)], "windows job is in_progress", wait],
+    ["queued", [], "nightly run is queued with no windows-restart job", wait],
+    ["pending", [], "nightly run is pending with no windows-restart job", wait],
+    ["in_progress", [], "nightly run is in_progress with no windows-restart job", wait],
+    ["completed", [], "nightly run is completed with no windows-restart job", dispatch],
+    ["queued", [windowsJob("queued", null)], "windows-restart job is queued", wait],
+    ["in_progress", [windowsJob("in_progress", null)], "windows-restart job is in_progress", wait],
     ["in_progress", [windowsJob("completed", "failure")], "failure", dispatch],
-    ["completed", [{ ...windowsJob(), name: "windows-pair" }], "nightly run is completed with no windows job", dispatch],
+    ["completed", [{ ...windowsJob(), name: "windows-pair" }], "nightly run is completed with no windows-restart job", dispatch],
     ["completed", [windowsJob("completed", "cancelled")], "cancelled", dispatch],
     ["completed", [windowsJob("completed", "timed_out")], "timed_out", dispatch],
-    ["completed", [windowsJob("completed", null)], "windows job has no conclusion", dispatch],
+    ["completed", [windowsJob("completed", null)], "windows-restart job has no conclusion", dispatch],
   ];
   assert.deepEqual(cases.map(([status, jobs]) => {
     const windows = windowsFrom([{ ...nightlyRun(42), status }], { [jobsPath(42, 1)]: jobs });
@@ -244,7 +249,7 @@ void test("GitHub read and payload errors give a missing Windows reading", () =>
   assert.deepEqual({ badJson, badRun, badJob, failedApi }, {
     badJson: { kind: "missing", error: "nightly run list is not JSON" },
     badRun: { kind: "missing", error: "invalid nightly run" },
-    badJob: { kind: "missing", ...run, error: "invalid windows job" },
+    badJob: { kind: "missing", ...run, error: "invalid windows-restart job" },
     failedApi: { kind: "missing", error: "GitHub API unavailable" },
   });
 });
@@ -253,7 +258,7 @@ void test("a missing release or pruned target archive gives the operator a build
   const notFound = () => { throw new Error("gh api exited 1: gh: Not Found (HTTP 404)"); };
   const pruned = () => JSON.stringify({ ...release(), assets: [] });
   const valid = () => JSON.stringify(release());
-  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds or a build pinned by a nightly run.`;
+  const expected = `build-${target} has no release archive. Pick one of the newest 20 builds.`;
   assert.deepEqual({
     missing: readTargetArchive(target, notFound),
     pruned: readTargetArchive(target, pruned),
