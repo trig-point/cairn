@@ -35,7 +35,7 @@ function evaluate(args: string[]) {
     return "implicitDeny";
   return "allowed";
 }
-type WaitState = { stack: string; rollback: boolean; updatedAt: string; deployed: string; changeSet: { status: string } };
+type WaitState = { stack: string; rollback: boolean; updateEnd: string; updatedAt: string; deployed: string; changeSet: { status: string } };
 function waitFor(waiter: string | undefined, state: WaitState) {
   if (waiter === "stack-delete-complete") { state.stack = ""; return undefined; }
   if (waiter === "change-set-create-complete") {
@@ -44,7 +44,7 @@ function waitFor(waiter: string | undefined, state: WaitState) {
   }
   if (waiter === "stack-update-complete") {
     state.updatedAt = "2026-01-04T00:00:00Z";
-    if (state.rollback) { state.stack = "UPDATE_ROLLBACK_COMPLETE"; throw awsError("Failure", "DescribeStacks"); }
+    if (state.rollback) { state.stack = state.updateEnd; throw awsError("Failure", "DescribeStacks"); }
     Object.assign(state, { stack: "UPDATE_COMPLETE", deployed: template });
     return undefined;
   }
@@ -56,7 +56,7 @@ function fixture() {
   // Made-up repository IDs; a case replaces them to test a malformed GitHub reply.
   const state = { stack: "", document: "", provider: false, rollback: false, broken: "", scope: "", creating: 0,
     repository: { id: 31, owner: { id: 7 } } as unknown, created: [] as string[],
-    deployed: template, updatedAt: "", changeSet: { status: "CREATE_COMPLETE", reason: "", args: [] as string[],
+    deployed: template, updatedAt: "", updateEnd: "UPDATE_ROLLBACK_COMPLETE", changeSet: { status: "CREATE_COMPLETE", reason: "", args: [] as string[],
       changes: [{ Action: "Modify", LogicalResourceId: "ControllerRole", ResourceType: "AWS::IAM::Role", Replacement: "False" }] as Record<string, string>[] } };
   const stackOutputs: Record<string, string> = { ...output };
   const vars = new Map<string, string>(), secrets = new Map<string, string>();
@@ -141,7 +141,7 @@ function fixture() {
     return "fixture success";
   };
   const proof = { jwt: "", signedBy: "" };
-  const run = (options: { account?: string; keyFile?: string } = {}, ask = () => Promise.resolve(answers.shift())) => runGuidedSetup({
+  const run = (options: { account?: string; keyFile?: string; subnet?: string } = {}, ask = () => Promise.resolve(answers.shift())) => runGuidedSetup({
     command: (program, args, input) => Promise.resolve().then(() => JSON.stringify(program === "aws" ? aws(args) : gh(args, input)) ?? ""),
     ask, pause: () => Promise.resolve(),
     print: line => lines.push(line),
@@ -346,7 +346,7 @@ void test("a differing template updates the stack through a change set and shows
   assert.ok(fake.lines.indexOf("AWS stack: present.") > fake.lines.findIndex(line => line.startsWith("aws cloudformation wait stack-update-complete")));
   const preview = fake.lines.find(line => line.startsWith("aws cloudformation create-change-set")) ?? "";
   assert.match(preview, /ParameterKey=GitHubOwnerId,ParameterValue="\$GITHUB_OWNER_ID" ParameterKey=GitHubRepositoryId,ParameterValue="\$GITHUB_REPOSITORY_ID"/u);
-  assert.equal(fake.lines.some(line => /\b(?:7|31|123456789012)\b|arn:aws/u.test(line)), false);
+  assert.equal(fake.lines.some(line => new RegExp("\\b(?:7|31|" + account + ")\\b|arn:aws", "u").test(line)), false);
 });
 void test("declining the stack update applies nothing and deletes the change set", async () => {
   const fake = fixture();
@@ -358,7 +358,8 @@ void test("declining the stack update applies nothing and deletes the change set
   assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
 });
 void test("a change set that removes or replaces a resource is deleted before execute", async () => {
-  for (const [action, replacement] of [["Remove", "None"], ["Modify", "True"], ["Modify", "Conditional"]] as const) {
+  // "None" leaves the Replacement field out, which a Modify must not be trusted without.
+  for (const [action, replacement] of [["Remove", "None"], ["Modify", "True"], ["Modify", "Conditional"], ["Modify", "None"]] as const) {
     const fake = fixture();
     fake.seed();
     fake.state.deployed = older;
@@ -368,7 +369,7 @@ void test("a change set that removes or replaces a resource is deleted before ex
     assert.equal(await fake.run(), 1);
     assert.deepEqual(fake.writes, deleted);
     assert.ok(fake.lines.includes("aws cloudformation delete-stack --stack-name " + stack + " --region us-east-1"));
-    assert.equal(fake.lines.at(-1), "Stack update removes or replaces a resource.");
+    assert.equal(fake.lines.at(-1), "Stack update may remove or replace a resource.");
   }
 });
 void test("a change set that fails to create stops with its named message and never executes", async () => {
@@ -384,13 +385,16 @@ void test("a change set that fails to create stops with its named message and ne
   }
 });
 void test("a stack update that rolls back stops", async () => {
-  const fake = fixture();
-  fake.seed();
-  Object.assign(fake.state, { deployed: older, rollback: true });
-  fake.answers.push("go", "go");
-  assert.equal(await fake.run(), 1);
-  assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set"]);
-  assert.equal(fake.lines.at(-1), "Stack update rolled back.");
+  for (const [updateEnd, message] of [["UPDATE_ROLLBACK_COMPLETE", "Stack update rolled back."],
+    ["UPDATE_ROLLBACK_FAILED", "Stack update wait failed: other. Stack status: UPDATE_ROLLBACK_FAILED."]]) {
+    const fake = fixture();
+    fake.seed();
+    Object.assign(fake.state, { deployed: older, rollback: true, updateEnd });
+    fake.answers.push("go", "go");
+    assert.equal(await fake.run(), 1);
+    assert.deepEqual(fake.writes, [...changeSet, "cloudformation execute-change-set"]);
+    assert.equal(fake.lines.at(-1), message);
+  }
 });
 void test("a matching template, after a create or a rolled-back update, creates no change set", async () => {
   for (const status of ["CREATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {
@@ -401,4 +405,32 @@ void test("a matching template, after a create or a rolled-back update, creates 
     assert.ok(fake.lines.includes("AWS stack: present."));
     assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
   }
+});
+void test("declining the change set at the create prompt creates and deletes nothing", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("no");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a declined change set delete names the change set left and keeps the stop reason", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  fake.answers.push("go", "no", "no");
+  assert.equal(await fake.run(), 1);
+  assert.deepEqual(fake.writes, changeSet);
+  const left = fake.lines.find(line => line.startsWith("Change set left. Delete it with: aws cloudformation delete-change-set --stack-name " + stack));
+  assert.match(left ?? "", /--change-set-name cairn-windows-install-update-\d+ --region us-east-1$/u);
+  assert.equal(fake.lines.at(-1), "Stack update not applied. Rerun setup to update the stack.");
+});
+void test("a differing template with another subnet stops before any change set", async () => {
+  const fake = fixture();
+  fake.seed();
+  fake.state.deployed = older;
+  assert.equal(await fake.run({ subnet: "subnet-ef567890" }, () => Promise.resolve("go")), 1);
+  assert.equal(fake.lines.at(-1), "The stack uses a different subnet.");
+  assert.deepEqual([fake.writes, fake.reads.includes("cloudformation create-change-set")], [[], false]);
 });
