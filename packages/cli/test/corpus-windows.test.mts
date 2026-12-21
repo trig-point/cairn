@@ -7,6 +7,7 @@ import test from "node:test";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { windowsDescriptor } from "./support/windows-descriptor.mts";
 import { exclusiveCorpusMove, requirePrivateFile } from "../src/corpus-files.ts";
+import { windowsCorpusFileIsPrivate } from "../src/windows-corpus-files.ts";
 import { parseCorpusPending, readCorpusPending } from "../src/corpus-pending.ts";
 import * as preflight from "../src/corpus-preflight.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
@@ -39,6 +40,44 @@ void test("Windows move maps only measured collision and cross-device codes, and
       await assert.rejects(exclusiveCorpusMove(source, target, "win32", undefined, { windowsRunner: () => Promise.resolve({ exitCode: 0, stdout, stderr: "" }) }), /CORPUS_MOVE_UNCONFIRMED/u);
     }
     await assert.rejects(exclusiveCorpusMove(source, target, "win32", undefined, { windowsRunner: () => Promise.resolve({ exitCode: 1, stdout: 'cairn-corpus-move:{"success":true,"error":0}', stderr: "failure" }) }), /CORPUS_MOVE_UNCONFIRMED/u);
+  });
+});
+
+void test("an Administrators-owned corpus file counts as this account's only in an elevated process, and never in strict mode", options, async () => {
+  await scratch(async (root) => {
+    const path = join(root, "config.json");
+    await writeFile(path, "{}", { mode: 0o600 });
+    const administrators = "S-1-5-32-544";
+    const privateEntries = ["S-1-5-18", administrators, fullControl.sid].map((sid) => ({ ...fullControl, sid }));
+    const owned = (owner: string, elevated?: boolean) =>
+      windowsDescriptor({ owner, entries: privateEntries, ...(elevated === undefined ? {} : { elevated }) });
+    const userOwner = fullControl.sid;
+    const cases = [
+      ["this user, not elevated", owned(userOwner), false],
+      ["this user, elevated", owned(userOwner, true), false],
+      ["Administrators, elevation not reported", owned(administrators), false],
+      ["Administrators, not elevated", owned(administrators, false), false],
+      ["Administrators, elevated", owned(administrators, true), false],
+      ["strict: this user, elevated", owned(userOwner, true), true],
+      ["strict: Administrators, elevated", owned(administrators, true), true],
+    ] as const;
+    const observed: [string, string][] = [];
+    for (const [name, reading, strict] of cases) {
+      const accepted = strict ? windowsCorpusFileIsPrivate(reading, true)
+        : await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32", () => Promise.resolve(reading)).then(() => true, () => false);
+      observed.push([name, accepted ? "accepted" : "refused"]);
+    }
+    // Written from the CAI-6340 rule: an Administrators owner is this account's only under an elevated token, and the
+    // strict legacy check accepts this user alone.
+    assert.deepEqual(Object.fromEntries(observed), {
+      "this user, not elevated": "accepted",
+      "this user, elevated": "accepted",
+      "Administrators, elevation not reported": "refused",
+      "Administrators, not elevated": "refused",
+      "Administrators, elevated": "accepted",
+      "strict: this user, elevated": "accepted",
+      "strict: Administrators, elevated": "refused",
+    });
   });
 });
 

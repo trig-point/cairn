@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { BootstrapTemplate } from "@cairn/corpus-core";
+import { ownerIsThisAccount } from "@cairn/host-service";
 
 export class OlderCorpusRecordError extends Error {
   readonly root: string;
@@ -86,14 +87,14 @@ export type InstalledLegacyCorpus = Readonly<{
   record: CorpusPending; receiptText: string; root: string; configText: string; publisherText: string;
 }>;
 export type LegacySetup = Readonly<{ expected: InstalledLegacyCorpus | undefined }>;
-type Descriptor = { owner: string; user: string; daclPresent: boolean; daclNull: boolean; readable: boolean; entries: readonly { type: number; flags: number; sid: string; mask: number }[] };
+type Descriptor = { owner: string; user: string; elevated?: boolean; daclPresent: boolean; daclNull: boolean; readable: boolean; entries: readonly { type: number; flags: number; sid: string; mask: number }[] };
 type DescriptorReading = { kind: "read"; descriptor: Descriptor } | { kind: "unreadable" | "not-regular" };
 
 export function windowsCorpusFileIsPrivate(reading: DescriptorReading, requireOwnerAndAllowOnly = false): boolean {
   if (reading.kind !== "read") return false;
   const descriptor = reading.descriptor;
   const allowed = new Set([descriptor.user, "S-1-5-18", "S-1-5-32-544"]);
-  return (descriptor.owner === descriptor.user || (!requireOwnerAndAllowOnly && descriptor.owner === "S-1-5-32-544"))
+  return (requireOwnerAndAllowOnly ? descriptor.owner === descriptor.user : ownerIsThisAccount(descriptor))
     && descriptor.daclPresent && !descriptor.daclNull && descriptor.readable
     && descriptor.entries.every(entry => (entry.type === 0 || (!requireOwnerAndAllowOnly && entry.type === 1)) && (entry.flags & ~0x17) === 0
       && (entry.type === 1 || allowed.has(entry.sid)));
