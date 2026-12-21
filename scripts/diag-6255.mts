@@ -56,16 +56,55 @@ async function runAlone(packageDirectory: string, file: string): Promise<void> {
   console.log(`DIAG alone ${packageDirectory}/${file} exit=${String(code)} ms=${(performance.now() - started).toFixed(0)}`);
 }
 
+async function ownerProbe(): Promise<void> {
+  const { inspectNativeFile, withNativeFileHelper } = await import("../packages/host-service/src/native-file.ts");
+  const { mkdir, writeFile, realpath } = await import("node:fs/promises");
+  const { privateTempDirectory } = await import("../test-support/private-directory.mts");
+  // Mirrors the CAI-3727 fixture: a private root, then a plain mkdir child and a plain file write.
+  const root = await privateTempDirectory(join(tmpdir(), "diag-6255-owner-"));
+  const folder = join(root, "corpus-sync");
+  await mkdir(folder, { mode: 0o700 });
+  const file = join(folder, "transition.json");
+  await writeFile(file, "{}", { mode: 0o600 });
+  await withNativeFileHelper(async () => {
+    for (const [path, kind] of [[root, "directory"], [folder, "directory"], [file, "file"]] as const) {
+      const reading = await inspectNativeFile(path, kind);
+      console.log(`DIAG owner ${kind}: ${JSON.stringify(reading)} node-realpath=${await realpath(path)}`);
+    }
+  });
+  const { realpathSync } = await import("node:fs");
+  console.log(`DIAG short TEMP=${String(process.env.TEMP)} tmpdir=${tmpdir()} realpath=${realpathSync(tmpdir())} native=${realpathSync.native(tmpdir())} HOME=${String(process.env.HOME)} USERPROFILE=${String(process.env.USERPROFILE)}`);
+  const { isPrivateNativeReading } = await import("../packages/host-service/src/native-file.ts");
+  const spelled = await privateTempDirectory(join(tmpdir(), "diag-6255-short-"));
+  await withNativeFileHelper(async () => {
+    const reading = await inspectNativeFile(spelled, "directory");
+    console.log(`DIAG short private-root path=${spelled} realPath=${reading.kind === "read" ? reading.realPath : reading.kind} owner=${reading.kind === "read" ? reading.owner : ""} isPrivate=${String(isPrivateNativeReading(reading, spelled))} isPrivateNative=${String(isPrivateNativeReading(reading, realpathSync.native(spelled)))}`);
+  });
+}
+
+async function dumpUninstallLogs(): Promise<void> {
+  const { readdir, readFile, stat } = await import("node:fs/promises");
+  const names = (await readdir(tmpdir())).filter((name) => name.startsWith("cairn-uninstall-") && name.endsWith(".jsonl"));
+  const dated = await Promise.all(names.map(async (name) => ({ name, at: (await stat(join(tmpdir(), name))).mtimeMs })));
+  for (const { name } of dated.sort((left, right) => right.at - left.at).slice(0, 8)) {
+    const lines = (await readFile(join(tmpdir(), name), "utf8")).split("\n").filter((line) => /revoke|refus|error|unconfirmed|unsafe|owner|private/iu.test(line));
+    console.log(`DIAG uninstall-log ${name}:\n${lines.slice(0, 12).map((line) => line.slice(0, 400)).join("\n")}`);
+  }
+}
+
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === "defender") {
   defender();
   bench("idle");
+  await ownerProbe().catch((error: unknown) => { console.log(`DIAG owner probe failed: ${String(error)}`); });
 } else if (mode === "bench-after") {
   const seconds = Number(rest[0]) * 1000;
   await new Promise((done) => setTimeout(done, seconds));
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "uninstall-logs") {
+  await dumpUninstallLogs();
 } else if (mode === "bench") {
   bench(rest[0] ?? "unnamed");
 } else if (mode === "files") {

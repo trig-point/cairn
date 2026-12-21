@@ -14,7 +14,7 @@
     "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --experimental-test-module-mocks --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
     "smoke:herdr-signing": "node smoke/run-herdr-signing-tester.mts",
     "bundle:herdr-signing-kit": "esbuild smoke/run-herdr-signing-tester.mts --bundle --platform=node --target=node22 --format=esm --outfile=dist/herdr-signing-tester.mjs",
-    "typecheck": "node ../../scripts/diag-6255.mts files packages/cli test/admission-windows.test.mts test/admit-windows-host.test.mts test/backup-windows-key.test.mts"
+    "typecheck": "node ../../scripts/diag-6255.mts files packages/cli test/uninstall.test.mts test/uninstall-legacy-corpus.test.mts && node ../../scripts/diag-6255.mts uninstall-logs"
   },
   "dependencies": {
     "@cairn/agent-environment": "workspace:*",
