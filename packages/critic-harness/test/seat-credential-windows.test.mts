@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +14,8 @@ import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { credentialEndpoint, HEADER_NAME, openCredentialHeader, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
 import { openSeatTransport, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
 
 const windows = { skip: process.platform !== "win32" };
 const provider = new URL("/v1beta/openai", "https://" + ["generativelanguage", "googleapis", "com"].join("."));
@@ -23,7 +25,7 @@ const owner = fileURLToPath(new URL("../src/credential-owner.mts", import.meta.u
 const token = "fixture-only-token-for-windows";
 
 function isolatedHome(context: TestContext) {
-  const home = mkdtempSync(join(os.tmpdir(), "cairn-credential-"));
+  const home = mkdtempSync(join(scratchBase, "cairn-credential-"));
   context.after(() => rmSync(home, { recursive: true, force: true }));
   return home;
 }
@@ -107,7 +109,7 @@ void test("Windows owner refuses unsupported routes and shell consumers by name"
     [["--openrouter", baseUrl], undefined, /--openrouter is unavailable on Windows/u],
     [["--fleet-gateway", "http://127.0.0.1:4141/v1"], undefined, /--fleet-gateway is unavailable on Windows/u],
     [["--google", baseUrl], "node", /Windows consumer requires an absolute node.exe and JavaScript entry/u],
-    [["--google", baseUrl], join(os.tmpdir(), "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
+    [["--google", baseUrl], join(scratchBase, "consumer" + ".cmd"), /Windows consumer requires an absolute node.exe and JavaScript entry/u],
   ] as const) {
     const result = await invokeOwner(context, [...flags], process.env, child);
     assert.equal(result.exitCode, 1);

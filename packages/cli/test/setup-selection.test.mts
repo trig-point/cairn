@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -15,9 +16,11 @@ import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { refusePublication } from "./support/publication-refusal.mts";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 void test("saved selections offer Enter reuse, n replacement, or one notice before new questions", async context => {
-  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-selection-"));
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, ...windowsChildVariables(process.env) }, selection = { role: "host" as const, nodeId: "host", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
   assert.equal(await readSavedSetupSelection(environment, assert.fail), undefined);
@@ -51,7 +54,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
 
 void test("saving setup answers stops the step on a refused or unconfirmed write", async context => {
   for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
-    const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-answers-publication-"));
+    const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-answers-publication-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     const environment = { HOME: root, ...windowsChildVariables(process.env) };
     const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as { testInputs: { uplinkUrl: string } };
@@ -68,7 +71,7 @@ void test("saving setup answers stops the step on a refused or unconfirmed write
 });
 
 void test("selection asks fleet gateway choices and the machine once when needed", async context => {
-  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-selection-"));
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-gateway-selection-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, ...windowsChildVariables(process.env) };
   const cases: [("claude" | "codex")[], ("claude" | "codex")[]][] = [[["claude"], []], [["codex"], []], [["claude", "codex"], []],
@@ -92,7 +95,7 @@ void test("selection asks fleet gateway choices and the machine once when needed
 });
 
 void test("old saved selections and complete answers map gateway defaults without more questions", async context => {
-  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-old-gateway-"));
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-old-gateway-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, ...windowsChildVariables(process.env) };
   const old = { role: "host" as const, nodeId: "host", agents: ["claude"] as const, modelGatewayMachine: "gateway" };

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import assert from "node:assert/strict";
 import { access, appendFile, link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -26,13 +27,15 @@ import { runHostInstall } from "../src/install-host.ts";
 import { planHostConfig } from "../src/host-install-config.ts";
 import { installPhases } from "../src/install-progress.ts";
 import { legacyTaskText } from "./support/windows-task-definitions.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 const hostRequest = { role: "host", nodeId: "host", overwrite: true, browserOrigin: "https://browser.example.test",
   uplinkHostname: "uplink.example.test", reviewResearchHost: "host" } as const;
 
 for (const failure of ["confirmed-refused", "unconfirmed"] as const) {
   void test(`host reports a ${failure} model-gateway record write`, async context => {
-    const root = await privateTempDirectory(join(tmpdir(), "cairn-host-gateway-record-"));
+    const root = await privateTempDirectory(join(scratchBase, "cairn-host-gateway-record-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     let gatewayWriting = false;
     let priorRecord: string | undefined;
@@ -99,7 +102,7 @@ finally { $file.Dispose() }
 
 void test("a held config that is never released leaves the prior config, no backup, no marks, and names the holder", { skip: process.platform !== "win32" }, async context => {
   await withSharedPowerShell(async () => {
-    const root = await privateTempDirectory(join(tmpdir(), "cairn-host-held-"));
+    const root = await privateTempDirectory(join(scratchBase, "cairn-host-held-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     let now = 0;
     const operations = createWindowsConfigWriteOperations(undefined, { now: () => now, after: delay => { now += delay; return Promise.resolve(); } });
@@ -127,7 +130,7 @@ void test("a held config that is never released leaves the prior config, no back
 
 void test("a releasing Windows reader lets host config publication finish", { skip: process.platform !== "win32" }, async context => {
   await withSharedPowerShell(async () => {
-    const root = await privateTempDirectory(join(tmpdir(), "cairn-host-retry-"));
+    const root = await privateTempDirectory(join(scratchBase, "cairn-host-retry-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     let release = () => Promise.resolve();
     let waits = 0;
@@ -155,7 +158,7 @@ void test("a releasing Windows reader lets host config publication finish", { sk
 for (const stop of ["absent Cairn", "publisher refused", "Cairn readback", "Cairn reply lost", "publisher reply lost", "tunnel refused", "record refused", "live pair changed"] as const) {
   void test(`Windows host stops publication at ${stop}`, { skip: process.platform !== "win32" }, async context => {
     await withSharedPowerShell(async () => {
-      const root = await privateTempDirectory(join(tmpdir(), "cairn-host-stop-"));
+      const root = await privateTempDirectory(join(scratchBase, "cairn-host-stop-"));
       context.after(() => rm(root, { recursive: true, force: true }));
       const operations = createWindowsConfigWriteOperations();
       const { fixture, paths } = await nativeHostFixture(root, operations);
@@ -253,7 +256,7 @@ function publicationDestination(paths: ReturnType<typeof resolveHostInstallPaths
 
 void test("Windows rerun repairs a safe loose ACL and keeps legacy and unverifiable stages", { skip: process.platform !== "win32" }, async context => {
   await withSharedPowerShell(async () => {
-    const root = await privateTempDirectory(join(tmpdir(), "cairn-host-repair-"));
+    const root = await privateTempDirectory(join(scratchBase, "cairn-host-repair-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     const operations = createWindowsConfigWriteOperations();
     const { fixture, paths } = await nativeHostFixture(root, operations);
@@ -292,7 +295,7 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.
 
 void test("Windows staging sweep warns on a blocked stage and skips an absent parent", { skip: process.platform !== "win32" }, async context => {
   await withSharedPowerShell(async () => {
-    const root = await privateTempDirectory(join(tmpdir(), "cairn-host-sweep-"));
+    const root = await privateTempDirectory(join(scratchBase, "cairn-host-sweep-"));
     context.after(() => rm(root, { recursive: true, force: true }));
     const target = join(root, "config.json");
     const stage = `${target}.2147483647.${randomUUID()}.tmp`;
@@ -333,7 +336,7 @@ void test("Windows default host config carries both named pipes and the Task Sch
 });
 
 void test("Windows elevated administrator host install refuses before private writes or the lock database", async () => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-windows-elevated-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-windows-elevated-"));
   try {
     let tokenProbes = 0;
     const fixture = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: "win32", repositoryRoot: join(root, "release"), runningNodeVersion: "v22.23.4", environment: { HOME: root }, host: {
@@ -351,7 +354,7 @@ void test("Windows elevated administrator host install refuses before private wr
 });
 
 void test("host configuration refuses an invalid live release before writing", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-host-release-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-host-release-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const timing: string[] = [];
   const fixture = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: fixtureInstallPlatform, repositoryRoot: join(root, "release"),
@@ -369,7 +372,7 @@ void test("host configuration refuses an invalid live release before writing", a
 });
 
 void test("Windows readiness requires enabled running tasks and the real sidecar HTTP and subscribed feed", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-windows-ready-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-windows-ready-"));
   const server = createServer((_request, response) => response.end("<html>ready</html>"));
   const sockets = new WebSocketServer({ server });
   try {
@@ -409,7 +412,7 @@ void test("Windows readiness requires enabled running tasks and the real sidecar
 });
 
 void test("Windows host service specs reuse the plane, default herdr and connector without a first-run backup", async () => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-host-windows-"));
+  const root = await mkdtemp(join(scratchBase, "cairn-host-windows-"));
   try {
     const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
     const input = buildHostInstallConfig({ nodeId: "host", browserOrigin: ["https", ":", "//browser.example.test"].join(""), uplinkHostname: ["uplink", ".example.test"].join(""), tunnelName: "cairn", reviewResearchHostNodeId: "host", environment, repositoryRoot: ["C:", "\\release"].join(""), nodeProgram: ["C:", "\\node\\node.exe"].join(""), connectorLabel: "cairn.connector" });
