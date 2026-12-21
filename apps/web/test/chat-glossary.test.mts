@@ -254,6 +254,7 @@ async function waitForFocusState(page: Page, focus: string, open: boolean): Prom
       resolve();
     };
     const observer = new MutationObserver(check);
+    // Opening changes data-state and closing can remove the popover, so observe attributes and children.
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
     document.addEventListener("focusin", check);
     check();
@@ -343,6 +344,8 @@ function testFocusRow(context: TestContext, [name, rowSteps, focused, open]: Foc
     row.after(() => page.context().close());
     for (const step of rowSteps) await step(page);
     await waitForFocusState(page, focusedSelector[focused], open);
+    // Radix runs close autofocus after unmount, so let it finish before checking that focus stays put.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     assert.equal((await harness.shown(page)).open, open);
     assert.equal(await page.evaluate((selector) => document.activeElement?.matches(selector), focusedSelector[focused]), true);
   });
