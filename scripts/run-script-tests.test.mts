@@ -17,6 +17,8 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
   cpSync(fileURLToPath(new URL("../packages/cli/src/command-telemetry.ts", import.meta.url)), join(fixtureRoot, "packages/cli/src/command-telemetry.ts"));
   mkdirSync(join(fixtureRoot, "packages/host-service/src"), { recursive: true });
   cpSync(fileURLToPath(new URL("../packages/host-service/src/windows-child-environment.ts", import.meta.url)), join(fixtureRoot, "packages/host-service/src/windows-child-environment.ts"));
+  mkdirSync(join(fixtureRoot, "test-support"));
+  cpSync(fileURLToPath(new URL("../test-support/home-variables.mts", import.meta.url)), join(fixtureRoot, "test-support/home-variables.mts"));
   cpSync(runnerSourcePath, fixtureRunnerPath);
   cpSync(fileURLToPath(new URL("./ci-nightly-selection.mts", import.meta.url)), join(fixtureScriptsDirectory, "ci-nightly-selection.mts"));
   cpSync(fileURLToPath(new URL("./run-package-tests.mts", import.meta.url)), join(fixtureScriptsDirectory, "run-package-tests.mts"));

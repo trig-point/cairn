@@ -5,6 +5,7 @@
  * Every DACL entry and every mandatory label entry is reported as its raw type code, flags, SID and mask.
  */
 import type { ToolRun, ToolRunner } from "./launchd.ts";
+import { ADMINISTRATORS_SID } from "./native-file.ts";
 import { quote, readScriptResult, runScript, scriptInvocation, type ScriptInvocation, type ScriptOutcome } from "./windows-powershell.ts";
 
 export async function readWindowsFileDescriptor(path: string, runTool?: ToolRunner, standalone = false): Promise<KeyDescriptorReading> {
@@ -34,6 +35,8 @@ export type KeyDescriptor = Readonly<{
   /** The SID of the user running the check, and of every group in its token. */
   user: string;
   groups: readonly string[];
+  /** Administrators is enabled, not deny-only, in this process's token. Absent means not elevated. */
+  elevated?: boolean;
   entries: readonly AccessEntry[];
   /** The mandatory label entries from the SACL, empty when the key has no label; the reader sends "none" in that case. */
   label: readonly AccessEntry[];
@@ -102,6 +105,7 @@ ${WINDOWS_SECURITY_DESCRIPTOR_TYPE}
   Emit @{ status = 'read'; reparse = $false; directory = $false; readable = $readable; openFailure = $openFailure
     daclPresent = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)
     daclNull = ($null -eq $raw.DiscretionaryAcl); owner = [string]$raw.Owner.Value; user = [string]$identity.User.Value
+    elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('${ADMINISTRATORS_SID}'))
     groups = @($identity.Groups | ForEach-Object { [string]$_.Value }); entries = @($entries); label = $label }
 } catch {
   Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }
@@ -144,7 +148,7 @@ function parseDescriptor(outcome: ScriptOutcome): KeyDescriptorReading {
   if (answer.status !== "read") return { kind: "unreadable", message: `the ${OPERATION} answer did not parse: ${JSON.stringify(answer)}` };
   if (answer.reparse === true) return { kind: "not-regular", what: "reparse point" };
   if (answer.directory === true) return { kind: "not-regular", what: "directory" };
-  const { daclPresent, daclNull, owner, user, groups, entries, label, readable, openFailure } = answer;
+  const { daclPresent, daclNull, owner, user, groups, elevated, entries, label, readable, openFailure } = answer;
   const parsedEntries = Array.isArray(entries) ? entries.map(parseEntry) : undefined;
   const parsedLabel = parseLabel(label);
   if (
@@ -157,6 +161,7 @@ function parseDescriptor(outcome: ScriptOutcome): KeyDescriptorReading {
     user === "" ||
     !Array.isArray(groups) ||
     !groups.every(isText) ||
+    (elevated !== undefined && typeof elevated !== "boolean") ||
     typeof readable !== "boolean" ||
     !isText(openFailure) ||
     parsedEntries === undefined ||
@@ -167,6 +172,6 @@ function parseDescriptor(outcome: ScriptOutcome): KeyDescriptorReading {
   }
   return {
     kind: "read",
-    descriptor: { daclPresent, daclNull, owner, user, groups, entries: parsedEntries.filter((entry) => entry !== undefined), label: parsedLabel, readable, openFailure },
+    descriptor: { daclPresent, daclNull, owner, user, groups, ...(elevated === undefined ? {} : { elevated }), entries: parsedEntries.filter((entry) => entry !== undefined), label: parsedLabel, readable, openFailure },
   };
 }

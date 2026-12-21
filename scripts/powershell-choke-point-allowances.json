@@ -1860,6 +1860,16 @@
       "arguments": "launch",
       "reason": "reads, or takes entries out of, the user Path through a PowerShell script"
     },
+    "packages/host-service/src/windows-powershell.ts#windowsScriptExecutable": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "data",
+      "reason": "returns the System32 path of a Windows PowerShell program; it starts nothing, and each caller that starts the path counts"
+    },
     "packages/host-service/src/windows-powershell.ts#withPowerShellScript": {
       "value": [
         ""
@@ -2944,8 +2954,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
-      "count": 2,
-      "reason": "readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in writePrivateFile; readWindowsFileDescriptor in fileIsPrivate; runScript in makePrivateDirectory"
     },
     "packages/connector/src/process-table.ts": {
       "count": 15,
@@ -3020,8 +3030,8 @@
       "reason": "runScript in readWindowsFileDescriptor; scriptInvocation in keyDescriptorInvocation"
     },
     "packages/host-service/src/windows-private-publication.ts": {
-      "count": 86,
-      "reason": "a PowerShell string in commit (2); a PowerShell string in createPrivateDirectory; a PowerShell string in createWindowsConfigWriteOperations; a PowerShell string in defaultRunner (6); a PowerShell string in inspect; a PowerShell string in inspectPublishedFile; a PowerShell string in lookupHolders; a PowerShell string in privateFileCommand (8); a PowerShell string in publicationFailure; a PowerShell string in publish; a PowerShell string in readPublicationFile; a PowerShell string in readSnapshot (2); a PowerShell string in removeFile; a PowerShell string in removeStaleStage; a PowerShell string in run (2); a PowerShell string in runNamedPrivateScript (13); a PowerShell string in runPrivateScript (2); a PowerShell string in secureWindowsDirectories (7); a PowerShell string in secureWindowsPrivateDirectories (2); a PowerShell string in snapshot; a PowerShell string in writeNewFile; commit in commitReplacing; commit in commitWithoutReplacing; durableReplaceFile in publish; inspect in inspectPublishedFile; inspect in verify; lookupHolders in publicationFailure; privateFileCommand in lookupHolders; privateFileCommand in readPublicationFile; privateFileCommand in removeFile; privateFileCommand in removeStaleStage; privateFileCommand in writeNewFile; publicationFailure in inspectPublishedFile; publicationFailure in publish; publicationFailure in readSnapshot; publish in commit (2); readPublicationFile in inspect; readPublicationFile in readSnapshot; readPublicationFile in snapshot; removeStaleStage in sweepPublicationTarget; runInSharedPowerShell in runNamedPrivateScript (2); securePrivateDirectory in takePrivateRunLock; secureWindowsDirectories in createPrivateDirectory; secureWindowsDirectories in securePrivateDirectory; secureWindowsDirectories in secureWindowsPrivateDirectories; sweepPublicationTarget in sweepWindowsPublicationTemps; withPowerShellScript in runNamedPrivateScript; withSharedPowerShell in commit; withSharedPowerShell in runNamedPrivateScript"
+      "count": 90,
+      "reason": "a PowerShell string in commit (2); a PowerShell string in createPrivateDirectory; a PowerShell string in createWindowsConfigWriteOperations (3: its default runner, and the standalone wrapper and the shared path that both name that runner); a PowerShell string in defaultRunner (7); windowsScriptExecutable in defaultRunner, which resolves its program to the System32 path; a PowerShell string in inspect; a PowerShell string in inspectPublishedFile; a PowerShell string in lookupHolders; a PowerShell string in privateFileCommand (8); a PowerShell string in publicationFailure; a PowerShell string in publish; a PowerShell string in readPublicationFile; a PowerShell string in readSnapshot (2); a PowerShell string in removeFile; a PowerShell string in removeStaleStage; a PowerShell string in run (2); a PowerShell string in runNamedPrivateScript (13); a PowerShell string in runPrivateScript (2); a PowerShell string in secureWindowsDirectories (7); a PowerShell string in secureWindowsPrivateDirectories (2); a PowerShell string in snapshot; a PowerShell string in writeNewFile; commit in commitReplacing; commit in commitWithoutReplacing; durableReplaceFile in publish; inspect in inspectPublishedFile; inspect in verify; lookupHolders in publicationFailure; privateFileCommand in lookupHolders; privateFileCommand in readPublicationFile; privateFileCommand in removeFile; privateFileCommand in removeStaleStage; privateFileCommand in writeNewFile; publicationFailure in inspectPublishedFile; publicationFailure in publish; publicationFailure in readSnapshot; publish in commit (2); readPublicationFile in inspect; readPublicationFile in readSnapshot; readPublicationFile in snapshot; removeStaleStage in sweepPublicationTarget; runInSharedPowerShell in runNamedPrivateScript (2); securePrivateDirectory in takePrivateRunLock; secureWindowsDirectories in createPrivateDirectory; secureWindowsDirectories in securePrivateDirectory; secureWindowsDirectories in secureWindowsPrivateDirectories; sweepPublicationTarget in sweepWindowsPublicationTemps; withPowerShellScript in runNamedPrivateScript; withSharedPowerShell in commit; withSharedPowerShell in runNamedPrivateScript"
     },
     "packages/host-service/src/windows-run-job.ts": {
       "count": 2,

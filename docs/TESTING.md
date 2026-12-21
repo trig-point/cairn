@@ -44,7 +44,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 ### What the result jobs wait for
 
-`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for every Windows shard (up to 155 minutes) and fails unless all of them pass.
+`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other five shards do not affect it.
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
@@ -154,7 +154,7 @@ What the list changes depends on the platform:
 - On the Windows PR job, `CAIRN_TEST_SELECTION=pr` removes them from each package's run.
 - In the nightly Windows job, the "Run listed package test files" step runs only these files, one at a time.
 
-A PR pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for Windows.
+A PR pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for that shard's Install, build and touched-test steps.
 
 ### Install checks
 

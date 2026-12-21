@@ -1,6 +1,7 @@
-import {appendFile, readFile} from "node:fs/promises";
+import {readFile} from "node:fs/promises";
 
 import {isAbsentLog} from "./absent-log.ts";
+import {appendSynced} from "./synced-append.ts";
 
 import {
   freezeTermRecord,
@@ -81,6 +82,7 @@ export class IdentityStoreReadError extends Error {
 }
 
 export class IdentityStoreCorruptionError extends Error {
+  readonly code = "knowledge-log-corrupt";
   readonly lineNumber: number;
   override readonly cause: unknown;
 
@@ -356,6 +358,34 @@ function applyEvent(state: MutableIdentityState, event: IdentityEvent): void {
   }
 }
 
+/**
+ * Returns the state after the planned events, without writing them: each event is parsed, applied to a
+ * copy of the given state and checked against the line byte cap, as append would.
+ */
+export function planIdentityEvents(
+  identityState: IdentityState,
+  events: readonly IdentityEvent[],
+): IdentityState {
+  const state: MutableIdentityState = {
+    topics: new Map(identityState.topics),
+    terms: new Map(identityState.terms),
+    memberships: new Map(identityState.memberships),
+  };
+  for (const event of events) {
+    const parsedEvent = parseIdentityEvent(event);
+    applyEvent(state, parsedEvent);
+    encodeIdentityEvent(parsedEvent);
+  }
+  return freezeState(state);
+}
+
+function encodeIdentityEvent(event: IdentityEvent): string {
+  const line = `${JSON.stringify(event)}\n`;
+  const encodedBytes = Buffer.byteLength(line, "utf8");
+  if (encodedBytes > MAX_IDENTITY_EVENT_BYTES) throw new IdentityEventTooLargeError(encodedBytes);
+  return line;
+}
+
 export function foldIdentityEvents(events: readonly IdentityEvent[]): IdentityState {
   const state = emptyMutableState();
   for (const event of events) applyEvent(state, parseIdentityEvent(event));
@@ -416,21 +446,10 @@ export class JsonLinesIdentityStore implements IdentityStore {
 
   async append(event: IdentityEvent): Promise<void> {
     const parsedEvent = parseIdentityEvent(event);
-    const currentState = await this.load();
-    const mutableState: MutableIdentityState = {
-      topics: new Map(currentState.topics),
-      terms: new Map(currentState.terms),
-      memberships: new Map(currentState.memberships),
-    };
-    applyEvent(mutableState, parsedEvent);
-
-    const line = `${JSON.stringify(parsedEvent)}\n`;
-    const encodedBytes = Buffer.byteLength(line, "utf8");
-    if (encodedBytes > MAX_IDENTITY_EVENT_BYTES) {
-      throw new IdentityEventTooLargeError(encodedBytes);
-    }
+    planIdentityEvents(await this.load(), [parsedEvent]);
+    const line = encodeIdentityEvent(parsedEvent);
     try {
-      await appendFile(this.#filePath, line, "utf8");
+      await appendSynced(this.#filePath, line);
     } catch (error: unknown) {
       throw new IdentityStoreAppendError(this.#filePath, error);
     }
