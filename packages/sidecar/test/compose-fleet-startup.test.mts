@@ -20,7 +20,7 @@ machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
 import { runClientHello } from "../src/handshake/hello.ts";
-import { configSchema,type CairnConfig } from "@cairn/contract/config";
+import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { INDETERMINATE_COMMIT_MARKER } from "../src/connector-uplink/revocation-store.ts";
@@ -533,6 +533,18 @@ void test("a second sidecar on one state directory refuses to start and names th
     } finally {
       await first.close();
     }
+  });
+});
+
+void test("a start that fails after the fleet-state lock opens reports its own error and releases the lock and lane store", async () => {
+  await withFleetWorld(async (world) => {
+    // No XDG_STATE_HOME or HOME: the gateway folder cannot resolve, a step after the lock and lane store open.
+    await assert.rejects(startSidecar(world.configWith([world.rowA]), { stateEnvironment: {} }), ConfigResolutionError);
+    const next = await composeSidecar(world, world.configWith([world.rowA]), {
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    });
+    await next.close();
+    await rm(join(world.statePath, ".."), { recursive: true });
   });
 });
 
