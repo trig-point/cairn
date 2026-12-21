@@ -1,1 +1,0 @@
-CAI-6325 diagnostic: a path outside every package makes CI select all packages, as on main. Dropped before the fix.
