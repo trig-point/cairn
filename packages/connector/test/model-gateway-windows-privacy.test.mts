@@ -148,7 +148,7 @@ void test("signalled gateway ACL checks and the key write bypass a stalled share
   const privacy = powershellPrivacy();
   const path = String.raw`D:\cairn\gateway-keys`;
   const check = async (signal: AbortSignal) => withWindowsScriptSignal(signal, async () =>
-    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json"), await privacy.writePrivateFile(path + "\\key.tmp", "key")]);
+    [await privacy.makePrivateDirectory(path), await privacy.fileIsPrivate(path + "\\keys.json"), await privacy.writePrivateFile(path + "\\gateway-key-temp", "key")]);
   const answer = (script: string): ToolRun => {
     const descriptor = { ...reading().descriptor, status: "read", reparse: false, directory: false, label: "none" };
     if (script.includes("[IO.FileMode]::CreateNew")) return { exitCode: 0, stdout: `cairn-private-publication:${JSON.stringify({ status: "secured", identity: "1:2:3" })}\n`, stderr: "" };
@@ -217,7 +217,7 @@ void test("standalone gateway ACL checks without a caller signal cancel at sixty
     assert.equal(clock.now(), 60_000);
     assert.equal(await privacy.fileIsPrivate(String.raw`D:\cairn\gateway-keys\keys.json`), false);
     assert.equal(clock.now(), 120_000);
-    assert.equal(await privacy.writePrivateFile(String.raw`D:\cairn\gateway-keys\.key.tmp`, "key"), false);
+    assert.equal(await privacy.writePrivateFile(String.raw`D:\cairn\gateway-keys\gateway-key-temp`, "key"), false);
     assert.equal(clock.now(), 180_000);
   });
 });

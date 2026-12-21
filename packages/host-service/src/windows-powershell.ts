@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep, win32 } from "node:path";
 import { serviceCommandPolicy, serviceCommandIdentity, withServiceCommandIdentity, type ToolRun, type ToolRunner } from "./command-policy.ts";
 
 export type Answer = Readonly<Record<string, unknown>>;
@@ -327,7 +327,8 @@ export type ScriptSession = Readonly<{
 
 /** The System32 Windows PowerShell path on Windows, never one found through PATH; the name unchanged elsewhere. */
 export function windowsScriptExecutable(executable: string): string {
-  if (process.platform !== "win32") return executable;
+  // The path module is the host's own, so a POSIX test that sets process.platform gets the name unchanged.
+  if (process.platform !== "win32" || sep !== win32.sep) return executable;
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable");
   return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", executable);
