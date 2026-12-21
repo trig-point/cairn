@@ -131,15 +131,16 @@ interface MutatorSite {
 	destinationReturnBound: boolean;
 }
 
-function sourceFilesUnder(directory: string): string[] {
+function sourceFilesUnder(directory: string, includeMts = false): string[] {
 	const found: string[] = [];
 	for (const name of readdirSync(directory).sort()) {
 		const absolute = join(directory, name);
 		if (statSync(absolute).isDirectory()) {
-			if (!SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute));
+			if (!SKIPPED_SUBTREES.has(name)) found.push(...sourceFilesUnder(absolute, includeMts));
 			continue;
 		}
-		if (!name.endsWith(".ts") || name.endsWith(".test.ts") || name.endsWith(".fixture.ts")) continue;
+		if (!(name.endsWith(".ts") || (includeMts && name.endsWith(".mts")))) continue;
+		if (/\.(?:test|fixture)\.m?ts$/u.test(name)) continue;
 		found.push(absolute);
 	}
 	return found;
@@ -147,11 +148,11 @@ function sourceFilesUnder(directory: string): string[] {
 
 it("keeps the reserved knowledge folder name in the shared path helper", () => {
 	const sidecarReaders = join(SRC_DIR, "../../sidecar/src/corpus");
-	const sources = [...sourceFilesUnder(SRC_DIR), ...sourceFilesUnder(sidecarReaders)];
+	const sources = [...sourceFilesUnder(SRC_DIR, true), ...sourceFilesUnder(sidecarReaders, true)];
 	const mentions = sources.filter((path) => {
 		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
 		const namesFolder = (node: ts.Node): boolean =>
-			((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node))
+			((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isRegularExpressionLiteral(node))
 				&& /(?:^|[^\w])_knowledge(?=$|[^\w])/iu.test(node.text))
 			|| ts.forEachChild(node, namesFolder) === true;
 		return namesFolder(source);

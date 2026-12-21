@@ -8,7 +8,7 @@ import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {type CorpusWriteRefusalCode, CorpusWriteRefusedError, WriteError} from "./errors.ts";
 import {PromoteStaleError, ResearchStoreAbsentError, type ResearchEvidenceReader} from "./inbox/index.ts";
 import {AGENT_PROFILE_DIRECTORY} from "./inbox/agent-profile-path.ts";
-import {discardInbox, listInbox, promoteInbox} from "./inbox-publisher.ts";
+import {discardInbox, isInboxPath, listInbox, promoteInbox, promotesToPath} from "./inbox-publisher.ts";
 /** No research store on this machine, the fresh-install case: every promotion here is ordinary. */
 const noResearchStore: ResearchEvidenceReader = {
 	read: () => Promise.reject(new ResearchStoreAbsentError("/nowhere/research-runs.db")),
@@ -144,14 +144,21 @@ describe("listInbox", () => {
 });
 
 describe("promoteInbox", () => {
+	it("does not admit a staged entry with a reserved knowledge destination", async () => {
+		const stagedPath = await put("_inbox/_Knowledge/record.md", EDITED_BODY);
+		expect(isInboxPath(stagedPath, root)).toBe(false);
+		expect(promotesToPath(stagedPath, root)).toBeNull();
+		await expect(promoteInbox(root, stagedPath, PROMOTE_OPTIONS)).rejects.toMatchObject({code: "ESCAPES_INBOX"});
+		await expect(discardInbox(root, stagedPath)).rejects.toMatchObject({code: "ESCAPES_INBOX"});
+		expect(await readFile(stagedPath, "utf8")).toBe(EDITED_BODY);
+	});
+
 	it("refuses a promotion whose destination resolves into the reserved knowledge folder", async () => {
 		const privatePath = await put("_Knowledge/record.md", LIVE_BODY);
 		await symlink(dirname(privatePath), join(root, "knowledge-alias"));
 		const stagedPath = await put("_inbox/knowledge-alias/pending.md", EDITED_BODY);
 		const before = await treeSnapshot();
-		await expect(promoteInbox(root, stagedPath, PROMOTE_OPTIONS)).rejects.toMatchObject({
-			code: "INVALID_PATH", message: "_knowledge/ is reserved for the knowledge log",
-		});
+		expect(await refusalOf(promoteInbox(root, stagedPath, PROMOTE_OPTIONS))).toBe("DESTINATION_ESCAPES_AUTHORING_ROOT");
 		expect(await treeSnapshot()).toEqual(before);
 	});
 

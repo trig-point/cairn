@@ -16,6 +16,7 @@ import {
 	stripStagingControlKeys,
 } from "./inbox-actions.ts";
 import {scanForSecrets} from "../secret-scan.ts";
+import {CorpusWriteRefusedError} from "../errors.ts";
 
 const ROOT = "/Users/x/Desktop/AIDB";
 
@@ -103,8 +104,9 @@ it("refuses promotion into the reserved knowledge folder in any case", async () 
 		const target = `${directory}/record.md`;
 		const stagedPath = `${ROOT}/_inbox/${target}`;
 		const storage = fakeStorage({[stagedPath]: "# Pending\n"});
-		await expect(promoteInboxEntry(storage, entry({path: stagedPath, promotesTo: target}), ROOT, PROMOTION_OPTIONS))
-			.rejects.toThrow("_knowledge/ is reserved for the knowledge log");
+		const promotion = promoteInboxEntry(storage, entry({path: stagedPath, promotesTo: target}), ROOT, PROMOTION_OPTIONS);
+		await expect(promotion).rejects.toBeInstanceOf(CorpusWriteRefusedError);
+		await expect(promotion).rejects.toMatchObject({reason: "DESTINATION_ESCAPES_AUTHORING_ROOT"});
 		expect([...storage.files]).toEqual([[stagedPath, "# Pending\n"]]);
 	}
 });

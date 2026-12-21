@@ -270,7 +270,7 @@ export async function listInbox(root: string): Promise<InboxListing[]> {
 	const listings: InboxListing[] = [];
 	for (const stagedPath of await walkStaged(inboxDir)) {
 		const relativePath = promotesToPath(stagedPath, realRoot);
-		if (relativePath === null || isKnowledgePath(relativePath)) continue;
+		if (relativePath === null) continue;
 		const staged = await readTextOrNull(stagedPath);
 		if (staged === null) continue;
 		const {mtimeMs} = await stat(stagedPath);
