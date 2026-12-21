@@ -777,7 +777,8 @@ export async function composeSidecar(
   try { return await composeStartedSidecar(config, options, startup); }
   catch (error) {
     await startup.close?.().catch((closeError: unknown) => {
-      (options.onDiagnostic ?? console.error)(`could not close the fleet state after a failed start: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
+      try { (options.onDiagnostic ?? console.error)(`could not close the fleet state after a failed start: ${closeError instanceof Error ? closeError.message : String(closeError)}`); }
+      catch { /* A failing sink must not replace the original error. */ }
     });
     throw error;
   }
@@ -1202,7 +1203,6 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
-      await closeRevocationStore();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
     // The store remembers admissions across a restart, so a machine carried unchanged or rotated
