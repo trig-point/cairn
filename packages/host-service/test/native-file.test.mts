@@ -15,7 +15,7 @@ import {
   type NativeFileMeasurements,
 } from "../src/native-file.ts";
 import * as nativeFile from "../src/native-file.ts";
-import { runToolProcess } from "../src/windows-powershell.ts";
+import { quote, runToolProcess } from "../src/windows-powershell.ts";
 import { secureWindowsDirectories } from "../src/windows-private-publication.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -388,9 +388,8 @@ void test("a private folder is accepted under its 8.3 short spelling and its lon
   const junction = join(root, "junction-to-the-parent-folder");
   await secureWindowsDirectories([parent, folder, other]);
   await symlink(parent, junction, "junction");
-  const literal = (path: string) => `'${path.replaceAll("'", "''")}'`;
   const spelling = await runToolProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder(${literal(folder)}).ShortPath; $fso.GetFolder(${literal(junction)}).ShortPath`]);
+    `$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder(${quote(folder)}).ShortPath; $fso.GetFolder(${quote(junction)}).ShortPath`]);
   assert.equal(spelling.exitCode, 0, `the short-path probe failed: ${spelling.stderr}`);
   const paths = spelling.stdout.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
   assert.equal(paths.length, 2, `the short-path probe returned ${JSON.stringify(paths)}`);
@@ -407,5 +406,5 @@ void test("a private folder is accepted under its 8.3 short spelling and its lon
   const [direct, viaJunction] = [await inspectNativeFile(folder, "directory"), await inspectNativeFile(throughJunction, "directory")];
   assert.ok(direct.kind === "read" && viaJunction.kind === "read", `the folder read through the junction: ${JSON.stringify(viaJunction)}`);
   assert.deepEqual(viaJunction.identity, direct.identity, "the junction path reaches the same folder");
-  assert.equal(await accepted(throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
+  assert.equal(nativeFile.isPrivateNativeReading(viaJunction, throughJunction), false, `the same folder reached through a junction's short spelling ${throughJunction}`);
 });
