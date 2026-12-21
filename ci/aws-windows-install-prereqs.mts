@@ -7,9 +7,10 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 import { windowsInstallImage, windowsInstallPurpose as purpose } from "./aws-windows-install-lifecycle.mts";
 import { windowsInstallParameterPrefix as prefix, windowsInstallRunnerDocument as documentName } from "./aws-windows-install-adapters.mts";
+import { installRepository } from "./install-repository.mts";
 import { confirmedAbsent, outside, record, type Read as OutsideRead } from "./outside-read.mts";
 
-export const repo = "trig-point/cairn";
+export const repo = installRepository();
 export const stack = "cairn-windows-install";
 export const files = { template: "ci/aws-windows-install-stack.yml", runner: "ci/aws-windows-install-runner.yml" };
 // Account-specific IDs stay out of the repo; only the public image the driver pins is allowed.

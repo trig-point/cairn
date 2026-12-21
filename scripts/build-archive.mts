@@ -10,7 +10,7 @@ import { GITHUB_HOST, SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_RE
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { REPOSITORY, TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
+import { REPOSITORY, TAG_PREFIX, archiveName, isRepositoryName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
@@ -604,7 +604,7 @@ const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --o
 
 export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
   const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;
-  if (!/^[a-z\d]+(?:-[a-z\d]+)*\/(?!\.{1,2}$)[a-z\d_.-]+$/iu.test(repository) || repository !== repository.trim()) {
+  if (!isRepositoryName(repository)) {
     throw new Error("GITHUB_REPOSITORY must be owner/name");
   }
   const host = environment.CAIRN_DOWNLOADS_HOST;

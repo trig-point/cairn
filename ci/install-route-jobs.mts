@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
+import { installWorkflowDirectory } from "./install-repository.mts";
 import { evaluateExpression, evaluateJob } from "./install-workflow-expressions.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 
@@ -150,13 +151,17 @@ if (isMainModule(process.argv[1], import.meta.url)) {
   }
 }
 
+/** Reads an Install workflow file; CI_RUNNER_WORKFLOW_DIR still points a test run at another directory. */
+export function readInstallWorkflow(file: string, environment: NodeJS.ProcessEnv = process.env): string {
+  return readFileSync(join(environment.CI_RUNNER_WORKFLOW_DIR ?? installWorkflowDirectory(environment), file), "utf8");
+}
+
 function verifyRoutes(selected?: string) {
   const routes = parse(readFileSync(new URL("./install-route-jobs.yml", import.meta.url), "utf8")) as Record<string, Route>;
   const entries = Object.entries(routes).filter(([name, route]) => selected ? name === selected : !route.revision);
   if (!entries.length) throw new Error("No install routes selected");
-  const directory = process.env.CI_RUNNER_WORKFLOW_DIR ?? ".github/workflows";
   for (const [name, route] of entries) {
-    try { console.log(checkRoute(name, route, file => readFileSync(join(directory, file), "utf8"))); }
+    try { console.log(checkRoute(name, route, file => readInstallWorkflow(file))); }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   }
 }

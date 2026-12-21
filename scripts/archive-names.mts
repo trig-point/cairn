@@ -5,6 +5,11 @@ import { createHash } from "node:crypto";
 export const TAG_PREFIX = "build-";
 export const REPOSITORY = "trig-point/cairn";
 
+/** True for a GitHub `owner/name` repository. */
+export function isRepositoryName(repository: string): boolean {
+  return /^[a-z\d]+(?:-[a-z\d]+)*\/(?!\.{1,2}$)[a-z\d_.-]+$/iu.test(repository) && repository === repository.trim();
+}
+
 export function archiveName(commit: string): string {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error(`Not a full commit SHA: ${commit}`);
   return `cairn-${commit}.tar.gz`;
