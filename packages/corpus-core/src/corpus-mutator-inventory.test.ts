@@ -67,6 +67,11 @@ const SKIPPED_SUBTREES = new Set(["research", "review"]);
 const GUARD_CALL = "assertWriteAuthorized";
 const DESTINATION_GUARD_CALL = "assertDestinationAuthorized";
 
+function destinationGuardFor(key: string): string {
+	// The document guard reserves the log folder for the recorder's own path check.
+	return key === "knowledge-record.ts#recordOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
+}
+
 /*
  * Every corpus mutator, and what each has to do before it touches anything.
  *
@@ -251,7 +256,7 @@ export function collectMutatorSites(sourceRoot: string): MutatorSite[] {
 				const name = calleeName(node, bindings);
 				const owner = name === null ? null : enclosingFunctionName(node, source);
 				const key = `${relativeFile}#${owner ?? "<top-level>"}`;
-				const destinationGuard = key === "knowledge-record.ts#recordOnHost" ? "assertKnowledgeDirectory" : DESTINATION_GUARD_CALL;
+				const destinationGuard = destinationGuardFor(key);
 				if (name !== null && MUTATING_CALLS.has(name)) {
 					const existing = sites.get(key) ?? blankSite(key);
 					existing.firstMutationAt = Math.min(existing.firstMutationAt, node.getStart(source));
@@ -320,8 +325,9 @@ describe("corpus mutator inventory", () => {
 		"%s also authorizes the destination it derives",
 		(key) => {
 			const site = sites.find((candidate) => candidate.key === key);
-			expect(site?.destinationGuardAt, `${key} never calls ${DESTINATION_GUARD_CALL}`).not.toBeNull();
-			expect(site?.destinationReturnBound, `${key} discards what ${DESTINATION_GUARD_CALL} returns`).toBe(true);
+			const destinationGuard = destinationGuardFor(key);
+			expect(site?.destinationGuardAt, `${key} never calls ${destinationGuard}`).not.toBeNull();
+			expect(site?.destinationReturnBound, `${key} discards what ${destinationGuard} returns`).toBe(true);
 			expect(site?.destinationGuardAt ?? Number.MAX_SAFE_INTEGER).toBeLessThan(site?.firstMutationAt ?? 0);
 		},
 	);

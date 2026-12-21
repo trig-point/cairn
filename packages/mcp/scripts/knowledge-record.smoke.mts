@@ -34,6 +34,8 @@ try {
 	})));
 	await mkdir(join(publisher.authoringRoot, "_global/personal/cairn"), {recursive: true});
 	await writeFile(join(publisher.authoringRoot, publicNote), `# ${query}\n`);
+	await mkdir(knowledge);
+	await writeFile(join(knowledge, privateNote), `# ${query}\n`);
 	const client = await connectBundle({PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment});
 	try {
 		const recorded = await client.callTool(attestation({name: "Raft", corpus_slug: "raft", new_topic_confirmed: true}, "smoke-record-first"));
@@ -84,7 +86,6 @@ try {
 		assert.equal(transitionLines.length, 2);
 		report("RECOVERY", {topicId: recoveryTopic, transitions: 1, observations: observationCount});
 
-		await writeFile(join(knowledge, privateNote), `# ${query}\n`);
 		const search = await client.callTool({name: "aidb_search", arguments: {query, regex: true}});
 		assert.equal(search.isError, undefined, JSON.stringify(search));
 		const hits = JSON.stringify(search.content);

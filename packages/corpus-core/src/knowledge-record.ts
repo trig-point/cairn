@@ -52,6 +52,8 @@ const knowledgeInput = z.strictObject({
 		.describe("Use a fresh operation ID when re-submitting a statement."),
 }).refine(({event, subject}) => event === "level-lowered" || subject.kind === "topic", {
 	message: "A term in a topic is accepted for a lowering.",
+}).refine(({event, level}) => event !== "level-lowered" || level !== "fluent", {
+	path: ["level"], message: "A lowering cannot set the top level, fluent.",
 });
 
 type KnowledgeInput = z.infer<typeof knowledgeInput>;
@@ -168,7 +170,12 @@ export function registerKnowledgeRecord(server: McpServer, resolveHostRoot: () =
 			if (error instanceof CorpusWriteRefusedError || error instanceof ReadError) {
 				return failure("corpus-write-refused", "Knowledge recording requires the authorized corpus host. Nothing was written.");
 			}
-			return failure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was written.");
+			const detail = error instanceof Error ? error.message : String(error);
+			auditLog({
+				ts: new Date().toISOString(), tool: TOOL_NAME, source: "self-report", requested: `${DIRECTORY}/`, resolved: null,
+				sha256: null, outcome: "knowledge-log-prepare-failed", error: redactSecrets(detail).text,
+			});
+			return failure("knowledge-recorder-unavailable", "The knowledge log could not be prepared. Nothing was recorded.");
 		}
 	});
 }

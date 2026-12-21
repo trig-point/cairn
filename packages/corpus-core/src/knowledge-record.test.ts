@@ -22,6 +22,7 @@ let scratch: string;
 let directory: string;
 let call: (input: unknown) => Promise<CallToolResult>;
 let accepts: (input: unknown) => boolean;
+let schema: z.ZodType;
 
 beforeEach(async () => {
 	scratch = await realpath(await mkdtemp(join(tmpdir(), "cairn-knowledge-record-")));
@@ -36,6 +37,7 @@ beforeEach(async () => {
 	const server = {
 		registerTool(name: string, {inputSchema}: {inputSchema: z.ZodType}, callback: (validated: unknown) => Promise<CallToolResult>) {
 			expect(name).toBe("knowledge_record");
+			schema = inputSchema;
 			call = (input) => callback(inputSchema.parse(input));
 			accepts = (input) => inputSchema.safeParse(input).success;
 		},
@@ -90,11 +92,18 @@ it("refuses oversized UTF-8 evidence before creating the knowledge directory", a
 
 it("only accepts self-report events at the tool boundary", () => {
 	expect(accepts(attestation)).toBe(true);
-	expect(accepts({...attestation, event: "level-lowered"})).toBe(true);
+	expect(accepts({...attestation, event: "level-lowered", level: "follows"})).toBe(true);
 	for (const event of ["answered-question", "corrected-model", "asked-term-meaning", "authored-artifact",
 		"unprompted-reasoning", "prompted-elaboration", "assistant-judgment", "", undefined]) {
 		expect(accepts({...attestation, event}), String(event)).toBe(false);
 	}
+});
+
+it("rejects fluent as the ceiling for a lowering", () => {
+	const parsed = schema.safeParse({...attestation, event: "level-lowered"});
+	expect(parsed).toMatchObject({
+		success: false, error: {issues: [{path: ["level"], message: "A lowering cannot set the top level, fluent."}]},
+	});
 });
 
 it("names the lock refusal and allows a fresh submission after release", async () => {
