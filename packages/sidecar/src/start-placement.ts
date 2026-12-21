@@ -8,7 +8,7 @@ export type Placement<TValue> = Readonly<{ kind: "known"; value: TValue }> | Rea
 export type IdentityRead = Readonly<{ status?: string | undefined; cairnAgentId?: string | null | undefined }>;
 
 /** The role store's answer per ref: undefined when that ref was not read, null when it holds no role. */
-export type StoredRoleRead = Readonly<{ cairnRef?: AgentRole | null; sessionRef: AgentRole | null }> | "unreadable";
+export type StoredRoleRead = Readonly<{ cairnRef?: AgentRole | null; sessionRef?: AgentRole | null }> | "unreadable";
 
 /** The feed row fields a relaunch's parent depends on, each written by the store that read it. */
 export type RelaunchParentRow = Pick<RawAgentSnapshot, "agent" | "agent_session" | "cairn_agent_id" | "cairn_agent_id_status"
@@ -37,28 +37,32 @@ export function rolePlacement(reads: Readonly<{ newConversation: boolean; self: 
   if (reads.newConversation) return NONE;
   if (stored === undefined || stored === "unreadable") return UNKNOWN;
   const role = stored.cairnRef ?? stored.sessionRef;
-  if (role !== null) return known(role);
-  return stored.cairnRef === null && boundCairnAgentId(reads.self) !== undefined ? NONE : UNKNOWN;
+  if (role != null) return known(role);
+  return stored.cairnRef === null && stored.sessionRef === null && boundCairnAgentId(reads.self) !== undefined ? NONE : UNKNOWN;
 }
 
 /** None needs every store behind the parent read whole; any other combination, or a status not listed, is unknown. */
 export function parentPlacement(reads: ParentReads): Placement<string> {
   if (reads.source === "spawn") {
     if (reads.leader === "standalone") return NONE;
+    // A leader without a bound Cairn ID is still a parent, so its ID is unknown rather than absent.
     const leaderId = boundCairnAgentId(reads.leader);
-    return leaderId !== undefined ? known(leaderId) : reads.leader.status === "none" ? NONE : UNKNOWN;
+    return leaderId === undefined ? UNKNOWN : known(leaderId);
   }
   const { row } = reads;
   if (row.parent_links_unavailable === true) return UNKNOWN;
   const link = row.parent_link;
   if (link?.ref.kind === "cairn") return known(link.ref.value);
+  // A missed link may hide a later parent, so the roster's launch-time parent counts only after a complete lookup.
+  const complete = row.dispatch_roster_unavailable !== true && linksKeyedCompletely(row);
+  // A session link names a parent whose Cairn ID is unresolved; only an explicit clear proves there is none.
+  if (link !== undefined) return link === null && complete ? NONE : UNKNOWN;
+  if (!complete) return UNKNOWN;
   const recorded = row.parent_agent_id;
   // An orphaned lane keeps its parent's Cairn ID here after the parent's row and name are gone.
   if (typeof recorded === "string" && CAIRN_AGENT_ID_PATTERN.test(recorded)) return known(recorded);
-  if (link == null && row.parent_name != null) return namedParent(reads.namedRows);
-  // A link to a parent without a Cairn ID means its new ID is unknown, so an empty ID beats a stale one.
-  const absent = link !== undefined || (recorded == null && row.parent_node == null);
-  return absent && row.dispatch_roster_unavailable !== true && linksKeyedCompletely(row) ? NONE : UNKNOWN;
+  if (row.parent_name != null) return namedParent(reads.namedRows);
+  return recorded == null && row.parent_node == null ? NONE : UNKNOWN;
 }
 
 // Parent links are stored under the Cairn ref and the session ref, so a lookup without either may miss one.

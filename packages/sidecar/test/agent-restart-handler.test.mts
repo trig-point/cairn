@@ -405,9 +405,14 @@ void test("a relaunch's role on the wire follows the evidence: a found role, nul
     ["unreadable identity store", agent({ cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" }), true, undefined, false, ABSENT],
     ["found under the session ref", unbound, false, "orchestrator", false, "orchestrator"],
     ["role store cannot be read", agent(), true, undefined, true, ABSENT],
+    ["set under the Cairn ref while the director designation cannot be read", agent(), "throws", undefined, false, "orchestrator"],
   ] as const) {
     const designation = { ref: { kind: "cairn" as const, node: NODE_ID, value: CAIRN_AGENT_ID }, label: "boss", updatedAt: "2026-12-20T08:00:00.000Z" };
-    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => designated ? designation : null });
+    const store = new SenderIdentityStore({ path: join(directory, `${label}.sqlite`), readDesignatedDirector: () => {
+      if (designated === "throws") throw new Error("designation unreadable");
+      return designated ? designation : null;
+    } });
+    if (designated === "throws") store.setRole({ kind: "cairn", node: NODE_ID, value: CAIRN_AGENT_ID }, "orchestrator");
     if (sessionRole !== undefined) store.setRole({ kind: "session", node: NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, sessionRole);
     if (closed) store.close();
     const payload = await relaunchPayload(snapshot, [], storedRoleLookup(store, () => undefined));
@@ -416,7 +421,7 @@ void test("a relaunch's role on the wire follows the evidence: a found role, nul
   }
 });
 
-void test("a relaunch's parent on the wire follows the evidence: a found ID, null for no parent or a re-parent without an ID, and nothing otherwise", async () => {
+void test("a relaunch's parent on the wire follows the evidence: a found ID, null only for a proven absence, and nothing otherwise", async () => {
   const parentId = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
   const noParent = { parent_name: null, parent_node: null } as const;
   const link = (kind: "cairn" | "session", value: string) => agent({ ...noParent, parent_link: { ref: { kind, node: NODE_ID, value }, label: "orch" } });

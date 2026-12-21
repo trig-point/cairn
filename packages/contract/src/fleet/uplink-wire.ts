@@ -594,7 +594,7 @@ export type AgentStartActionPayload = Readonly<{
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
   agentRole?: AgentRole | null;
-  /** The grouping parent's Cairn agent ID; null means no parent, absent means the sidecar could not find out. */
+  /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
 }>;
 

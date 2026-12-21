@@ -113,7 +113,7 @@ export type StartAgentOptions = Readonly<{
   resumeSessionId?: string;
   /** The stored role; null means none, absent means the lookup could not tell. */
   agentRole?: AgentRole | null;
-  /** The grouping parent's Cairn agent ID; null means standalone or a parent with none, absent means unknown. */
+  /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
   /**
    * The absolute post-create deadline in the handler's clock domain. The adapter has no timeout

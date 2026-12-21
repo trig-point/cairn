@@ -266,15 +266,15 @@ export class SenderIdentityStore {
   }
 }
 
-/** Reads an agent's role under its session ref, and under its Cairn ref only when it is bound to one. */
+/** Reads a bound agent's role under its Cairn ref first, and its session ref only when that holds none. */
 export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
   return (nodeId: string, kind: string, sessionId: string, identity: IdentityRead): StoredRoleRead => {
     const cairnAgentId = boundCairnAgentId(identity);
     try {
-      return {
-        ...(cairnAgentId === undefined ? {} : { cairnRef: store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null }),
-        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null,
-      };
+      const cairnRef = cairnAgentId === undefined ? undefined : store.roleForRef({ kind: "cairn", node: nodeId, value: cairnAgentId }) ?? null;
+      if (cairnRef != null) return { cairnRef };
+      return { ...(cairnRef === undefined ? {} : { cairnRef }),
+        sessionRef: store.roleForRef({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) }) ?? null };
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
