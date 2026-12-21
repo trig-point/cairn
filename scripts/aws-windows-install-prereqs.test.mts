@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { checkPrerequisites, stackProblems } from "../ci/aws-windows-install-prereqs.mts";
+import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
 
 const [template, runner] = await Promise.all([readFile("ci/aws-windows-install-stack.yml", "utf8"), readFile("ci/aws-windows-install-runner.yml", "utf8")]);
 
@@ -17,11 +18,13 @@ void test("the stack template agrees with the driver and the runner document", (
     ["an unknown reference", "Roles: [{ Ref: GuestRole }]", "Roles: [{ Ref: GuestRol }]"],
     ["a guest without the parameter lock", "Sid: OnlyRunnerParameters", "Sid: Removed"],
     ["the old subject", "{ 'Fn::Sub': 'repo:trig-point@${GitHubOwnerId}/cairn@${GitHubRepositoryId}:ref:refs/heads/main' }", "repo:trig-point/cairn:ref:refs/heads/main"],
+    ["a looser owner ID pattern", "  GitHubOwnerId:\n    Type: String\n    AllowedPattern: '^[1-9][0-9]*$'", "  GitHubOwnerId:\n    Type: String\n    AllowedPattern: '[0-9]+'"],
+    ["a default repository ID", "  GitHubRepositoryId:\n    Type: String\n", "  GitHubRepositoryId:\n    Type: String\n    Default: '31'\n"],
   ];
   const problems = rejected.map(([, from, to]) => (assert.ok(template.includes(from), from), stackProblems(template.replace(from, to), runner)));
   assert.deepEqual(problems.map(found => found[0]), ["template names an identifier", "terminate tags differs from the driver",
     "template names an identifier", "template is not plain YAML", "template has an unknown reference", "guest parameter lock differs from the driver",
-    "main-only trust differs from the driver"]);
+    "main-only trust differs from the driver", "GitHubOwnerId parameter differs from the driver", "GitHubRepositoryId parameter differs from the driver"]);
 });
 
 void test("the template's security statements match their reviewed text", () => {
@@ -70,11 +73,14 @@ void test("the template's security statements match their reviewed text", () => 
 // Made-up IDs: the owner is 7 and the repository 31.
 const immutableTrust = "repo:trig-point@7/cairn@31:ref:refs/heads/main", oldTrust = "repo:trig-point/cairn:ref:refs/heads/main";
 const controllerRole = "arn:aws:iam::123456789012:role/cairn-windows-install-controller";
-function trustReplies(subject: unknown): Record<string, unknown> {
+// The fake keys each reply on its first two arguments; the repository read starts `api --hostname`.
+const repositoryRead = "api --hostname";
+const webIdentity = (subject: unknown, operator = "StringEquals", action: unknown = "sts:AssumeRoleWithWebIdentity", effect = "Allow") => ({ Effect: effect, Action: action,
+  Condition: { [operator]: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": subject } } });
+function trustReplies(subject: unknown, statements: unknown = [webIdentity(subject)]): Record<string, unknown> {
   return {
-    "iam get-role": { Role: { AssumeRolePolicyDocument: { Statement: [{ Effect: "Allow", Action: "sts:AssumeRoleWithWebIdentity",
-      Condition: { StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": subject } } }] } } },
-    "api repos/trig-point/cairn": { id: 31, owner: { id: 7 } },
+    "iam get-role": { Role: { AssumeRolePolicyDocument: { Statement: statements } } },
+    [repositoryRead]: { id: 31, owner: { id: 7 } },
   };
 }
 
@@ -87,8 +93,17 @@ void test("the trust row names which subject form the deployed controller role t
     ["neither subject", trustReplies("repo:trig-point/cairn:ref:refs/heads/other"), "missing", "trusts neither subject form"],
     ["failed role read", { ...trustReplies(immutableTrust), "iam get-role":
       failed("An error occurred (NoSuchEntity) when calling the GetRole operation: x") }, "unverified", "NoSuchEntity"],
-    ["failed repository read", { ...trustReplies(immutableTrust), "api repos/trig-point/cairn": failed("gh: Not Found (HTTP 404)") }, "unverified", "404"],
-    ["repository IDs not numbers", { ...trustReplies(immutableTrust), "api repos/trig-point/cairn": { id: "31", owner: { id: 7 } } }, "unverified", "reply unreadable"],
+    ["failed repository read", { ...trustReplies(immutableTrust), [repositoryRead]: failed("gh: Not Found (HTTP 404)") }, "unverified", "404"],
+    ["a Deny statement beside the immutable subject", trustReplies(immutableTrust,
+      [webIdentity(immutableTrust), webIdentity("repo:other/other:ref:refs/heads/main", "StringEquals", "sts:AssumeRoleWithWebIdentity", "Deny")]),
+    "unverified", "trust policy has a Deny statement"],
+    ["immutable subject only under StringNotEquals", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringNotEquals")]), "missing", "trusts neither subject form"],
+    ["immutable subject only for another action", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringEquals", "sts:AssumeRole")]),
+      "missing", "trusts neither subject form"],
+    ["action in a list", trustReplies(immutableTrust, [webIdentity(immutableTrust, "StringEquals", ["sts:TagSession", "sts:AssumeRoleWithWebIdentity"])]),
+      "present", "immutable subject"],
+    ["unreadable trust document", { ...trustReplies(immutableTrust), "iam get-role": { Role: { AssumeRolePolicyDocument: {} } } }, "unverified", "reply unreadable"],
+    ["repository IDs not numbers", { ...trustReplies(immutableTrust), [repositoryRead]: { id: "31", owner: { id: 7 } } }, "unverified", "reply unreadable"],
   ];
   for (const [name, overrides, status, detail] of cases) {
     const replies = new Map(Object.entries({ "cloudformation describe-stacks": { Stacks: [{ StackStatus: "CREATE_COMPLETE",
@@ -102,6 +117,7 @@ void test("the trust row names which subject form the deployed controller role t
     }, undefined, () => undefined);
     assert.deepEqual(rows.find(([item]) => item === "controller trust")?.slice(1), [status, detail], name);
     assert.ok(asked.some(args => args.join(" ").startsWith("iam get-role --role-name cairn-windows-install-controller")), name);
+    assert.ok(asked.some(args => args.join(" ") === `api --hostname ${new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname} repos/trig-point/cairn`), name);
   }
 });
 

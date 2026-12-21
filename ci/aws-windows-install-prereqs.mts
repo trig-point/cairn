@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { parse, parseDocument } from "yaml";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
+import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_AWS_OIDC_AUDIENCE } from "../packages/contract/src/config.ts";
 import { windowsInstallImage, windowsInstallPurpose as purpose } from "./aws-windows-install-lifecycle.mts";
 import { windowsInstallParameterPrefix as prefix, windowsInstallRunnerDocument as documentName } from "./aws-windows-install-adapters.mts";
 import { installRepository } from "./install-repository.mts";
@@ -14,6 +14,9 @@ export const repo = installRepository();
 export const stack = "cairn-windows-install";
 /** Stack parameters that carry the repository's numeric IDs into GitHub's immutable OIDC subject. */
 export const subjectParameters = { owner: "GitHubOwnerId", repository: "GitHubRepositoryId" } as const;
+const positiveIdPattern = "^[1-9][0-9]*$";
+/** The host every GitHub read of the repository's IDs is pinned to. */
+export const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
 const [repoOwner, repoName] = repo.split("/") as [string, string];
 const mainSubject = (owner: string, name: string) => `repo:${owner}/${name}:ref:refs/heads/main`;
 const subjectKey = "token.actions.githubusercontent.com:sub";
@@ -24,6 +27,8 @@ const at = (value: unknown, ...path: (string | number)[]): unknown =>
   path.reduce<unknown>((node, key) => (record(node) || Array.isArray(node) ? (node as Record<string, unknown>)[key] : undefined), value);
 const text = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 const list = (value: unknown) => (Array.isArray(value) ? value : []) as unknown[];
+/** IAM policy fields hold one value or a list of them. */
+const either = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
 
 function statement(template: unknown, role: string, sid: string): unknown {
   return list(at(template, "Resources", role, "Properties", "Policies", 0, "PolicyDocument", "Statement")).find(entry => at(entry, "Sid") === sid);
@@ -53,6 +58,9 @@ export function stackProblems(templateText: string, runnerText: string): string[
     ["security group network", at(template, "Resources", "GuestSecurityGroup", "Properties", "VpcId"), { Ref: "VpcId" }],
     ["instance type", at(data, "InstanceType"), windowsInstallImage.instanceType],
     ["IMDSv2", at(data, "MetadataOptions", "HttpTokens"), "required"],
+    // A Default would put an ID in the repository, so the whole parameter is compared.
+    ...Object.values(subjectParameters).map((name): [string, unknown, unknown] =>
+      [`${name} parameter`, at(template, "Parameters", name), { Type: "String", AllowedPattern: positiveIdPattern }]),
     ["main-only trust", at(template, "Resources", "ControllerRole", "Properties", "AssumeRolePolicyDocument", "Statement", 0, "Condition",
       "StringEquals", subjectKey), { "Fn::Sub": mainSubject(`${repoOwner}@\${${subjectParameters.owner}}`, `${repoName}@\${${subjectParameters.repository}}`) }],
     ["launch tags", at(statement(template, "ControllerRole", "LaunchTaggedInstance"), "Condition", "StringEquals", "aws:RequestTag/purpose"), purpose],
@@ -123,16 +131,18 @@ export function repositoryIds(reply: unknown): { owner: number; repository: numb
 
 async function trustRow({ read, add }: Check, controller: string) {
   const described = await read("aws", ["iam", "get-role", "--role-name", controller.split("/").at(-1) ?? ""]);
-  const repository = await read("gh", ["api", `repos/${repo}`]);
+  const repository = await read("gh", ["api", "--hostname", githubHost, `repos/${repo}`]);
   if (!described.ok) return add("controller trust", "unverified", described.code);
   if (!repository.ok) return add("controller trust", "unverified", repository.code);
   const ids = repositoryIds(repository.value);
   const statements = at(described.value, "Role", "AssumeRolePolicyDocument", "Statement");
   if ("invalid" in ids || !(record(statements) || Array.isArray(statements))) return add("controller trust", "unverified", "reply unreadable");
-  // A condition value may be one string or a list of them, so flatMap takes both.
-  const subjects = (Array.isArray(statements) ? statements : [statements])
-    .flatMap(entry => { const condition = at(entry, "Condition"); return record(condition) ? Object.values(condition) : []; })
-    .flatMap(operator => at(operator, subjectKey));
+  const entries = Array.isArray(statements) ? statements : [statements];
+  // The check does not evaluate Deny semantics, so it never claims a match beside one.
+  if (entries.some(entry => at(entry, "Effect") === "Deny")) return add("controller trust", "unverified", "trust policy has a Deny statement");
+  const subjects = entries
+    .filter(entry => at(entry, "Effect") === "Allow" && either(at(entry, "Action")).includes("sts:AssumeRoleWithWebIdentity"))
+    .flatMap(entry => either(at(entry, "Condition", "StringEquals", subjectKey)));
   if (subjects.includes(mainSubject(`${repoOwner}@${ids.owner}`, `${repoName}@${ids.repository}`))) return add("controller trust", "present", "immutable subject");
   add("controller trust", "missing", subjects.includes(mainSubject(repoOwner, repoName)) ? "trusts only the old repo:OWNER/REPO subject" : "trusts neither subject form");
 }

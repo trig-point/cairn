@@ -10,7 +10,7 @@ import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { awsError, windowsInstallRunnerDocument as document } from "./aws-windows-install-adapters.mts";
 import { windowsInstallImage } from "./aws-windows-install-lifecycle.mts";
-import { checkPrerequisites, files, readGitHubProvider, repo, repositoryIds, reviewedTemplateMatches, runnerDocumentMatches, stack, subjectParameters }
+import { checkPrerequisites, files, githubHost, readGitHubProvider, repo, repositoryIds, reviewedTemplateMatches, runnerDocumentMatches, stack, subjectParameters }
   from "./aws-windows-install-prereqs.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, type Read } from "./outside-read.mts";
 
@@ -27,7 +27,6 @@ const workflow = repo + "/.github/workflows/install-windows.yml@refs/heads/main"
 const stackArgs = ["--stack-name", stack];
 const documentArgs = ["--name", document];
 const awsFlags = ["--region", windowsInstallImage.region, "--output", "json", "--no-cli-pager", "--no-cli-auto-prompt"];
-const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
 const repoArgs = ["--repo", githubHost + "/" + repo];
 const nameOf = (suffix: string) => "CAIRN_AWS_WINDOWS_" + suffix;
 const appIdName = nameOf("RUNNER_APP_ID");
