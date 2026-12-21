@@ -76,9 +76,27 @@ async function startUnrelatedDaemon(directory: string, context: TestContext): Pr
   await runReviewPreparation({ command: "/bin/sh", args: ["-c", daemon, "sh", process.execPath, receipt], cwd: directory, limit: 1024 },
     new AbortController().signal, start => Promise.resolve(start(() => {})));
   const row = inspectReviewProcess(Number(readFileSync(receipt, "utf8")));
+  if (row) context.after(() => signalCalibrationProcess(row));
   assert.equal(row?.live, true, "the unrelated daemon must outlive its launcher");
   assert.notEqual(row.parentPid, process.pid, "the unrelated daemon must not be this test's child");
-  context.after(() => signalCalibrationProcess(row));
+}
+
+/** Starts the unrelated daemon once and marks the start in a file the fixture CLI waits on; a failed start surfaces in settled(). */
+function unrelatedDaemonDuringSeat(directory: string, ready: string, context: TestContext) {
+  let started: Promise<void> | undefined;
+  let failure: { error: unknown } | undefined;
+  return {
+    start(): void {
+      started ??= startUnrelatedDaemon(directory, context).then(() => writeFileSync(ready, ""), (error: unknown) => {
+        failure = { error };
+        writeFileSync(ready + ".failed", "");
+      });
+    },
+    async settled(): Promise<void> {
+      await started;
+      if (failure) throw failure.error;
+    },
+  };
 }
 
 const fakeReview = { status: "reviewed", review: "VERDICT: SHIP", exitCode: 0, usage: null, providerFinishReason: "stop" } as const;
@@ -1212,6 +1230,15 @@ void test("signed-in Codex kills the leader at the deadline when the census thro
   await checkSignedInIdle(context, "census-error");
 });
 
+/** The census-error case fails every drain read; the others read their own process tree. */
+function idleSeatProcessRows(launchRows: ReturnType<ReviewProcessRows> | undefined): ReviewProcessRows {
+  if (!launchRows) return ownProcessTree();
+  return phase => {
+    if (phase === "drain") throw new Error("Fixture census unavailable");
+    return launchRows;
+  };
+}
+
 async function checkSignedInIdle(context: TestContext, mode: "silent" | "stdout" | "stderr" | "descendant" | "zombie" | "census-error") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-idle-")));
   const server = createSocketServer();
@@ -1323,10 +1350,7 @@ else if (args[0] === "exec") process.stdin.resume().on("end", async () => {
       }
       finally { launching = false; }
     },
-  }, launchRows ? (phase => {
-    if (phase === "drain") throw new Error("Fixture census unavailable");
-    return launchRows;
-  }) : ownProcessTree());
+  }, idleSeatProcessRows(launchRows));
   try {
     const [socket] = await bounded(Promise.race([connected, result.then(value => assert.fail(JSON.stringify(value)))]), "the CLI connection");
     context.after(() => socket.destroy());
@@ -1470,14 +1494,11 @@ else if (args[0] === "exec") {
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
   const controller = new AbortController();
-  let daemon: Promise<void> | undefined;
+  const daemon = unrelatedDaemonDuringSeat(root, daemonReady, context);
   const processGate: SeatProcessGate = start => {
     const seat = Promise.resolve(start(() => {}));
     // The daemon starts after the first attempt's launch census, as another job's would, and is still running at its drain.
-    if (mode === "reset") daemon ??= startUnrelatedDaemon(root, context).then(() => writeFileSync(daemonReady, ""), (error: unknown) => {
-      writeFileSync(daemonReady + ".failed", "");
-      throw error;
-    });
+    if (mode === "reset") daemon.start();
     return seat.then(result => {
       if (mode === "abort") controller.abort();
       return result;
@@ -1486,7 +1507,7 @@ else if (args[0] === "exec") {
   const { outcome } = await launchSignedInReviewSeat({ repo, head, baseRef: head, kind: "codex", prompt: "Review fixture",
     signal: controller.signal, processGate,
     expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }, ownProcessTree());
-  await daemon;
+  await daemon.settled();
   assert.equal(outcome.status, expectedStatus, JSON.stringify(outcome));
   assert.equal(readFileSync(receipt, "utf8"), "exec\n".repeat(attempts));
   if (outcome.status === "reviewed") {
