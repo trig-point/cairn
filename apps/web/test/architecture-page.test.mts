@@ -101,9 +101,12 @@ async function openPrograms(page: Page): Promise<void> {
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}${PROGRAMS_LEVEL}`, { waitUntil: "load" });
   await mount(page);
-  // Every section has laid out once all its cards exist and each canvas has fitted its cards into view.
-  await page.waitForFunction((count) => document.querySelectorAll(".react-flow__node").length === count
-    && [...document.querySelectorAll(".react-flow__viewport")].every((viewport) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform)), PROGRAMS_BOXES);
+  // A section has laid out once it has cards and its canvas has fitted them into view; how many cards is asserted by the cases.
+  await page.waitForFunction(() => {
+    const sections = [...document.querySelectorAll("section[data-section]")];
+    const fitted = (viewport: Element) => !/^translate\(0(px)?,\s*0(px)?\)\s*scale\(1\)$/u.test((viewport as HTMLElement).style.transform);
+    return sections.length > 0 && sections.every((section) => section.querySelector(".react-flow__node") !== null && [...section.querySelectorAll(".react-flow__viewport")].every(fitted));
+  });
 }
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
