@@ -36,6 +36,7 @@ type Job = Readonly<WorkflowJob & {
   environment?: string;
   permissions?: Readonly<Record<string, string>>;
   "runs-on"?: string;
+  strategy?: Readonly<{ "fail-fast"?: boolean; matrix?: Readonly<Record<string, unknown>> }>;
   steps: readonly Step[];
 }>;
 type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
@@ -79,12 +80,14 @@ void test("Windows CI gives ordinary and touched nightly-only tests independent 
   assert.equal(windows.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, undefined);
   assert.equal(ordinary["timeout-minutes"], 12);
-  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 11\b/u);
+  assert.match(ordinary.run!, /--task test .*--ceiling-minutes 11 --budget-minutes 11\b/u);
+  assert.equal(ordinary.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
+  assert.deepEqual(windows.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5, 6] } });
   assert.equal(nightly["timeout-minutes"], 45);
   assert.match(nightly.run!, /--touched-nightly-only --budget-minutes 44\b/u);
   const route = "${{ needs.route.outputs.nightly_touched }}";
   assert.equal(nightly.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, route);
-  assert.equal(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, route);
+  assert.equal(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, "${{ matrix.shard == 1 && needs.route.outputs.nightly_touched || '[]' }}");
   assert.equal(progress.if, "always()");
   assert.equal(telemetry.if, "always()");
   assert.equal(telemetry.run, "node scripts/test-file-telemetry.mts");
@@ -100,18 +103,25 @@ void test("Windows results require both test steps to pass when the route select
   assert.equal(results.if, "always()");
   assert.match(results.run!, /\$env:TESTS\b/u);
   assert.match(results.run!, /\$env:TOUCHED_NIGHTLY_OK -ne 'true'/u);
-  for (const nightly_touched of ["", "[]", '["packages/cli/test/admit.test.mts"]']) {
-    const hasFiles = nightly_touched.startsWith('["');
-    for (const outcome of ["success", "failure", "cancelled", "skipped"]) {
-      const context = { needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome } } };
-      assert.equal(evaluateCondition(ordinary.if, context), true);
-      assert.equal(evaluateCondition(nightly.if, context), hasFiles);
-      assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
-      assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
-      assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
-      context.steps.build.outcome = "failure";
-      assert.equal(evaluateCondition(nightly.if, context), false);
-    }
+  const typecheck = jobs.windows!.steps.find(step => step.id === "typecheck");
+  const progress = jobs.windows!.steps.find(step => step.id === "progress");
+  assert.ok(typecheck && progress);
+  assert.match(results.run!, /\$env:TYPECHECK_OK -ne 'true'/u);
+  const cases = [1, 2].flatMap(shard => ["", "[]", '["packages/cli/test/admit.test.mts"]'].flatMap(nightly_touched =>
+    ["success", "failure", "cancelled", "skipped"].map(outcome => ({ shard, nightly_touched, outcome }))));
+  for (const { shard, nightly_touched, outcome } of cases) {
+    const hasFiles = nightly_touched.startsWith('["') && shard === 1;
+    const context = { matrix: { shard }, needs: { route: { outputs: { nightly_touched } } }, steps: { build: { outcome: "success" }, tests: { outcome: "failure" }, touched_nightly: { outcome }, typecheck: { outcome } } };
+    assert.equal(evaluateCondition(ordinary.if, context), true);
+    assert.equal(evaluateCondition(typecheck.if, context), shard === 1);
+    assert.equal(evaluateCondition(nightly.if, context), hasFiles);
+    assert.equal(evaluateCondition(nightly.if, context, { cancelled: true }), false);
+    assert.equal(evaluateExpression(progress.env?.CAIRN_TOUCHED_NIGHTLY_TESTS, context), shard === 1 && nightly_touched !== "" ? nightly_touched : "[]");
+    assert.equal(evaluateExpression(results.env?.TESTS, context), "failure");
+    assert.equal(evaluateExpression(results.env?.TOUCHED_NIGHTLY_OK, context), outcome === (hasFiles ? "success" : "skipped"));
+    assert.equal(evaluateExpression(results.env?.TYPECHECK_OK, context), outcome === (shard === 1 ? "success" : "skipped"));
+    context.steps.build.outcome = "failure";
+    assert.equal(evaluateCondition(nightly.if, context), false);
   }
 });
 // Public repository security lock: PR workflows must use only GitHub-hosted runners and no workflow may use Ubicloud.

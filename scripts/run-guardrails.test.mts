@@ -49,6 +49,20 @@ void test("CI layout accepts a shard in the Windows group only when the Windows 
     assert.throws(() => checkCiLayout(variant(group, shards)), /Windows concurrency must queue each PR or push separately/u, `${group} ${JSON.stringify(shards)}`);
   }
 });
+void test("CI layout accepts a Windows shard matrix only when it lists every shard from 1 to N and nothing else", () => {
+  const source = readFileSync(".github/workflows/ci.yml", "utf8");
+  const variant = (matrix: Record<string, unknown>) => {
+    const workflow = parse(source) as { jobs: Record<string, { concurrency: { group: string }; strategy?: unknown }> };
+    workflow.jobs.windows!.concurrency.group = `ci-windows-${"${{ github.event.pull_request.number || github.sha }}"}-${"${{ matrix.shard }}"}`;
+    workflow.jobs.windows!.strategy = { "fail-fast": false, matrix };
+    return stringify(workflow);
+  };
+  assert.doesNotThrow(() => checkCiLayout(source));
+  for (const shard of [[1], [1, 2, 3, 4, 5, 6]]) assert.doesNotThrow(() => checkCiLayout(variant({ shard })), JSON.stringify(shard));
+  for (const matrix of [{ shard: [1, 2, 4] }, { shard: [2, 3] }, { shard: [1, 1, 2] }, { shard: [1, "2"] }, { shard: [2, 1] }, { shard: [1, 2], node: [22, 24] }, { shard: [1, 2], include: [{ shard: 3 }] }]) {
+    assert.throws(() => checkCiLayout(variant(matrix)), /Windows shards must be exactly 1 to N, so every test file runs in one shard/u, JSON.stringify(matrix));
+  }
+});
 void test("guardrails workflow uses the base runner without event filters", () => {
   const source = readFileSync(".github/workflows/guardrails.yml", "utf8");
   checkGuardrailsLayout(source);

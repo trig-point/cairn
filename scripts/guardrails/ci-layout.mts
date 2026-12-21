@@ -74,6 +74,19 @@ function windowsConcurrencyAccepted(job: WorkflowJob | undefined): boolean {
   return job?.concurrency?.group === expected && job.concurrency["cancel-in-progress"] === false;
 }
 
+/** Each shard runs index/job-total of the files, so a matrix that skips, repeats or adds a value leaves files unrun. */
+function windowsShardsComplete(job: WorkflowJob | undefined): boolean {
+  const matrix = job?.strategy?.matrix;
+  if (matrix === undefined) return true;
+  const shards = matrix.shard;
+  return Object.keys(matrix).length === 1 && Array.isArray(shards) && shards.length > 0 && shards.every((shard, position) => shard === position + 1);
+}
+
+function checkWindowsJob(job: WorkflowJob | undefined): void {
+  if (!windowsConcurrencyAccepted(job)) throw new Error("Windows concurrency must queue each PR or push separately");
+  if (!windowsShardsComplete(job)) throw new Error("Windows shards must be exactly 1 to N, so every test file runs in one shard");
+}
+
 function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets): void {
   const target = targets.prMinutes.coverage, setup = targets.setupMinutes.coverage;
   if (job === undefined) {
@@ -104,7 +117,7 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   }
   if (workflow.concurrency["cancel-in-progress"] !== "${{ github.event_name == 'pull_request' }}") throw new Error("Main runs must not cancel each other");
   if (workflow.concurrency.group !== "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}") throw new Error("Main concurrency groups must include github.sha");
-  if (!windowsConcurrencyAccepted(workflow.jobs.windows)) throw new Error("Windows concurrency must queue each PR or push separately");
+  checkWindowsJob(workflow.jobs.windows);
   if (!Array.isArray(workflow.on.pull_request.types) || !workflow.on.pull_request.types.includes("ready_for_review")) throw new Error("Ready PRs must start CI");
   if (workflow.on.pull_request.types.some((event: unknown) => event === "labeled" || event === "unlabeled")) throw new Error("Label events must not rerun heavy CI");
   if ("paths-ignore" in workflow.on.pull_request) throw new Error("Docs-only PRs must produce a result");
