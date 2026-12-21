@@ -2,6 +2,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Outlet,
   useNavigate,
   useRouterState,
@@ -18,7 +19,6 @@ import { FleetHealthPage } from "./pages/FleetHealthPage.tsx";
 import { UsagePage } from "./pages/UsagePage.tsx";
 import { TrackedWorkRoute } from "./pages/TrackedWorkPage.tsx";
 import { validateTrackedWorkSearch } from "../features/tracked-work/search.ts";
-import { ArchitecturePage } from "./pages/ArchitecturePage.tsx";
 import { validateArchitectureSearch } from "../features/architecture/levels.ts";
 import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
@@ -161,7 +161,8 @@ const architectureRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/architecture",
   validateSearch: validateArchitectureSearch,
-  component: ArchitecturePage,
+  // The model is about 30 KB, so it loads with the page rather than in the main bundle.
+  component: lazyRouteComponent(() => import("./pages/ArchitecturePage.tsx"), "ArchitecturePage"),
 });
 
 const fleetHealthRoute = createRoute({
