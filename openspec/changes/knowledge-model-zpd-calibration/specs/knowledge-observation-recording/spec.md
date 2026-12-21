@@ -325,7 +325,7 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 
 | SourceKind | ObservableEvent | Grammatical pair | Producer today | Ceiling | Table entry | Reason when unsupported |
 | --- | --- | --- | --- | --- | --- | --- |
-| `live` | `answered-question` | yes | live observer | `encountered` | `live` position | |
+| `live` | `answered-question` | yes | live observer or quiz writer | `encountered` | `live` position | |
 | `live` | `corrected-model` | yes | live observer | `follows` | `live` position | |
 | `live` | `asked-term-meaning` | yes | live observer | `unknown` term familiarity only; no subject floor | `live` position | |
 | `live` | `authored-artifact` | yes | live observer | `fluent` when not calibration-era | `live` position | |
@@ -468,7 +468,10 @@ Sparse, self-written, importer-seeded early data is anchoring debt. A wrong prio
 
 #### Scenario: A later consumer excludes early data
 - **WHEN** a consumer requests estimates excluding calibration-era observations
-- **THEN** subjects whose only evidence is calibration-era read as `NO_DATA`
+- **THEN** subjects whose only evidence is calibration-era, and that inherit no level from a containing
+  topic, read as `NO_DATA`
+- **AND** a term-in-topic that inherits a level reads it marked inherited, distinct from both a
+  measured `new` and `NO_DATA`
 
 ### Requirement: Retraction is expressed as a source tombstone
 Every observation MUST carry a minted `SourceId`. The write path SHALL stamp the `SourceId` for the

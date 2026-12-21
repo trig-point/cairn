@@ -23,12 +23,14 @@ the same failures back in. Both are cited in `design.md`.
 - **Familiarity keyed to a term in a topic**, never to a bare word. "Projection" names derived state,
   a linear-algebra operation, and a relational one; familiarity in one does not transfer, and a design
   that lets it transfer reproduces the founding incident.
-- **Topic ids joined to the corpus topic slugs** the research and review surfaces already key on, so
-  the record can actually be shared rather than being an explanation-shaped side table.
-- **Observable events, not judgments.** A live observation must name one of a closed set: the operator
-  answered a question, the operator corrected a model, the operator asked what a term meant, the operator authored the
-  artifact. The assistant's own opinion that competence was displayed is inadmissible, because the
-  assistant both writes and consumes the record.
+- **Topics joined to the corpus topic slugs** the research and review surfaces already key on. Each
+  topic has a minted opaque id and carries its corpus slug as a nullable, unique attribute, so the
+  record can actually be shared rather than being an explanation-shaped side table.
+- **Observable events, not judgments.** A live observation must name one of a closed set of seven: the
+  operator answered a question, corrected a model, asked what a term meant, authored the artifact,
+  attested his own level, applied the subject in unprompted reasoning, or elaborated after a prompt.
+  The assistant's own opinion that competence was displayed is inadmissible, because the assistant
+  both writes and consumes the record.
 - **Placement by asking.** An unknown subject is placed by asking the operator to confirm it against the
   nearest existing topics, then measured by a short bounded quiz. Without this the store can only act
   on subjects someone registered in advance, which excludes everything he actually wants to learn.
@@ -37,9 +39,12 @@ the same failures back in. Both are cited in `design.md`.
   Confidence is reliability-weighted, so weak evidence cannot read as knowledge. A level never falls
   with time; only the operator's explicit statement, recorded as a new event type, lowers it.
 - **Conflicts retained, not resolved.** The optimism bias moves to the action policy, governs depth
-  only, and switches off below a confidence floor.
-- **Low confidence forces a gloss** whatever the level says, which is what stops a single weak reading
-  from producing the original failure.
+  and register only, and switches off below a confidence floor, where register and depth follow the
+  `NO_DATA` rules. The floor is defined once, in the estimate-derivation spec.
+- **One gloss rule, on the word's own familiarity in the topic.** An `unknown` or conflicted term is
+  glossed, a `known` term at or above the confidence floor is used bare, and otherwise imported terms
+  of art are glossed. A single weak reading therefore never lets an imported term of art go bare,
+  which was the original failure.
 - **`NO_DATA` writes at peer register** and glosses only *imported* terms of art, so an unmeasured
   vocabulary does not collapse back into a blanket downshift.
 - **A calibration-era flag** on early observations, so later consumers can exclude anchoring debt. A
@@ -71,8 +76,11 @@ the same failures back in. Both are cited in `design.md`.
   confidence, retrievability, retained conflicts, and `NO_DATA`.
 - `knowledge-calibrated-explanation`: the consumption contract, the gloss rule, where the optimism
   lives, the audience test, honest adherence reporting, and the manual path.
-- `knowledge-corpus-bootstrap`: mining artifacts that carry a positive authorship signal. No task builds
-  it: task 6.1 is removed (CAI-1162 cancelled).
+
+Cancelled: `knowledge-corpus-bootstrap`, mining artifacts that carry a positive authorship signal. The
+operator cancelled it with CAI-1162 on Dec 20, 2026, because almost every corpus document is written
+by an AI. Its spec is deleted so it cannot become active on archive; the text is recoverable at commit
+2aa7392.
 
 ### Modified Capabilities
 

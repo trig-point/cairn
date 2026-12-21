@@ -27,6 +27,8 @@
 ## 5. Placement (later)
 
 - [ ] 5.1 Place an unknown subject by asking the operator to confirm it against the nearest existing topics, creating a topic only on his answer
+
+  Note: recording a confirmed surface form as another name for an existing topic needs a sixth identity event, which the identity grammar makes a spec change (`knowledge-topic-identity`, "Adding a sixth event is a spec change"). Task 2.0 does not add it.
 - [ ] 5.2 A short bounded quiz on a newly placed topic, with every answer written back as an observation
 
 ## 6. Bootstrap

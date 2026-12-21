@@ -1,22 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: Topic identity joins the existing corpus topics
-Canonical topic ids SHALL join the corpus topic slugs already used by the research and review
-surfaces. A topic in this store MUST be resolvable to a corpus topic where one exists, and MUST NOT
-invent a parallel identity for a subject the corpus already names.
+### Requirement: Topics join the existing corpus topics through their slug
+Every topic SHALL get a minted opaque id as its identity. Its corpus topic slug is a nullable, mutable,
+unique attribute, and it is the join to the corpus topic slugs already used by the research and review
+surfaces. A topic for a subject the corpus already names MUST carry that slug, so a consumer holding
+the slug can resolve it. A topic whose slug is null is not yet joined.
 
-Without this the store is an explanation-shaped side table: the other surfaces key on corpus topics,
-so a separate id space cannot be joined to them and would have to be migrated before they could read
-it.
+Without the join the store is an explanation-shaped side table: the other surfaces key on corpus
+topics, so a store they cannot reach by slug would have to be migrated before they could read it.
 
 #### Scenario: A subject the corpus already names
 - **WHEN** a topic is created for a subject that has a corpus topic slug
-- **THEN** it records that slug as its identity
+- **THEN** it is minted with an opaque id and carries that slug as its corpus slug attribute
 - **AND** a consumer holding the corpus slug can read this store's estimate for it
 
 #### Scenario: A subject the corpus does not name
 - **WHEN** a topic is created for a subject with no corpus slug
-- **THEN** it is created with its own id and marked as not yet joined
+- **THEN** it is minted with an opaque id and a null corpus slug, which is what not yet joined means
 - **AND** the unjoined state is queryable, so the gap is visible rather than silent
 
 ### Requirement: Familiarity is keyed to a term in a topic, never to a bare word
@@ -29,7 +29,7 @@ reproduces the incident this change exists to prevent, one grain below where the
 stopped.
 
 #### Scenario: Familiarity does not bleed across senses
-- **WHEN** a term is held at high familiarity in one topic and has no observations in another topic it
+- **WHEN** a term reads `known` familiarity in one topic and has no observations in another topic it
   also names
 - **THEN** reading it in the second topic's context returns `NO_DATA`
 - **AND** does not return the first topic's familiarity
@@ -124,7 +124,7 @@ Canonical ids SHALL be opaque minted values, validated as branded types. A corpu
 The corpus namespace evolves independently of this store, so binding identity to it would make an
 upstream rename an identity change here. The set of corpus slugs MUST NOT be encoded as a closed type.
 
-A **non-null slug SHALL be unique among active topics**, enforced both when it is set and when the log
+A **non-null slug SHALL be unique among topics**, enforced both when it is set and when the log
 is folded, failing loudly on a second live claim. A slug names one flat corpus file, so two topics
 holding it makes "read this store's estimate for that slug" ambiguous, which is precisely the join
 this requirement exists to guarantee. The caller is placement (CAI-1166) assigning a slug that some
@@ -137,7 +137,7 @@ store to guess its way through: refusing to load is what makes the corruption vi
 human reading the log.
 
 #### Scenario: A second topic claims a slug that is already held
-- **WHEN** a non-null corpus slug is set on a topic while another active topic holds the same slug
+- **WHEN** a non-null corpus slug is set on a topic while another topic holds the same slug
 - **THEN** the write fails loudly
 - **AND** the same failure occurs when such a pair is encountered while folding the log
 
