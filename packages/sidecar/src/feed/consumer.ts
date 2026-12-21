@@ -1335,8 +1335,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(launchRecords === undefined
         ? {}
         : {
-            launchRecordFor: (paneId: string, agentName: string) =>
-              launchRecords.lookup(machine.source.nodeId, paneId, agentName),
+            launchRecordFor: launchRecords.lookup.bind(launchRecords, machine.source.nodeId),
           }),
       nameForTerminalId: (terminalId) => {
         const incomingSnapshot = incoming?.get(terminalId);

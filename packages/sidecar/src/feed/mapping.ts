@@ -180,7 +180,7 @@ function launchFields(
   snapshot: RawAgentSnapshot,
   mappingContext: SnapshotMappingContext | undefined,
 ): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource"> {
-  const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "");
+  const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
   return reportedLaunch(record, agentKindForSnapshot(snapshot), snapshot.observed_launch);
 }
 
