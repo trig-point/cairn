@@ -197,6 +197,66 @@ async function dumpUninstallLogs(): Promise<void> {
   }
 }
 
+
+// Round eight: which part of the guard's environment makes a fresh PowerShell slow.
+async function matrix(): Promise<void> {
+  const { readdirSync, statSync, mkdirSync, symlinkSync } = await import("node:fs");
+  const inherited = process.env["LOCALAPPDATA"];
+  const realLocal = inherited === undefined || inherited === "" ? join((await import("node:os")).homedir(), "AppData", "Local") : inherited;
+  console.log(`DIAG8 LOCALAPPDATA inherited: ${inherited ?? "(unset)"}; using ${realLocal}`);
+  const realPowerShell = join(realLocal, "Microsoft", "Windows", "PowerShell");
+  const realDefault = join(realPowerShell, "ModuleAnalysisCache");
+  const scratch = mkdtempSync(join(tmpdir(), "diag-6255-acl-"));
+  const walk = (folder: string): string => {
+    const out: string[] = [];
+    const visit = (current: string, prefix: string): void => {
+      let names: string[];
+      try { names = readdirSync(current); } catch { out.push(`${prefix}(unreadable)`); return; }
+      for (const name of names) {
+        const full = join(current, name);
+        let info: ReturnType<typeof statSync>;
+        try { info = statSync(full); } catch (error) { out.push(`${prefix}${name}=(stat failed: ${String(error).slice(0, 80)})`); continue; }
+        if (info.isDirectory()) visit(full, `${prefix}${name}\\`); else out.push(`${prefix}${name}=${String(info.size)}`);
+      }
+    };
+    visit(folder, "");
+    return out.length === 0 ? "(empty)" : out.join(", ");
+  };
+  console.log(`DIAG8 real PowerShell folder ${realPowerShell}: ${walk(realPowerShell)}`);
+  const guardEnvText = spawnSync(process.execPath, ["--import", pathToFileURL(join(root, "scripts", "test-process-guard.mts")).href, "-e", "process.stdout.write(JSON.stringify(process.env))"], { encoding: "utf8", windowsHide: true }).stdout;
+  const guardEnv = JSON.parse(guardEnvText) as NodeJS.ProcessEnv;
+  const changed = [...new Set([...Object.keys(guardEnv), ...Object.keys(process.env)])].filter((key) => guardEnv[key] !== process.env[key]);
+  for (const key of changed) console.log(`DIAG8 guard changes ${key}: ${String(process.env[key]).slice(0, 200)} -> ${String(guardEnv[key]).slice(0, 200)}`);
+  const without = (env: NodeJS.ProcessEnv, key: string): NodeJS.ProcessEnv => { const copy = { ...env }; delete copy[key]; return copy; };
+  const fresh = (): string => mkdtempSync(join(tmpdir(), "diag-6255-lad-"));
+  type Cell = { label: string; env: NodeJS.ProcessEnv; list?: string };
+  const cells: Array<() => Cell> = [
+    () => ({ label: "1 real LAD, cache var unset", env: without(process.env, "PSModuleAnalysisCachePath") }),
+    () => ({ label: "2 real LAD, cache var = real default", env: { ...process.env, PSModuleAnalysisCachePath: realDefault } }),
+    () => { const folder = fresh(); return { label: "3 real LAD, cache var = fresh path", env: { ...process.env, PSModuleAnalysisCachePath: join(folder, "ModuleAnalysisCache") }, list: folder }; },
+    () => { const folder = fresh(); return { label: "4 fresh LAD, cache var unset", env: { ...without(process.env, "PSModuleAnalysisCachePath"), LOCALAPPDATA: folder }, list: folder }; },
+    () => { const folder = fresh(); return { label: "5 fresh LAD, cache var = real default", env: { ...process.env, LOCALAPPDATA: folder, PSModuleAnalysisCachePath: realDefault }, list: folder }; },
+    () => { const folder = fresh(); return { label: "6 fresh LAD, cache var = fresh path", env: { ...process.env, LOCALAPPDATA: folder, PSModuleAnalysisCachePath: join(folder, "ModuleAnalysisCache") }, list: folder }; },
+    () => {
+      const folder = fresh();
+      mkdirSync(join(folder, "Microsoft", "Windows"), { recursive: true });
+      symlinkSync(realPowerShell, join(folder, "Microsoft", "Windows", "PowerShell"), "junction");
+      return { label: "7 fresh LAD + junction to real PowerShell folder, cache var unset", env: { ...without(process.env, "PSModuleAnalysisCachePath"), LOCALAPPDATA: folder }, list: folder };
+    },
+    () => ({ label: "8 guard env as is", env: guardEnv, list: guardEnv["LOCALAPPDATA"] }),
+    () => ({ label: "9 guard env, LAD = real, cache var = real default", env: { ...guardEnv, LOCALAPPDATA: realLocal, PSModuleAnalysisCachePath: realDefault } }),
+  ];
+  for (const make of cells) {
+    let cell: Cell;
+    try { cell = make(); } catch (error) { console.log(`DIAG8 cell setup failed: ${String(error).slice(0, 200)}`); continue; }
+    const starts: Array<[string, string]> = [["exit #1", "exit"], ["Get-Acl #1", `$null = Get-Acl -LiteralPath '${scratch}'`], ["exit #2", "exit"], ["Get-Acl #2", `$null = Get-Acl -LiteralPath '${scratch}'`]];
+    for (const [name, command] of starts) {
+      await timed(`cell ${cell.label}: ${name}`, () => powershell(command, cell.env));
+      if (cell.list !== undefined) console.log(`DIAG8 files after ${name} in ${cell.label}: ${walk(cell.list)}`);
+    }
+  }
+}
+
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === "defender") {
   defender();
@@ -208,6 +268,8 @@ if (mode === "defender") {
   bench(rest[1] ?? "unnamed");
   await new Promise((done) => setTimeout(done, seconds));
   bench(`${rest[1] ?? "unnamed"}-later`);
+} else if (mode === "matrix") {
+  await matrix();
 } else if (mode === "guard-acl") {
   // Run with --import test-process-guard.mts: times a fresh PowerShell Get-Acl in the guard's own environment.
   console.log(`DIAG guard env LOCALAPPDATA=${String(process.env.LOCALAPPDATA)} PSModuleAnalysisCachePath=${String(process.env.PSModuleAnalysisCachePath)}`);
