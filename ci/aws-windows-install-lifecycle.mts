@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { installWorkflowDirectory } from "./install-repository.mts";
 import { outside } from "./outside-read.mts";
 
 export const windowsInstallImage = Object.freeze({
@@ -12,6 +11,7 @@ export const windowsInstallImage = Object.freeze({
 
 const purpose = "cairn-windows-install";
 export { purpose as windowsInstallPurpose };
+const workflowPath = ".github/workflows/install-runs.yml";
 const staleAge = 6 * 60 * 60 * 1000;
 const positiveInteger = /^[1-9][0-9]*$/u;
 const instanceIdPattern = /^i-[0-9a-f]{17}$/u;
@@ -125,7 +125,6 @@ export function createWindowsInstallLifecycle(
   { aws, github, bootstrap, clock = systemClock, progress }: WindowsInstallLifecycleIo,
 ) {
   const scope = { repo, purpose };
-  const workflowPath = installWorkflowDirectory() + "/install-runs.yml";
   const pinnedTemplate = Object.freeze({ id: template.id, version: template.version });
   const safeAttempt = (attempt: Attempt) => tagRestrictedTermination === true && validAttempt(attempt);
   if (region !== windowsInstallImage.region || !/^subnet-[0-9a-f]+$/u.test(subnetId)

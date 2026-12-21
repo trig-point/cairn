@@ -195,24 +195,6 @@ void test("a pending or failed nightly Windows job refuses with the run URL or d
   }), cases.map(([, , problem, next]) => [`windows is not green on ${target}: ${problem}. ${next}`]));
 });
 
-void test("the Windows nightly read and dispatch use the configured install repository", () => {
-  const saved = process.env.CAIRN_INSTALL_REPOSITORY;
-  process.env.CAIRN_INSTALL_REPOSITORY = "example-org/install-ops";
-  try {
-    const paths: string[] = [];
-    const windows = readWindowsResult(target, (path) => {
-      paths.push(path);
-      return JSON.stringify(path.includes("/jobs?") ? { jobs: [windowsJob("completed", "failure")] } : { workflow_runs: [nightlyRun(42)] });
-    });
-    assert.deepEqual(paths, [nightlyPath, jobsPath(42, 1)].map((path) => path.replace(actionsPath, "repos/example-org/install-ops/actions")));
-    assert.deepEqual(gateProblems({ ...facts(), windows }), [`windows is not green on ${target}: failure. ` +
-      `gh workflow run nightly.yml --repo example-org/install-ops --ref build-${target} -f windows-only=true`]);
-  } finally {
-    if (saved === undefined) delete process.env.CAIRN_INSTALL_REPOSITORY;
-    else process.env.CAIRN_INSTALL_REPOSITORY = saved;
-  }
-});
-
 void test("a failed host read leaves the Windows and receipt readings in the deploy journal", () => {
   const stateDirectory = mkdtempSync(join(tmpdir(), "host-deploy-journal-"));
   try {

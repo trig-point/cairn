@@ -1412,6 +1412,10 @@ async function inWorkflowDirectory(work: () => void) {
 void test("Install route inventory reads workflows from the configured directory", () => inWorkflowDirectory(() => {
   assert.match(readInstallWorkflow("install-runs.yml"), /FIXTURE_RUNNER/u);
 }));
+void test("the CI_RUNNER_WORKFLOW_DIR test override wins over the configured Install workflow directory", () => inWorkflowDirectory(() => {
+  process.env.CI_RUNNER_WORKFLOW_DIR = "missing";
+  assert.throws(() => readInstallWorkflow("install-runs.yml"), /ENOENT.*missing/u);
+}));
 void test("Install workflow inputs are collected from the configured directory", () => inWorkflowDirectory(() => {
   assert.deepEqual(inputRows(), ["          CAIRN_PREFLIGHT_MISSING_FIXTURE_RUNNER: ${{ vars.FIXTURE_RUNNER == '' }}"]);
 }));

@@ -155,17 +155,15 @@ void test("sweep gives each leftover its own deadline and reports incomplete", a
   ]);
 });
 const unknown = { kind: "unknown", code: "EVIDENCE_UNAVAILABLE" };
-void test("sweep matches a leftover's Install run by the configured workflow directory", async () => {
+void test("sweep keeps matching the .github/workflows path GitHub reports when a local workflow directory is configured", async () => {
   const saved = process.env.CAIRN_INSTALL_WORKFLOW_DIR;
   process.env.CAIRN_INSTALL_WORKFLOW_DIR = "ops/workflows";
   try {
-    const outcomes = [];
-    for (const reported of [workflowPath, "ops/workflows/install-runs.yml"]) {
-      const { lifecycle, io } = harness([instance(1, "11")]);
-      io.github.readAttempt = (_repo, tags) => Promise.resolve({ ...tags, repo, workflowPath: reported, status: "completed" });
-      outcomes.push((await lifecycle.sweep(attempt)).instances.map(({ outcome, reason }) => reason ?? outcome));
-    }
-    assert.deepEqual(outcomes, [["exact Install attempt unverified"], ["terminated"]]);
+    const { lifecycle, io } = harness([instance(1, "11")]);
+    const row = { id: 11, run_attempt: 2, repository: { full_name: repo }, head_branch: "main", path: workflowPath, status: "completed" };
+    io.github.readAttempt = createWindowsInstallAdapters({ documentVersion: "1", runnerGroupId: 1, githubApiUrl: "file:///" },
+      () => Promise.resolve(JSON.stringify(row))).github.readAttempt;
+    assert.deepEqual((await lifecycle.sweep(attempt)).instances.map(({ outcome, reason }) => reason ?? outcome), ["terminated"]);
   } finally {
     if (saved === undefined) delete process.env.CAIRN_INSTALL_WORKFLOW_DIR;
     else process.env.CAIRN_INSTALL_WORKFLOW_DIR = saved;
