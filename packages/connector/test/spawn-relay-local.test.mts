@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import test, { type TestContext } from "node:test";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
+import { HerdrDaemonClientError } from "@cairn/herdr-client";
+import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
 import { startSpawnRelayListener, requestSpawnRelay } from "../src/spawn-relay.ts";
+import { requestSpawnReadiness } from "../src/spawn-relay-client.ts";
+import { FleetConnector } from "../src/connector.ts";
+import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
@@ -15,6 +20,126 @@ import { makePrivateFixtureDirectory, privateFixtureTest, setFixturePrivacy } fr
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 const secret = "test-machine-secret";
 const request = { relay: 1 as const, nodeId: "other", name: "lane", kind: "claude" as const, workingDirectory: "/work", keepOpen: false, firstPrompt: "CANARY-PRIVATE-PROMPT" };
+
+void test("an older local connector receives only the readiness probe", options, async () => {
+  for (const destroy of [false, true]) await expectOldConnectorRefusal(destroy);
+});
+
+async function expectOldConnectorRefusal(destroy: boolean) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6280-"));
+  const path = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const heard = Promise.withResolvers<unknown>();
+  const server = createServer(socket => {
+    void authenticateLocalClient(socket, key).then(() => readLocalLine(socket, 1024)).then(line => {
+      heard.resolve(JSON.parse(line));
+      if (destroy) socket.destroy();
+      else socket.end();
+    }, error => { heard.reject(error); socket.destroy(); });
+  });
+  server.listen(path);
+  await once(server, "listening");
+  try {
+    const { firstPrompt, ...target } = request;
+    void firstPrompt;
+    const receipt = await requestSpawnRelay(path, key, { ...target, startOnly: true, requestId: "caller", keepOpen: false });
+    assert.deepEqual(await heard.promise, { type: "lane.canary.ready" });
+    assert.partialDeepStrictEqual(receipt, { outcome: "start-only", code: "start-only-unsupported", dispatch: "not dispatched" });
+  } finally { server.close(); await once(server, "close"); await rm(root, { recursive: true }); }
+}
+
+type StartupFixture = {
+  namedPipe?: boolean;
+  corruptIdentities?: boolean;
+  socketIdentity?: string | null;
+  daemonFailure?: Error;
+  store?: "held" | "unreadable";
+  stopDuringIdentityRead?: boolean;
+};
+
+async function readStartupCheck(signal: AbortSignal, fixture: StartupFixture = {}) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "c6268-"));
+  const socketPath = socketFixtureAddress(process.platform, `${randomUUID().slice(0, 8)}.sock`, root).socketPath;
+  const key = deriveLaneStartKey(secret);
+  const path = join(root, "agent-identities.json");
+  if (fixture.corruptIdentities) await writeFile(path, "invalid json");
+  if (fixture.store === "unreadable") await mkdir(startAttemptsPath(root, "test"));
+  if (fixture.store === "held") {
+    const attempts = new StartAttempts(root, "test");
+    try { assert.equal(attempts.holdSource("test-move"), true); }
+    finally { attempts.close(); }
+  }
+  const unexpected = (): never => { throw new Error("The startup check opened an agent session"); };
+  const identities = createAgentIdentities({ path, herdrSession: "test", startCodexThreadServer: unexpected, startMuseSessionServer: unexpected,
+    onDiagnostic: () => undefined, timer: { setTimeout: unexpected, clearTimeout: unexpected } });
+  const calls: unknown[][] = [];
+  const connector: FleetConnector = new FleetConnector({
+    credential: { nodeId: "test", secret }, uplinkUrl: "memory://sidecar",
+    daemon: { clientSocketPath: fixture.namedPipe ? "//./pipe/herdr-test" : join(root, "herdr.sock"), protocolVersion: 22,
+      forkCommit: "8504e5cf", helloTimeoutMs: 1_000, maxFrameBytes: 65_536 },
+    session: { defaultGeometry: { width: 120, height: 40 }, maxPendingFrames: 8, maxPendingBytes: 65_536,
+      reobserveBudget: 4, reobserveWindowMs: 60_000, baselineTimeoutMs: 1_000 },
+    feedSource: { nodeId: "test", subscribe: unexpected },
+    reconnectInitialDelayMs: 1_000, reconnectMaxDelayMs: 1_000,
+    agentIdentities: { ...identities, port: { ...identities.port, read: async () => {
+      const result = await identities.port.read();
+      if (fixture.stopDuringIdentityRead) await connector.stop();
+      return result;
+    } } },
+    startAttemptStateRoot: root, daemonClient: {
+      readSocketIdentity: () => fixture.socketIdentity === null ? undefined : fixture.socketIdentity ?? "filesystem-socket",
+      request: (nodeId, method, _params, expected) => {
+        calls.push([nodeId, method, expected]);
+        return fixture.daemonFailure === undefined ? Promise.resolve({ agents: [] }) : Promise.reject(fixture.daemonFailure);
+      },
+    },
+  });
+  const listener = await startSpawnRelayListener({ socketPath, key, relay: unexpected, checkSpawnReadiness: () => connector.checkSpawnReadiness() });
+  try {
+    const reply = await requestSpawnReadiness(socketPath, key, signal);
+    return { reply, calls };
+  } finally {
+    await listener.close();
+    await connector.stop();
+    await rm(root, { recursive: true });
+  }
+}
+
+void test("a failed spawn self-check blocks ready and names the agent identities check", options, async ({ signal }) => {
+  const { reply } = await readStartupCheck(signal, { corruptIdentities: true });
+  assert.deepEqual(reply, { ready: false, reason: "Agent identities unavailable" });
+});
+
+void test("a passing spawn self-check reports ready", options, async ({ signal }) => {
+  const { reply } = await readStartupCheck(signal);
+  assert.deepEqual(reply, { ready: true });
+});
+
+void test("connector shutdown during the identity read refuses spawn readiness", options, async ({ signal }) => {
+  const { reply } = await readStartupCheck(signal, { stopDuringIdentityRead: true });
+  assert.deepEqual(reply, { ready: false, reason: "Spawn executor unavailable" });
+});
+
+void test("a Windows pipe without a socket identity passes when the daemon answers", options, async ({ signal }) => {
+  const { reply, calls } = await readStartupCheck(signal, { namedPipe: true, socketIdentity: null });
+  assert.deepEqual(reply, { ready: true });
+  assert.deepEqual(calls, [["test", "agent.list", "agent_list"]]);
+});
+
+const startupRefusal = (fixture: StartupFixture, reason: string) => async ({ signal }: TestContext) => {
+  const { reply } = await readStartupCheck(signal, fixture);
+  assert.deepEqual(reply, { ready: false, reason });
+};
+
+void test("a non-pipe Herdr socket without an identity refuses spawn readiness", options,
+  startupRefusal({ socketIdentity: null }, "Herdr socket identity unavailable"));
+void test("a Herdr named pipe with an expired agent list request refuses spawn readiness", options,
+  startupRefusal({ namedPipe: true, socketIdentity: null, daemonFailure: new HerdrDaemonClientError("deadline-exceeded", "agent.list deadline exceeded") },
+    "Herdr daemon check failed"));
+void test("a start hold refuses spawn readiness", options,
+  startupRefusal({ store: "held" }, "Starts are held"));
+void test("an unopenable start-attempt store refuses spawn readiness", options,
+  startupRefusal({ store: "unreadable" }, "Start attempts unavailable"));
 
 void test("the client deadline reports uncertainty after sending once", options, async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "c2833-"));
@@ -62,7 +187,7 @@ void test("mutual authentication carries one real socket request and refuses a w
     assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), request), { relay: 1, outcome: "refused", code: "unknown-machine" });
     assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: {} }),
       { relay: 1, outcome: "refused", code: "profile-missing" });
-    assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: { identity: "malformed" } }),
+    assert.deepEqual(await requestSpawnRelay(path, deriveLaneStartKey(secret), { ...request, profile: { identity: "malformed" as const } }),
       { relay: 1, outcome: "refused", code: "profile-malformed" });
     await assert.rejects(requestSpawnRelay(path, deriveLaneStartKey("wrong"), request), /local-auth-server-proof/);
     assert.deepEqual(seen, [request]);
@@ -89,7 +214,7 @@ void test("the local relay sends a director replay in the original CLI role form
   try {
     const reply = await requestSpawnRelay(path, key, { ...request, nodeId: undefined, placement: {
       mode: "explicit", nodeId: request.nodeId, version: "1", startId: "22222222-2222-4222-8222-222222222222",
-    } });
+    } } as const);
     assert.equal(reply.outcome, "placement");
     assert.equal(reply.status, "replay");
     assert.deepEqual([reply.result?.role, reply.result?.parentAgentId, reply.result?.parentRef], ["orchestrator", null, undefined]);

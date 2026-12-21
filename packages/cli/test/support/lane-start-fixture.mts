@@ -66,6 +66,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     fenceSettled: false,
     onFenceRead: (): void => undefined,
     refuseFeed: false,
+    canarySupported: true,
   };
   try {
     const statuses: AgentFeedStatusMessage[] = ["host", "member"].map(nodeId => ({ type: "agent.feed.status", nodeId, status: "feed-available" }));
@@ -82,6 +83,7 @@ export async function startLaneStartFixture(planeOptions: Pick<FakePlaneOptions,
     const resumes: unknown[] = [];
     const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), privateWindowsPipe: {},
       key, relay: request => { requests.push(request); hooks.onRelay(); return Promise.resolve(hooks.reply); },
+      startOnlyReady: () => hooks.canarySupported ? "ready" : "start-only-unsupported",
       resumeInPane: target => {
         resumes.push(target);
         return Promise.resolve();

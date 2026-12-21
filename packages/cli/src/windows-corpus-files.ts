@@ -1,7 +1,12 @@
-import { WINDOWS_ADD_TYPE_PRELUDE, deliverChildInput, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
+import { WINDOWS_ADD_TYPE_PRELUDE, deliverChildInput, ownerIsThisAccount, systemPowerShell, withPowerShellScript } from "@cairn/host-service";
 import { execFile } from "node:child_process";
 import { dirname, relative, isAbsolute } from "node:path";
-export { windowsCorpusFileIsPrivate } from "./corpus-older-install.ts";
+import { windowsCorpusAccessIsPrivate, type WindowsCorpusDescriptorReading } from "./corpus-older-install.ts";
+
+/** A corpus file is private when its owner counts as this account (`ownerIsThisAccount`) and its access list is private. */
+export function windowsCorpusFileIsPrivate(reading: WindowsCorpusDescriptorReading): boolean {
+  return reading.kind === "read" && ownerIsThisAccount(reading.descriptor) && windowsCorpusAccessIsPrivate(reading.descriptor, false);
+}
 
 export type WindowsCorpusMoveRunner = (args: readonly string[], input: string, cwd: string) => Promise<Readonly<{ exitCode: number; stdout: string; stderr: string }>>;
 const MARKER = "cairn-corpus-move:";

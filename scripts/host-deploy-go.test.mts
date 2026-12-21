@@ -294,7 +294,6 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
     ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
-    ["a start-guard Herdr on the cairn track", { track: "cairn", agents: [], launcher: startGuard }, /set "track": "herdr"/u],
   ];
   for (const [name, change, expected] of cases) {
     const problems = gateProblems({ ...facts(), ...change });
@@ -310,9 +309,15 @@ void test("the host facts read Herdr and its socket from either launcher shape",
   assert.deepEqual([pick(startGuard, LAUNCHER_HERDR), pick(startGuard, LAUNCHER_SOCKET)], [String.raw`D:\tools\herdr.exe`, String.raw`D:\tools\herdr.sock`]);
 });
 
-void test("the cairn track skips the agent gate, and the herdr track takes the start guard", () => {
+void test("both tracks refuse a legacy launcher and require readable launcher arguments", () => {
   assert.deepEqual(gateProblems({ ...facts(), track: "cairn", agents: [{ ...idle, sessionId: undefined, status: "working" }] }), []);
-  assert.deepEqual(gateProblems({ ...facts(), launcher: startGuard }), []);
+  for (const track of ["cairn", "herdr"] as const) {
+    const legacy = gateProblems({ ...facts(), track, launcher: startGuard });
+    assert.equal(legacy.length, 1, track);
+    assert.match(legacy[0]!, /Close its lanes and stop Herdr before running cairn install --role host --restart-herdr/u, track);
+    const malformed = gateProblems({ ...facts(), track, launcher: direct.replace("$programArguments", "$other") });
+    assert.deepEqual(malformed, ["cairn.herdr launcher has no readable $programArguments line"], track);
+  }
 });
 
 void test("--track is required, with no default", () => {
@@ -412,6 +417,7 @@ void test("publish-only retries the pinned live receipt with its original rollba
     { ...reading, receipt: { ...receipt, digest: "f".repeat(64) } },
     { ...reading, receipt: { ...receipt, mode: "dry" } },
     { ...reading, receipt: { ...receipt, outcome: "ROLLED-BACK" } },
+    { ...reading, receipt: { ...receipt, outcome: "RESUME-UNCONFIRMED" } },
     { ...reading, receipt: { ...receipt, rollback: { ...receipt.rollback, sha: "f".repeat(40) } } },
   ]) {
     assert.throws(() => hostDeploy.retryDeployPublication(state, digest, invalid, publish), /live deploy receipt/u);
@@ -465,20 +471,25 @@ const UNWIND_SPEC: Record<"run" | "dry", Record<string, [string, string, string]
     "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
     armed: ["R1", "K1", "K1"], published: ["R2", "K1", "K1"], started: ["R1", "K1", "K1"], claimed: ["K1", "K1", "K1"],
     "receipt DONE": ["L0", "L0", "L1"], "receipt REFUSED": ["R2", "R2", "R2"], "receipt FAILED": ["K1", "K1", "K1"], "receipt DRY": ["K1", "K1", "K1"],
-    "receipt ROLLED-BACK": ["R1", "R1", "R1"],
+    "receipt ROLLED-BACK": ["R1", "R1", "R1"], "receipt RESUME-UNCONFIRMED": ["L5", "L5", "L5"],
   },
   dry: {
     "not-started": ["U2", "U2", "U2"], staged: ["U1", "U1", "U1"], placed: ["U1", "U1", "U1"],
     armed: ["U1", "U1", "U1"], published: ["U2", "U1", "U1"], started: ["U1", "U1", "U1"], claimed: ["U1", "U1", "U1"],
     "receipt DONE": ["U1", "U1", "U1"], "receipt REFUSED": ["U2", "U2", "U2"], "receipt FAILED": ["U1", "U1", "U1"], "receipt DRY": ["U0", "U0", "U1"],
-    "receipt ROLLED-BACK": ["U1", "U1", "U1"],
+    "receipt ROLLED-BACK": ["U1", "U1", "U1"], "receipt RESUME-UNCONFIRMED": ["U1", "U1", "U1"],
   },
 };
 
 void test("every step reached and host reading has one watchdog result and exit code", () => {
   const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L" };
   const readings: Reading[] = ["confirmed", "contradicted", "unread"];
-  const rows = [...STEPS.filter((step) => step !== "receipt"), ...["DONE", "REFUSED", "FAILED", "DRY", "ROLLED-BACK"].map((outcome) => `receipt ${outcome}`)];
+  const outcomes = ["DONE", "REFUSED", "FAILED", "DRY", "ROLLED-BACK", "RESUME-UNCONFIRMED"];
+  const rows = [...STEPS.filter((step) => step !== "receipt"), ...outcomes.map((outcome) => `receipt ${outcome}`)];
+  for (const outcome of outcomes) {
+    assert.deepEqual(pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome } }, 0, 0),
+      { progress: { reached: "receipt", outcome }, done: true });
+  }
   for (const mode of ["run", "dry"] as const) {
     assert.deepEqual(Object.keys(UNWIND_SPEC[mode]).sort(), [...rows].sort(), mode);
     for (const row of rows) {

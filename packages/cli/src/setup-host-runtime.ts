@@ -17,6 +17,7 @@ import { runModelGatewayLoginCommand } from "./commands.ts";
 import { checkSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { gatewaySignInCompletionCheck } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
 import type { InstallRecord } from "./host-install-record.ts";
 import { setupHostnames, type SetupAnswers } from "./setup-answer-schema.ts";
@@ -256,9 +257,11 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
       if (local) { proof = { state: "unknown", reason: "Gateway sign-in completion was not confirmed." }; completions = []; }
       const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
         ...(local ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
-      if (local && outcome.status === "written") proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
+      const written = outcome.status === "written";
+      herdrResumeLines(outcome.herdrResume).forEach(printInstall);
+      if (local && written) proof = gatewaySignInCompletionCheck({ exitCode: 0, lines: completions });
       signal.throwIfAborted();
-      if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
+      if (!written) throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));
   };
   return {
     gateway: {

@@ -19,7 +19,7 @@ import { REPOSITORY, archiveName } from "./archive-names.mts";
 import { KEEP_NEWEST } from "./build-archive.mts";
 import { isWorkflowBuild } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePublication } from "./deploy-release.mts";
-import { agentProblems, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
 
@@ -42,7 +42,7 @@ const PUBLICATION_READ_ATTEMPTS = 3;
 const PUBLICATION_READ_TIMEOUT_MS = 8_000;
 const PUBLICATION_READ_INTERVAL_MS = 1_000;
 const REVIEW_ROUND = /run-and-notify\.mts/u;
-/** The start guard's arguments, then the direct launcher's lines; the runner reads the same two shapes. */
+/** The facts read recognizes the old launcher so the deploy gate can report its migration. */
 export const LAUNCHER_HERDR = ["'--herdr', '((?:[^']|'')*)'", "^\\$program = '((?:[^']|'')*)'\\r?$"];
 export const LAUNCHER_SOCKET = ["'--socket-path', '((?:[^']|'')*)'", "^\\$env:HERDR_SOCKET_PATH = '((?:[^']|'')*)'\\r?$"];
 const MID_PUSH = /\bgit(?:\s+-C\s+\S+)?\s+push\b|git-remote-https?\b|\bgh\s+pr\s+(?:create|merge)\b/u;
@@ -134,7 +134,7 @@ export function gateProblems(facts: GateFacts): string[] {
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
-  try { herdrFromLauncher(facts.launcher, facts.track); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
+  try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
 }
 
@@ -169,7 +169,7 @@ export type Step = (typeof STEPS)[number];
 export type Reading = "confirmed" | "contradicted" | "unread";
 export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live"; exitCode: number };
 type Progress = { reached: Step; outcome?: string };
-const RECEIPT_OUTCOMES = ["DRY", "DONE", "REFUSED", "FAILED", "ROLLED-BACK"];
+const RECEIPT_OUTCOMES = Object.keys(EXIT_CODES);
 
 /** Task Scheduler also reports Queued and Unknown; only these two states show the runner is not running. */
 const STOPPED_STATES: unknown[] = ["Ready", "Disabled"];
@@ -218,6 +218,14 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
   return { step: settled.reached, reading: classifyReading(settled.reached, retired), outcome: settled.outcome };
 }
 
+function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+  if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
+  if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
+  if (mode === "run" && outcome === "RESUME-UNCONFIRMED") return { watchdog: "live", exitCode: EXIT_CODES[outcome] };
+  if (outcome === (mode === "run" ? "DONE" : "DRY")) return { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
+  return { watchdog: "keep", exitCode: 1 };
+}
+
 /**
  * The watchdog result and exit code for every step reached and reading; the PR body holds the same table. Only a
  * host-confirmed reading restores the watchdog, a dry go never touches it, and a dry go with M5 problems cannot pass.
@@ -231,11 +239,7 @@ export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: 
   else if (step === "armed" || step === "started") plan = confirmed ? { watchdog: "restore", exitCode: 1 } : keep;
   else if (step === "published") plan = confirmed ? { watchdog: "restore", exitCode: 2 } : keep;
   else if (step === "claimed") plan = keep;
-  else if (outcome === "REFUSED") plan = { watchdog: "restore", exitCode: 2 };
-  // The runner put the rollback release back and saw it healthy, so the watchdog must not roll back again.
-  else if (outcome === "ROLLED-BACK") plan = { watchdog: "restore", exitCode: 1 };
-  else if (outcome === (mode === "run" ? "DONE" : "DRY")) plan = { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
-  else plan = keep;
+  else plan = receiptPlan(mode, reading, outcome);
   if (mode === "dry") plan = { watchdog: "untouched", exitCode: plan.exitCode };
   if (mode === "dry" && plan.exitCode === 0 && m5Problems > 0) plan = { watchdog: "untouched", exitCode: 2 };
   return plan;

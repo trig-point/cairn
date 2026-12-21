@@ -3,6 +3,8 @@ import {
   fleetParentRefFromWire,
   parseServerMessage,
   supportedAgentKindFor,
+  stableAgentRef,
+  type AgentParentLink,
   type AgentStateMessage,
   type FleetParentRef,
   type SupportedAgentKind,
@@ -22,6 +24,7 @@ import { NOT_READ, inferInputState, type ScreenReadOutcome } from "./input-infer
  */
 export type SnapshotMappingContext = Readonly<{
   nodeId: string;
+  roleForRef?: ((ref: AgentParentLink["ref"], terminalId: string) => AgentStateMessage["role"]) | undefined;
   nameForTerminalId: (terminalId: string) => string | undefined;
   /** What this process recorded when it spawned the agent; absent for every other launch. */
   launchRecordFor?: LaunchRecordLookup;
@@ -180,8 +183,23 @@ function launchFields(
   snapshot: RawAgentSnapshot,
   mappingContext: SnapshotMappingContext | undefined,
 ): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource"> {
-  const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "");
+  const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
   return reportedLaunch(record, agentKindForSnapshot(snapshot), snapshot.observed_launch);
+}
+
+function roleField(
+  snapshot: RawAgentSnapshot,
+  sessionId: string | null,
+  mappingContext: SnapshotMappingContext | undefined,
+): Pick<AgentStateMessage, "role"> {
+  const lookup = mappingContext?.roleForRef;
+  if (mappingContext === undefined || lookup === undefined) return snapshot.role === undefined ? {} : { role: snapshot.role };
+  const sessionIdentity = { nodeId: mappingContext.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId };
+  const ref = stableAgentRef({ ...sessionIdentity, ...cairnAgentIdFields(snapshot) });
+  const sessionRef = ref?.kind === "cairn" ? stableAgentRef(sessionIdentity) : undefined;
+  const role = (ref === undefined ? undefined : lookup(ref, snapshot.terminal_id))
+    ?? (sessionRef === undefined ? undefined : lookup(sessionRef, snapshot.terminal_id)) ?? snapshot.role;
+  return role === undefined ? {} : { role };
 }
 
 function startingStateMessage(
@@ -206,7 +224,7 @@ function startingStateMessage(
     ...parentRefFields(snapshot, mappingContext),
     ...agentKindField(snapshot),
     ...launchFields(snapshot, mappingContext),
-    ...(snapshot.role === undefined ? {} : { role: snapshot.role }),
+    ...roleField(snapshot, null, mappingContext),
     ...(snapshot.parent_label === undefined || snapshot.parent_label === null
       ? {}
       : { parentLabel: snapshot.parent_label }),
@@ -255,7 +273,7 @@ function liveStateMessage(
     ...parentRefFields(snapshot, mappingContext),
     ...agentKindField(snapshot),
     ...launchFields(snapshot, mappingContext),
-    ...(snapshot.role === undefined ? {} : { role: snapshot.role }),
+    ...roleField(snapshot, sessionId, mappingContext),
     ...(snapshot.parent_label === undefined || snapshot.parent_label === null
       ? {}
       : { parentLabel: snapshot.parent_label }),

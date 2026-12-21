@@ -13,6 +13,7 @@
  * leading `_inbox/` is rejected to keep the mirror invariant unambiguous.
  */
 import {WriteError} from "./errors.ts";
+import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 
 /** Hard cap on the staged document body (frontmatter + content). 256 KiB is
  *  far past any hand-written AIDB doc; a larger payload is a red flag, not a
@@ -51,6 +52,7 @@ export function sanitizeRelativePath(input: string): string {
 	if (input.startsWith("/")) {
 		throw new WriteError("INVALID_PATH", "path must be relative, not absolute");
 	}
+	if (isKnowledgePath(input)) throw new WriteError("INVALID_PATH", KNOWLEDGE_PATH_REFUSAL);
 	// Unicode NFC so visually-identical sequences can't fork past the segment RE.
 	const segments = input.normalize("NFC").split("/");
 	for (const seg of segments) {

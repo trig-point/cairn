@@ -45,12 +45,13 @@ void test("real uplink binds identity, rejects duplicates and aborts relays on s
   } finally { socket.terminate(); await server.close(); }
 });
 
-async function relayRig(protocolVersion = CONNECTOR_PROTOCOL_VERSION, directorRole?: true) {
+async function relayRig(protocolVersion = CONNECTOR_PROTOCOL_VERSION, directorRole?: true, localNodeId?: string) {
   const diagnostics: string[] = [];
   const server = await ConnectorUplinkServer.start({
     bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]),
     helloTimeoutMs: 10_000, closeDeadlineMs: 100,
     onDiagnostic: message => diagnostics.push(message),
+    localNodeId,
   });
   const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/connector`, [...machineSubprotocols(credential.secret)]);
   await once(socket, "open");
@@ -66,14 +67,41 @@ async function relayRig(protocolVersion = CONNECTOR_PROTOCOL_VERSION, directorRo
       await heartbeat;
     },
     request: async (requestId: string, payload: object = request) => {
-      const reply = once(socket, "message");
+      const stop = new AbortController();
+      const reply = Promise.race([
+        once(socket, "message", { signal: stop.signal }),
+        once(socket, "close", { signal: stop.signal }).then(([code, reason]) => {
+          throw new Error(`Relay closed before the reply: ${String(code)} ${String(reason)}`);
+        }),
+      ]);
       socket.send(JSON.stringify({ ...payload, requestId }));
-      const [bytes] = await reply as unknown[];
-      return parseSidecarFrame(String(bytes));
+      try { return parseSidecarFrame(String((await reply)[0])); }
+      finally { stop.abort(); }
     },
     close: async () => { socket.terminate(); await server.close(); },
   };
 }
+
+void test("start-only rejects nonlocal requests without closing the control leg", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { firstPrompt, ...ordinary } = request;
+  void firstPrompt;
+  for (const localNode of [undefined, "different-host", credential.nodeId]) {
+    const rig = await relayRig(CONNECTOR_PROTOCOL_VERSION, undefined, localNode);
+    const result = { relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "request=start", paneId: "pane", occurrenceId: "new" } as const;
+    let relayed = 0;
+    rig.server.useSpawnRelay({ relay: () => { relayed += 1; return Promise.resolve(result); } });
+    try {
+      await rig.control();
+      const start = { ...ordinary, startOnly: true, nodeId: credential.nodeId };
+      const denied = await rig.request("foreign", { ...start, nodeId: "target" });
+      assert.partialDeepStrictEqual(denied, { type: "connector.agent.spawn.reply", result: { outcome: "start-only", code: "start-only-local-control-required" } });
+      const local = await rig.request("local", start);
+      assert.partialDeepStrictEqual(local, { type: "connector.agent.spawn.reply", result: localNode === credential.nodeId
+        ? result : { outcome: "start-only", code: "start-only-local-control-required" } });
+      assert.equal(relayed, localNode === credential.nodeId ? 1 : 0);
+    } finally { await rig.close(); }
+  }
+});
 
 for (const legCase of ["non-control", "non-current"] as const) {
   void test(`spawn rejects a ${legCase} leg`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

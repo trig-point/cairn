@@ -28,7 +28,7 @@ import {
   type TermFamiliarity,
   type TermObservationSubject,
 } from "./observation.ts";
-import {appendSynced} from "./synced-append.ts";
+import {appendSynced, syncLog} from "./synced-append.ts";
 import {
   assertExactFields,
   ContractValidationError,
@@ -74,6 +74,9 @@ export interface ObservationStore {
   ): Promise<SourceId>;
 
   tombstoneSource(sourceId: SourceId, reason: string): Promise<void>;
+
+  /** Flushes the log, so an observation read back from it is durable before its source id is returned. */
+  sync(): Promise<void>;
 }
 
 export class ObservationStoreReadError extends Error {
@@ -791,5 +794,9 @@ export class JsonLinesObservationStore implements ObservationStore {
     } catch (error: unknown) {
       throw new ObservationStoreAppendError(this.#filePath, error);
     }
+  }
+
+  async sync(): Promise<void> {
+    await syncLog(this.#filePath);
   }
 }

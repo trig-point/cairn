@@ -23,6 +23,8 @@ const oidcIssuer = "token.actions.githubusercontent.com";
 const subjectKey = `${oidcIssuer}:sub`;
 const audienceKey = `${oidcIssuer}:aud`;
 const githubProvider = `oidc-provider/${oidcIssuer}`;
+/** Stack statuses whose outputs are read; an update that rolled back still runs its previous template. */
+export const usableStack = /^(?:CREATE|UPDATE|UPDATE_ROLLBACK)_COMPLETE$/u;
 export const files = { template: "ci/aws-windows-install-stack.yml", runner: "ci/aws-windows-install-runner.yml" };
 // Account-specific IDs stay out of the repo; only the public image the driver pins is allowed.
 const identifiers = /\b\d{12}\b|\b(?:subnet|vpc|sg|lt|i|vol|snap|igw|nat|ami)-[0-9a-f]{8,}\b/gu;
@@ -264,7 +266,7 @@ export async function checkPrerequisites(command: Command, subnet: string | unde
   const described = await check.read("aws", ["cloudformation", "describe-stacks", "--stack-name", stack]);
   const rawStatus = text(at(valueOf(described), "Stacks", 0, "StackStatus"));
   const status = /^(?:CREATE|UPDATE|UPDATE_ROLLBACK|ROLLBACK|DELETE|IMPORT|IMPORT_ROLLBACK)_(?:COMPLETE|FAILED|IN_PROGRESS|COMPLETE_CLEANUP_IN_PROGRESS)$/u.test(rawStatus) ? rawStatus : "";
-  const outputs = /^(CREATE|UPDATE)_COMPLETE$/u.test(status) ? Object.fromEntries(list(at(valueOf(described), "Stacks", 0, "Outputs"))
+  const outputs = usableStack.test(status) ? Object.fromEntries(list(at(valueOf(described), "Stacks", 0, "Outputs"))
     .map(output => [text(at(output, "OutputKey")), text(at(output, "OutputValue"))])) : undefined;
   if (described.ok && !status) check.add("stack", "unverified", "reply unreadable");
   else if (described.ok || described.code === "ValidationError") check.add("stack", outputs ? "present" : "missing", outputs ? "" : status);

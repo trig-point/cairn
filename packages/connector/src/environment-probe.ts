@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { LaunchEnvironment, LaunchEnvironmentUncheckedReason } from "@cairn/contract";
 import {
@@ -25,6 +25,19 @@ export type EnvironmentProbeDaemon = Readonly<{
   ): Promise<Readonly<Record<string, unknown>>>;
 }>;
 
+export type WindowsProbePane = Readonly<{
+  root: string;
+  nonce: string;
+  signal: AbortSignal;
+  work: Deadline;
+  clock: MonotonicClock;
+  timer: UplinkTimer;
+  foregroundShell(): Promise<string | undefined>;
+  send(text: string): Promise<void>;
+  read(): Promise<string | undefined>;
+  pause(): Promise<void>;
+}>;
+
 export type EnvironmentProbeOptions = Readonly<{
   daemon: EnvironmentProbeDaemon;
   /** `<stateRoot>/env-probe.json`: the nonces whose workspaces this machine may still hold. */
@@ -42,6 +55,7 @@ export type EnvironmentProbeOptions = Readonly<{
   newNonce?: () => string;
   /** The pane CLI reading's shell text, completion check and collector; runs only with codexProbeDirectory, the spawn root. */
   paneHarness?: Readonly<{ command(directory: string): string; done(directory: string): boolean; collect(directory: string): void }>;
+  windowsHarness?: Readonly<{ workMs: number; closeMs: number; observe(pane: WindowsProbePane): Promise<void> }>;
 }>;
 
 const ENV_PROBE_LABEL_PREFIX = "cairn-env-probe-";
@@ -56,7 +70,7 @@ const QUALIFIED_SHELLS = new Set(["zsh", "bash", "sh"]);
 // Both shells get one pattern: the typed line always names the helper file.
 const HISTORY_PATTERN = "*env-probe.js*";
 
-type ProbeRecord = { nonce: string; workspaceId?: string; closeFailures: number };
+type ProbeRecord = { nonce: string; workspaceId?: string; closeFailures: number; closed?: true };
 
 type ProbeOutcome =
   | Readonly<{ status: "present" | "absent"; codex?: PaneCodexContext }>
@@ -94,21 +108,27 @@ export function envProbeCommandLine(nodePath: string, helperPath: string, nonce:
   return `${quoteForPosixShell(nodePath)} ${quoteForPosixShell(helperPath)} ${nonce}`;
 }
 
-export function foregroundShellVerdict(processInfo: unknown): "qualified" | "not-qualified" | "not-yet" {
+function foregroundShellName(processInfo: unknown): string | undefined {
   if (typeof processInfo !== "object" || processInfo === null) {
-    return "not-yet";
+    return undefined;
   }
   const info = processInfo as Record<string, unknown>;
   const foreground = info.foreground_processes;
   if (!Array.isArray(foreground) || foreground.length !== 1) {
-    return "not-yet";
+    return undefined;
   }
   const only = foreground[0] as Record<string, unknown> | null;
   if (typeof only !== "object" || only === null || only.pid !== info.shell_pid || typeof only.name !== "string") {
-    return "not-yet";
+    return undefined;
   }
+  return only.name;
+}
+
+export function foregroundShellVerdict(processInfo: unknown): "qualified" | "not-qualified" | "not-yet" {
+  const shell = foregroundShellName(processInfo);
+  if (shell === undefined) return "not-yet";
   // A login shell reports its name as -zsh or -bash.
-  const name = only.name.replace(/^-/u, "").split("/").pop()?.toLowerCase() ?? "";
+  const name = shell.replace(/^-/u, "").split("/").pop()?.toLowerCase() ?? "";
   return QUALIFIED_SHELLS.has(name) ? "qualified" : "not-qualified";
 }
 
@@ -179,6 +199,8 @@ export class EnvironmentProbe {
   private latest: Observation | undefined;
   private lastRunStartedAt: number | undefined;
   private runCount = 0;
+  private windowsRun: AbortController | undefined;
+  private windowsSweepGeneration: number | undefined;
 
   public constructor(options: EnvironmentProbeOptions) {
     this.options = options;
@@ -230,7 +252,7 @@ export class EnvironmentProbe {
   }
 
   public start(): void {
-    if (this.started || this.options.platform === "win32") {
+    if (this.started || (this.options.platform === "win32" && this.options.windowsHarness === undefined)) {
       return;
     }
     this.started = true;
@@ -246,6 +268,8 @@ export class EnvironmentProbe {
     this.started = false;
     this.halted = true;
     this.rerunRequested = false;
+    this.windowsSweepGeneration = undefined;
+    this.windowsRun?.abort();
     if (this.hourlyHandle !== undefined) {
       this.timer.clearTimeout(this.hourlyHandle);
       this.hourlyHandle = undefined;
@@ -259,6 +283,7 @@ export class EnvironmentProbe {
   public generationChanged(generation: number | undefined): void {
     const unchanged = generation === this.generation;
     this.generation = generation;
+    if (!unchanged) this.windowsRun?.abort();
     if (!this.started || generation === undefined || unchanged) {
       return;
     }
@@ -267,6 +292,10 @@ export class EnvironmentProbe {
       const delay = ENV_PROBE_RECONNECT_MIN_MILLISECONDS - (this.clock() - lastStart);
       if (delay > 0) {
         if (this.options.codexProbeDirectory !== undefined) this.armHourly(delay);
+        if (this.options.windowsHarness !== undefined) {
+          this.windowsSweepGeneration = generation;
+          this.trigger();
+        }
         return;
       }
     }
@@ -302,7 +331,12 @@ export class EnvironmentProbe {
         if (!this.started || generation === undefined) {
           break;
         }
-        await this.runOnce(generation);
+        if (generation === this.windowsSweepGeneration) {
+          this.windowsSweepGeneration = undefined;
+          await this.recover(generation, Deadline.after(this.options.windowsHarness?.workMs ?? ENV_PROBE_WORK_MILLISECONDS, this.clock));
+        } else {
+          await this.runOnce(generation);
+        }
       } while (this.rerunRequested && this.started);
     } catch (error: unknown) {
       this.options.onDiagnostic(`environment probe: run failed: ${error instanceof Error ? error.name : "unknown error"}`);
@@ -317,8 +351,9 @@ export class EnvironmentProbe {
     const startedAt = this.clock();
     // Counted whether or not its result is kept, so reconnects during a run cannot chain new ones.
     this.lastRunStartedAt = startedAt;
-    const work = Deadline.at(startedAt + ENV_PROBE_WORK_MILLISECONDS, this.clock);
-    const closeBy = Deadline.at(startedAt + ENV_PROBE_CLOSE_MILLISECONDS, this.clock);
+    const windows = this.options.windowsHarness;
+    const work = Deadline.at(startedAt + (windows?.workMs ?? ENV_PROBE_WORK_MILLISECONDS), this.clock);
+    const closeBy = Deadline.at(startedAt + (windows?.closeMs ?? ENV_PROBE_CLOSE_MILLISECONDS), this.clock);
     let outcome: ProbeOutcome;
     try {
       outcome = await this.probe(generation, work, closeBy);
@@ -349,7 +384,7 @@ export class EnvironmentProbe {
         cwd: this.options.codexProbeDirectory ?? this.options.homeDirectory,
         label: envProbeLabel(nonce),
         focus: false,
-        env: { HISTORY_IGNORE: HISTORY_PATTERN, HISTIGNORE: HISTORY_PATTERN },
+        ...(this.options.platform === "win32" ? {} : { env: { HISTORY_IGNORE: HISTORY_PATTERN, HISTIGNORE: HISTORY_PATTERN } }),
       }, "workspace_created", generation, work);
       workspaceId = stringOf(recordOf(created.workspace), "workspace_id");
       paneId = stringOf(recordOf(created.root_pane), "pane_id");
@@ -358,6 +393,17 @@ export class EnvironmentProbe {
       return this.failedStep(error, "workspace-failed");
     }
     this.update((record) => record.nonce === nonce, (record) => ({ ...record, workspaceId }));
+    if (this.options.platform === "win32") {
+      try {
+        await this.observeWindows(paneId, nonce, generation, work);
+      } catch (error: unknown) {
+        const outcome = this.failedStep(error, "no-frame");
+        if (outcome.status === "could-not-check") this.options.onDiagnostic(`Windows harness probe: ${outcome.reason}`);
+      } finally {
+        await this.closeRecorded(nonce, workspaceId, generation, closeBy);
+      }
+      return { status: "could-not-check", reason: "not-qualified" };
+    }
     const harness = this.options.paneHarness !== undefined && this.options.codexProbeDirectory !== undefined
       ? mkdtempSync(join(tmpdir(), "cairn-pane-harness-")) : undefined;
     let outcome: ProbeOutcome;
@@ -386,6 +432,35 @@ export class EnvironmentProbe {
       return { status: "could-not-check", reason: "probe-timeout" };
     }
     return { status: "could-not-check", reason: fallback };
+  }
+
+  private async observeWindows(paneId: string, nonce: string, generation: number, work: Deadline): Promise<void> {
+    const harness = this.options.windowsHarness;
+    if (harness === undefined) throw new ProbeStepFailed("not-qualified");
+    const controller = new AbortController();
+    this.windowsRun = controller;
+    try {
+      await harness.observe({
+        root: dirname(this.options.statePath), nonce, signal: controller.signal, work,
+        clock: this.clock, timer: this.timer,
+        foregroundShell: async () => {
+          const info = await this.call("pane.process_info", { pane_id: paneId }, "pane_process_info", generation, work);
+          return foregroundShellName(info.process_info);
+        },
+        send: async text => {
+          await this.call("pane.send_input", { pane_id: paneId, text, keys: ["Enter"] }, "ok", generation, work);
+        },
+        read: async () => {
+          const pane = await this.call("pane.read", { pane_id: paneId, source: "recent", lines: READ_LINES, format: "text" },
+            "pane_read", generation, work);
+          const text = recordOf(pane.read).text;
+          return typeof text === "string" ? text : undefined;
+        },
+        pause: () => this.waitWithin(work, "no-frame"),
+      });
+    } finally {
+      this.windowsRun = undefined;
+    }
   }
 
   private async observe(paneId: string, nonce: string, generation: number, work: Deadline, harness?: string): Promise<ProbeOutcome> {
@@ -475,13 +550,23 @@ export class EnvironmentProbe {
   private async closeRecorded(nonce: string, workspaceId: string, generation: number, closeBy: Deadline): Promise<void> {
     try {
       await this.call("workspace.close", { workspace_id: workspaceId }, "ok", generation, closeBy);
-      this.update((record) => record.nonce === nonce, () => undefined);
+      this.rememberClose(nonce);
     } catch (error: unknown) {
       if (error instanceof ProbeStopped) {
         return;
       }
       this.noteCloseFailure(nonce, error);
     }
+  }
+
+  private rememberClose(nonce: string): void {
+    if (this.options.platform !== "win32") {
+      this.update(record => record.nonce === nonce, () => undefined);
+      return;
+    }
+    // A restored workspace can get a different id, so keep the exact label across generations.
+    const records = this.load().filter(record => record.nonce !== nonce);
+    this.save([...records, { nonce, closeFailures: 0, closed: true }]);
   }
 
   // A close refused for a generation mismatch never ran, so it does not count toward the drop.
@@ -528,7 +613,7 @@ export class EnvironmentProbe {
     for (const record of records) {
       const verdict = recoveryVerdict(record, listed);
       if (verdict.kind === "drop") {
-        this.update((kept) => kept.nonce === record.nonce, () => undefined);
+        if (!record.closed) this.update((kept) => kept.nonce === record.nonce, () => undefined);
         continue;
       }
       if (verdict.kind === "ambiguous") {
@@ -538,7 +623,7 @@ export class EnvironmentProbe {
       const target = verdict.workspaceId;
       try {
         await this.call("workspace.close", { workspace_id: target }, "ok", generation, work);
-        this.update((kept) => kept.nonce === record.nonce, () => undefined);
+        this.rememberClose(record.nonce);
       } catch (error: unknown) {
         if (error instanceof ProbeStopped) {
           throw error;
@@ -572,6 +657,7 @@ export class EnvironmentProbe {
         return [{
           nonce: record.nonce,
           ...(typeof record.workspaceId === "string" ? { workspaceId: record.workspaceId } : {}),
+          ...(record.closed === true ? { closed: true as const } : {}),
           closeFailures,
         }];
       });

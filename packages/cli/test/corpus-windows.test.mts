@@ -7,6 +7,7 @@ import test from "node:test";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { windowsDescriptor } from "./support/windows-descriptor.mts";
 import { exclusiveCorpusMove, requirePrivateFile } from "../src/corpus-files.ts";
+import { legacyCorpusFileIsPrivate } from "../src/corpus-older-install.ts";
 import { parseCorpusPending, readCorpusPending } from "../src/corpus-pending.ts";
 import { moveWindowsCorpus } from "../src/windows-corpus-files.ts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
@@ -44,12 +45,50 @@ void test("Windows move maps only measured collision and cross-device codes, and
   });
 });
 
+void test("an Administrators-owned corpus file counts as this account's only in an elevated process, and never in strict mode", options, async () => {
+  await scratch(async (root) => {
+    const path = join(root, "config.json");
+    await writeFile(path, "{}", { mode: 0o600 });
+    const administrators = "S-1-5-32-544";
+    const privateEntries = ["S-1-5-18", administrators, fullControl.sid].map((sid) => ({ ...fullControl, sid }));
+    const owned = (owner: string, elevated?: boolean) =>
+      windowsDescriptor({ owner, entries: privateEntries, ...(elevated === undefined ? {} : { elevated }) });
+    const userOwner = fullControl.sid;
+    const cases = [
+      ["this user, not elevated", owned(userOwner), false],
+      ["this user, elevated", owned(userOwner, true), false],
+      ["Administrators, elevation not reported", owned(administrators), false],
+      ["Administrators, not elevated", owned(administrators, false), false],
+      ["Administrators, elevated", owned(administrators, true), false],
+      ["strict: this user, elevated", owned(userOwner, true), true],
+      ["strict: Administrators, elevated", owned(administrators, true), true],
+    ] as const;
+    const observed: [string, string][] = [];
+    for (const [name, reading, strict] of cases) {
+      const accepted = strict ? legacyCorpusFileIsPrivate(reading)
+        : await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32", () => Promise.resolve(reading)).then(() => true, () => false);
+      observed.push([name, accepted ? "accepted" : "refused"]);
+    }
+    // Written from the CAI-6340 rule: an Administrators owner is this account's only under an elevated token, and the
+    // strict legacy check accepts this user alone.
+    assert.deepEqual(Object.fromEntries(observed), {
+      "this user, not elevated": "accepted",
+      "this user, elevated": "accepted",
+      "Administrators, elevation not reported": "refused",
+      "Administrators, not elevated": "refused",
+      "Administrators, elevated": "accepted",
+      "strict: this user, elevated": "accepted",
+      "strict: Administrators, elevated": "refused",
+    });
+  });
+});
+
 void test("Windows file and pending reads share the DACL policy and preserve refusal codes", options, async () => {
   await scratch(async (root) => {
     const path = join(root, "private.json");
     const record = { version: 1, completed: false, phase: "preparation", nodeId: "host", remote: "remote", root: join(root, "final"), temporary: join(root, "stage"), device: "1", inode: "9007199254740993", template, commit: null, tree: null };
     await writeFile(path, JSON.stringify(record), { mode: 0o644 });
-    for (const accepted of [windowsDescriptor(), windowsDescriptor({ owner: "S-1-5-32-544", entries: ["S-1-5-18", "S-1-5-32-544", fullControl.sid].map((sid) => ({ ...fullControl, sid, flags: 16 })) }), windowsDescriptor({ entries: [fullControl, { ...fullControl, sid: "foreign", type: 1 }] })]) {
+    for (const accepted of [windowsDescriptor(), windowsDescriptor({ owner: "S-1-5-32-544", elevated: true, entries: ["S-1-5-18", "S-1-5-32-544", fullControl.sid].map((sid) => ({ ...fullControl, sid, flags: 16 })) }), windowsDescriptor({ entries: [fullControl, { ...fullControl, sid: "foreign", type: 1 }] })]) {
       const read = () => Promise.resolve(accepted);
       await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32", read);
       assert.deepEqual(await readCorpusPending(path, template, "win32", read), parseCorpusPending(JSON.stringify(record), template));

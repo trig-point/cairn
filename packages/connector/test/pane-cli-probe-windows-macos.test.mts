@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { nativeLaunchTarget, shellArguments } from "../src/managed-pane-launch.ts";
 import { tmpdir } from "node:os";
@@ -8,6 +8,8 @@ import test, { type TestContext } from "node:test";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../src/pane-cli-probe.ts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+// The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
+const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
 function observed(reading: PaneCliReading | undefined) {
   if (reading?.kind !== "file") return reading;
@@ -20,7 +22,7 @@ function shellOnPath(name: string, extra: string[] = []): string | undefined {
 }
 
 async function fixture(context: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), "cairn probe (user's) "));
+  const root = await mkdtemp(join(scratchBase, "cairn probe (user's) "));
   context.after(() => rm(root, { recursive: true, force: true }));
   const bin = join(root, "bin (user's)");
   const cwd = join(root, "cwd (user's)");

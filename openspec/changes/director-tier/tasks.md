@@ -5,6 +5,9 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [ ] 1.1 CAI-5152: registry rows carry role and crew, the fleet revocation document goes to v2, and the host's own node resolves to role host
 - [ ] 1.2 CAI-5153: the operator's join approval carries the node's role and crew, and admission commits them with the credential
 - [ ] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
+- [ ] 1.3a CAI-6319: the plane reconciles launches against registry changes and checks pane occupancy before release
+- [ ] 1.3b CAI-6333: the stuck-starts panel shows the release reply and keeps the row while the launch slot is still held
+- [ ] 1.3c CAI-6346: a remote resume's Cairn agent ID is settled before the plane saves its launch
 - [ ] 1.4 CAI-5156: only the plane's restart, resume and move paths declare a launch's successor, through a saved transfer that recovers after a crash
 - [ ] 1.5 CAI-4948 (container, no PR): registry rows carry a node role and crew fixed at admission, and launches are persisted
 - [ ] 1.6 CAI-6307: the sidecar writes the v2 fleet store only once no rollback route can return to a sidecar that reads v1 only
@@ -56,8 +59,11 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "1.1", "ticket": "CAI-5152", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "1.2", "ticket": "CAI-5153", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "1.3", "ticket": "CAI-5155", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "1.4", "ticket": "CAI-5156", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "1.5", "ticket": "CAI-4948", "noPr": "OPS", "dependsOn": ["1.1", "1.2", "1.3", "1.4", "1.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.3a", "ticket": "CAI-6319", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.3b", "ticket": "CAI-6333", "noPr": null, "dependsOn": ["1.3a"], "complexity": "standard", "gate": "none" },
+    { "task": "1.3c", "ticket": "CAI-6346", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.4", "ticket": "CAI-5156", "noPr": null, "dependsOn": ["1.3a"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "1.5", "ticket": "CAI-4948", "noPr": "OPS", "dependsOn": ["1.1", "1.2", "1.3", "1.3a", "1.3b", "1.3c", "1.4", "1.6"], "complexity": "judgment", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-6307", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.1", "ticket": "CAI-4949", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.2", "ticket": "CAI-4950", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
