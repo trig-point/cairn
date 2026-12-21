@@ -5,7 +5,6 @@ import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { BootstrapTemplate } from "@cairn/corpus-core";
-import { ownerIsThisAccount } from "@cairn/host-service";
 
 export class OlderCorpusRecordError extends Error {
   readonly root: string;
@@ -88,16 +87,22 @@ export type InstalledLegacyCorpus = Readonly<{
 }>;
 export type LegacySetup = Readonly<{ expected: InstalledLegacyCorpus | undefined }>;
 type Descriptor = { owner: string; user: string; elevated?: boolean; daclPresent: boolean; daclNull: boolean; readable: boolean; entries: readonly { type: number; flags: number; sid: string; mask: number }[] };
-type DescriptorReading = { kind: "read"; descriptor: Descriptor } | { kind: "unreadable" | "not-regular" };
+export type WindowsCorpusDescriptorReading = { kind: "read"; descriptor: Descriptor } | { kind: "unreadable" | "not-regular" };
 
-export function windowsCorpusFileIsPrivate(reading: DescriptorReading, requireOwnerAndAllowOnly = false): boolean {
-  if (reading.kind !== "read") return false;
-  const descriptor = reading.descriptor;
+/**
+ * The access-list half of corpus file privacy: grants only to this user, SYSTEM and Administrators, and with
+ * `requireAllowOnly` no deny entries. The owner half is the caller's; this module stays free of package imports.
+ */
+export function windowsCorpusAccessIsPrivate(descriptor: Descriptor, requireAllowOnly: boolean): boolean {
   const allowed = new Set([descriptor.user, "S-1-5-18", "S-1-5-32-544"]);
-  return (requireOwnerAndAllowOnly ? descriptor.owner === descriptor.user : ownerIsThisAccount(descriptor))
-    && descriptor.daclPresent && !descriptor.daclNull && descriptor.readable
-    && descriptor.entries.every(entry => (entry.type === 0 || (!requireOwnerAndAllowOnly && entry.type === 1)) && (entry.flags & ~0x17) === 0
+  return descriptor.daclPresent && !descriptor.daclNull && descriptor.readable
+    && descriptor.entries.every(entry => (entry.type === 0 || (!requireAllowOnly && entry.type === 1)) && (entry.flags & ~0x17) === 0
       && (entry.type === 1 || allowed.has(entry.sid)));
+}
+
+/** A legacy corpus file: owned by this user under any token, never by Administrators, and granting allow entries only. */
+export function legacyCorpusFileIsPrivate(reading: WindowsCorpusDescriptorReading): boolean {
+  return reading.kind === "read" && reading.descriptor.owner === reading.descriptor.user && windowsCorpusAccessIsPrivate(reading.descriptor, true);
 }
 
 async function effectiveLegacyEnvironment(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<NodeJS.ProcessEnv> {
@@ -242,7 +247,7 @@ async function requireNonSnapshotRoot(root: string, corpusHome: string): Promise
 }
 
 export async function validateLegacyCorpus(context: { environment: NodeJS.ProcessEnv; platform: NodeJS.Platform }, setup: LegacySetup,
-  readDescriptor: ((path: string) => Promise<DescriptorReading>) | undefined, unchangedRoot: (root: string) => Promise<boolean>,
+  readDescriptor: ((path: string) => Promise<WindowsCorpusDescriptorReading>) | undefined, unchangedRoot: (root: string) => Promise<boolean>,
   readProtected?: (path: string) => Promise<string | undefined>) {
   const { platform } = context;
   const environment = setup.expected === undefined ? context.environment : await effectiveLegacyEnvironment(context.environment, platform);
@@ -259,7 +264,7 @@ export async function validateLegacyCorpus(context: { environment: NodeJS.Proces
 }
 
 async function checkLegacyEvidenceFiles(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, proof: InstalledLegacyCorpus,
-  readDescriptor: ((path: string) => Promise<DescriptorReading>) | undefined, readProtected: ((path: string) => Promise<string | undefined>) | undefined): Promise<void> {
+  readDescriptor: ((path: string) => Promise<WindowsCorpusDescriptorReading>) | undefined, readProtected: ((path: string) => Promise<string | undefined>) | undefined): Promise<void> {
   if (Object.keys(environment).some(key => key.startsWith("AIDB_") && environment[key] !== undefined)) throw new Error(LEGACY_CORPUS_CHANGED);
   const home = environment.HOME || environment.USERPROFILE!;
   if (readProtected !== undefined || (platform === "win32" && readDescriptor !== undefined)) {
@@ -273,7 +278,7 @@ async function checkLegacyEvidenceFiles(environment: NodeJS.ProcessEnv, platform
       if (readProtected !== undefined) {
         if (await readProtected(path) !== expectedText) throw new Error(LEGACY_CORPUS_CHANGED);
       } else if (readDescriptor !== undefined) {
-        if (!windowsCorpusFileIsPrivate(await readDescriptor(path), true)) throw new Error(LEGACY_CORPUS_CHANGED);
+        if (!legacyCorpusFileIsPrivate(await readDescriptor(path))) throw new Error(LEGACY_CORPUS_CHANGED);
         await access(path, constants.R_OK);
       }
     }

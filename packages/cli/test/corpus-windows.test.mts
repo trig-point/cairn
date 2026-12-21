@@ -7,7 +7,7 @@ import test from "node:test";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { windowsDescriptor } from "./support/windows-descriptor.mts";
 import { exclusiveCorpusMove, requirePrivateFile } from "../src/corpus-files.ts";
-import { windowsCorpusFileIsPrivate } from "../src/windows-corpus-files.ts";
+import { legacyCorpusFileIsPrivate } from "../src/corpus-older-install.ts";
 import { parseCorpusPending, readCorpusPending } from "../src/corpus-pending.ts";
 import * as preflight from "../src/corpus-preflight.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
@@ -63,7 +63,7 @@ void test("an Administrators-owned corpus file counts as this account's only in 
     ] as const;
     const observed: [string, string][] = [];
     for (const [name, reading, strict] of cases) {
-      const accepted = strict ? windowsCorpusFileIsPrivate(reading, true)
+      const accepted = strict ? legacyCorpusFileIsPrivate(reading)
         : await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32", () => Promise.resolve(reading)).then(() => true, () => false);
       observed.push([name, accepted ? "accepted" : "refused"]);
     }
