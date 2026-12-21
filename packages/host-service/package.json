@@ -55,7 +55,7 @@
     "assets:antigravity-smoke": "node --test --test-reporter=tap smoke/windows-antigravity.mts",
     "assets:filesystem:smoke": "node smoke/windows-atomic-directory.mts",
     "assets:staging:smoke": "node smoke/windows-atomic-staging.mts",
-    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/native-file.test.mts test/private-directory.test.mts test/profile-storage-privacy.test.mts",
+    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
     "test:session:relay:remaining": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-concurrency=1 --test-name-pattern=\"^C1 (whole-script|request cutoff|backpressure:|RED )\" test/windows-atomic-relay-native.test.mts",
     "typecheck": "tsc --project tsconfig.json --noEmit"
   },
