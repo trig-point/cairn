@@ -15,13 +15,15 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
   mkdirSync(fixtureScriptsDirectory);
   mkdirSync(join(fixtureRoot, "packages/cli/src"), { recursive: true });
   cpSync(fileURLToPath(new URL("../packages/cli/src/command-telemetry.ts", import.meta.url)), join(fixtureRoot, "packages/cli/src/command-telemetry.ts"));
+  mkdirSync(join(fixtureRoot, "test-support"));
+  cpSync(fileURLToPath(new URL("../test-support/home-variables.mts", import.meta.url)), join(fixtureRoot, "test-support/home-variables.mts"));
   cpSync(runnerSourcePath, fixtureRunnerPath);
   cpSync(fileURLToPath(new URL("./ci-nightly-selection.mts", import.meta.url)), join(fixtureScriptsDirectory, "ci-nightly-selection.mts"));
   cpSync(fileURLToPath(new URL("./run-package-tests.mts", import.meta.url)), join(fixtureScriptsDirectory, "run-package-tests.mts"));
   mkdirSync(join(fixtureRoot, "ci"));
   writeFileSync(join(fixtureRoot, "ci/nightly-only.json"), "[]\n");
   writeFileSync(join(fixtureRoot, "ci/targets.json"), '{"testTimeoutMs":150000}\n');
-  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
+  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts", "ci-test-shard.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
   for (const [relativePath, fileContents] of Object.entries(files)) {
     const fixtureFilePath = join(fixtureScriptsDirectory, relativePath);
     mkdirSync(dirname(fixtureFilePath), { recursive: true });

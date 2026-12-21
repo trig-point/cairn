@@ -188,12 +188,10 @@ void test("a pane-sourced reading with alternates reaches the browser from the h
       muse: { status: "unknown", reason: "not-a-file", source: "pane" } });
     openLeg(memory, HOST.secret, harness(commitA, 712));
     const member = openLeg(memory, MEMBER.secret, withPane("0.180.0"));
-    // The browser report still drops muse until the page shows it.
-    const browserReport = (version: string) => ({ ...harness(commitA, 712), codex: withPane(version).codex });
-    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.report, browserReport("0.180.0"));
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.report, withPane("0.180.0"));
     member.heartbeat("pane", withPane("0.181.0"));
     const status = latest(MEMBER.nodeId);
-    assert.deepEqual(status?.harness?.report, browserReport("0.181.0"));
+    assert.deepEqual(status?.harness?.report, withPane("0.181.0"));
     assert.equal(serverMessageSchema.safeParse(status).success, true);
     return Promise.resolve();
   }, "pane harness round trip");

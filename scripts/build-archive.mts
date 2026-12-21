@@ -6,14 +6,15 @@ import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
+import { GITHUB_HOST, SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
+import { REPOSITORY, TAG_PREFIX, archiveName, isRepositoryName, bootstrapName, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
+import { COMPARISONS, isWorkflowBuild, pageStep, type BuildRelease, type Comparison, type PageStep } from "./build-release-rules.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
@@ -27,11 +28,6 @@ export const REQUIRED_FILES = [
 ] as const;
 /** One archive carries every platform's native modules; pnpm installs only the host's unless told otherwise. */
 const PLATFORMS = ["--os", "darwin", "--os", "win32", "--os", "linux", "--cpu", "x64", "--cpu", "arm64"];
-/** Only releases this workflow publishes: a full-SHA build tag created with the workflow's GITHUB_TOKEN. */
-const WORKFLOW_AUTHOR = "github-actions[bot]";
-export function isWorkflowBuild(release: BuildRelease): boolean {
-  return /^build-[0-9a-f]{40}$/u.test(release.tag) && release.author === WORKFLOW_AUTHOR;
-}
 export const KEEP_NEWEST = 20;
 const NIGHTLY_DAYS = 7;
 
@@ -51,7 +47,6 @@ export function checksumMatches(bytes: Uint8Array, name: string, line: string): 
   return line === checksumLine(bytes, name);
 }
 
-export type BuildRelease = Readonly<{ tag: string; createdAt: string; author: string }>;
 export type Build = Readonly<{ commit: string; createdAt: string }>;
 
 /** Commits to delete: everything except the newest `keep` builds and commits used by recent install runs. */
@@ -94,17 +89,6 @@ export function publishStep(archive: boolean, checksum: boolean, archiveMatchesL
   if (!archive) return checksum ? "incomplete" : "upload both";
   if (checksum) return "verify";
   return archiveMatchesLocal ? "upload checksum" : "archive differs";
-}
-
-const COMPARISONS = ["ahead", "behind", "identical", "diverged"] as const;
-type Comparison = typeof COMPARISONS[number];
-export type PageStep = "deploy" | "not on main" | "already current" | "not newer than the page";
-
-/** `onMain` compares main to the build, `againstPage` compares the page's build to this one (absent before the first deploy). */
-export function pageStep(onMain: Comparison, againstPage: Comparison | undefined): PageStep {
-  if (onMain !== "behind" && onMain !== "identical") return "not on main";
-  if (againstPage === undefined || againstPage === "ahead") return "deploy";
-  return againstPage === "identical" ? "already current" : "not newer than the page";
 }
 
 /** Public builds to delete under the shared rule; no build the page shows or records is ever one of them. */
@@ -602,6 +586,16 @@ export async function deployPage(
 
 const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --out <dir> | prune --repo <owner/name> [--keep <n>] | publish-public --commit <sha> --dir <dir> | deploy-page --commit <sha> --repo <owner/name>";
 
+export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
+  const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;
+  if (!isRepositoryName(repository)) {
+    throw new Error("GITHUB_REPOSITORY must be owner/name");
+  }
+  const host = environment.CAIRN_DOWNLOADS_HOST;
+  if (host) return { url: `https://${host}`, source: host };
+  return { url: `https://${GITHUB_HOST}/${repository}/releases/download`, source: `GitHub Releases for ${repository}` };
+}
+
 const readbackNonce = () => `${process.env.GITHUB_RUN_ID ?? Date.now()}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
 
 async function deployPageCommand(options: ReadonlyMap<string, string>): Promise<void> {
@@ -621,12 +615,13 @@ async function main(argumentList: readonly string[]): Promise<void> {
     if (!option.startsWith("--") || value === undefined) throw new Error(USAGE);
     options.set(option.slice(2), value);
   }
-  if (command === "pack" && options.has("commit") && options.has("out")) {
-    const { archive, checksum } = buildArchive(process.cwd(), options.get("commit")!, options.get("out")!);
-    buildBootstrap(process.cwd(), options.get("commit")!, options.get("out")!, `https://${requiredEnvironment("CAIRN_DOWNLOADS_HOST")}`);
-    process.stdout.write(`${archive}\n${checksum}\n`);
-  } else if (command === "pack-bootstrap" && options.has("commit") && options.has("out")) {
-    const { archive, checksum } = buildBootstrap(process.cwd(), options.get("commit")!, options.get("out")!, `https://${requiredEnvironment("CAIRN_DOWNLOADS_HOST")}`);
+  if ((command === "pack" || command === "pack-bootstrap") && options.has("commit") && options.has("out")) {
+    const { url, source } = bootstrapDownloads(process.env);
+    process.stdout.write(`Downloads source: ${source}\n`);
+    const checkout = process.cwd(), commit = options.get("commit")!, out = options.get("out")!;
+    const built = command === "pack" ? buildArchive(checkout, commit, out) : undefined;
+    const bootstrap = buildBootstrap(checkout, commit, out, url);
+    const { archive, checksum } = built ?? bootstrap;
     process.stdout.write(`${archive}\n${checksum}\n`);
   } else if (command === "prune" && options.has("repo")) {
     const keep = Number(options.get("keep") ?? KEEP_NEWEST);

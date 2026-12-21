@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import nodeTest, { type TestContext } from "node:test";
+import nodeTest, { beforeEach, type TestContext } from "node:test";
 import {
   AgentProcessReader,
   createAgentIdentities,
@@ -81,6 +81,9 @@ import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
 import { calibrationFixture, calibrationHarness } from "./support/lane-calibration.mts";
 import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 let pendingPhase = "world setup";
 function inPhase<TValue>(name: string, operation: () => Promise<TValue>): Promise<TValue> {
