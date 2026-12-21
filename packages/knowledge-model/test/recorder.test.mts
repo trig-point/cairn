@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {appendFile, mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -31,6 +31,7 @@ void test.after(async () => {
 interface Logs {
   readonly dependencies: KnowledgeRecorderDependencies;
   readonly identityStore: JsonLinesIdentityStore;
+  readonly identityPath: string;
   readonly clock: {current: Date};
   readonly read: () => Promise<{readonly identity: string; readonly calibration: string; readonly observations: string}>;
 }
@@ -51,6 +52,7 @@ async function createLogs(): Promise<Logs> {
   const clock = {current: new Date("2026-12-21T10:00:00.000Z")};
   return {
     identityStore,
+    identityPath: paths.identity,
     clock,
     dependencies: {
       identityStore,
@@ -94,6 +96,27 @@ function rejectsWith(code: string, topicId?: TopicId | null): (error: unknown) =
   };
 }
 
+const diskError = (): Promise<never> => Promise.reject(new Error("EIO: write failed"));
+
+// Each double wraps the real filesystem store and replaces only the append or sync under test.
+function calibrationWith(real: CalibrationStore, overrides: Partial<CalibrationStore>): CalibrationStore {
+  return {load: (state) => real.load(state), append: (event, state) => real.append(event, state), sync: () => real.sync(), ...overrides};
+}
+
+function observationsWith(real: ObservationStore, overrides: Partial<ObservationStore>): ObservationStore {
+  return {
+    load: () => real.load(),
+    append: (claims, identityState, calibrationState) => real.append(claims, identityState, calibrationState),
+    tombstoneSource: (sourceId, reason) => real.tombstoneSource(sourceId, reason),
+    sync: () => real.sync(),
+    ...overrides,
+  };
+}
+
+function eras(observations: string): readonly unknown[] {
+  return lines(observations).map((event) => (event.observation as Record<string, unknown>).calibrationEra);
+}
+
 async function seedTopic(logs: Logs, displayName: string, surfaceForms: readonly string[], corpusSlug: string | null): Promise<TopicId> {
   const topicId = mintTopicId();
   await logs.identityStore.append({type: "topic-created", topicId, displayName, surfaceForms, corpusSlug});
@@ -120,13 +143,7 @@ void test("a confirmed attestation creates its topic, exits calibration, then ap
 
 void test("a re-submission after a failed exit observation writes it without a second transition", async () => {
   const logs = await createLogs();
-  const realObservations = logs.dependencies.observationStore;
-  const failingObservations: ObservationStore = {
-    load: () => realObservations.load(),
-    append: () => Promise.reject(new Error("disk full")),
-    tombstoneSource: (sourceId, reason) => realObservations.tombstoneSource(sourceId, reason),
-    sync: () => realObservations.sync(),
-  };
+  const failingObservations = observationsWith(logs.dependencies.observationStore, {append: diskError});
 
   let topicId: TopicId | null = null;
   await assert.rejects(
@@ -148,11 +165,7 @@ void test("a re-submission after a failed exit observation writes it without a s
 
 void test("a failed transition leaves the observation unwritten and a re-submission converges", async () => {
   const logs = await createLogs();
-  const realCalibration = logs.dependencies.calibrationStore;
-  const failingCalibration: CalibrationStore = {
-    load: (identityState) => realCalibration.load(identityState),
-    append: () => Promise.reject(new Error("disk full")),
-  };
+  const failingCalibration = calibrationWith(logs.dependencies.calibrationStore, {append: diskError});
 
   await assert.rejects(
     () => recordKnowledgeStatement({...logs.dependencies, calibrationStore: failingCalibration}, statement()),
@@ -166,6 +179,78 @@ void test("a failed transition leaves the observation unwritten and a re-submiss
   assert.deepEqual(
     [lines(written.identity).length, lines(written.calibration).length, lines(written.observations).length],
     [1, 1, 1],
+  );
+});
+
+void test("a placement floor with the same fields as an earlier ordinary answer records its own exit observation", async () => {
+  const logs = await createLogs();
+  const answer = statement({event: "answered-question", level: "new", placementFloor: false, evidence: "Did not recognize any option."});
+  const ordinary = await recordKnowledgeStatement(logs.dependencies, answer);
+  const floor = statement({...answer, subject: {kind: "topic", topic: {topicId: ordinary.topicId}}, placementFloor: true});
+  const failing = {...logs.dependencies, observationStore: observationsWith(logs.dependencies.observationStore, {append: diskError})};
+
+  await assert.rejects(() => recordKnowledgeStatement(failing, floor), rejectsWith("exit-observation-not-recorded", ordinary.topicId));
+  const retried = await recordKnowledgeStatement(logs.dependencies, floor);
+
+  assert.deepEqual([retried.alreadyRecorded, retried.calibration, retried.sourceId === ordinary.sourceId], [false, "exited", false]);
+  const written = await logs.read();
+  assert.deepEqual([lines(written.calibration).length, eras(written.observations)], [1, [true, false]]);
+});
+
+void test("a transition written before its append threw returns delivery-unconfirmed", async () => {
+  const logs = await createLogs();
+  const real = logs.dependencies.calibrationStore;
+  const landsThenThrows = calibrationWith(real, {append: async (event, state) => real.append(event, state).then(diskError)});
+
+  await assert.rejects(
+    () => recordKnowledgeStatement({...logs.dependencies, calibrationStore: landsThenThrows}, statement()),
+    rejectsWith("delivery-unconfirmed"),
+  );
+  const written = await logs.read();
+  assert.deepEqual([lines(written.calibration).length, written.observations], [1, ""]);
+});
+
+void test("a re-submission syncs the reused calibration log before the observation append", async () => {
+  const logs = await createLogs();
+  const {calibrationStore, observationStore} = logs.dependencies;
+  const landsThenThrows = calibrationWith(calibrationStore, {append: async (event, state) => calibrationStore.append(event, state).then(diskError)});
+  await assert.rejects(() => recordKnowledgeStatement({...logs.dependencies, calibrationStore: landsThenThrows}, statement()));
+  const calls: string[] = [];
+  const spied = {
+    ...logs.dependencies,
+    calibrationStore: calibrationWith(calibrationStore, {
+      sync: async () => {
+        calls.push("calibration-sync");
+        await calibrationStore.sync();
+      },
+    }),
+    observationStore: observationsWith(observationStore, {
+      append: async (claims, identityState, control) => {
+        calls.push("observation-append");
+        return observationStore.append(claims, identityState, control);
+      },
+    }),
+  };
+
+  const recorded = await recordKnowledgeStatement(spied, statement());
+
+  assert.deepEqual([calls, recorded.calibration], [["calibration-sync", "observation-append"], "exited"]);
+});
+
+void test("a torn identity line from a failed append on an existing topic reports knowledge-log-corrupt", async () => {
+  const logs = await createLogs();
+  const topicId = await seedTopic(logs, "Raft", [], null);
+  const tornIdentity = {
+    load: () => logs.identityStore.load(),
+    sync: () => logs.identityStore.sync(),
+    append: async () => appendFile(logs.identityPath, '{"type":"term-cre').then(diskError),
+  };
+  const subject: RecordedSubject = {kind: "term-in-topic", topic: {topicId}, writtenForm: "Leader lease"};
+  const answer = statement({subject, event: "answered-question", level: "encountered", placementFloor: false});
+
+  await assert.rejects(
+    () => recordKnowledgeStatement({...logs.dependencies, identityStore: tornIdentity}, answer),
+    rejectsWith("knowledge-log-corrupt", topicId),
   );
 });
 

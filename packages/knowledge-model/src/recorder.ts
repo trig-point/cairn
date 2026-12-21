@@ -286,10 +286,14 @@ function sameSubject(left: ObservationSubject, right: ObservationSubject): boole
       : right.kind === "term-in-topic" && left.termId === right.termId);
 }
 
-/** The dedupe key is subject, event, level, evidence and context; the date is left out. */
-function findRecorded(state: ObservationState, claim: ObservationClaim): SourceId | undefined {
+/**
+ * The dedupe key is subject, event, level, evidence and context; the date is left out. While an exit
+ * is pending only a post-calibration line can be this statement's exit observation.
+ */
+function findRecorded(state: ObservationState, claim: ObservationClaim, exitPending: boolean): SourceId | undefined {
   const tombstoned = new Set(state.tombstones.map((tombstone) => tombstone.sourceId));
   return state.observations.find((observation) => !tombstoned.has(observation.sourceId)
+    && !(exitPending && observation.calibrationEra)
     && sameSubject(observation.subject, claim.subject)
     && observation.event === claim.event
     && observation.observedLevel === claim.observedLevel
@@ -333,11 +337,19 @@ type Step = "identity" | "calibration" | "observation";
 interface StepFailure {
   readonly step: Step;
   readonly cause: unknown;
+  readonly failedEvent: IdentityEvent | undefined;
   readonly topicExisted: boolean;
   readonly exitPending: boolean;
 }
 
-/** Reads the failed step's log back to tell a confirmed failure from an uncertain one. */
+function identityEventLanded(state: IdentityState, event: IdentityEvent): boolean {
+  if (event.type === "topic-created") return state.topics.has(event.topicId);
+  if (event.type === "term-created") return state.terms.has(event.termId);
+  return event.type === "term-in-topic-asserted"
+    && state.memberships.get(termInTopicMapKey(event.termId, event.topicId)) === "active";
+}
+
+/** Reads the failed step's log back: a line that landed after its append threw is not confirmed durable. */
 async function stepFailure(
   dependencies: KnowledgeRecorderDependencies,
   failure: StepFailure,
@@ -347,25 +359,28 @@ async function stepFailure(
   const {step, cause} = failure;
   const topicId = claim.subject.topicId;
   let topicInLog = failure.topicExisted || step !== "identity";
-  let landed = false;
+  let landed: boolean;
   try {
     if (step === "identity") {
-      topicInLog ||= (await dependencies.identityStore.load()).topics.has(topicId);
+      const identityState = await dependencies.identityStore.load();
+      topicInLog ||= identityState.topics.has(topicId);
+      landed = failure.failedEvent !== undefined && identityEventLanded(identityState, failure.failedEvent);
     } else if (step === "calibration") {
       landed = (await dependencies.calibrationStore.load(nextIdentity)).has(topicId);
     } else {
-      landed = findRecorded(await dependencies.observationStore.load(), claim) !== undefined;
+      landed = findRecorded(await dependencies.observationStore.load(), claim, failure.exitPending) !== undefined;
     }
   } catch (readbackError: unknown) {
     const code = isCorrupt(readbackError) ? "knowledge-log-corrupt" : "delivery-unconfirmed";
     const message = `the ${step} write could not be confirmed`;
     return new KnowledgeRecorderError(code, message, topicInLog ? topicId : null, cause);
   }
-  if (step === "observation" && landed) {
-    const message = "the observation was written but not confirmed durable";
-    return new KnowledgeRecorderError("delivery-unconfirmed", message, topicId, cause);
+  const knownTopic = topicInLog ? topicId : null;
+  if (landed) {
+    const message = `the ${step} write landed but was not confirmed durable`;
+    return new KnowledgeRecorderError("delivery-unconfirmed", message, knownTopic, cause);
   }
-  if (step === "calibration" ? landed : step === "observation" && failure.exitPending) {
+  if (step === "observation" && failure.exitPending) {
     return new KnowledgeRecorderError(
       "exit-observation-not-recorded",
       `topic ${topicId} is calibrated but its exit observation was not recorded`,
@@ -376,7 +391,7 @@ async function stepFailure(
   return new KnowledgeRecorderError(
     "knowledge-append-failed",
     `the ${step} write failed; the statement was not recorded`,
-    topicInLog ? topicId : null,
+    knownTopic,
     cause,
   );
 }
@@ -415,8 +430,7 @@ export async function recordKnowledgeStatement(
   const outcome: CalibrationOutcome = exitPending ? "exited"
     : calibration === undefined ? "uncalibrated" : "calibrated";
 
-  // Before a transition no matching line can be this statement's exit observation.
-  const recordedSourceId = transition === null ? findRecorded(logs.observationState, claim) : undefined;
+  const recordedSourceId = findRecorded(logs.observationState, claim, exitPending);
   if (recordedSourceId !== undefined) {
     try {
       await dependencies.observationStore.sync();
@@ -429,15 +443,24 @@ export async function recordKnowledgeStatement(
 
   const {nextIdentity, nextCalibration} = validatePlan(logs, resolved, transition, claim);
   let step: Step = "identity";
+  let failedEvent: IdentityEvent | undefined;
   try {
-    for (const event of resolved.identityEvents) await dependencies.identityStore.append(event);
+    // A reused line may come from an earlier attempt whose append threw after writing it.
+    if (resolved.identityEvents.length === 0) await dependencies.identityStore.sync();
+    for (const event of resolved.identityEvents) {
+      failedEvent = event;
+      await dependencies.identityStore.append(event);
+    }
+    failedEvent = undefined;
     step = "calibration";
     if (transition !== null) await dependencies.calibrationStore.append(transition, nextIdentity);
+    else if (calibration !== undefined) await dependencies.calibrationStore.sync();
     step = "observation";
     const sourceId = await dependencies.observationStore.append([claim], nextIdentity, nextCalibration);
     return {topicId, sourceId, calibration: outcome, alreadyRecorded: false};
   } catch (error: unknown) {
     const topicExisted = logs.identityState.topics.has(topicId);
-    throw await stepFailure(dependencies, {step, cause: error, topicExisted, exitPending}, nextIdentity, claim);
+    const failure = {step, cause: error, failedEvent, topicExisted, exitPending};
+    throw await stepFailure(dependencies, failure, nextIdentity, claim);
   }
 }
