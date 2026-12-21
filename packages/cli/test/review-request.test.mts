@@ -428,3 +428,20 @@ void test("a subscription request under a caller's operation ID prints unknown c
     "round completed by its run": { callerId: [0.0123, "known"], freshId: [0.0123, "known"] },
   });
 });
+
+void test("a skip an old connector refuses prints unknown cost under a caller's operation ID and known 0 under a minted one", async () => {
+  const printedCost = async (operationId: string | undefined) => {
+    const output: string[] = [];
+    const exitCode = await runReviewRequest([], {
+      input: Readable.from([JSON.stringify({ name: "review_judge_round", arguments: { roundKey: "round", repoRoot: ".", skip: true }, operationId })]),
+      write: value => output.push(value), warn: assert.fail, dispatch: () => assert.fail("Judge reached generic dispatch"),
+      judgeUnenrolled: () => Promise.resolve(false), judge: () => Promise.resolve({ kind: "local-unavailable", reason: "invalid-request" }),
+    });
+    const printed = JSON.parse(output[0] ?? "{}") as { code?: unknown; costUsd?: unknown; costStatus?: unknown };
+    return [exitCode, printed.code, printed.costUsd, printed.costStatus];
+  };
+  // A caller's ID may follow an earlier paid request that spent, whatever this request asks for; a minted ID names none.
+  assert.deepEqual({ callerId: await printedCost("skip-cost"), freshId: await printedCost(undefined) }, {
+    callerId: [4, "INVALID_REQUEST", null, "unknown"], freshId: [4, "INVALID_REQUEST", 0, "known"],
+  });
+});

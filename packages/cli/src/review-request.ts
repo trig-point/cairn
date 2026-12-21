@@ -122,9 +122,10 @@ function namedRunCost(outcome: Extract<ReviewJudgeRoundResult, { status: "noop" 
   return { status: "known", usd: outcome.costUsd };
 }
 
-function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, paid: boolean): number | undefined {
+function writeJudgeRefusal(io: RequestIO, reply: JudgeReply, invocationId: string, roundKey: string, skip: boolean, paid: boolean,
+  unsent: UnsentCost): number | undefined {
   if (skip && reply.kind === "local-unavailable" && reply.reason === "invalid-request") {
-    return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.", noJudgeSpend);
+    return writeJudgeFailure(io, "INVALID_REQUEST", "Connector refused the skip. Upgrade it to this CLI's release.", unsent);
   }
   if (reply.kind !== "judge" || reply.invocationId !== invocationId) return undefined;
   const outcome = reply.result;
@@ -208,7 +209,7 @@ async function runJudgeRequest(operation: JudgeRoundOperation, io: RequestIO): P
       return result.status === "failed" ? 4 : 0;
     }
     const exitCode = writeUnavailableReply(io, reply, invocationId, unsent)
-      ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription);
+      ?? writeJudgeRefusal(io, reply, invocationId, roundKey, skip, !skip && !subscription, unsent);
     if (exitCode !== undefined) return exitCode;
   } catch {
     return unconfirmed();
