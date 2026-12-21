@@ -2688,5 +2688,9 @@ void test("the owner failure line names the step and the error, one line, with e
   assert.equal(ownerFailure("publish credentials", new TypeError("bad value secret-one and secret-two"), ["secret-one", "secret-two"]),
     "Review credential owner failed at publish credentials: TypeError: bad value [credential] and [credential]");
   assert.equal(ownerFailure("start", "text", []), "Review credential owner failed at start: a value that is not an error");
+  const probe = new Error("Windows boot identity unavailable", { cause: Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+  assert.equal(ownerFailure("sweep expired credentials", new Error("Seat credential boot could not be verified", { cause: probe }), []),
+    "Review credential owner failed at sweep expired credentials: Error: Seat credential boot could not be verified <- Error: Windows boot identity unavailable <- Error ETIMEDOUT: spawnSync powershell.exe ETIMEDOUT");
+  assert.equal(ownerFailure("start", new Error("outer", { cause: "secret-one" }), ["secret-one"]), "Review credential owner failed at start: Error: outer <- a value that is not an error");
   assert.equal(ownerFailure("start", new Error("x".repeat(900)), []).length, 400);
 });

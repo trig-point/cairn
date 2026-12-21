@@ -55,11 +55,20 @@ export function credentialToken(value: string | undefined): string | undefined {
   return value && value.length <= MAX_TOKEN_BYTES && /^[A-Za-z0-9._~+/-]+=*$/u.test(value) ? value : undefined;
 }
 
-/** One stderr line naming the step and the error, with every credential value replaced. */
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return "a value that is not an error";
+  const code = "code" in error ? " " + String(error.code) : "";
+  return error.name + code + ": " + error.message.split(/\r?\n/u)[0]!;
+}
+
+/** One stderr line naming the step and the error with its causes, every credential value replaced. */
 export function ownerFailure(step: string, error: unknown, tokens: readonly string[]): string {
-  const code = error instanceof Error && "code" in error ? " " + String(error.code) : "";
-  const cause = error instanceof Error ? error.name + code + ": " + error.message : "a value that is not an error";
-  const line = `Review credential owner failed at ${step}: ${cause}`.split(/\r?\n/u)[0]!.slice(0, 400);
+  const chain: string[] = [];
+  for (let link: unknown = error; chain.length < 4; link = link instanceof Error ? link.cause : undefined) {
+    chain.push(describeError(link));
+    if (!(link instanceof Error) || link.cause === undefined) break;
+  }
+  const line = `Review credential owner failed at ${step}: ${chain.join(" <- ")}`.slice(0, 400);
   return tokens.reduce((text, token) => text.replaceAll(token, "[credential]"), line);
 }
 
