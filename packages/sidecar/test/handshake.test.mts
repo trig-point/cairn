@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import test, { } from "node:test";
+import test, { beforeEach } from "node:test";
 import {
   PROMPT_ATTACHMENTS_CAPABILITY,
   PROTOCOL_VERSION_MAX,
@@ -33,6 +33,9 @@ import {
   startHandshakeTestSidecar,
   withTestDeadline,
 } from "./helpers.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+
+beforeEach(context => useTemporaryStateHome(context));
 
 const TEST_BIND_HOST = sidecarConfig().bindHost;
 const scheduleRealTestTimeout = globalThis.setTimeout.bind(globalThis);

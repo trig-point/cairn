@@ -29,6 +29,9 @@ const panelSeatLabels = new Map([
   ["sonnet", "Sonnet"],
   ["musewonder-1.0", "Muse Wonder 1.0"],
   ["kimik3-gw", "Kimi K3 (gateway)"],
+  ["deepseek-v4.1-flash-1214-gw", "DeepSeek V4.1 Flash 1214 (gateway)"],
+  ["kimi-k3.1-pro-gw", "Kimi K3.1 Pro (gateway)"],
+  ["minimax-m3.1-flash-gw", "MiniMax M3.1 Flash (gateway)"],
   ["ember1-gw", "Ember-1 (gateway)"],
   ["qwen3.8-gw", "Qwen 3.8 (gateway)"],
   ["conventions", "Conventions (adherence)"],
@@ -204,6 +207,9 @@ const rowKeyOverrides: readonly { readonly pattern: RegExp; readonly seatId: str
   { pattern: /^DeepSeek V4\.1 Flash 1017 \(gateway\b/i, seatId: "deepseek-v4.1-1017-gw" },
   { pattern: /^DeepSeek V4\.1 Flash \(gateway\b/i, seatId: "deepseek-v4.1-gw" },
   { pattern: /^Kimi K3 \(gateway\b/i, seatId: "kimik3-gw" },
+  { pattern: /^DeepSeek V4\.1 Flash 1214 \(gateway\b/i, seatId: "deepseek-v4.1-flash-1214-gw" },
+  { pattern: /^Kimi K3\.1 Pro \(gateway\b/i, seatId: "kimi-k3.1-pro-gw" },
+  { pattern: /^MiniMax M3\.1 Flash \(gateway\b/i, seatId: "minimax-m3.1-flash-gw" },
   { pattern: /^Qwen 3\.8 \(gateway\b/i, seatId: "qwen3.8-gw" },
   { pattern: /^Grok 4\.7 \(gateway\b/i, seatId: "grok-4.7-gw" },
   { pattern: /^DeepSeek V4 Flash (?:0731|\(deepseek-v4-flash-0731\))/i, seatId: "deepseek-v4-flash-0731" },
@@ -285,6 +291,7 @@ const ledgerSeatLabels = new Map([...retiredSeatLabels, ...knownSeatLabels, ...p
 const directLedgerKeys = new Set([
   "deepseek-v4-flash-0731", "glm-gw", "deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw",
   "kimik3-gw", "qwen3.8-gw", "grok-4.7-gw",
+  "deepseek-v4.1-flash-1214-gw", "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw",
 ]);
 
 type ParsedRow = ReturnType<typeof parseTotalsTable>["rows"][number];

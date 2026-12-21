@@ -13,7 +13,8 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pageStep, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, bootstrapDownloads, checksumMatches, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, pruneReleases, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, releasesToDelete, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { pageStep } from "./build-release-rules.mts";
 
 void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
   const out = mkdtempSync(join(tmpdir(), "bootstrap-downloads-"));

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  grantsChange, inspectNativeFile, isPrivateAccessEntries, isPrivateAccessEntry, isPrivateNativeReading,
+  ADMINISTRATORS_SID, grantsChange, inspectNativeFile, isPrivateAccessEntries, isPrivateAccessEntry, isPrivateNativeReading, ownerIsThisAccount,
   type NativeAccessEntry, type NativeFileIdentity, type NativeFileReading,
 } from "./native-file.ts";
 import { quote, runScript, runToolProcess } from "./windows-powershell.ts";
@@ -8,7 +8,6 @@ import type { ToolRunner } from "./launchd.ts";
 
 const PROTECT_OPERATION = "native-protect-directory";
 const SYSTEM_SID = "S-1-5-18";
-const ADMINISTRATORS_SID = "S-1-5-32-544";
 const INHERITED_ACE_FLAG = 0x10;
 const INHERIT_ONLY_ACE_FLAG = 0x08;
 /** Object inherit and container inherit: children of the directory get the same three entries. */
@@ -62,7 +61,8 @@ export function describeAccessEntry(entry: NativeAccessEntry): string {
 export function planPrivateDirectory(reading: NativeFileReading, userOnly = false): PrivateDirectoryPlan {
   if (reading.kind !== "read") return refuse(`cannot read its access list (${reading.reason})`, "unreadable");
   if (reading.reparse) return refuse("it is a reparse point");
-  if (reading.owner !== reading.user) return refuse(`it is owned by ${reading.owner}, not this account`);
+  // A user-only folder grants Administrators nothing, so it must be owned by the user even when elevated.
+  if (userOnly ? reading.owner !== reading.user : !ownerIsThisAccount(reading)) return refuse(`it is owned by ${reading.owner}, not this account`);
   const list = reading.accessList;
   if (list === undefined) return refuse("the inspection did not report its access list", "unreadable");
   if (!list.present) return refuse("it has no access list, which grants every account");
@@ -100,7 +100,7 @@ export function inheritsForeignWriteAccess(reading: NativeFileReading): boolean 
 export function childControlRefusal(reading: NativeFileReading): string | undefined {
   if (reading.kind !== "read") return `cannot read its access list (${reading.reason})`;
   if (reading.reparse) return "it is a reparse point";
-  if (reading.owner !== reading.user) return `it is owned by ${reading.owner}, not this account`;
+  if (!ownerIsThisAccount(reading)) return `it is owned by ${reading.owner}, not this account`;
   if (reading.accessList === undefined) return "the inspection did not report its access list";
   if (!reading.accessList.present) return "it has no access list, which grants every account";
   const trusted = [reading.user, SYSTEM_SID, ADMINISTRATORS_SID];
@@ -136,7 +136,7 @@ export async function protectPrivateDirectory(path: string, dependencies: Protec
   if (before.kind !== "read" || before.accessList === undefined) throw new PrivateDirectoryRefusal(path, "the plan to protect it came without an access list", "unreadable");
   const sids = userOnly ? [before.user] : protectedAccessEntries(before.user).map((entry) => entry.sid);
   const outcome = await runScript(dependencies.runTool ?? runToolProcess, PROTECT_OPERATION,
-    protectScript(path, before.identity, before.user, accessListKey(before.accessList.protected, before.accessList.entries), sids));
+    protectScript(path, before.identity, before.owner, accessListKey(before.accessList.protected, before.accessList.entries), sids));
   if ("failure" in outcome) throw new PrivateDirectoryRefusal(path, `protecting its access list failed at ${outcome.failure.step}: ${outcome.failure.message}`, "unsafe");
   const after = await inspect(path);
   if (planPrivateDirectory(after, userOnly).kind !== "unchanged" || !isPrivateNativeReading(after, before.realPath, before.identity)) {
@@ -178,7 +178,8 @@ public static class CairnProtectDirectoryApi {
   }
   public static byte[] Security(SafeFileHandle handle) {
     IntPtr owner, group, dacl, sacl, descriptor;
-    uint result = GetSecurityInfo(handle, 1, 0x5, out owner, out group, out dacl, out sacl, out descriptor);
+    // Owner, DACL and label, as the inspection reads them: elevated, a 0x5 read reports the same entries as inherited.
+    uint result = GetSecurityInfo(handle, 1, 0x15, out owner, out group, out dacl, out sacl, out descriptor);
     if (result != 0u) throw new Win32Exception((int)result);
     try {
       byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)];
@@ -193,7 +194,7 @@ public static class CairnProtectDirectoryApi {
 }`;
 
 // SetSecurityInfo on a directory handle also recomputes the inherited entries of everything below it.
-function protectScript(path: string, identity: NativeFileIdentity, user: string, expected: string, sids: readonly string[]): string {
+function protectScript(path: string, identity: NativeFileIdentity, owner: string, expected: string, sids: readonly string[]): string {
   return `try {
   $step = 'native-api'
   Add-CairnType -TypeDefinition @'
@@ -207,7 +208,7 @@ ${PROTECT_API}
     if (('{0:X8}' -f $info.VolumeSerial) -ne ${quote(identity.volume)} -or ('{0:X8}{1:X8}' -f $info.FileIndexHigh, $info.FileIndexLow) -ne ${quote(identity.fileId)}) { throw 'PATH_IDENTITY_CHANGED' }
     $step = 'compare-access-list'
     $raw = [Security.AccessControl.RawSecurityDescriptor]::new([CairnProtectDirectoryApi]::Security($handle), 0)
-    if ([string]$raw.Owner.Value -ne ${quote(user)}) { throw 'OWNER_CHANGED' }
+    if ([string]$raw.Owner.Value -ne ${quote(owner)}) { throw 'OWNER_CHANGED' }
     $rows = @()
     if ($null -ne $raw.DiscretionaryAcl) {
       foreach ($ace in $raw.DiscretionaryAcl) {
