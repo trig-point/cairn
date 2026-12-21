@@ -43,10 +43,10 @@ export async function runPaidJudgeRound(request: LocalReviewJudgeRequest, callHi
   options: ReviewJudgeRoundOptions & { callerNodeId: string; admitExecution: AdmitExecution }) {
   const { readPaidJudgeReplay, runReviewJudgeRound } = await import("@cairn/review-store/judge-round");
   const replay = await readPaidJudgeReplay(request.arguments, callHistory,
-    { callerNodeId: options.callerNodeId, invocationId: request.invocationId, ...(options.environment ? { environment: options.environment } : {}) });
+    { callerNodeId: options.callerNodeId, invocationId: request.invocationId });
   if (replay !== undefined) {
     return replay.result === undefined ? undefined : { result: replay.result, ...(replay.settled ? { replayed: true as const } : {}),
-      ...(replay.tier === undefined ? {} : { tier: paidJudgeTier(replay.tier) }) };
+      ...(replay.tier === undefined ? {} : { tier: replay.tier }) };
   }
   let receipt: JudgeTerminalReceipt | undefined;
   let tier: JudgeTier | undefined;

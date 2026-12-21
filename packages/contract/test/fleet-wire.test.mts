@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import type { ConnectorJoinPendingFrame } from "../src/fleet.ts";
 import {
   CONNECTOR_PROTOCOL_VERSION,
@@ -7,7 +8,7 @@ import {
   CONNECTOR_PROTOCOL_VERSION_MIN,
   REVIEW_HISTORY_PROTOCOL_VERSION, REVIEW_HISTORY_ATTEMPT_MS, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
   ReviewHistorySender, ReviewHistoryTransfer, sendReviewHistoryText, reviewHistoryToolRoute,
-  parseLocalReviewHistoryOperation, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame, parseReviewRequest,
+  parseLocalReviewHistoryOperation, parseLocalReviewJudgeReply, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame, parseReviewRequest,
   encodeReviewHistoryFrame, prepareReviewHistoryRelay, authorizeReviewHistoryServe, acceptReviewHistoryReply, reviewHistoryDeliveryFailure,
   type ReviewHistoryLeg, type ReviewHistoryRequest, type ReviewHistoryServeReply,
   MACHINE_TOKEN_SUBPROTOCOL_PREFIX,
@@ -2491,4 +2492,14 @@ void test("the hello acknowledgement carries start-only support when offered", (
   for (const startOnlyRelay of [undefined, false, "true"]) {
     assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, startOnlyRelay })), ack);
   }
+});
+
+void test("a judge tier is all four fields, or only the model and effort a replay recorded", () => {
+  const reply = (tier: Record<string, string>) => parseLocalReviewJudgeReply(JSON.stringify({ kind: "judge", invocationId: randomUUID(), tier,
+    result: { ok: false, status: "failed", code: "budget_exhausted", message: "Spent", judgeRunId: "run", costUsd: 0, costStatus: "known", costUnavailable: null } }));
+  const recorded = { model: "fixture-judge", effort: "medium" };
+  assert.ok(reply(recorded));
+  assert.ok(reply({ ...recorded, pool: "dollars", route: "direct" }));
+  assert.equal(reply({ ...recorded, pool: "dollars" }), undefined);
+  assert.equal(reply({ ...recorded, route: "direct" }), undefined);
 });
