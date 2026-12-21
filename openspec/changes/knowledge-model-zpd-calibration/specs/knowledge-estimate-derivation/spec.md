@@ -62,9 +62,9 @@ The read path SHALL consult the stored forward-only calibration control for the 
 folding observations. An `uncalibrated` topic MUST return `NO_DATA` for an ordinary read, even when its
 observation log contains records. A `calibrated` topic MAY use only eligible observations, excluding
 records stamped `calibrationEra: true` unless an explicit diagnostic read requests them.
-A calibrated topic with no exit observation is a valid state. Its ordinary read SHALL return
-`NO_DATA` with reason `exit-observation-missing` while it has no eligible post-calibration
-observation. This reason is distinct from the uncalibrated-topic reason.
+A calibrated topic whose exit observation is absent from an intact log SHALL return `NO_DATA`
+with reason `exit-observation-missing`. This applies to both attestation and placement-floor exits
+and is distinct from the uncalibrated-topic reason.
 
 Calibration control is a separate fact, not a derived level and not a reinterpretation of observation
 stamps. A transition that later makes a topic calibrated MUST NOT unsuppress or otherwise change the
@@ -75,11 +75,11 @@ retroactive exception to let attestation reach `fluent`.
 #### Scenario: An uncalibrated topic is gated
 - **WHEN** a caller reads a topic whose stored calibration control is `uncalibrated`
 - **THEN** the read returns `NO_DATA` with an uncalibrated-topic reason
+- **AND** it does not derive a level from the topic's existing observations
 
 #### Scenario: The transition exists and its observation is missing
-- **WHEN** a topic has a stored calibration transition but no exit or other eligible post-calibration observation
+- **WHEN** a topic has a stored calibration transition and its exit observation is absent from an intact log
 - **THEN** the read returns `NO_DATA` with reason `exit-observation-missing`
-- **AND** it does not derive a level from the topic's existing observations
 
 #### Scenario: A calibrated read excludes calibration-era records
 - **WHEN** a caller reads a calibrated topic without an explicit diagnostic request
@@ -216,8 +216,8 @@ source a later task adds.
 - **AND** it is distinguishable from `NO_DATA`
 
 #### Scenario: An attestation is never below the floor
-- **WHEN** a subject's derived level rests on an eligible `attested` observation or on the operator's
-  lowering event
+- **WHEN** a subject's derived level rests on an eligible `attested` observation or
+  `level-lowered`
 - **THEN** its confidence is at or above the floor
 
 #### Scenario: Familiarity carries its own confidence
@@ -258,10 +258,11 @@ with its own evidence preserves the information needed for a later decision.
 
 ### Requirement: A term inherits its containing topic's subject level
 A term-in-topic's `SubjectLevel` estimate SHALL be the higher of its containing topic's derived subject
-level and the term's own eligible subject-level floor. An eligible `level-lowered`
-on the term can put it below its topic. While its own resulting level is below the topic, the
-read uses the term's level and evidence, with no inheritance. Later eligible evidence on the term
-can raise its level. Inheritance resumes under the higher-of rule when the term reaches or exceeds
+level and the term's own eligible subject-level floor. An eligible `level-lowered` uses the level
+in force for the term at its position in the log,
+including a level inherited from its topic. While the resulting level is below the topic's,
+the read uses the term's level and evidence. Eligible term evidence later in log order can raise
+that level. Inheritance resumes under the higher-of rule when the term reaches or exceeds
 the topic's level, or the topic falls to or below the term's level. If a tombstone retracts the
 lowering, recompute from the remaining events and apply the higher-of rule unless another eligible
 lowering still keeps the term below its topic.
@@ -269,7 +270,7 @@ lowering still keeps the term below its topic.
 #### Scenario: A lowered term stays below its topic
 - **WHEN** a term inherits `fluent` and a confirmed `level-lowered` sets its ceiling to `follows`
 - **THEN** it reads `follows` from its own evidence
-- **AND** later eligible evidence that raises the term to `fluent` restores the usual inheritance rule
+- **AND** eligible evidence later in log order that raises the term to `fluent` restores the usual inheritance rule
 
 #### Scenario: A tombstone retracts a term lowering
 - **WHEN** the only lowering keeping a term below its topic is tombstoned
@@ -360,9 +361,10 @@ lower it.
 Agents assume the operator is at the same level until he says otherwise. Only an explicit statement from him
 lowers a level. The recorder appends `level-lowered` with the operator's stated absolute
 `SubjectLevel`, at most `follows`. Fold eligible records in append order. At the lowering's
-position, the level becomes the lower of the prior measured level and the stated ceiling.
-A ceiling alone supplies no measured floor when there is no prior level. A later lowering acts
-on the level then in force. Later eligible floors can raise the level again, while earlier floors
+position, the level becomes the lower of the level in force and the stated ceiling. The level
+in force includes a term's inherited level. A ceiling alone supplies no measured floor for a
+subject with neither its own level nor an inherited level. Each later lowering acts on the level
+then in force. Eligible floors later in log order can raise the level again, while earlier floors
 remain in the log and cannot raise it past the lowering. If a tombstone retracts a lowering,
 recompute in the same order without it.
 

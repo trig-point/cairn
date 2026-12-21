@@ -26,9 +26,10 @@ the same failures back in. Both are cited in `design.md`.
 - **Topics joined to the corpus topic slugs** the research and review surfaces already key on. Each
   topic has a minted opaque id and carries its corpus slug as a nullable, unique attribute, so the
   record can actually be shared rather than being an explanation-shaped side table.
-- **Observable events, not judgments.** Every observation must name one of a closed set of seven: the
+- **Observable events, not judgments.** Every observation must name one of a closed set of eight: the
   operator answered a question, corrected a model, asked what a term meant, authored the artifact,
-  attested his own level, applied the subject in unprompted reasoning, or elaborated after a prompt.
+  attested his own level, applied the subject in unprompted reasoning, elaborated after a prompt, or explicitly lowered
+  his level (`level-lowered`).
   The assistant's own opinion that competence was displayed is inadmissible, because the assistant
   both writes and consumes the record.
 - **Placement by asking.** An unknown subject is placed by asking the operator to confirm it against the

@@ -387,15 +387,16 @@ unsupported because it has no producer today; a ceiling does not imply either gr
 
 The `authored-artifact`/`authored-artifact` pair remains grammatical and retains its `fluent` ceiling
 and source rank. It has no writer: the importer (CAI-1162) was cancelled on Dec 20 by operator
-decision, and the pair stays defined until a later task names a writer. Nothing depends on it. The `self-report`/`attested` pair reopens `self-report` because its writer is named
-here, in contrast to `mined`, which still has no writer. This distinction prevents a reliability rank
+decision, and the pair stays defined until a later task names a writer. The recorder writes the two
+supported `self-report` pairs, `attested` and `level-lowered`. The `mined` source has no writer.
+This distinction prevents a reliability rank
 from implying that a pair is live or supported.
 
 For every supported pair, `reliabilityWeight` is the source kind's position in one closed source
 ordering: `live` > `authored-artifact` > `self-report` > `mined`. This is a source-reliability
 ordering, not a calibrated likelihood ratio for level promotion. Grammar and producer status decide
 whether a pair is supported, never its rank. `self-report` and `mined` retain their positions while
-`mined` has no supported pair and `self-report` has only the attestation pair in V1. That is deliberate
+`mined` has no supported pair and `self-report` supports `attested` and `level-lowered` in V1. That is deliberate
 and forward-compatible; adding a supported pair later belongs in this table. The only operation
 defined on the rank is comparison with another rank in the same ordering. It MUST NOT be accumulated
 or compared with a threshold to promote a level. A caller MUST NOT provide a reliability weight to
@@ -608,14 +609,17 @@ the form `<harness>:<session id>` using a closed set of harness identifiers. Top
 include optional nullable `corpus_slug` and `surface_forms`. The host stamps the `follow` axis,
 `self-report` source and UTC date. The tool accepts only operator-confirmed statements and
 describes the confirmation and reference preconditions. The internal placement exit uses the same
-recorder with `placement-floor` and accepts a first confirmed floor of `new`. An ordinary answer
-does not exit calibration. The producer for `known` term familiarity remains open until task 2.5.
+recorder with `placement-floor`. It records the confirmed quiz answer with source `live`. A
+recognition answer that demonstrates `new` records `answered-question` with a measured `new`
+floor and exits calibration. Ordinary answers outside placement do not exit calibration. The producer
+for `known` term familiarity remains open until task 2.5.
 
 The recorder SHALL acquire the corpus write lock once under the fixed resource name `_knowledge/`
 before loading any of the three logs and hold it through validation and all appends. The stores
 rely on the recorder for exclusion. If lock acquisition returns `BUSY`, return
-`knowledge-recorder-busy` with “Nothing was written” and allow re-submission. Record lock
-release failures in the audit log.
+`knowledge-recorder-busy` with “Nothing was written” and allow re-submission under a new
+`operation_id`. If acquisition returns `UNAVAILABLE`, return `knowledge-recorder-unavailable`
+with “Nothing was written”. Record lock release failures in the audit log.
 
 Under the lock, the recorder SHALL resolve identity from the logs using `resolveSurfaceForm`
 by topic id, verified corpus slug or unique normalized name. It reuses the single match, refuses
@@ -629,7 +633,8 @@ before writing and return a redacted refusal if the scan rejects or cannot compl
 
 Before appending, compare the resolved subject, event, level, evidence and context with every
 non-tombstoned observation for that subject. Exclude the date from the comparison. A match
-returns the existing `SourceId` and appends nothing, even if a later observation lowered the subject.
+returns the existing `SourceId` after confirming the matching line is synced, syncing it first
+if durability is uncertain. It appends nothing, even if a later observation lowered the subject.
 
 For a new observation, the recorder SHALL persist these steps in order:
 
@@ -641,15 +646,16 @@ For a new observation, the recorder SHALL persist these steps in order:
 
 Sync newly created directory entries through the platform helper before depending on them. An
 append uses `appendFile` and may leave a torn tail on failure. A load that finds one SHALL
-report `knowledge-log-corrupt`. The files commit in order, and a failed later step leaves any
-successful earlier step in place.
+report `knowledge-log-corrupt` and stop. The recorder performs no repair. A failed later step leaves
+any successful earlier step in place.
 
 If a transition is durable and readback of an intact observation log confirms that its exit
 observation is absent, return `exit-observation-not-recorded` with the topic id. If the write
-outcome cannot be confirmed, return `delivery-unconfirmed`. After a confirmed absence, re-submit
-with the returned topic id under a new `operation_id`. After uncertain delivery, retry with the
-same id only to retrieve a retained relay result. If the result stays uncertain, recovery is a new
-submission under a new id and the host checks for a matching observation in the log.
+outcome cannot be confirmed, return `delivery-unconfirmed`. For a confirmed non-exit append
+failure, return `knowledge-append-failed`. Return a `SourceId` only after its observation line is
+synced, including when re-submission finds a matching complete line from an earlier attempt.
+Re-submit under a new `operation_id`, using the returned topic id when provided. A request with
+the same id can only retrieve a retained relay result.
 
 #### Scenario: The transition is durable and the append fails
 - **WHEN** an intact observation log confirms that the exit observation is absent after the transition
@@ -666,7 +672,9 @@ flag on both the sidecar and canonical-host connector legs. Each check MUST esta
 on the other end of that leg. If either lacks support, refuse with `knowledge-record-upgrade-required`
 and identify which component to upgrade. Use the existing protocol version and require an upgrade
 on unsupported routes. A successful relay returns a typed receipt with topic id, source id and
-calibration outcome.
+calibration outcome. The relay retains each settled result, including `knowledge-recorder-busy`,
+under its `operation_id`. A repeated id retrieves that result without invoking the recorder.
+Every re-submission that asks the recorder to run uses a new id.
 
 #### Scenario: An older host lacks recorder capability
 - **WHEN** the sidecar supports the recorder and the canonical-host connector does not
