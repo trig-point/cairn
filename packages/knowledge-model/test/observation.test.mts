@@ -62,7 +62,7 @@ void test("mints opaque source ids that survive serialization", () => {
   assert.equal(isSourceId("source-one"), false);
 });
 
-void test("the source and event reliability table holds exactly the 28 hand-listed cells, 8 supported and 20 unsupported", () => {
+void test("the source and event reliability table holds exactly the 32 hand-listed cells, 9 supported and 23 unsupported", () => {
   const expectedEventReliability = {
     live: {
       "answered-question": {status: "supported", reliabilityWeight: 4},
@@ -72,6 +72,7 @@ void test("the source and event reliability table holds exactly the 28 hand-list
       attested: {status: "unsupported", reason: "No live-source producer is defined for an attestation."},
       "unprompted-reasoning": {status: "supported", reliabilityWeight: 4},
       "prompted-elaboration": {status: "supported", reliabilityWeight: 4},
+      "level-lowered": {status: "unsupported", reason: "Only a confirmed self-report can lower a level."},
     },
     "authored-artifact": {
       "answered-question": {status: "unsupported", reason: "An artifact cannot answer a question."},
@@ -86,6 +87,10 @@ void test("the source and event reliability table holds exactly the 28 hand-list
       "prompted-elaboration": {
         status: "unsupported",
         reason: "An artifact cannot provide the operator's prompted elaboration.",
+      },
+      "level-lowered": {
+        status: "unsupported",
+        reason: "An artifact cannot state the operator's request to lower a level.",
       },
     },
     "self-report": {
@@ -114,6 +119,7 @@ void test("the source and event reliability table holds exactly the 28 hand-list
         status: "unsupported",
         reason: "No V1 writer or event path is defined for this self-report pair.",
       },
+      "level-lowered": {status: "supported", reliabilityWeight: 2},
     },
     mined: {
       "answered-question": {status: "unsupported", reason: "mined has no V1 writer or event path."},
@@ -123,6 +129,7 @@ void test("the source and event reliability table holds exactly the 28 hand-list
       attested: {status: "unsupported", reason: "mined has no V1 writer or event path."},
       "unprompted-reasoning": {status: "unsupported", reason: "mined has no V1 writer or event path."},
       "prompted-elaboration": {status: "unsupported", reason: "mined has no V1 writer or event path."},
+      "level-lowered": {status: "unsupported", reason: "Mined evidence cannot lower a level."},
     },
   };
   const tableEntries = Object.values(SOURCE_EVENT_RELIABILITY)
@@ -135,12 +142,12 @@ void test("the source and event reliability table holds exactly the 28 hand-list
     assert.deepEqual(Object.keys(actualEvents).sort(), Object.keys(events).sort(), source);
     assert.deepEqual(actualEvents, events, source);
   }
-  assert.equal(tableEntries.length, 28);
-  assert.equal(tableEntries.filter((entry) => entry.status === "supported").length, 8);
-  assert.equal(tableEntries.filter((entry) => entry.status === "unsupported").length, 20);
+  assert.equal(tableEntries.length, 32);
+  assert.equal(tableEntries.filter((entry) => entry.status === "supported").length, 9);
+  assert.equal(tableEntries.filter((entry) => entry.status === "unsupported").length, 23);
 });
 
-void test("parses each of the seven observable events with an allowed source kind", () => {
+void test("parses each of the eight observable events with an allowed source kind", () => {
   const termSubject = {kind: "term-in-topic", termId: mintTermId(), topicId: mintTopicId()};
   const validClaims = [
     topicClaim({event: "answered-question", observedLevel: "encountered"}),
@@ -150,6 +157,7 @@ void test("parses each of the seven observable events with an allowed source kin
     topicClaim({event: "attested", sourceKind: "self-report", observedLevel: "follows"}),
     topicClaim({event: "unprompted-reasoning", observedLevel: "follows"}),
     topicClaim({event: "prompted-elaboration", observedLevel: "follows"}),
+    topicClaim({event: "level-lowered", sourceKind: "self-report", observedLevel: "follows"}),
   ];
 
   assert.deepEqual(validClaims.map((claim) => claim.event), [
@@ -160,6 +168,7 @@ void test("parses each of the seven observable events with an allowed source kin
     "attested",
     "unprompted-reasoning",
     "prompted-elaboration",
+    "level-lowered",
   ]);
   for (const claim of validClaims) assert.deepEqual(parseObservationClaim(claim), claim);
 });
@@ -298,9 +307,15 @@ void test("caps corrections at follows", () => {
   );
 });
 
-void test("prevents calibration-era authorship from minting fluent", () => {
+void test("claim parsing leaves the calibration-era cap to append", () => {
+  const authorship = topicClaim({event: "authored-artifact", sourceKind: "authored-artifact", observedLevel: "fluent"});
+
+  assert.deepEqual(parseObservationClaim(authorship), authorship);
+});
+
+void test("caps a lowering at follows independent of era", () => {
   assertValidationCode(
-    () => parseObservationClaim(topicClaim({event: "authored-artifact", observedLevel: "fluent"})),
+    () => parseObservationClaim(topicClaim({event: "level-lowered", sourceKind: "self-report", observedLevel: "fluent"})),
     "observed-level-exceeds-event-cap",
   );
 });
