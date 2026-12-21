@@ -725,6 +725,7 @@ void test("control ownership loss and shutdown cancel the active judge history r
 const completedRound = { ok: true, status: "completed", judgeRunId: "paid-run", costUsd: 0.01, costStatus: "known", costUnavailable: null,
   judgments: 36, routings: 36, published: 36, queued: 0, suppressRecommended: 0 } as const;
 const paidTier = { model: "gemini-helium", effort: "medium", pool: "dollars", route: "direct" } as const;
+const recordedPaidTier = { model: paidTier.model, effort: paidTier.effort };
 
 void test("a paid round plans 36 findings inside the paid budget and names a round too large to fit, logging it once", options, async context => {
   const lines: string[] = [];
@@ -886,7 +887,7 @@ void privateFixtureTest("a paid retry with the same invocation ID and a fresh ha
   const replay = await judge.request(round.request("paid-retry"), context.signal);
   assert.ok(replay?.kind === "judge" && replay.result.ok === false && replay.result.status === "failed" &&
     replay.result.code === "budget_exhausted" && replay.result.judgeRunId === first.result.judgeRunId && replay.replayed === true &&
-    JSON.stringify(replay.tier) === JSON.stringify(paidTier),
+    JSON.stringify(replay.tier) === JSON.stringify(recordedPaidTier),
     `a restarted connector did not replay the recorded run, got ${JSON.stringify(replay)}`);
   assert.equal(claims(), 1, "a same-ID retry claimed again");
   const fresh = await judge.request(round.request("paid-new"), context.signal);
@@ -924,7 +925,7 @@ void privateFixtureTest("a restarted connector replays a completed paid run with
   const replay = await judge.request(round.request("paid-done"), context.signal);
   assert.ok(replay?.kind === "judge", JSON.stringify(replay));
   assert.deepEqual({ ...replay, result: { ...replay.result, message: undefined } }, { kind: "judge", invocationId: "paid-done", replayed: true,
-    tier: paidTier, result: { ok: true, status: "noop", runStatus: "completed", judgeRunId: first.result.judgeRunId, message: undefined,
+    tier: recordedPaidTier, result: { ok: true, status: "noop", runStatus: "completed", judgeRunId: first.result.judgeRunId, message: undefined,
       costUsd: 0.0123, costStatus: "known", costUnavailable: null, published: 0, queued: 2, suppressRecommended: 0 } });
   assert.deepEqual([round.historyCalls.filter(name => name === "judge.claim").length, round.admissions()], [1, 1], "the replay claimed or scored again");
   await judge.stop();
