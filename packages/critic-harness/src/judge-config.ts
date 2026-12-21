@@ -20,7 +20,6 @@ export interface JudgeTier {
   readonly route: CredentialKind;
 }
 
-
 function readJudgeRegistry(environment: NodeJS.ProcessEnv): ReadonlyMap<string, string> {
   let text: string;
   try {

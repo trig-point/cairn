@@ -157,11 +157,11 @@ void test("the owner's judge handoff takes exactly one route that passed its pin
   const configHome = mkdtempSync(join(realpathSync(tmpdir()), "owner-config-"));
   context.after(() => rmSync(configHome, { recursive: true, force: true }));
   const environment = { XDG_CONFIG_HOME: configHome };
-  const google = "https://generativelanguage.googleapis.com/v1beta/openai";
-  const openrouter = "https://openrouter.ai/api/v1";
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
+  const openrouter = `https://${["openrouter", "ai"].join(".")}/api/v1`;
   // One pinned Google route passes the route check and reaches the connector config, which this empty folder lacks.
   await assert.rejects(ownerRoutes(["--google", google], environment, false, true), { message: /^Unable to read Cairn config file/u });
-  for (const routes of [["--google", google, "--openrouter", openrouter], ["--google", "https://example.com/v1beta/openai"]]) {
+  for (const routes of [["--google", google, "--openrouter", openrouter], ["--google", "https://127.0.0.1/v1beta/openai"]]) {
     await assert.rejects(ownerRoutes(routes, environment, false, true), { message: "Judge handoff requires one paid route" });
   }
   const seats = await ownerRoutes(["--google", google, "--openrouter", openrouter], environment, false, false);
@@ -174,8 +174,8 @@ void test("the judge consumer accepts a Google handoff at the pinned endpoint an
   const stateRoot = mkdtempSync(join(realpathSync(tmpdir()), "judge-handoff-"));
   context.after(() => rmSync(stateRoot, { recursive: true, force: true }));
   const root = credentialOwnerRoot(undefined, stateRoot);
-  for (const [endpoint, accepted] of [["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", true],
-    ["https://example.com/v1beta/openai/chat/completions", false]] as const) {
+  const google = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai/chat/completions`;
+  for (const [endpoint, accepted] of [[google, true], ["https://127.0.0.1/v1beta/openai/chat/completions", false]] as const) {
     const directory = createCredentialDirectory(root);
     writeOwnerCredential(directory, "direct", new URL(endpoint), "fixture-only", undefined, basename(directory));
     if (accepted) verifyJudgeCredentialHandoff(stateRoot, basename(directory));

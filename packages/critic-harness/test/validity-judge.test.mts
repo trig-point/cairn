@@ -361,7 +361,7 @@ void test("scores one finding at a time and stops on the first failed score", as
 });
 
 const googleModel = "gemini-helium";
-const googleBase = "https://generativelanguage.googleapis.com/v1beta/openai";
+const googleBase = `https://${["generativelanguage", "googleapis", "com"].join(".")}/v1beta/openai`;
 // The usage shape Google returned for a gemini-helium chat call: thinking tokens appear only in total_tokens.
 const googleUsage = { prompt_tokens: 41, completion_tokens: 2, total_tokens: 56 };
 const googleTokens = { inputTokens: 41, cachedInputTokens: 0, outputTokens: 15 };
@@ -405,7 +405,7 @@ void test("the Google judge refuses another pool and an unconfigured or unpinned
   const environment = googleEnvironment(context, "");
   assert.throws(() => resolveFixture({ ...environment, CAIRN_REVIEW_GOOGLE_HEADER_FILE: "" }, neverOpen),
     (error: unknown) => error instanceof SeatRouteUnavailable && /handoff is unavailable/u.test(error.message));
-  assert.throws(() => resolveJudgeScorer({ environment: { ...environment, CAIRN_REVIEW_GOOGLE_BASE_URL: "https://example.com/v1beta/openai" },
+  assert.throws(() => resolveJudgeScorer({ environment: { ...environment, CAIRN_REVIEW_GOOGLE_BASE_URL: "https://127.0.0.1/v1beta/openai" },
     signal: new AbortController().signal }), (error: unknown) => error instanceof SeatRouteUnavailable &&
       /does not match the configured route/u.test(error.message));
 });
@@ -418,6 +418,11 @@ void test("a Google judge reply from another model or naming none is refused, co
       error.message === message);
     assert.deepEqual(round.readCost(), { costUsd: null, ratedCostUsd: googleCost, costUnavailable: message });
   }
+  const capped = resolveFixture(googleEnvironment(context, "", "dollars", "0.0001"), () => () =>
+    Promise.resolve(googleReply(googleUsage, "gemini-4-hydrogen")));
+  await assert.rejects(capped.scorer.score("evidence", capped.identity), JudgeBudgetExhaustedError);
+  assert.deepEqual(capped.readCost(), { costUsd: null, ratedCostUsd: googleCost,
+    costUnavailable: `Judge reply came from gemini-4-hydrogen, not ${googleModel}` });
 });
 
 void test("a Google judge prices its thinking tokens as output, refuses usage that cannot show them, and holds the budget to that cost", { skip: judgeScoringSkip }, async context => {

@@ -100,6 +100,10 @@ function servedModelMismatch(envelope: ProviderEnvelope, requiredModel: string |
   return `Judge reply came from ${named}, not ${requiredModel}`;
 }
 
+function refuseServedModel(mismatch: string | undefined): void {
+  if (mismatch !== undefined) throw new InvalidScorerOutputError(mismatch);
+}
+
 function requestBody(prompt: string, model: string, effort: string): string {
   return JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 2048,
     ...(effort !== "default" ? { reasoning_effort: effort } : {}), response_format: { type: "json_object" }, temperature: 0 });
@@ -164,13 +168,12 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
     return price;
   }
 
-  // Google names the model that answered; a reply from another model is refused, still counts against the budget, and
-  // leaves the round's dollar cost unknown, since it was billed for a model the judge did not ask for.
-  function requireServedModel(envelope: ProviderEnvelope): void {
+  // Google names the model that answered. A reply from another model leaves the round's dollar cost unknown before
+  // its usage is counted, so a budget refusal on that same reply still reports the cost as unknown.
+  function noteServedModel(envelope: ProviderEnvelope): string | undefined {
     const mismatch = servedModelMismatch(envelope, requiredModel);
-    if (mismatch === undefined) return;
-    costUnavailable ??= mismatch;
-    throw new InvalidScorerOutputError(mismatch);
+    if (mismatch !== undefined) costUnavailable ??= mismatch;
+    return mismatch;
   }
 
   async function score(prompt: string, selected: JudgeIdentity): Promise<JudgeProviderScore> {
@@ -208,8 +211,9 @@ export function openJudgeScorer(tier: JudgeTier, options: JudgeScorerOptions): R
         checkCancelled(signal);
         throw error;
       }
+      const mismatch = noteServedModel(envelope);
       const price = recordUsageCost(usage);
-      requireServedModel(envelope);
+      refuseServedModel(mismatch);
       if (content === undefined) {
         const reason = envelope.choices?.[0]?.finish_reason;
         const finishReason = typeof reason === "string" && /^[a-z0-9_-]{1,64}$/iu.test(reason) ? reason : "unknown";
