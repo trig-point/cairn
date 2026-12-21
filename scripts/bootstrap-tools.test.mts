@@ -14,7 +14,11 @@ import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
-import { bootstrapOutput, bootstrapSelection, GH_HELPER_KEYS, helperRecordPath, nativeRun, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
+import { bootstrapOutput, bootstrapSelection, GH_HELPER_KEYS, helperRecordPath, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
+import { withEmptyPath } from "../test-support/empty-path.mts";
+
+// Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
+const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 import { windowsChildVariables } from "../packages/host-service/src/windows-child-environment.ts";
 
 function runPowerShell(command: string, argumentsList: string[], options: SpawnSyncOptionsWithStringEncoding) {
@@ -170,7 +174,7 @@ function fixture(context: { after: (cleanup: () => void) => void }, platform = "
     if (call.command === "xcode-select") return { code: 0, output: "/Library/Developer/CommandLineTools\n" };
     if (call.command === "git" && call.args[0] === "config") return { code: 0, output: helpers };
     if (call.args[0] === "auth") return call.args[1] === "status" ? status : { code: 0, output: "" };
-    if (call.command === "powershell.exe") return { code: 0, output: "C:\\registry-tools" };
+    if (call.command === SYSTEM_POWERSHELL) return { code: 0, output: "C:\\registry-tools" };
     if (call.command === "where.exe" || call.command === "/usr/bin/which") return { code: 0, output: "/usr/bin/gh" };
     if (call.args[0] === "--version") return { code: 0, output: `${call.command} version 1\n` };
     return { code: 0, output: "" };
@@ -285,7 +289,7 @@ void test("CAI-3925: the bootstrap's runtime import graph loads no package outsi
 
 void test("missing Windows prerequisites are reported together without installers or writes", async (context) => {
   const { runtime, calls, respond, root } = fixture(context, "win32");
-  respond(call => call.command === "powershell.exe" ? { code: 0, output: call.args.includes("-File") ? 'cairn-task-result:{"status":"resolved","source":null}' : "registry-path" } : { code: 127, output: "", missing: true });
+  respond(call => call.command === SYSTEM_POWERSHELL ? { code: 0, output: call.args.includes("-File") ? 'cairn-task-result:{"status":"resolved","source":null}' : "registry-path" } : { code: 127, output: "", missing: true });
   const selection = { role: "host" as const, nodeId: "fixture", agents: ["codex" as const], gatewayKinds: [], modelGatewayMachine: null };
   await saveSetupSelection(selection, { ...runtime.environment, ...windowsChildVariables(process.env) }, process.platform);
   await assert.rejects(provisionTools({ ...runtime, selection: { role: "member", nodeId: "n1", agents: ["claude"], modelGatewayMachine: null } }), error => {
@@ -295,7 +299,7 @@ void test("missing Windows prerequisites are reported together without installer
     assert.equal(error.message.split("Install these prerequisites").length, 2);
     return true;
   });
-  assert.equal(calls.find(call => call.command === "powershell.exe" && call.args.includes("-File"))?.timeout, 60_000);
+  assert.equal(calls.find(call => call.command === SYSTEM_POWERSHELL && call.args.includes("-File"))?.timeout, 60_000);
   assert.equal(calls.some(call => call.command === "winget.exe" || call.command === runtime.node || call.args.includes("--install")), false);
   assert.equal(existsSync(join(root, "Cairn", "install-receipt.jsonl")), false);
   assert.deepEqual(await readSavedSetupSelection(runtime.environment, assert.fail), selection);
@@ -517,7 +521,7 @@ void test("Windows refreshes registry PATH before checking an already installed 
     if ((command === "git" || command === "gh") && argumentsList[0] === "--version" && !process.env.PATH?.includes("C:\\registry-tools")) return Promise.resolve({ code: 127, output: "", missing: true });
     return original(command, argumentsList);
   } });
-  const refresh = state.calls.find((call) => call.command === "powershell.exe");
+  const refresh = state.calls.find((call) => call.command === SYSTEM_POWERSHELL);
   assert.ok(refresh?.args.at(-1)?.includes("'User'")); assert.ok(refresh?.args.at(-1)?.includes("'Machine'"));
   assert.equal(state.calls.some((call) => call.command === "winget.exe"), false);
 });
@@ -604,4 +608,21 @@ void test("each bootstrap command logs its start, exit and duration, naming only
     "[timing] 2026-11-08T21:00:00.000Z exit=3 ms=1250 gh.exe auth",
     "[timing] 2026-11-08T21:00:01.250Z exit=error ms=1250 cancelled",
   ]);
+});
+
+void test("the bootstrap lists processes through the System32 Windows PowerShell even when PATH names no folder that holds it", { skip: process.platform !== "win32" }, async (context) => {
+  await withEmptyPath(context);
+  assert.match(processListing(), new RegExp(`^${String(process.pid)} \\d+ R$`, "mu"));
+});
+
+void test("a Windows PATH refresh without a Windows system directory fails as an unreadable PATH and starts nothing", { skip: process.platform !== "win32" }, async (context) => {
+  const state = fixture(context, "win32");
+  const systemRoot = process.env.SystemRoot;
+  context.after(() => {
+    if (systemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = systemRoot;
+  });
+  delete process.env.SystemRoot;
+  await assert.rejects(provisionTools(state.runtime), /Cannot read Windows PATH: Windows system directory unavailable/u);
+  assert.equal(state.calls.some((call) => /powershell/iu.test(call.command)), false);
 });
