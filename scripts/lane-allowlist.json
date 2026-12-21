@@ -1,5 +1,5 @@
 {
-  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1 fast follows", "Web V1: cross-machine control plane", "Every crew, any ticket, every machine", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies"],
+  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1 fast follows", "Web V1: cross-machine control plane", "Every crew, any ticket, every machine", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover"],
   "tickets": {
     "CAI-4769": { "reason": "operator-request" },
     "CAI-4501": { "reason": "operator-request" },
