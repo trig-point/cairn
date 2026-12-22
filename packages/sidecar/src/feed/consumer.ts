@@ -2466,6 +2466,7 @@ export function sameAgentState(
     && previousMessage.restoredName === currentMessage.restoredName
     && previousMessage.sessionId === currentMessage.sessionId
     && previousMessage.cwd === currentMessage.cwd
+    && previousMessage.githubRepo === currentMessage.githubRepo
     && previousMessage.paneId === currentMessage.paneId
     && previousMessage.parentAgentId === currentMessage.parentAgentId
     && previousMessage.parentLinksUnavailable === currentMessage.parentLinksUnavailable
