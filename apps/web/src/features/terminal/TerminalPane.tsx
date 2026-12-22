@@ -47,6 +47,7 @@ import {
   TerminalPaneContent,
   type TerminalKeyRowProps,
 } from "./view.ts";
+import type { PaneWire } from "./wire.ts";
 import { createStickyCtrl, type StickyCtrl } from "./stickyCtrl.ts";
 import {
   terminalKeySequence,
@@ -128,6 +129,8 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** True where the page draws the touch key row itself, as the phone does under its composer. */
   readonly keyRowApart?: boolean | undefined;
   readonly noticesApart?: boolean;
+  /** Set for a plain terminal, which is only watched and sized: nothing typed is sent. */
+  readonly wire?: PaneWire;
 }
 
 export interface UseTerminalPaneResult {
@@ -327,8 +330,9 @@ function touchKeyRow(
   harness: string | undefined,
   ctrlHeld: boolean,
   onKey: (key: TerminalRowKey) => void,
+  watchOnly: PaneWire | undefined,
 ): TerminalKeyRowProps | undefined {
-  return coarsePointer ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
+  return coarsePointer && watchOnly === undefined ? { keys: terminalKeysForHarness(harness), ctrlHeld, onKey } : undefined;
 }
 
 /** The key row sits in the pane unless the page places it, as the phone does under its composer. */
@@ -475,6 +479,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     harness,
     keyRowApart,
   } = options;
+  const wireRef = useRef(options.wire);
+  wireRef.current = options.wire;
   const coarsePointer = useCoarsePointer();
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const stickyCtrlRef = useRef<StickyCtrl | undefined>(undefined);
@@ -629,7 +635,9 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, []);
 
   const sendClientMessage = useCallback((message: ClientMessage): boolean => {
-    return socketSendRef.current(message);
+    const wire = wireRef.current;
+    const outgoing = wire === undefined ? message : wire.outgoing(message);
+    return outgoing === undefined || socketSendRef.current(outgoing);
   }, []);
 
   const closeSocketForReconnect = useCallback((): void => {
@@ -772,8 +780,25 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current?.setNativeRows(nativeRows);
   }, [nativeRows]);
 
-  const handleSocketMessage = useCallback((message: ServerMessage): void => {
-    if (wakeProbe.receive(message)) return;
+  const followAttach = useCallback((message: ServerMessage): void => {
+    const wire = wireRef.current;
+    if (wire === undefined || message.type !== "pane.snapshot") return;
+    const state = terminalControllerRef.current?.getState();
+    const followUp = wire.attached(state?.resizeReverted === true);
+    if (followUp === "resize") {
+      // A new hold makes the pane send a size it believes it already has.
+      handleMachineEvent(paneLeaseChangedEvent({ kind: "yours", epoch: (state?.resizeAuthority?.epoch ?? 1) + 1 }));
+    } else if (followUp !== undefined && "send" in followUp) {
+      socketSendRef.current(followUp.send);
+    } else if (followUp !== undefined) {
+      handleMachineEvent({ type: "server-message", message: followUp.answer });
+    }
+  }, [handleMachineEvent]);
+
+  const handleSocketMessage = useCallback((received: ServerMessage): void => {
+    if (wakeProbe.receive(received)) return;
+    const wire = wireRef.current;
+    const message = wire?.incoming(received) ?? received;
     const nativeGeometry = nativeGeometryRef.current;
     const event: PaneMachineEvent = { type: "server-message", message,
       ...(nativeGeometry === undefined ? {} : { nativeGeometry }) };
@@ -799,10 +824,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       terminalAdapterRef.current?.setSettledGeometry(message.geometry.height, columns);
     }
     handleMachineEvent(event);
-  }, [handleMachineEvent, wakeProbe]);
+    followAttach(message);
+  }, [followAttach, handleMachineEvent, wakeProbe]);
 
   const handleSocketFailure = useCallback((failure: SidecarSocketFailure): void => {
     if (failure.type === "server-error" && wakeProbe.receive({ type: "error", requestId: failure.requestId })) return;
+    if (failure.type === "server-error" && wireRef.current?.failed(failure.requestId, failure.code, failure.message) === true) return;
     const currentState = terminalControllerRef.current?.getState();
     if (
       failure.type === "server-error"
@@ -991,10 +1018,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       handleTerminalCreationFailure();
       return;
     }
+    if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
     createdTerminalRef.current = createdTerminal;
     releaseCompositionTrackingRef.current = trackCompositions(createdTerminal?.textarea, stickyCtrl);
-    terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
+    // Unheard, xterm's keys and its own answers to the screen's queries go nowhere.
+    if (wireRef.current === undefined) terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
     const createdSerializer = terminalFactory.createdSerializer();
     if (createdTerminal !== undefined && createdSerializer !== undefined) {
       const scrollback = createPaneScrollback({
@@ -1027,7 +1056,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         // agents these pages show, Claude Code and Codex, both do.
         bracketed: () => true,
         onPaste: handleTerminalPaste,
-        onNamedKey: handleTypedKey,
+        ...(wireRef.current === undefined ? { onNamedKey: handleTypedKey } : {}),
         reportDiagnostic: (message) => console.warn(message),
       });
     }
@@ -1230,7 +1259,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   const currentFrameState = machineState.connectionState;
-  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey));
+  const keyRow = keyRowPlacement(keyRowApart === true, touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey, options.wire));
   const paneContent = (
     <TerminalPaneContent
       frameState={currentFrameState}

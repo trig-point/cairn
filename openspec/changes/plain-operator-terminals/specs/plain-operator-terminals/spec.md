@@ -27,6 +27,18 @@ A plain terminal SHALL run the user's own shell in the folder the operator chose
 
 The operator SHALL open a terminal from the Spawn form with a machine, a folder and an optional label, on a computer or a phone. It SHALL be listed in the rail apart from the agents, and its page SHALL let the operator type, paste, resize, scroll back and close it. Each press of Open terminal SHALL be its own attempt. A machine whose Cairn is too old SHALL be named with the advice to update it.
 
+A terminal's page SHALL send its size when it first shows the terminal and when its own window changes. After a re-attach it SHALL send the size only when the shell has another size than the page saw last. A page that draws a larger size than fits SHALL shrink its text. When the stream ends, the page SHALL show why.
+
+#### Scenario: Two pages of one terminal
+
+- **WHEN** two pages of different sizes show one terminal
+- **THEN** the shell has the size of the page that resized last, and it keeps it while neither window changes
+
+#### Scenario: The shell exits
+
+- **WHEN** the operator's shell exits while its page is open
+- **THEN** the page keeps the last output and shows the reason
+
 #### Scenario: The answer to an open is lost
 
 - **WHEN** the connection drops after a machine opened the terminal and before the page heard of it

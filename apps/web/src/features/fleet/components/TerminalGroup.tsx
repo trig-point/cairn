@@ -1,9 +1,19 @@
+import { Link, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
 import { useTerminalClient, useTerminalView, type Terminal, type TerminalClient, type TerminalView } from "../../../shared/fleet/terminals.ts";
 import type { MachineFeed } from "../types.js";
 
 const buttonClass = "button-quiet pointer-coarse:min-h-[44px] shrink-0 disabled:opacity-50";
+
+/** Storybook and static renders have no router, so the row degrades to a plain anchor there. */
+function TerminalLink({ id, children }: Readonly<{ id: string; children: React.ReactNode }>): React.JSX.Element {
+  const router = useRouter({ warn: false }) as unknown;
+  const className = "grid min-w-0 flex-1 pointer-coarse:min-h-[44px]";
+  return router === null || router === undefined
+    ? <a className={className} href={`/terminals/${id}`}>{children}</a>
+    : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
+}
 
 function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onCancel }: Readonly<{
   terminal: Terminal;
@@ -29,10 +39,10 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
       ) : (
         // Separate keys, so no button is reused and autoFocus runs on both sides.
         <div key="row" className="flex items-center gap-2">
-          <span className="grid min-w-0 flex-1">
+          <TerminalLink id={terminal.id}>
             <span className="truncate text-ink" title={terminal.folder}>{name}</span>
             <span className="truncate text-step--1 text-ink-3">{opening ? `${machineName} · opening` : machineName}</span>
-          </span>
+          </TerminalLink>
           <button type="button" className={buttonClass} disabled={opening} autoFocus={takeFocus} onClick={onAsk} aria-label={`Close ${name}`}>Close</button>
         </div>
       )}
@@ -41,7 +51,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
   );
 }
 
-/** The operator's plain terminals. They are not agents, so they have no agent row, state or page link. */
+/** The operator's plain terminals. They are not agents, so they have no agent row, state or agent page. */
 export function TerminalGroup({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
   const client = useTerminalClient();
   const view = useTerminalView();

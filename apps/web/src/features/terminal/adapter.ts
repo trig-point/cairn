@@ -78,6 +78,8 @@ export interface TerminalAdapter {
    * text is then sized so the grid fills the host. Undefined returns to the operator's text size.
    */
   setWatcherPane(pane?: PaneGrid, awaitingWidth?: boolean): void;
+  /** For a page that sizes its pane but may be drawing another page's size: the text shrinks until the frame fits. */
+  shrinkToFrames(): void;
   resize(columns: number, rows: number): void;
   reset(): void;
   write(bytes: Uint8Array): void;
@@ -300,6 +302,15 @@ export function createTerminalAdapter(
       return heldFit;
     }
     return validGeometry(fitProbe.fitAt(operatorFontSize)) ?? heldFit;
+  };
+  let shrinksToFrames = false;
+  // The page's own fit is still measured at the operator's size, so shrinking sends no resize.
+  const shrinkToFrame = (columns: number, rows: number): void => {
+    const box = fitProbe?.box();
+    if (!shrinksToFrames || box === undefined || operatorFontSize === undefined) return;
+    const probe = fitProbe!;
+    terminal.options.fontSize = Math.min(operatorFontSize,
+      watcherFontSize({ box, pane: { columns, rows }, measureCell: (size) => probe.cellAt(size) }));
   };
   const scrollToBottom = (): void => {
     parentElement.scrollTop = parentElement.scrollHeight;
@@ -536,12 +547,16 @@ export function createTerminalAdapter(
       }
       reportOrHold();
     },
+    shrinkToFrames(): void {
+      shrinksToFrames = true;
+    },
     resize(columns: number, rows: number): void {
       if (disposed) {
         return;
       }
       shouldFollowAfterResize = isNearBottom();
       terminal.resize(columns, rows);
+      shrinkToFrame(columns, rows);
       gridIsWatcherPane = columns === watcherPane?.columns && rows === watcherPane.rows;
       settleWatcherFont();
     },

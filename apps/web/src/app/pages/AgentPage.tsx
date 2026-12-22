@@ -450,7 +450,7 @@ function changingView(
   };
 }
 
-function agentNavigator(
+export function agentNavigator(
   navigate: ReturnType<typeof useNavigate>,
 ): (target: string | AgentSelection) => void {
   return (target) => {
@@ -484,7 +484,7 @@ interface FleetShellChromeInput {
  * Both agent routes build the frame from this, so a screen whose agent has no session
  * still shows the fleet rail, the attention strip and the machine feeds.
  */
-function fleetShellChrome({
+export function fleetShellChrome({
   snapshot,
   attentionItems,
   selection,
