@@ -1,0 +1,40 @@
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.179.0)[0m
+     [0m[2m~\work\scratch[0m
+ 
+[0m[2m  To get started, describe a task or try one of these commands:[0m
+ 
+  /init[0m[2m - create an AGENTS.md file with instructions for Codex[0m
+  /status[0m[2m - show current session configuration[0m
+  /permissions[0m[2m - choose what Codex is allowed to do[0m
+  /model[0m[2m - choose what model and reasoning effort to use[0m
+  /review[0m[2m - review any changes and find issues[0m
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+  Local  [0m[1mctrl+x b[0m[2m cycle[0m
+ 
+[0m[38;2;128;128;128m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[1m›[0m [0m[38;5;6m[Pasted Content 3617 chars][0m
+[0m[38;2;128;128;128m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;246;226;183mGPT-6.2-Sol xhigh[0m · [0m[38;2;171;223;167m~\work\scratch[0m
+                                                                                              ⚠ [0m[38;2;196;167;103m1 warning [0m· [0m[1mf2 [0mto view

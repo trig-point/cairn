@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 
 import type { ErrorMessage, OccurrenceKeysMessage, ServerMessage } from "@cairn/contract";
 import {
@@ -995,4 +996,91 @@ void test("an empty box before the brief is seen held is no evidence, and a brie
     rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
   }
   assert.deepEqual(rows, [["stays empty", "absent", []], ["paints after an empty read", true, [["enter"]]]]);
+});
+
+// Codex 0.174 rules its box above and below and paints no context footer.
+const codexDraftScreen = readPromptFixture("codex-0.174.0-draft-ansi.txt");
+const codexIdleScreen = readPromptFixture("codex-0.174.0-idle-ansi.txt");
+const codexFreshScreen = readPromptFixture("codex-0.174.0-fresh-start-idle-ansi.txt");
+
+void test("a brief held in Codex's ruled box gets one Enter nudge and then reads as held", async () => {
+  // The captured idle screen with the placeholder row replaced by a brief that wraps onto a second row.
+  const wrapped = codexFreshScreen.replace(/^.*Ask Codex to do anything.*$/mu, "\u203a Print the marker\n  exactly.\n  No parent orchestrator");
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, screen, brief] of [
+    ["captured draft", codexDraftScreen, "a half typed draft"],
+    ["wrapped multi-line brief", wrapped, "Print the marker exactly.\nNo parent orchestrator"],
+  ] as const) {
+    const { response, keys } = await pendingAfterComposerReads([screen], brief);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [["captured draft", true, [["enter"]]], ["wrapped multi-line brief", true, [["enter"]]]]);
+});
+
+void test("the placeholder in Codex's ruled box reads as an empty box", async () => {
+  const rows: Array<[string, unknown]> = [];
+  for (const [label, screen] of [["idle", codexIdleScreen], ["fresh start", codexFreshScreen]] as const) {
+    const { response } = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], "a half typed draft");
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent"]);
+  }
+  assert.deepEqual(rows, [["idle", false], ["fresh start", false]]);
+});
+
+void test("a Codex question widget, a menu or an unruled screen reads as no input box", async () => {
+  const brief = "a half typed draft";
+  // Each refused screen holds the brief where a looser reader would find it, so a wrong Enter would show.
+  const holdingBrief = (fixture: string): string => {
+    const rows = stripVTControlCharacters(readPromptFixture(fixture)).split("\n");
+    const promptRow = rows.findLastIndex((row) => row.includes("\u203a"));
+    rows[promptRow] = `\u203a ${brief}`;
+    return rows.join("\n");
+  };
+  const ruled = stripVTControlCharacters(codexDraftScreen).split("\n");
+  const lowerRule = ruled.findLastIndex((row) => row.startsWith("\u2500"));
+  const upperRule = ruled.slice(0, lowerRule).findLastIndex((row) => row.startsWith("\u2500"));
+  const screens: Array<[string, string]> = [
+    ...[
+      "codex-0.162.1-queued-question-open-ansi.txt",
+      "codex-0.162.1-queued-question-long-open-ansi.txt",
+      "codex-0.162.1-windows-queued-question-open-ansi.txt",
+      "codex-0.175.0-permissions-modal-ansi.txt",
+      "codex-0.169.1-idle-ansi.txt",
+    ].map((fixture): [string, string] => [fixture, holdingBrief(fixture)]),
+    ["no upper rule", ruled.toSpliced(upperRule, 1).join("\n")],
+    ["no lower rule", ruled.toSpliced(lowerRule, 1).join("\n")],
+    ["no status row", ruled.slice(0, lowerRule + 1).join("\n")],
+  ];
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, screen] of screens) {
+    const first = await pendingAfterComposerReads([screen], brief);
+    const after = await pendingAfterComposerReads([codexDraftScreen, codexDraftScreen, screen], brief);
+    rows.push([label, "promptInComposer" in after.response ? after.response.promptInComposer : "absent", first.keys]);
+  }
+  assert.deepEqual(rows, screens.map(([label]) => [label, "absent", []]));
+});
+
+void test("a pasted-content marker holds the brief only when it is alone and counts the brief's characters", async () => {
+  const screen = readPromptFixture("codex-0.179.0-pasted-brief-ansi.txt");
+  // Codex counts characters after folding CRLF, so the emoji is one and each line break is one.
+  const head = "Caf\u00e9 \u{1f9ea}\r\n\r\n- step\r\n";
+  const brief = head + "x".repeat(3_617 - [...head.replaceAll("\r\n", "\n")].length);
+  const marker = "[Pasted Content 3617 chars]";
+  const rows: Array<[string, unknown, readonly (readonly string[])[]]> = [];
+  for (const [label, shown, sent] of [
+    ["matching length", screen, brief],
+    ["one character more", screen, `${brief}x`],
+    ["suffixed second paste", screen.replace(marker, `${marker} #2`), brief],
+    ["two markers", screen.replace(marker, `${marker}${marker}`), brief],
+    ["text beside it", screen.replace(marker, `${marker} and more`), brief],
+  ] as const) {
+    const { response, keys } = await pendingAfterComposerReads([shown], sent);
+    rows.push([label, "promptInComposer" in response ? response.promptInComposer : "absent", keys]);
+  }
+  assert.deepEqual(rows, [
+    ["matching length", true, [["enter"]]],
+    ["one character more", "absent", []],
+    ["suffixed second paste", "absent", []],
+    ["two markers", "absent", []],
+    ["text beside it", "absent", []],
+  ]);
 });

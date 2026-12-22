@@ -67,6 +67,8 @@ import { quote, runScript, withSharedPowerShell } from "@cairn/host-service";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { CODEX_HOOK_TRUST_BYPASS_FLAG } from "../src/actions/launch-flags.ts";
+import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
 import { readWindowsProcessTable } from "../src/windows-process-end.ts";
 import { seedClaudePolicyTrust } from "../src/claude-profile-policy.ts";
@@ -782,6 +784,54 @@ void test("the Codex hook inventory uses the pane's exported home", {
     // Switching off plugin hooks is not the trust bypass, so unverified workspace trust keeps the decision.
     assert.ok(diagnostics.includes(plugin ? `Codex hook trust: no flag, no hooks need review; switched off plugin hooks needing review: ${pluginKey}`
       : "Codex hook trust: no flag, workspace trust unverified"), diagnostics.join("\n"));
+  }
+});
+
+const pluginSwitchOff = ["-c", 'hooks.state={"example@market:hooks/hooks.json:session_start:0:0"={enabled=false}}'];
+
+/** Called directly: the pane probe's Windows path parsing cannot name a real file on a POSIX test host. */
+async function windowsFallbackHookTrust(context: TestContext, winner: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-hook-shim-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, winner);
+  // A script winner resolves to a codex.exe, so the two names differ as they do for an npm shim.
+  const program = winner.endsWith(".ps1") ? join(root, "codex.exe") : path;
+  await copyFile(process.execPath, program);
+  if (program !== path) symlinkSync(program, path, "file");
+  const decision = [...pluginSwitchOff, CODEX_HOOK_TRUST_BYPASS_FLAG];
+  const diagnostics: string[] = [];
+  const world = actionWorld(new FakeDaemonClient(), { platform: "win32", diagnostics, identities: {
+    herdrSession: "default", read: () => Promise.resolve({ kind: "ok", records: [] }),
+    record: () => assert.fail(), relaunch: () => assert.fail(), forget: () => assert.fail(), newClaudeSessionId: () => assert.fail(),
+    openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
+    codexHookTrust: () => Promise.resolve({ flags: decision, message: "Codex hook trust: fixture decision" }),
+  } });
+  const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root }, "hook-shim"),
+    abort: new AbortController(), deadline: { remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS } };
+  const args = await world.executor["checkFallbackHookTrust"](entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0], {
+    family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: dirname(codexConfigurationPath(homedir())),
+      shellPath: root, sqliteHome: "", version: { kind: "not-requested" } },
+  } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1], ["--search"], "already-trusted");
+  return { args, decision, diagnostics };
+}
+
+void test("a PowerShell fallback whose winner is codex.exe passes the flag and the plugin switch-off", async context => {
+  for (const winner of ["codex.exe", "CODEX.EXE"]) {
+    const { args, decision, diagnostics } = await windowsFallbackHookTrust(context, winner);
+    assert.deepEqual(args, ["--search", ...decision], diagnostics.join("\n"));
+  }
+});
+
+void test("a PowerShell fallback whose winner is codex.ps1 keeps the prompt and names the shim", async context => {
+  const { args, diagnostics } = await windowsFallbackHookTrust(context, "codex.ps1");
+  assert.deepEqual(args, ["--search"]);
+  assert.ok(diagnostics.includes("Codex hook trust: no flag, the script shim codex.ps1 may strip the plugin hook switch-off quotes"), diagnostics.join("\n"));
+});
+
+void test("a PowerShell fallback whose winner has another ending keeps the prompt", async context => {
+  for (const winner of ["codex.cmd", "codex", "codex.exe.ps1"]) {
+    const { args, diagnostics } = await windowsFallbackHookTrust(context, winner);
+    assert.deepEqual(args, ["--search"], diagnostics.join("\n"));
   }
 });
 

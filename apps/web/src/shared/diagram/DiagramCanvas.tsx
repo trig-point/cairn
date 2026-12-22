@@ -34,8 +34,11 @@ export default function DiagramCanvas(props: DiagramProps) {
   }, []);
   useEffect(() => {
     void client.current?.layout(nodes, edges, preset).then((outcome) => {
-      if (outcome.status === "ready") setState({ ...outcome, nodes, edges, preset });
-      else if (outcome.status === "failed") setState(outcome);
+      if (outcome.status === "ready") {
+        const direct = edges.filter((edge) => !outcome.routes.has(edge.id)).map((edge) => edge.id);
+        if (direct.length > 0) console.warn(`No route for ${direct.join(", ")}; drawn as direct curves`);
+        setState({ ...outcome, nodes, edges, preset });
+      } else if (outcome.status === "failed") setState(outcome);
     });
   }, [nodes, edges, preset, attempt]);
   const retry = () => {

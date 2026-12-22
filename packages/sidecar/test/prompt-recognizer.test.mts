@@ -124,6 +124,7 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "codex-0.174.0-question-24h-ansi.txt", agentKind: "codex", emptyPrompt: true },
   { fileName: "codex-0.174.0-question-placeholder-draft-ansi.txt", agentKind: "codex", emptyPrompt: false },
   { fileName: "codex-0.175.0-permissions-modal-ansi.txt", agentKind: "codex", emptyPrompt: false },
+  { fileName: "codex-0.179.0-pasted-brief-ansi.txt", agentKind: "codex", emptyPrompt: false },
   // CAI-5499: codex-cli 0.169.1 on native Windows, the version Codex lanes run there today.
   { fileName: "codex-0.169.1-idle-ansi.txt", agentKind: "codex", emptyPrompt: true },
   { fileName: "codex-0.169.1-working-ansi.txt", agentKind: "codex", emptyPrompt: true },

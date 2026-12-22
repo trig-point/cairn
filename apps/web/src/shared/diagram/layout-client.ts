@@ -1,10 +1,10 @@
 import type { ElkNode } from "elkjs/lib/elk-api.js";
 
-import { fromElkResult, toElkGraph } from "./elk-graph.ts";
+import { fromElkResult, routesFromElkResult, toElkGraph } from "./elk-graph.ts";
 import type { DiagramEdge, DiagramNode, DiagramPreset, Point } from "./model.ts";
 
 export type LayoutOutcome =
-  | { readonly status: "ready"; readonly positions: ReadonlyMap<string, Point> }
+  | { readonly status: "ready"; readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> }
   | { readonly status: "failed"; readonly reason: string }
   | { readonly status: "superseded" };
 
@@ -56,7 +56,7 @@ export function createLayoutClient(startEngine: StartEngine): LayoutClient {
     const crashed = new Promise<LayoutOutcome>((resolve) => { fail = (reason) => { resolve({ status: "failed", reason }); }; });
     waiting.add(fail);
     try {
-      const placed = running().layout(graph).then((result): LayoutOutcome => ({ status: "ready", positions: fromElkResult(result, graph) }));
+      const placed = running().layout(graph).then((result): LayoutOutcome => ({ status: "ready", positions: fromElkResult(result, graph), routes: routesFromElkResult(result) }));
       return await Promise.race([placed, crashed]);
     } catch (error: unknown) {
       return { status: "failed", reason: describe(error) };
