@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
-import { OPERATOR_RULING_VERSION_MIN, type OperatorRulingRequestMessage, type OperatorRulingResultMessage } from "@cairn/contract";
+import { type OperatorRulingRequestMessage, type OperatorRulingResultMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -49,7 +49,7 @@ async function memberEnvironment(context: TestContext, url: string, secret: stri
 }
 
 /** A fake plane host; a reply of undefined leaves the ruling request unanswered, and "close" drops the socket. */
-async function rulingHost(context: TestContext, reply: Reply, options: Pick<FakePlaneOptions, "ackedVersion" | "silentHello" | "onRequest"> = {}) {
+async function rulingHost(context: TestContext, reply: Reply, options: Pick<FakePlaneOptions, "silentHello" | "onRequest"> = {}) {
   const secret = randomBytes(32).toString("base64url");
   const requests: OperatorRulingRequestMessage[] = [];
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", ...options, rulingReplies: message => {
@@ -109,7 +109,6 @@ void test("ruling refusals print a stable code and exit with its status", { time
     if (operation.action === "clear") return "close";
     return operation.action === "scope" ? { kind: "error", code: "not-host" } : { kind: "error", code: "conflict", detail: "An active ruling already uses this id" };
   });
-  const oldHost = await rulingHost(context, () => undefined, { ackedVersion: OPERATOR_RULING_VERSION_MIN - 1 });
   const unconfigured = { HOME: environment.HOME, XDG_CONFIG_HOME: join(environment.HOME!, "missing"), XDG_STATE_HOME: environment.XDG_STATE_HOME };
   const closed = await startFakePlane({ statuses: [], path: "/lane" });
   await closed.close();
@@ -132,7 +131,6 @@ void test("ruling refusals print a stable code and exit with its status", { time
     { name: "the host refusing the change", args: ["add", "--json"], stdin: JSON.stringify({ entry }), env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1 },
     { name: "the host changing the list between pages", args: ["list", "--json"], env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1, pages: "changed" },
     { name: "the host refusing a later list page", args: ["list", "--json"], env: environment, exitCode: 5, code: "refused", reason: "conflict", attempts: 1, pages: "refused" },
-    { name: "a host older than the ruling protocol", args: ["list", "--json"], env: oldHost.environment, exitCode: 5, code: "refused", reason: "host-too-old", attempts: 1 },
     { name: "a host that is not listening", args: ["list", "--json"], env: unreachable, exitCode: 4, code: "host-unreachable", reason: "connect-failed", attempts: "default open" },
   ];
   for (const row of rows) {

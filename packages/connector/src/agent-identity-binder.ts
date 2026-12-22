@@ -158,7 +158,7 @@ function launchRepository(
   readings: ProcessReadings,
 ): Pick<RawAgentSnapshot, "github_repo"> {
   const [launch, ...others] = heldLaunches(agent, records, readings);
-  return launch?.githubRepo === undefined || others.length > 0 ? {} : { github_repo: launch.githubRepo };
+  return launch?.githubRepo === undefined || launch.githubRepoVerified !== true || others.length > 0 ? {} : { github_repo: launch.githubRepo };
 }
 
 /** Each unrecorded launch's process, from a reading taken while its terminal listed the launch's own session. */

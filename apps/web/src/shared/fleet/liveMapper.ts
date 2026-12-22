@@ -1,7 +1,6 @@
 import {
   fleetParentRefFromWire,
   JOIN_REQUESTS_CAPABILITY,
-  JOIN_REQUESTS_PROTOCOL_VERSION_MIN,
   type AgentFeedStatusMessage,
   type AgentGoneMessage,
   type AgentStateMessage,
@@ -214,7 +213,7 @@ function replacesField(replaces: AgentStateMessage["replaces"]): Pick<AgentRow, 
 export function joinRequestsForConnection(version: number | undefined, capabilities: readonly string[]): FleetJoinRequestsState {
   const state = version === undefined
     ? "disconnected"
-    : version >= JOIN_REQUESTS_PROTOCOL_VERSION_MIN && capabilities.includes(JOIN_REQUESTS_CAPABILITY)
+    : capabilities.includes(JOIN_REQUESTS_CAPABILITY)
       ? "loading"
       : "unsupported";
   return { state, requests: [] };

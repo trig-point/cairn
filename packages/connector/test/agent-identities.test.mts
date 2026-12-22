@@ -10,10 +10,12 @@ import {
   readAgentIdentities,
   recordAgentIdentity,
   registerAgentIdentity,
+  relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
   rewriteIdentityHints,
   type AgentIdentityRecord,
 } from "../src/agent-identities.ts";
+import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 
 const FIRST_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const SECOND_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
@@ -48,6 +50,8 @@ void test("re-registering in the same terminal keeps the launch process only for
     launchTerminalId: "term-1",
     launchId: "launch-1",
     launchSettings: { permissionMode: "default" },
+    githubRepo: "owner/name",
+    githubRepoVerified: true,
   };
   for (const [observedPid, expectedProcess] of [[11, launchProcess], [12, undefined], [undefined, undefined]] as const) {
     const path = await scratchStore(context);
@@ -55,8 +59,35 @@ void test("re-registering in the same terminal keeps the launch process only for
     const registered = await registerAgentIdentity(path, { ...record, cairnAgentId: SECOND_ID }, [], record.launchId, observedPid);
     assert.equal(registered.cairnAgentId, FIRST_ID);
     assert.deepEqual(registered.launchProcess, expectedProcess, `foreground PID ${observedPid}`);
+    assert.equal(registered.githubRepoVerified, expectedProcess === undefined ? undefined : true, `foreground PID ${observedPid}`);
     assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [registered] });
   }
+});
+
+void test("a conversation registered again in another terminal sends no repository until that launch verifies one", async (context) => {
+  const path = await scratchStore(context);
+  const unchecked: AgentIdentityRecord = {
+    ...claudeRecord(FIRST_ID, "session-1"),
+    launchTerminalId: "term-1",
+    launchSettings: { permissionMode: "default" },
+  };
+  const first: AgentIdentityRecord = { ...unchecked, githubRepo: "owner/name", githubRepoVerified: true };
+  assert.deepEqual(await recordAgentIdentity(path, first, []), { kind: "recorded" });
+  const sent = async (terminalId: string) => {
+    const agent = { terminal_id: terminalId, pane_id: "w1:p1", agent: "claude", agent_session: first.tuple };
+    const stamped = stampFeedEvent({ event: "agent.list", agents: [agent] } as never, await readAgentIdentities(path), "default");
+    assert.ok(stamped.event.event === "agent.list");
+    return stamped.event.agents[0]?.github_repo;
+  };
+  assert.equal(await sent("term-1"), "owner/name");
+  const registered = await registerAgentIdentity(path, { ...unchecked, launchTerminalId: "term-2" }, []);
+  assert.equal(registered.githubRepo, "owner/name");
+  assert.equal(await sent("term-2"), undefined);
+  assert.deepEqual(await relaunchAgentIdentity(path, {
+    cairnAgentId: FIRST_ID, tuple: first.tuple, expectedLaunchTerminalId: "term-2", expectedLaunchId: undefined,
+    launch: { herdrSession: "default", launchTerminalId: "term-3", githubRepoVerified: true },
+  }).then(outcome => outcome.kind), "relaunched");
+  assert.equal(await sent("term-3"), "owner/name");
 });
 
 void test("a second record for the same Cairn agent ID is refused and changes nothing", async (t) => {

@@ -34,18 +34,10 @@ import type {
   TranscriptReadMessage,
 } from "@cairn/contract";
 import {
-  CORPUS_APPROVAL_PROTOCOL_VERSION_MIN,
-  FLEET_HEALTH_PROTOCOL_VERSION_MIN,
-  OCCURRENCE_TARGET_PROTOCOL_VERSION_MIN,
-  EFFORT_KEYS_PROTOCOL_VERSION_MIN,
-  SESSION_LIST_PROTOCOL_VERSION_MIN,
-  RESTART_PROTOCOL_VERSION_MIN,
   PROMPT_ATTACHMENTS_CAPABILITY,
   JOIN_ANSWER_ROLE_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
   TRACKED_WORK_SLICES_CAPABILITY,
-  KILL_TAKEOVER_PROTOCOL_VERSION_MIN,
-  TAKEOVER_INPUT_PROTOCOL_VERSION_MIN,
   checkEncodedPromptAttachments,
   type EncodedPromptAttachment,
 } from "@cairn/contract";
@@ -71,7 +63,7 @@ import { createPublishApproval, type PublishApprovalControl } from "./publish-ap
 import { createTrackedWorkReader, type TrackedWorkReader } from "./tracked-work.ts";
 import { createGlossaryClient, type GlossarySource } from "./glossary.ts";
 import { createUsageReader, type UsageReader } from "./usage.ts";
-import { DIRECTOR_DESIGNATION_PROTOCOL_VERSION_MIN, OPERATOR_ANSWERS_PROTOCOL_VERSION_MIN, OPERATOR_ASKS_PROTOCOL_VERSION_MIN, RAIL_GROUPS_CAPABILITY, STUCK_STARTS_PROTOCOL_VERSION_MIN } from "@cairn/contract";
+import { RAIL_GROUPS_CAPABILITY } from "@cairn/contract";
 import { createStuckStartsTransport } from "./stuck-starts.ts";
 import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 import { createOperatorAskTransport, type OperatorAskClient } from "./operator-asks.ts";
@@ -580,9 +572,7 @@ export function createLiveFleetSocketBridge(
           onNodeIdChange(acknowledgement.nodeId);
           authenticatedSocket = true;
           wakeCheck = () => wakeProbe.start(() => closeForReconnect(true));
-          if (acknowledgement.protocolVersion >= CORPUS_APPROVAL_PROTOCOL_VERSION_MIN) {
-            approvalNodeId = acknowledgement.nodeId;
-          }
+          approvalNodeId = acknowledgement.nodeId;
           opaquePreHelloGate.authenticated();
           clearAccessRefusal();
           source.setTransportState("live");
@@ -590,12 +580,9 @@ export function createLiveFleetSocketBridge(
           trackedWork.connect(acknowledgement.nodeId, acknowledgement.capabilities.includes(TRACKED_WORK_SLICES_CAPABILITY));
           glossary.connect();
           if (acknowledgement.capabilities.includes(RAIL_GROUPS_CAPABILITY)) railGroups?.connect(payload => refs.sendRef.current(payload));
-          if ((negotiatedProtocolVersion ?? 0) >= OPERATOR_ASKS_PROTOCOL_VERSION_MIN) {
-            operatorAsks.connect(acknowledgement.protocolVersion >= OPERATOR_ANSWERS_PROTOCOL_VERSION_MIN,
-              acknowledgement.protocolVersion >= DIRECTOR_DESIGNATION_PROTOCOL_VERSION_MIN);
-          }
-          if (acknowledgement.protocolVersion >= STUCK_STARTS_PROTOCOL_VERSION_MIN) stuckStarts.connect();
-          fleetHealth.connect(acknowledgement.protocolVersion >= FLEET_HEALTH_PROTOCOL_VERSION_MIN, acknowledgement.nodeId);
+          operatorAsks.connect();
+          stuckStarts.connect();
+          fleetHealth.connect(acknowledgement.nodeId);
         }
         return subscribed;
       },
@@ -904,7 +891,6 @@ export function createLiveFleetSocketBridge(
       && sendLeaseRequest(key, { type: "lease.release", requestId, ...leaseTarget(key), epoch });
   };
 
-  // An older sidecar strips the occurrence and could write to a twin pane, so it gets no such write.
   const refusesOccurrenceTarget = (key: SendKey): boolean => {
     if (key.targetOccurrenceId === undefined || occurrenceTargetAvailable(negotiatedProtocolVersion)) {
       return false;
@@ -920,7 +906,7 @@ export function createLiveFleetSocketBridge(
     return !leaseControlsNegotiated || (kind !== "yours" && kind !== "release-pending");
   };
   const effortKeysAvailable = (): boolean => {
-    return negotiatedProtocolVersion !== undefined && negotiatedProtocolVersion >= EFFORT_KEYS_PROTOCOL_VERSION_MIN;
+    return negotiatedProtocolVersion !== undefined;
   };
 
   // The operator's own input takes control in the same request, so it needs no hold here. Anything
@@ -1186,7 +1172,6 @@ export function createLiveFleetSocketBridge(
     if (!inputPermitted(key, epoch, takeover)) {
       return null;
     }
-    // A sidecar below 26 cannot refuse an answer into an unknown input state, so none is sent.
     if (!inputInferenceAvailable(negotiatedProtocolVersion)) {
       return null;
     }
@@ -1265,7 +1250,7 @@ export function createLiveFleetSocketBridge(
   const listSessions = (nodeId: string, kind: SessionListKind, workingDirectory: string): string | null => {
     const requestId = createClientRequestId("sessions");
     pastConversationsStore.begin(requestId, nodeId, kind, workingDirectory);
-    if (negotiatedProtocolVersion === undefined || negotiatedProtocolVersion < SESSION_LIST_PROTOCOL_VERSION_MIN) {
+    if (negotiatedProtocolVersion === undefined) {
       pastConversationsStore.markNotSent(requestId, "Update Cairn on the plane to see past conversations");
       return requestId;
     }
@@ -1348,9 +1333,7 @@ export function createLiveFleetSocketBridge(
     }
   };
 
-  const killTakeoverAvailable = (): boolean => authenticatedSocket
-    && negotiatedProtocolVersion !== undefined
-    && negotiatedProtocolVersion >= KILL_TAKEOVER_PROTOCOL_VERSION_MIN;
+  const killTakeoverAvailable = (): boolean => authenticatedSocket;
 
   const sendKill = (
     key: LeaseKey,
@@ -1442,7 +1425,7 @@ export function createLiveFleetSocketBridge(
   };
 
   const restartAvailable = (): boolean =>
-    negotiatedProtocolVersion !== undefined && negotiatedProtocolVersion >= RESTART_PROTOCOL_VERSION_MIN;
+    negotiatedProtocolVersion !== undefined;
 
   const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode): boolean => {
     if (!restartAvailable()) {
@@ -1977,11 +1960,11 @@ function advertisesCorpusInbox(message: AgentFeedStatusMessage): boolean {
 const OCCURRENCE_TARGET_REFUSAL = "Update the sidecar to send to this pane";
 
 function takeoverInputAvailable(negotiatedVersion: number | undefined): boolean {
-  return negotiatedVersion !== undefined && negotiatedVersion >= TAKEOVER_INPUT_PROTOCOL_VERSION_MIN;
+  return negotiatedVersion !== undefined;
 }
 
 function occurrenceTargetAvailable(negotiatedVersion: number | undefined): boolean {
-  return negotiatedVersion !== undefined && negotiatedVersion >= OCCURRENCE_TARGET_PROTOCOL_VERSION_MIN;
+  return negotiatedVersion !== undefined;
 }
 
 function targetOccurrenceField(targetOccurrenceId: string | undefined): { readonly occurrenceId?: string } {

@@ -27,8 +27,6 @@ export type InternalAgentState = "none" | "waiting" | "blocked" | "running";
 export type AttributedAgentStateMessage = Readonly<{
   nodeId: string;
   message: AgentStateMessage;
-  /** Beside a background frame only: the reading a sidecar sent before browser protocol 32. */
-  olderMessage?: AgentStateMessage;
 }>;
 
 export type AttributedAgentGoneMessage = Readonly<{

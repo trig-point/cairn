@@ -16,6 +16,7 @@ import {
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
 } from "../src/agent-identities.ts";
+import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { GitHubWorktreeRefusal, probeGitHubWorktree, writeGitRelayConfig } from "../src/github-lane-environment.ts";
@@ -358,6 +359,14 @@ function restoreTarget(cwd: string) {
 }
 
 const laneRepo = "trig-point/cairn";
+
+/** What the feed sends for the conversation when the resumed pane's terminal lists it. */
+async function sentRepository(path: string, sessionId: string): Promise<string | undefined> {
+  const agent = { terminal_id: "term-w1:p1", pane_id: "w1:p1", agent: "claude", agent_session: tupleOf("claude", sessionId) };
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [agent] } as never, await readAgentIdentities(path), "default");
+  assert.ok(stamped.event.event === "agent.list");
+  return stamped.event.agents[0]?.github_repo;
+}
 const posixLane = { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
 async function githubWorld(context: test.TestContext, kind: "claude" | "muse" = "claude", globalConfig = "") {
@@ -432,19 +441,27 @@ void test("a qualifying default fresh start records the repository across resume
   const [started] = await harness.records();
   assert.ok(started);
   assert.equal(started.githubRepo, laneRepo);
+  assert.equal(started.githubRepoVerified, true);
   assert.equal((await harness.include()).ok, true);
   assert.match(harness.daemon.shellInputs[0] ?? "", /GitHub relay on for trig-point\/cairn/u);
   const sessionId = started.tuple.value;
   for (const name of ["lane-resumed", "lane-resumed-twice", "permission-restart"]) {
     assert.equal((await harness.start({ name, resumeSessionId: sessionId })).outcome, "ok");
     assert.equal((await harness.records())[0]?.githubRepo, laneRepo);
+    assert.equal((await harness.records())[0]?.githubRepoVerified, true, name);
+    assert.equal(await sentRepository(harness.path, sessionId), laneRepo, name);
   }
   harness.daemon.cwd = harness.cwd;
   await harness.resume({ ...restoreTarget(harness.cwd), kind: "claude", sessionId, duringUpgrade: true,
     priorTerminalId: "term-w1:p1" }, 0);
   harness.daemon.listed = [];
+  // A record saved before the mark existed still has to hold the resume to its repository.
+  const store = JSON.parse(await readFile(harness.path, "utf8")) as { records: Record<string, { githubRepoVerified?: true }> };
+  for (const record of Object.values(store.records)) delete record.githubRepoVerified;
+  await writeFile(harness.path, JSON.stringify(store));
   const beforeRollback = await harness.records();
   assert.equal(beforeRollback[0]?.githubRepo, laneRepo);
+  assert.equal(beforeRollback[0]?.githubRepoVerified, undefined);
   const setupCount = harness.daemon.shellSetups;
   const outside = await harness.start({ resumeSessionId: sessionId, workingDirectory: harness.directory });
   assert.equal(outside.outcome, "refused");
@@ -612,6 +629,19 @@ void test("adoption and web restart skip GitHub setup in a polluted HTTPS checko
   }
   assert.deepEqual(notices, ["GitHub lane setup skipped", "GitHub lane setup skipped"]);
   assert.deepEqual(results, [customHook, ""].map(hook => `${native}/gh\n|${hook}|${native}:/usr/bin:/bin\n`));
+});
+
+void test("a resume that checks no repository sends none and keeps the saved one", async (context) => {
+  const harness = await world(context);
+  await recordAgentIdentity(harness.path, keptIdentity("claude", {
+    launchPaneId: "w1:p1", launchTerminalId: "term-w1:p1", githubRepo: laneRepo, githubRepoVerified: true,
+  }), []);
+  assert.equal(await sentRepository(harness.path, SESSION), laneRepo);
+  harness.receive(resumePayload("claude"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.equal((await harness.records())[0]?.githubRepo, laneRepo);
+  assert.equal(await sentRepository(harness.path, SESSION), undefined);
 });
 
 void test("an unreadable identity store keeps lane GitHub setup on resume", posixLane, async context => {

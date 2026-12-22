@@ -117,13 +117,8 @@ export {
   GEMINI_MANAGED_ATTEMPT_REQUIRED_CAUSE,
   type StartRefusalCause,
   projectConnectorAgentReport,
-  START_SETTLEMENT_PROTOCOL_VERSION,
-  START_READY_PROTOCOL_VERSION,
   managedStartForeground,
   CONNECTOR_PROTOCOL_VERSION_MIN,
-  PROFILE_SPAWN_PROTOCOL_VERSION,
-  CODEX_RESUME_PROTOCOL_VERSION,
-  PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION,
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsReviewSeatProtocol,
   type HelloBypass,
@@ -330,7 +325,7 @@ export {
 export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
-  REVIEW_HISTORY_PROTOCOL_VERSION, REVIEW_HISTORY_LARGE_REPLY_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
+  REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
   REVIEW_HISTORY_SERVE_OVERHEAD,
   reviewHistoryToolRoute, reviewHistoryOperationId, requiresJudgeWriter, parseReviewHistoryConnectorFrame, parseReviewHistorySidecarFrame,
   parseLocalReviewHistoryOperation, parseLocalReviewHistoryResult, localReviewHistoryResultLimit, parseReviewRequest,
@@ -350,6 +345,6 @@ export { SIGN_IN_PAIR_MAX_AGE_MS, type CurrentSignInPair, type SignInPairReply, 
 export { isSingleUseObservationId, singleUseObservationBase, singleUseObservationId } from "./fleet/observation-id.ts";
 export {
   KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_TEXT_BYTES, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, KNOWLEDGE_RESUBMIT,
-  knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
+  isQuizEvent, knowledgeReadInputSchema, knowledgeRecordInputSchema, type KnowledgeReadInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";

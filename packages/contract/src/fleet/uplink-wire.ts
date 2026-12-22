@@ -157,12 +157,6 @@ import type {
 // an older connector's parser rejects the frame, so none is sent below 33 (CAI-3915).
 // Version 34 adds host-unreachable read refusals; older members receive restarting with the host named.
 // Older fleet parsers reject unknown frame types, so profile delivery needs version 35.
-export const PROFILE_SPAWN_PROTOCOL_VERSION = 36;
-export const PROFILE_LAUNCH_AUTHORIZATION_PROTOCOL_VERSION = 37;
-export const CODEX_RESUME_PROTOCOL_VERSION = 38;
-export const START_SETTLEMENT_PROTOCOL_VERSION = 44;
-// Older strict parsers reject a ready settlement, so it is sent only at 47.
-export const START_READY_PROTOCOL_VERSION = 47;
 // Version 55 sends a managed lane's ticket on agent.start and reads it back on the fleet report.
 // Version 56 adds the claude-home-folder start refusal; older legs get launch-precondition-failed.
 // Version 57 adds the codex-version-mismatch start refusal; both ends speak only their own version, so it has no older form.
@@ -1673,6 +1667,7 @@ export type ConnectorHelloFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeQuiz?: true;
   reviewRoundWrite?: true;
   reviewRoundCheckpoint?: typeof REVIEW_ROUND_CHECKPOINT_VERSION;
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
@@ -1754,6 +1749,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
+  knowledgeQuiz?: true;
   directWriteReceipts?: true;
   startRefusalCause?: true;
   museRelay?: true;
@@ -3528,6 +3524,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.startRefusalCause === true ? { startRefusalCause: true as const } : {}),
     ...(record.museRelay === true ? { museRelay: true as const } : {}),
     ...(record.geminiRelay === true ? { geminiRelay: true as const } : {}),
@@ -4996,7 +4993,7 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeQuiz" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
@@ -5005,6 +5002,7 @@ function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloF
     ...(record.knowledgeRecord === true ? { knowledgeRecord: true as const } : {}),
     ...(record.knowledgeRead === true ? { knowledgeRead: true as const } : {}),
     ...(record.knowledgeTopicList === true ? { knowledgeTopicList: true as const } : {}),
+    ...(record.knowledgeQuiz === true ? { knowledgeQuiz: true as const } : {}),
     ...(record.corpusPublishApprovalAccess === true ? { corpusPublishApprovalAccess: true as const } : {}),
   };
 }

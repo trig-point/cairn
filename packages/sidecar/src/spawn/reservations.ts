@@ -276,6 +276,12 @@ export class LaneReservations {
     this.#policyUnavailable = false;
   }
 
+  /** When the attempt's lane went live, or was reserved before that. */
+  public startedAt(id: string): string | undefined {
+    for (const row of this.#rows.values()) if (row.id === id) return row.liveAt ?? row.createdAt;
+    return undefined;
+  }
+
   public readSavedAttempts(after: number) {
     return readLaneAttemptPage(this.database, after);
   }
