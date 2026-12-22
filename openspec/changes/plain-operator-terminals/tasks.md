@@ -35,7 +35,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
 - [ ] 3.2 The card of an Operator Ask shows its command and runs it with one click, and the CLI can post one
   Tests: the card shows a command in full with its spaces; a card for a changed ask offers no Run until it was read again; the prepared answer is sent only by the operator; the CLI refuses a host that dropped the command.
 - [ ] 3.3 Cairn Web opens a terminal from the Spawn form, lists it in the rail and closes it
-  Tests: the form sends machine, folder and label only; a machine without support says to update Cairn there; a retry after a lost reply uses the same ID; a closed terminal leaves the rail; a signed-out viewer gets no group; a rail row builds no agent route. Merges after 2.2.
+  Tests: the form sends machine, folder and label only; a machine without support says to update Cairn there; each press opens its own terminal; a closed terminal leaves the rail; a signed-out viewer gets no group; a rail row builds no agent route. Merges after 2.2.
 - [ ] 3.4 The connector runs one approved command in a plain terminal and tells its exit code and last output
   Tests: the typed line for each shell, quotes included; an unknown shell is refused and nothing is typed; a refused send is repeated and an unknown one is not; a marker counts only as a whole line; output is cut between the markers; a machine without the flag names the update.
 - [ ] 3.5 The sidecar runs an ask's command once after the operator's click, keeps the result and closes the terminal

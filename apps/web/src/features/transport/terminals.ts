@@ -8,13 +8,8 @@ const REPLY_WAIT_MS = 30_000;
 export function createTerminalTransport(send: (text: string) => boolean) {
   const listeners = new Set<() => void>();
   const pending = new Map<string, Readonly<{ settle: (problem: string | null) => void; unconfirmed: string }>>();
-  type Open = Readonly<{ id: string; answer: Promise<string | null>; end: (problem: string | null) => void }>;
+  type Open = Readonly<{ id: string; end: (problem: string | null) => void }>;
   const opens = new Map<string, Open>();
-  /** The last open not yet seen open; its ID goes with the same fields, so a retry opens no second terminal. */
-  let attempt: Readonly<{ id: string; fields: string }> | undefined;
-  const confirmed = (id: string): void => {
-    if (attempt?.id === id) attempt = undefined;
-  };
   let view: TerminalView;
   let connected = false;
   let listRequestId: string | undefined;
@@ -51,7 +46,6 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   const endListed = (rows: readonly Readonly<{ id: string; state: string }>[]): void => {
     for (const row of rows) {
       if (row.state !== "open") continue;
-      confirmed(row.id);
       for (const open of [...opens.values()]) if (open.id === row.id) open.end(null);
     }
   };
@@ -69,24 +63,20 @@ export function createTerminalTransport(send: (text: string) => boolean) {
     },
     view: () => view,
     open(fields) {
-      const key = JSON.stringify(fields);
-      if (attempt?.fields !== key) attempt = { id: crypto.randomUUID(), fields: key };
-      const { id } = attempt;
-      const running = [...opens.values()].find((open) => open.id === id);
-      if (running !== undefined) return running.answer;
+      const id = crypto.randomUUID();
       const requestId = createClientRequestId("terminal-open");
       if (!connected || !post({ type: "terminal.open", requestId, id, ...fields })) return Promise.resolve("Not sent");
       let end: Open["end"] = () => undefined;
       const answer = new Promise<string | null>((resolve) => {
         const timer = setTimeout(() => end(view?.terminals.some((row) => row.id === id && row.state === "pending") === true
-          ? "Terminal is still opening" : "Terminal open not confirmed"), REPLY_WAIT_MS);
+          ? "Terminal is still opening" : "Not confirmed. Check Terminals first."), REPLY_WAIT_MS);
         end = (problem) => {
           clearTimeout(timer);
           opens.delete(requestId);
           resolve(problem);
         };
       });
-      opens.set(requestId, { id, answer, end });
+      opens.set(requestId, { id, end });
       askForList();
       return answer;
     },
@@ -119,7 +109,6 @@ export function createTerminalTransport(send: (text: string) => boolean) {
         publish(message.code === "unauthorized" ? undefined : { terminals: view?.terminals ?? [], problem: message.message });
         return true;
       }
-      if (message.type === "terminal.opened" && message.terminal.state === "open") confirmed(message.terminal.id);
       const open = opens.get(message.requestId);
       if (open !== undefined) {
         answerOpen(open, message);

@@ -108,6 +108,9 @@ void test("an open sends the machine, the folder and the label only", async () =
   assert.deepEqual(sent.at(-1), { type: "terminal.open", requestId: lastId(), id: openId(), ...FIELDS, label: "build" });
   receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
   assert.equal(await opening, null);
+  const first = openId();
+  void client.open({ ...FIELDS, label: "build" });
+  assert.notEqual(openId(), first);
 });
 
 void test("a lost connection ends a close, and no open", async (context) => {
@@ -121,7 +124,7 @@ void test("a lost connection ends a close, and no open", async (context) => {
   assert.equal(ended, undefined);
   context.mock.timers.tick(30_000);
   await opening;
-  assert.equal(ended, "Terminal open not confirmed");
+  assert.equal(ended, "Not confirmed. Check Terminals first.");
 });
 
 const feed = (fields: Partial<MachineFeed>): MachineFeed => ({ machine: "mac", machineName: "m1", feed: "live", since: null, ...fields });
@@ -148,27 +151,6 @@ void test("an offline machine cannot be chosen", () => {
   const offline = renderForm(feed({ feed: "dropped", since: "2026-12-22T00:00:00.000Z" }));
   assert.match(offline, /<option[^>]*value="mac"[^>]*disabled=""/u);
   assert.ok(submitOff(offline));
-});
-
-void test("a retry uses the same ID, and other fields or a confirmed open a new one", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
-  const { sent, client, receive, lastId, openId } = connected();
-  const retried = async () => {
-    const opening = client.open(FIELDS);
-    context.mock.timers.tick(30_000);
-    await opening;
-    return openId();
-  };
-  const first = await retried();
-  assert.equal(await retried(), first);
-  const confirmed = client.open(FIELDS);
-  receive({ type: "terminal.opened", requestId: lastId(), terminal: { ...ROW, id: first } });
-  await confirmed;
-  const next = await retried();
-  assert.notEqual(next, first);
-  void client.open({ ...FIELDS, workingDirectory: "other" });
-  assert.notEqual(openId(), next);
-  assert.ok(sent.every((message) => !("label" in message)));
 });
 
 const renderGroup = (client: TerminalClient): string => renderToStaticMarkup(createElement(contextModule.TerminalProvider,
@@ -198,7 +180,6 @@ void test("a closed terminal leaves the rail", () => {
   list();
   assert.equal(renderGroup(client), "");
 });
-
 
 void test("a refused open and close answer with the sidecar's words", async () => {
   const { client, receive, lastId } = connected();
@@ -292,10 +273,6 @@ const showList = (page: Page, ...terminals: unknown[]) => page.evaluate(async (r
 const answer = (page: Page, message: Record<string, unknown>) => page.evaluate((reply) => window.terminalWire.receive(reply), message);
 const openRequests = (page: Page) => page.evaluate(() => window.terminalWire.sent.flatMap((message) =>
   message.type === "terminal.open" ? [{ id: message.id, requestId: message.requestId }] : []));
-async function viaMenu(page: Page, walk: string) {
-  await page.locator('[data-walk="app-menu"]').click();
-  await page.locator(`[data-walk="${walk}"]`).click();
-}
 
 void test("after a lost reply the form stays locked until the list shows the terminal open", async () => {
   const page = await mountSpawnPage();
@@ -320,17 +297,6 @@ void test("a late reply to an answered open writes nothing over the next one", a
   await submit.click();
   await answer(page, { type: "terminal.opened", requestId: first?.requestId, terminal: { ...ROW, id: first?.id } });
   assert.equal(await form.getByText("Terminal opened").count(), 0);
-  await page.close();
-});
-
-void test("leaving the page and coming back uses the same ID for the same fields", async () => {
-  const page = await mountSpawnPage();
-  await (await fillTerminalForm(page)).submit.click();
-  await viaMenu(page, "agents-nav");
-  await viaMenu(page, "spawn-nav");
-  await (await fillTerminalForm(page)).submit.click();
-  const ids = (await openRequests(page)).map((request) => request.id);
-  assert.equal(new Set(ids).size, 1);
   await page.close();
 });
 
