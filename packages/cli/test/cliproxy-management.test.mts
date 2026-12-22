@@ -283,6 +283,15 @@ void test("Gemini pool returns a stale If-Match conflict without retrying the wr
   assert.ok(values(requests[1]!.input, "header").includes(`If-Match: ${ETAG}`));
 });
 
+void test("Gemini pool keeps a key that became the last one since the caller looked", async () => {
+  const { manage, requests, engine } = fakeGateway("darwin");
+  const key = secret();
+  const models = [{ name: "gemini-helium" }];
+  engine.replies.push({ stdout: reply(200, JSON.stringify([storedEntry(key, models)]), ETAG) });
+  await assert.rejects(createCliproxyGeminiPool(manage).change({ action: "remove", fingerprint: fingerprint(key), keepLast: true }), /pool changed. Retry/u);
+  assert.deepEqual(requests.map(request => values(request.input, "request")[0]), ["GET"]);
+});
+
 void test("Gemini pool requires confirmation of a changed configuration after writing", async () => {
   const { manage, engine } = fakeGateway("darwin");
   const pool = createCliproxyGeminiPool(manage);

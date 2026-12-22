@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
-import { createCliproxyGeminiPool, validateCliproxyGeminiEntries } from "./cliproxy-gemini-pool.ts";
+import { createCliproxyGeminiPool, GEMINI_POOL_CHANGED, validateCliproxyGeminiEntries, type GeminiPoolChange } from "./cliproxy-gemini-pool.ts";
 import { CONFIG_PROBLEM, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline } from "@cairn/host-service/cliproxy-management";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
@@ -56,7 +56,7 @@ const SAFE_DIAGNOSTIC = /^(?:Invalid CLIProxyAPI management (?:credential|ETag|b
 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
-  return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, "Gemini key pool changed. Retry the operation."].includes(message)
+  return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED].includes(message)
     || SAFE_DIAGNOSTIC.test(message) ? message : fallback;
 }
 
@@ -64,11 +64,29 @@ export function retryCliproxyReadiness(error: unknown): boolean {
   return error instanceof Error && [CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, CONFIG_PROBLEM].includes(error.message);
 }
 
-export async function addGeminiLoginKey(pool: Awaited<ReturnType<typeof openInstalledGeminiPool>>, key: string): Promise<string> {
-  try { return await pool.change({ action: "add", key }); }
+type GeminiPool = Awaited<ReturnType<typeof openInstalledGeminiPool>>;
+
+export async function refreshGeminiModels(pool: GeminiPool, signal?: AbortSignal): Promise<void> {
+  try { await pool.refreshModels(signal); }
+  catch (error) {
+    if (!(error instanceof Error) || ![GEMINI_POOL_CHANGED, CLIPROXY_HELPER_FAILURE].includes(error.message)) throw error;
+    await pool.refreshModels(signal);
+  }
+}
+
+export async function addGeminiLoginKey(pool: GeminiPool, key: string): Promise<string> {
+  return changeGeminiKey(pool, { action: "add", key });
+}
+
+export async function changeGeminiKey(pool: GeminiPool, change: GeminiPoolChange): Promise<string> {
+  try { return await pool.change(change); }
   catch (error) {
     if (!(error instanceof Error) || error.message !== CLIPROXY_HELPER_FAILURE) throw error;
-    const fingerprint = machineSecretHash(key);
-    return (await pool.list()).includes(fingerprint) ? fingerprint : pool.change({ action: "add", key });
+    // The write's reply was lost, so the pool says whether it landed.
+    const keys = await pool.list();
+    const added = change.action === "remove" ? undefined : machineSecretHash(change.key);
+    const landed = (added === undefined || keys.includes(added)) && (change.action === "add" || !keys.includes(change.fingerprint));
+    if (!landed) return pool.change(change);
+    return change.action === "remove" ? change.fingerprint : machineSecretHash(change.key);
   }
 }

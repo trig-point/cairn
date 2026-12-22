@@ -541,7 +541,7 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
 async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
-  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, retryCliproxyReadiness } =
+  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness } =
     await import("./cliproxy-install.ts");
   const { assertCliproxyDebugSafe, cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   let lastRetry: unknown;
@@ -573,6 +573,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
       }
       readiness.throwIfAborted();
     }, true, signal);
+    await refreshGeminiModels(await openInstalledGeminiPool(adapter, record.modelGateway, signal, target.name), signal);
     return undefined;
   } catch (error) {
     if (error instanceof ConfigPublicationError) throw error;
@@ -1058,7 +1059,7 @@ async function retryGatewayLogin(inputs: ModelGatewayResourceInputs, name: strin
   return attempt < GATEWAY_LOGIN_ATTEMPTS && confirmLogin("Try again? [Y/n] ", inputs.loginPrompt, signal);
 }
 
-async function confirmLogin(question: string, prompt = terminalLoginPrompt, signal?: AbortSignal, defaultAnswer = true): Promise<boolean> {
+export async function confirmLogin(question: string, prompt = terminalLoginPrompt, signal?: AbortSignal, defaultAnswer = true): Promise<boolean> {
   while (true) {
     signal?.throwIfAborted();
     const answer = (await prompt(question, signal)).trim();

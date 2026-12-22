@@ -14,6 +14,8 @@ import type { DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
+import { isGatewayKeyFingerprint } from "@cairn/contract/fleet";
+import type { ReadStream } from "node:tty";
 import { readHiddenPassword } from "./herdr-signing/password.ts";
 
 export async function runModelGatewayLoginCommand(argumentsList: readonly string[], context: Readonly<{
@@ -26,6 +28,8 @@ export async function runModelGatewayLoginCommand(argumentsList: readonly string
   confirmTeamClaudeLogin?: () => Promise<boolean>;
   confirmCodexLogin?: () => Promise<boolean>;
   loginPrompt?: (question: string) => Promise<string>;
+  /** Where the hidden Gemini key prompt reads; stdin unless given. */
+  keyInput?: ReadStream;
   stdoutIsTerminal?: boolean;
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
@@ -44,9 +48,15 @@ export async function runModelGatewayLoginCommand(argumentsList: readonly string
 }
 
 async function retryModelGatewayLogin(argumentsList: readonly string[], context: Parameters<typeof runModelGatewayLoginCommand>[1]): Promise<number> {
-  const variant = gatewayLoginVariant(argumentsList);
+  const keyChange = geminiKeyCommand(argumentsList);
+  const variant = keyChange === undefined ? gatewayLoginVariant(argumentsList) : "gemini";
   if (variant === undefined) {
-    context.print("Usage: cairn model-gateway login [gemini]");
+    context.print(usage(argumentsList[0]));
+    return 2;
+  }
+  // Checked before anything echoes the arguments, in case a key was typed here.
+  if (keyChange !== undefined && !isGatewayKeyFingerprint(keyChange.fingerprint)) {
+    context.print("Invalid Gemini key fingerprint.");
     return 2;
   }
   const retryLine = `Retry: cairn model-gateway ${argumentsList.join(" ")}`;
@@ -69,6 +79,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
       context.print("Model gateway install record unavailable.");
       return 1;
     }
+    if (keyChange !== undefined) return await changeInstalledGeminiKey(keyChange, record.modelGateway, context, progress);
     if (variant === "gemini") return await loginGemini(record.modelGateway, context, progress);
     if (record.member !== undefined) {
       context.print(`Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
@@ -97,13 +108,13 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(retryLine);
     return 1;
   } catch (error) {
-    return await reportLoginFailure(variant, error, context.print, retryLine, context.propagatePublicationFailure === true);
+    return await reportLoginFailure(keyChange === undefined ? variant : "gemini-key", error, context.print, retryLine, context.propagatePublicationFailure === true);
   } finally {
     attempt.lock.release();
   }
 }
 
-async function reportLoginFailure(variant: "default" | "gemini", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
+async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
   if (propagate && error instanceof ConfigPublicationError) throw error;
   if (error instanceof MemberHandoffPending) { print(error.message); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.
@@ -113,10 +124,10 @@ async function reportLoginFailure(variant: "default" | "gemini", error: unknown,
   return 1;
 }
 
-async function loginFailure(variant: "default" | "gemini", error: unknown): Promise<string> {
+async function loginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown): Promise<string> {
   if (variant === "default") return "Model gateway login incomplete.";
   const { cliproxyDiagnostic } = await import("./cliproxy-install.ts");
-  return cliproxyDiagnostic(error, "Gemini gateway login incomplete.");
+  return cliproxyDiagnostic(error, variant === "gemini" ? "Gemini gateway login incomplete." : "Gemini key change incomplete.");
 }
 
 function gatewayLoginVariant(args: readonly string[]): "default" | "gemini" | undefined {
@@ -125,22 +136,74 @@ function gatewayLoginVariant(args: readonly string[]): "default" | "gemini" | un
   return args.length === 2 && args[1] === "gemini" ? "gemini" : undefined;
 }
 
-async function loginGemini(record: Awaited<ReturnType<typeof readInstallRecord>>["modelGateway"],
+type GeminiKeyCommand = Readonly<{ action: "remove"; fingerprint: string; yes: boolean } | { action: "replace"; fingerprint: string }>;
+
+function geminiKeyCommand(args: readonly string[]): GeminiKeyCommand | undefined {
+  const [action, balancer, fingerprint, ...flags] = args;
+  if (balancer !== "gemini" || fingerprint === undefined) return undefined;
+  if (action === "replace" && flags.length === 0) return { action, fingerprint };
+  if (action !== "remove" || flags.length > 1 || (flags.length === 1 && flags[0] !== "--yes")) return undefined;
+  return { action, fingerprint, yes: flags.length === 1 };
+}
+
+function usage(action: string | undefined): string {
+  if (action === "remove") return "Usage: cairn model-gateway remove gemini <fingerprint> [--yes]";
+  if (action === "replace") return "Usage: cairn model-gateway replace gemini <fingerprint>";
+  return "Usage: cairn model-gateway login [gemini]";
+}
+
+async function changeInstalledGeminiKey(command: GeminiKeyCommand, record: Parameters<typeof loginGemini>[0],
   context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>): Promise<number> {
-  if (!record?.balancers?.includes("gemini")) {
-    context.print("Gemini gateway is not installed.");
+  const pool = await openGeminiPool(record, context, progress);
+  if (pool === undefined) return 1;
+  const keys = await installWait({ progress }, "reading Gemini keys", admissionClock, () => pool.list(context.signal));
+  if (!keys.includes(command.fingerprint)) throw new Error("Gemini key fingerprint was not found.");
+  const { changeGeminiKey } = await import("./cliproxy-install.ts");
+  if (command.action === "replace") {
+    const fingerprint = await withHiddenGeminiKey(context, key => installWait({ progress }, "replacing Gemini API key", admissionClock,
+      () => changeGeminiKey(pool, { action: "rotate", fingerprint: command.fingerprint, key })));
+    context.print(`Gemini key replaced: ${fingerprint}`);
+    return 0;
+  }
+  const last = keys.length === 1;
+  const { confirmLogin } = await import("./model-gateway-install.ts");
+  if (last && !command.yes && !await confirmLogin("Remove the last Gemini key? Gemini then stops for every machine. [y/N] ",
+    context.loginPrompt, context.signal, false)) {
+    context.print("Key kept: removing it stops Gemini for every machine (--yes).");
     return 1;
   }
-  const { addGeminiLoginKey, openInstalledGeminiPool } = await import("./cliproxy-install.ts");
-  const pool = await installWait({ progress }, "checking CLIProxyAPI", admissionClock,
-    () => openInstalledGeminiPool(context.adapter, record, context.signal));
-  const bytes = await readHiddenPassword(process.stdin, text => { process.stderr.write(text); }, undefined,
-    { prompt: "Gemini API key: ", ...(context.signal === undefined ? {} : { signal: context.signal }), ceilingMs: null, validateInput: false });
-  try {
-    const fingerprint = await installWait({ progress }, "saving Gemini API key", admissionClock, () => addGeminiLoginKey(pool, bytes.toString("utf8")));
-    context.print(`Gemini key saved: ${fingerprint}`);
-    return 0;
-  } finally {
-    bytes.fill(0);
+  await installWait({ progress }, "removing Gemini API key", admissionClock,
+    () => changeGeminiKey(pool, { action: "remove", fingerprint: command.fingerprint, keepLast: !last }));
+  context.print(`Gemini key removed: ${command.fingerprint}`);
+  return 0;
+}
+
+async function openGeminiPool(record: Parameters<typeof loginGemini>[0],
+  context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>) {
+  if (!record?.balancers?.includes("gemini")) {
+    context.print("Gemini gateway is not installed.");
+    return undefined;
   }
+  const { openInstalledGeminiPool } = await import("./cliproxy-install.ts");
+  return installWait({ progress }, "checking CLIProxyAPI", admissionClock,
+    () => openInstalledGeminiPool(context.adapter, record, context.signal));
+}
+
+async function withHiddenGeminiKey(context: Parameters<typeof runModelGatewayLoginCommand>[1],
+  use: (key: string) => Promise<string>): Promise<string> {
+  const bytes = await readHiddenPassword(context.keyInput ?? process.stdin, text => { process.stderr.write(text); }, undefined,
+    { prompt: "Gemini API key: ", ...(context.signal === undefined ? {} : { signal: context.signal }), ceilingMs: null, validateInput: false });
+  try { return await use(bytes.toString("utf8")); }
+  finally { bytes.fill(0); }
+}
+
+async function loginGemini(record: Awaited<ReturnType<typeof readInstallRecord>>["modelGateway"],
+  context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>): Promise<number> {
+  const pool = await openGeminiPool(record, context, progress);
+  if (pool === undefined) return 1;
+  const { addGeminiLoginKey } = await import("./cliproxy-install.ts");
+  const fingerprint = await withHiddenGeminiKey(context,
+    key => installWait({ progress }, "saving Gemini API key", admissionClock, () => addGeminiLoginKey(pool, key)));
+  context.print(`Gemini key saved: ${fingerprint}`);
+  return 0;
 }
