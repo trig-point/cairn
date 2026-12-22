@@ -6,6 +6,7 @@ import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./pro
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRepositoryLayoutHandler, createRepositoryMapHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
 import { createRepositoryListHandler, type RepositoryRecordRead } from "./architecture-repositories.ts";
+import { createCommitHandler, type CommitRoute } from "./github-commit-lookup.ts";
 import { createPullRequestHandler, type PullRequestRoute } from "./github-pull-request-lookup.ts";
 import { createLinearTicketHandler, type TicketRoute } from "./linear-ticket-lookup.ts";
 import { createRecentLanesHandler } from "./recent-lanes.ts";
@@ -137,6 +138,7 @@ export type StartSidecarOptions = Readonly<{
   saveRepositoryLayout?: RepositoryLayoutSave | undefined;
   linearTickets?: TicketRoute | undefined;
   githubPullRequests?: PullRequestRoute | undefined;
+  githubCommits?: CommitRoute | undefined;
   authenticateSetupHost?: (secret: string) => (() => boolean) | undefined;
   onConnection?: (connection: SidecarConnection) => void | Promise<void>;
   readFleetOccupancy?: () => FleetOccupancyReport;
@@ -184,6 +186,8 @@ export async function startSidecar(
     : createLinearTicketHandler(validatedConfig, options.linearTickets, accessVerifier);
   const pullRequests = options.githubPullRequests === undefined ? undefined
     : createPullRequestHandler(validatedConfig, options.githubPullRequests, accessVerifier);
+  const commits = options.githubCommits === undefined ? undefined
+    : createCommitHandler(validatedConfig, options.githubCommits, accessVerifier);
   const operatorEmailMissing = validatedConfig.access !== undefined && validatedConfig.access.operatorEmail === undefined;
   const configuredWeb = resolveWebBuildDirectory(validatedConfig.webBuildDirectory);
   // A web build named through releases\current is served from this sidecar's own release.
@@ -243,6 +247,7 @@ export async function startSidecar(
     if (repositoryLayout?.(request, response) === true) return;
     if (linearTickets?.(request, response) === true) return;
     if (pullRequests?.(request, response) === true) return;
+    if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { accessEnabled: accessVerifier !== undefined, operatorEmailMissing }, staticWeb, {
