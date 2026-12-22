@@ -6,13 +6,14 @@ import {
 	type IdentityState, type KnowledgeLogs, type ResolutionCandidate, type TopicId,
 } from "@cairn/knowledge-model";
 
+import {shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
-import {ReadError} from "./errors.ts";
+import {CorpusReadRefusedError, ReadError} from "./errors.ts";
 import {assertKnowledgeDirectory, KNOWLEDGE_DIRECTORY, knowledgeFailure, knowledgeStores} from "./knowledge-record.ts";
 import {redactSecrets} from "./redact.ts";
 import {auditLog} from "./stage.ts";
 
-// The wait blocks the server's event loop, so it stays far below the writers' own.
+// The wait blocks the server's event loop, so it stays far below the writers' wait.
 const LOCK_WAIT_MS = 1_000;
 
 export const knowledgeReadConfig = {
@@ -117,14 +118,26 @@ async function isMissing(path: string): Promise<boolean> {
 	});
 }
 
+function auditCause(error: unknown): void {
+	const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+	auditLog({
+		ts: new Date().toISOString(), tool: "knowledge_read", source: "self-report", requested: `${KNOWLEDGE_DIRECTORY}/`, resolved: null,
+		sha256: null, outcome: "knowledge-log-read-failed", error: redactSecrets(detail).text,
+	});
+}
+
 function readFailure(error: unknown) {
-	if (error instanceof CorpusWriteLockError) {
-		return error.code === "BUSY"
-			? knowledgeFailure("knowledge-reader-busy", "The knowledge log is being written. Read again.")
-			: knowledgeFailure("knowledge-reader-unavailable", "The corpus write lock is unavailable. Nothing was read.");
+	if (error instanceof CorpusWriteLockError && error.code === "BUSY") {
+		return knowledgeFailure("knowledge-reader-busy", "The knowledge log is being written. Read again.");
 	}
 	if (error instanceof ReadError) {
-		return knowledgeFailure("knowledge-read-refused", "Knowledge reads require the authorized corpus host. Nothing was read.");
+		const reason = error instanceof CorpusReadRefusedError ? error.reason : error.code;
+		return knowledgeFailure("knowledge-read-refused",
+			`Corpus host ${shortHostname()} refused the knowledge read (${reason.toLowerCase().replaceAll("_", "-")}). Nothing was read.`);
+	}
+	auditCause(error);
+	if (error instanceof CorpusWriteLockError) {
+		return knowledgeFailure("knowledge-reader-unavailable", "The corpus write lock is unavailable. Nothing was read.");
 	}
 	const corrupt = (error as {code?: unknown} | null)?.code === "knowledge-log-corrupt";
 	return corrupt ? knowledgeFailure("knowledge-log-corrupt", "The knowledge log is damaged. Nothing was read.")

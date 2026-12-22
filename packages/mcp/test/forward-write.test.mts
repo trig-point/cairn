@@ -398,8 +398,9 @@ void test("the direct receipt flag falls back only after a known pre-dispatch le
 });
 
 void test("an older connector on this machine turns a knowledge read into an upgrade status", async () => {
-	const request: CorpusReadLocalRequest = {relay: 1, type: "connector.corpus.read", requestId: "knowledge", canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {}};
-	// The reply main's connector listener sends for a tool name it does not know.
+	const request: CorpusReadLocalRequest = {relay: 1,
+		type: "connector.corpus.read", requestId: "knowledge", canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {}};
+	// The reply main's connector listener sends for an unknown tool name.
 	const older = {relay: 1, sent: false, result: {outcome: "error", code: "validation-failed",
 		message: "Uplink corpus read frame field tool is not one of aidb_backlinks, aidb_conventions. Nothing was sent."}};
 	const socket = new Socket();

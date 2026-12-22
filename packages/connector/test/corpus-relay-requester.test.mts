@@ -99,7 +99,8 @@ void test("a missing member or sidecar capability refuses before the connector s
 void test("a missing member or sidecar capability refuses a knowledge read before it is sent", async () => {
   for (const upgrade of ["this machine's connector", "the sidecar"]) {
     const {requester, link} = rig({upgrade});
-    const result = await requester.relayRead({relay: 1, type: "connector.corpus.read", requestId: "local-read",
+    const result = await requester.relayRead({relay: 1,
+      type: "connector.corpus.read", requestId: "local-read",
       canonicalNodeId: "canonical-node", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
     assert.deepEqual(result.result, {outcome: "refused", refusal: "knowledge-read-upgrade-required",
       message: `Upgrade ${upgrade} to read knowledge. Nothing was sent.`});

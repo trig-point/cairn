@@ -28,7 +28,7 @@ afterEach(async () => {
 
 async function read(input: KnowledgeReadInput) {
 	const result = await knowledgeReadHandler(() => Promise.resolve(scratch))(input);
-	const text = result.content[0]!.text;
+	const text = result.content[0].text;
 	return "isError" in result ? {error: result.structuredContent.code} : JSON.parse(text) as Record<string, unknown>;
 }
 
@@ -151,4 +151,19 @@ it("names a host root refusal without repeating its details", async () => {
 	const result = await refused({topic: {name: "Raft"}});
 	expect(result).toMatchObject({isError: true, structuredContent: {code: "knowledge-read-refused"}});
 	expect(JSON.stringify(result)).not.toContain("private-value");
+});
+
+it("gives a damaged log and a refused root their own codes and records the cause", async () => {
+	await mkdir(directory);
+	await writeFile(join(directory, "identity.jsonl"), "{torn");
+	const lines: string[] = [];
+	vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {lines.push(String(chunk)); return true;});
+	const damaged = await knowledgeReadHandler(() => Promise.resolve(scratch))({topic: {name: "Raft"}});
+	const refused = await knowledgeReadHandler(() => Promise.reject(new CorpusReadRefusedError("AUTHORING_ROOT_INVALID")))({topic: {name: "Raft"}});
+	vi.restoreAllMocks();
+	expect(damaged).toMatchObject({structuredContent: {code: "knowledge-log-corrupt"}});
+	expect(refused).toMatchObject({structuredContent: {code: "knowledge-read-refused"}});
+	expect(JSON.stringify(refused)).toContain("(authoring-root-invalid)");
+	const audit = lines.find((line) => line.includes("knowledge-log-read-failed"));
+	expect(audit).toContain("IdentityStoreCorruptionError");
 });

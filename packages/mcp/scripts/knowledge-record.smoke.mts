@@ -39,7 +39,7 @@ async function assertReadsBack(client: Awaited<ReturnType<typeof connectBundle>>
 	const read = await client.callTool({name: "knowledge_read", arguments: {topic}});
 	assert.notEqual(read.isError, true, JSON.stringify(read));
 	const [block] = read.content as {text: string}[];
-	const estimate = JSON.parse(block!.text) as Record<string, unknown>;
+	const estimate = JSON.parse(block.text) as Record<string, unknown>;
 	assert.partialDeepStrictEqual(estimate, {status: "measured", level: "fluent", subject: {kind: "topic", topicId},
 		evidence: [{evidence: query}]});
 	return estimate;

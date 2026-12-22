@@ -130,7 +130,8 @@ void test("a knowledge read leaves only for a sidecar that acknowledged it", asy
       assert.partialDeepStrictEqual(parseConnectorFrame(socket.sent[0] ?? ""), {type: "connector.hello", knowledgeRead: true});
       socket.receive(serializeFrame({type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
         nodeId: CREDENTIAL.nodeId, fence: 0, ...(acknowledged ? {knowledgeRead: true as const} : {})}));
-      const pending = connector.relayCorpusRead({relay: 1, type: "connector.corpus.read", requestId: "read-knowledge",
+      const pending = connector.relayCorpusRead({relay: 1,
+        type: "connector.corpus.read", requestId: "read-knowledge",
         canonicalNodeId: "canonical", tool: "knowledge_read", arguments: {topic: {name: "Consensus"}}});
       if (acknowledged) {
         assert.ok(await waitUntil(() => sentReads().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), "the knowledge read was not sent");
