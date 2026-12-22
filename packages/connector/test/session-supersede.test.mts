@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { FleetConnector } from "../src/index.ts";
 import {
@@ -10,7 +11,8 @@ import {
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket, type FakeSocket } from "./support/fake-socket.mts";
 import { HerdrDaemonResponseError } from "@cairn/herdr-client";
-import daemonFrames from "./fixtures/agent-forget-daemon-frames.json" with { type: "json" };
+
+const daemonFrames: unknown = JSON.parse(readFileSync(new URL("./fixtures/agent-forget-daemon-frames.json", import.meta.url), "utf8"));
 
 const CREDENTIAL: MachineCredential = { nodeId: "node-a", secret: "node-a-secret-value-here" };
 const OBSERVATION_ID = "observation-1";
