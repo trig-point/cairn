@@ -1,5 +1,5 @@
 import {
-  Background, Controls, Handle, Panel, Position, ReactFlow, type Edge, type FitViewOptions, type Node, type NodeProps, type ReactFlowInstance,
+  Background, BaseEdge, Controls, Handle, Panel, Position, ReactFlow, type Edge, type EdgeProps, type FitViewOptions, type Node, type NodeProps, type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef } from "react";
@@ -11,11 +11,12 @@ import { DiagramStatus } from "./status.tsx";
 
 /** A ready state carries the graph and preset its positions were computed for, so newer props wait for their own layout. */
 export type LayoutState =
-  | { readonly status: "ready"; readonly positions: ReadonlyMap<string, Point>; readonly nodes: readonly DiagramNode[]; readonly edges: readonly DiagramEdge[]; readonly preset: DiagramPreset }
+  | { readonly status: "ready"; readonly positions: ReadonlyMap<string, Point>; readonly routes?: ReadonlyMap<string, readonly Point[]>; readonly nodes: readonly DiagramNode[]; readonly edges: readonly DiagramEdge[]; readonly preset: DiagramPreset }
   | Extract<LayoutOutcome, { status: "failed" }>
   | { readonly status: "pending" };
 
 type CardNode = Node<{ node: DiagramNode }, "card">;
+type RoutedEdge = Edge<{ points: readonly Point[] }, "routed">;
 
 // Context, not node data: a new callback must not rebuild the nodes.
 const CardAction = createContext<((id: string) => void) | undefined>(undefined);
@@ -50,6 +51,13 @@ const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<Card
   );
 });
 const nodeTypes = { card: DiagramCard };
+
+/** Draws the layout's own route, which goes around the cards, rather than a curve between the handles. */
+function RoutedLine({ data }: EdgeProps<RoutedEdge>) {
+  const path = data?.points.map((point, index) => `${index === 0 ? "M" : "L"}${String(point.x)},${String(point.y)}`).join(" ") ?? "";
+  return <BaseEdge path={path} />;
+}
+const edgeTypes = { routed: RoutedLine };
 // React Flow reads this key when keyboard moves are on. Enter opens a card on one page and selects it on another.
 const ariaLabels = { "node.a11yDescription.keyboardDisabled": "Enter chooses the card. Escape returns to the diagram." };
 
@@ -72,7 +80,7 @@ export function diagramKeyHandler(onOpen: (id: string) => void, focusCanvas: () 
   };
 }
 
-function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], positions: ReadonlyMap<string, Point>, preset: DiagramPreset) {
+function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
   const middle = preset.nodeHeight / 2;
   const flowNodes = nodes.flatMap((node): CardNode[] => {
     const position = positions.get(node.id);
@@ -86,16 +94,21 @@ function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], pos
       ],
     }];
   });
-  const flowEdges = edges.map((edge): Edge => ({
-    id: edge.id, source: edge.source, target: edge.target, focusable: false,
-    ...(edge.critical === true ? { className: "diagram-edge-critical", zIndex: 1 } : {}),
-  }));
+  const flowEdges = edges.map((edge): Edge => {
+    const points = routes?.get(edge.id);
+    const classes = [edge.critical === true ? "diagram-edge-critical" : "", points === undefined ? "diagram-edge-direct" : ""].filter(Boolean).join(" ");
+    return {
+      id: edge.id, source: edge.source, target: edge.target, focusable: false, className: classes,
+      ...(points === undefined ? {} : { type: "routed", data: { points } }),
+      ...(edge.critical === true ? { zIndex: 1 } : {}),
+    };
+  });
   return { flowNodes, flowEdges };
 }
 
-function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, positions }: DiagramProps & { readonly positions: ReadonlyMap<string, Point> }) {
+function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
   const canvas = useRef<HTMLDivElement>(null);
-  const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, preset), [nodes, edges, positions, preset]);
+  const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, routes, preset), [nodes, edges, positions, routes, preset]);
   const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
   // React Flow applies this once the pane has a size; a focused node is framed alone at the preset's reading zoom.
   const fit = useMemo((): FitViewOptions<CardNode> => (focusId !== undefined && positions.has(focusId)
@@ -125,7 +138,7 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, r
     <div ref={canvas} tabIndex={-1} role="group" aria-label={label} className="diagram" onKeyDown={(event) => { onKey({ key: event.key, target: event.target as Element, preventDefault: () => { event.preventDefault(); } }); }}>
       <CardAction.Provider value={onAction}>
         <ReactFlow
-          nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} minZoom={preset.minZoom} maxZoom={preset.maxZoom} fitView fitViewOptions={fit}
+          nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} minZoom={preset.minZoom} maxZoom={preset.maxZoom} fitView fitViewOptions={fit}
           onInit={(instance) => { flow.current = instance; if (refit === true) fitAgain(); }}
           onNodeClick={(_event, node) => { onOpen(node.id); }}
           ariaLabelConfig={ariaLabels}
@@ -144,5 +157,5 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, r
 export function DiagramView({ state, onRetry, ...props }: DiagramProps & { readonly state: LayoutState; readonly onRetry: () => void }) {
   if (state.status === "pending") return <DiagramStatus />;
   if (state.status === "failed") return <DiagramStatus failure={{ reason: state.reason, onRetry }} />;
-  return <DiagramFlow {...props} nodes={state.nodes} edges={state.edges} preset={state.preset} positions={state.positions} />;
+  return <DiagramFlow {...props} nodes={state.nodes} edges={state.edges} preset={state.preset} positions={state.positions} routes={state.routes} />;
 }
