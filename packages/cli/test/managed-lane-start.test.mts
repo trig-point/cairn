@@ -118,6 +118,35 @@ void test("managed grouping names a searched machine the plane does not hold as 
   }
 });
 
+void test("managed grouping waits for a searched machine's agent list unless an earlier machine already holds the name", async () => {
+  const credential = { nodeId: "host", secret: "grouping-test-secret" };
+  const { uplink } = configSchema.parse(buildInstallConfig({ role: "member", nodeId: credential.nodeId,
+    uplinkUrl: "ws://127.0.0.1:1234/connector", environment: process.env })).connector!;
+  const row = { type: "agent.state", state: "waiting", questionId: null, parentAgentId: null, sessionId: "session" } as const;
+  const onHost = { ...row, nodeId: "host", name: "crew-orch", occurrenceId: "host-occurrence", paneId: "host-pane", agentId: "host-terminal" };
+  const onTarget = { ...onHost, nodeId: "target", occurrenceId: "target-occurrence", paneId: "target-pane", agentId: "target-terminal" };
+  const status = (nodeId: string, rosterComplete?: boolean) => ({ type: "agent.feed.status", nodeId, status: "feed-available",
+    ...(rosterComplete === undefined ? {} : { rosterComplete }) } as const);
+  const retry = "refused: host feed unavailable; retry";
+  const cases = [
+    { label: "host list pending, namesake later", statuses: [status("host", false), status("target", true)], agents: [onTarget], expected: retry },
+    { label: "host list arrived", statuses: [status("host", false), status("host", true), status("target", true)], agents: [onTarget], expected: "grouped under target" },
+    { label: "no flag", statuses: [status("host"), status("target")], agents: [onTarget], expected: "grouped under target" },
+    // A real state: the sidecar publishes a machine's rows before the status that turns its flag true.
+    { label: "holder with a pending list", statuses: [status("host", false), status("target", true)], agents: [onHost, onTarget], expected: "grouped under host" },
+    { label: "every list arrived", statuses: [status("host", true), status("target", true)], agents: [onTarget, onHost], expected: "grouped under host" },
+  ];
+  for (const { label, statuses, agents, expected } of cases) {
+    const plane = await startFakePlane({ statuses, agents, path: LANE_UPLINK_PATH, protocols: machineSubprotocols(credential.secret) });
+    try {
+      const outcome = await observeManagedGrouping({ ...uplink, url: plane.endpoint.url }, credential, { name: onHost.name }, "target", undefined)
+        .then(grouping => { grouping.close(); return `grouped under ${grouping.namedParentNode}`; },
+          (error: unknown) => error instanceof LaneParentFeedUnavailable ? `refused: ${error.message}` : String(error));
+      assert.equal(outcome, expected, label);
+    } finally { await plane.close(); }
+  }
+});
+
 void test("a ticketed lane name keeps the ticket number after the first dash for any prefix, and adds the key otherwise", () => {
   const readings = [["AB-12", "worker-12"], ["FIRE-12", "worker-12"], ["WAR-205", "worker"], [`ABCDEFGHIJK-${"1".repeat(20)}`, `w-${"1".repeat(20)}`]]
     .map(([ticket, name]) => ticketedManagedLaneName(ticket ?? "", name ?? ""));
