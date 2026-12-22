@@ -26,13 +26,11 @@ export type LevelLayout =
 
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
 
-export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
-
 /** Where a pointer's file is in the given repository at the commit its map was read from. */
 export const fileAtCommit = (repository: string, commit: string) => (path: string): string =>
   `${GITHUB_WEB_ORIGIN}/${repository}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
-export const fileOnMain = (path: string): string => `${GITHUB_MAIN}${path}`;
+export const fileOnMain = (path: string): string => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
 
 export const hasChildren = (model: ArchitectureModel, id: string): boolean => model.boxes.some((box) => box.parent === id);
 
