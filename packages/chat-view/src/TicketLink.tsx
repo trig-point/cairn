@@ -1,7 +1,7 @@
 import type { LinearTicket, LinearTicketRefusal } from "@cairn/contract";
 import { Ticket } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { createContext, useContext, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 
 import { CompactHoverBox, DetailedHoverBox, type HoverKind, type HoverView } from "./HoverBox.tsx";
 import { POPOVER_MOTION_CLASSES, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
@@ -93,7 +93,6 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
   const [lookup, setLookup] = useState<Lookup>({});
   const [compact, setCompact] = useState(false);
   const reading = useRef(false);
-  const pointerOn = useRef(false);
   const pressedWith = useRef<string | null>(null);
   const container = usePopoverContainer();
 
@@ -107,20 +106,9 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
       setLookup((before) => lookupAfter(answer, before));
     });
   };
-  const { open, trigger, content, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, enter, leave, contentProps } =
+  const { open, trigger, content, restoringFocus, show, scheduleOpen, cancelTimers, cancelPendingOpen, move, out, contentProps } =
     useHoverPopover<HTMLAnchorElement>({ clock: source.clock, onOpen: lookUp });
 
-  // A link that scrolls under a still mouse gets an enter event and no movement, so only movement counts.
-  const move = (event: PointerEvent): void => {
-    if (pointerOn.current || event.pointerType !== "mouse") return;
-    pointerOn.current = true;
-    setCompact(false);
-    enter(event);
-  };
-  const out = (event: PointerEvent): void => {
-    pointerOn.current = false;
-    leave(event);
-  };
   const click = (event: MouseEvent): void => {
     const pointerType = pressedWith.current;
     pressedWith.current = null;
@@ -155,7 +143,7 @@ export function TicketLink({ source, ticketKey, href, attributes, children }: Ti
           onKeyDown={() => { pressedWith.current = null; }}
           onPointerDown={(event) => { pressedWith.current = event.pointerType; }}
           onPointerLeave={out}
-          onPointerMove={move}
+          onPointerMove={(event) => { if (move(event)) setCompact(false); }}
           ref={trigger}
         >
           {children}

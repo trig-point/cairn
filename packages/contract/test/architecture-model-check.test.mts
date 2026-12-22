@@ -12,6 +12,7 @@ import {
   checkArchitectureModel,
   describeCheckedModel,
 } from "../src/architecture/model-check.ts";
+import { MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "../src/architecture/map-files.ts";
 
 const SERVER_PATH = "packages/sidecar/src/server.ts";
 const WEB_PATH = "apps/web/src/main.tsx";
@@ -574,4 +575,9 @@ void test("the other lists in a map are limited too", () => {
 void test("the listed pointer paths include the connections' own", () => {
   const model = variant((edited) => (connectionIn(edited, "web-server-to-registry").pointers = [{ path: "only/link.ts", symbol: "start(" }]));
   assert.ok(architecturePointerPaths(model).includes("only/link.ts"));
+});
+
+void test("the map's path and read limits are the ones written here", () => {
+  assert.equal(REPOSITORY_MAP_FILE, ".cairn/architecture.json");
+  assert.deepEqual(MAP_FILE_LIMITS, { mapBytes: 262_144, pointerFiles: 200, fileBytes: 512_000, totalBytes: 8_388_608 });
 });

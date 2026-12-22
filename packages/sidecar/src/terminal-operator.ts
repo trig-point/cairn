@@ -31,7 +31,7 @@ export const UNREADABLE: Failure = { code: "internal", message: "Terminal record
 /** A connection that has closed is no operator's, however long its sign-in still runs. */
 export const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
 
-const callerOf = (nodeId: string, context: RouterHandlerContext) =>
+export const callerOf = (nodeId: string, context: RouterHandlerContext) =>
   ({ sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 });
 
 /** The dispatcher adds the sentence that names an older connector. */
@@ -42,6 +42,13 @@ const wireRow = ({ id, nodeId, folder, label, openedAt, state, paneId, terminalI
   id, nodeId, folder, label, openedAt, state, ...(paneId === null ? {} : { paneId, terminalId }),
 });
 
+/** A write goes out only while the operator is live and the record still names this terminal. */
+export const recordedGrant = (record: Pick<TerminalRecord, "rows">,
+  { id, paneId, terminalId }: Readonly<{ id: string; paneId: string; terminalId: string }>, context: RouterHandlerContext) => () => {
+  const current = record.rows()?.find((row) => row.id === id);
+  return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
+};
+
 /** The browser's plain-terminal requests. Every one, and every pushed list, needs a live operator. */
 export function createTerminalOperator(options: TerminalOperatorOptions) {
   const { record, protection, authority, openDeadlineMs, nowMs = Date.now, monotonicNow = monotonicNowMs } = options;
@@ -49,12 +56,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
   const lists = new Map<RouterHandlerContext, () => void>();
   const find = (id: string) => record.rows()?.find((row) => row.id === id);
   const deadline = () => Deadline.after(openDeadlineMs, monotonicNow);
-  /** A write or close goes out only while the operator is live and the record still names this terminal. */
-  const operatorGrant = ({ id, paneId, terminalId }: Readonly<{ id: string; paneId: string; terminalId: string }>,
-    context: RouterHandlerContext) => () => {
-    const current = find(id);
-    return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
-  };
+  const operatorGrant = (row: Readonly<{ id: string; paneId: string; terminalId: string }>, context: RouterHandlerContext) =>
+    recordedGrant(record, row, context);
   const input = createTerminalInput({ record, protection, authority, find, live, operatorGrant,
     deadline: (nodeId) => Deadline.after(options.inputDeadlineMs(nodeId), monotonicNow),
     callerOf, notSentText, unreadable: UNREADABLE, signIn: SIGN_IN, fenceTimer: options.fenceTimer });

@@ -550,6 +550,7 @@ export type OperatorAskRequestMessage = {
     title: string;
     question: string;
     body: string;
+    pane?: string | undefined;
   } | {
     action: "get-answer";
     id: string;
@@ -600,6 +601,7 @@ export type OperatorAskResultMessage = {
         checkpoint: number;
       } | undefined;
       reviewAnswers?: Array<string> | undefined;
+      githubRepo?: string | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
       deliveryPane?: string | undefined;
@@ -642,6 +644,7 @@ export type OperatorAskResultMessage = {
       question: string;
       readAt: string | null;
       body: string;
+      githubRepo?: string | undefined;
     };
   } | {
     kind: "director";
@@ -848,25 +851,33 @@ export type PaneAttachMessage = {
 export type PaneResizeMessage = {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   sessionId: string;
 } | {
   type: "pane.resize";
   requestId: string;
-  nodeId: string;
-  paneId: string;
-  epoch: number;
   geometry: {
     width: number;
     height: number;
   };
+  nodeId: string;
+  paneId: string;
+  epoch: number;
   occurrenceId: string;
+} | {
+  type: "pane.resize";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  operatorTerminalId: string;
 };
 
 export type PaneDetachMessage = {
@@ -1957,8 +1968,6 @@ export type PaneResyncRequiredMessage = {
 export type PaneResizedMessage = {
   type: "pane.resized";
   requestId: string;
-  nodeId: string;
-  paneId: string;
   geometry: {
     width: number;
     height: number;
@@ -1969,6 +1978,22 @@ export type PaneResizedMessage = {
     height: number;
   } | undefined;
   confirmed?: "rows" | undefined;
+  nodeId: string;
+  paneId: string;
+} | {
+  type: "pane.resized";
+  requestId: string;
+  geometry: {
+    width: number;
+    height: number;
+  };
+  outcome?: "applied" | "reverted" | undefined;
+  requested?: {
+    width: number;
+    height: number;
+  } | undefined;
+  confirmed?: "rows" | undefined;
+  operatorTerminalId: string;
 };
 
 export type PaneDetachedMessage = {

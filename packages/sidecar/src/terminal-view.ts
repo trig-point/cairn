@@ -1,4 +1,4 @@
-import type { PaneAttachMessage, PaneDetachMessage, ServerMessage } from "@cairn/contract";
+import type { PaneAttachMessage, PaneDetachMessage, PaneResizeMessage, ServerMessage } from "@cairn/contract";
 import { MAX_PANE_RECENT_READ_LINES } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import {
@@ -7,25 +7,36 @@ import {
   PaneSourceFailedError,
   type PaneStreamMessage,
 } from "./attach/index.ts";
-import type { PaneSourceOpenResult, PaneSourceProvider } from "./attach/pane-sources.ts";
+import type { PaneSourceOpenResult, PaneSourceProvider, PaneSourceTarget } from "./attach/pane-sources.ts";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import { ObservationUnavailableError } from "./connector-uplink/server.ts";
+import { realInputTimer } from "./input/index.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { live, notSentText, SIGN_IN, UNREADABLE, type Failure } from "./terminal-operator.ts";
+import { callerOf, live, notSentText, recordedGrant, SIGN_IN, UNREADABLE, type Failure } from "./terminal-operator.ts";
 import type { TerminalRecord, TerminalRow } from "./terminal-record.ts";
 
 export type TerminalViewOptions = Readonly<{
   record: Pick<TerminalRecord, "rows">;
-  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
+  authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness" | "waitForCurrentFenceAcknowledgement">;
   paneSources: PaneSourceProvider;
   stream: Readonly<{ maxQueueBytes: number; stalledSendTimeoutMs: number; maxFrameRingBytes: number; rebaselineTimeoutMs: number }>;
   readDeadlineMs: number;
+  /** Agent input's deadline, the wait for the fence included. */
+  resizeDeadlineMs: (nodeId: string) => number;
+  fenceTimer?: FenceReadinessTimer | undefined;
+  /** Drops what agent pages asked this pane to be, so none of it is applied over the terminal's size. */
+  forgetSizes: (nodeId: string, paneId: string) => void;
+  /** Asks the machine what became of its terminals, one whose pane has moved included. */
+  reconcile: (nodeId: string) => void;
+  resizeStream: (target: PaneSourceTarget, geometry: Readonly<{ width: number; height: number }>) => void;
   diagnostics: (error: unknown) => void;
   monotonicNow?: MonotonicClock | undefined;
 }>;
 
 type TerminalAttach = Extract<PaneAttachMessage, { operatorTerminalId: string }>;
 type TerminalDetach = Extract<PaneDetachMessage, { operatorTerminalId: string }>;
+type TerminalResize = Extract<PaneResizeMessage, { operatorTerminalId: string }>;
 type OpenRow = Extract<TerminalRow, { state: "open" }>;
 type Stream = {
   readonly context: RouterHandlerContext;
@@ -44,7 +55,13 @@ const sourceReason = (cause: unknown): string | undefined => {
   return cause instanceof ObservationUnavailableError ? cause.message : undefined;
 };
 
-/** The operator's view of a plain terminal: its stream and scrollback, never leased or listed. */
+const targetOf = ({ id, nodeId, paneId, terminalId }: OpenRow): PaneSourceTarget =>
+  ({ nodeId, sessionId: `terminal:${id}`, paneId, expectedTerminalId: terminalId });
+
+const GONE: Failure = { code: "not-found", message: "Terminal is gone" };
+const NOT_CONNECTED: Failure = { code: "machine-not-connected", message: "Machine unavailable" };
+
+/** The operator's view of a plain terminal: its stream, size and scrollback, never leased or listed. */
 export function createTerminalView(options: TerminalViewOptions) {
   const { record, authority, paneSources, diagnostics, readDeadlineMs, monotonicNow = monotonicNowMs } = options;
   const streams = new Map<RouterHandlerContext, Map<string, Stream>>();
@@ -57,7 +74,7 @@ export function createTerminalView(options: TerminalViewOptions) {
     const rows = record.rows();
     if (rows === undefined) return UNREADABLE;
     const row = rows.find((candidate) => candidate.id === id);
-    if (row === undefined) return { code: "not-found", message: "Terminal is gone" };
+    if (row === undefined) return GONE;
     return row.state === "open" ? row : { code: "not-sent", message: "Terminal is still opening" };
   };
 
@@ -132,13 +149,10 @@ export function createTerminalView(options: TerminalViewOptions) {
     if (geometry !== undefined) return refuse(context, requestId, { code: "validation-failed", message: "A terminal attach takes no size" });
     const row = openRow(operatorTerminalId);
     if ("code" in row) return refuse(context, requestId, row);
-    const { nodeId, paneId, terminalId: expectedTerminalId } = row;
+    const { nodeId, paneId } = row;
     // A source kept for this target would only wait for the machine to come back.
-    if (authority.controlReadiness(nodeId).leg === undefined) {
-      return refuse(context, requestId, { code: "machine-not-connected", message: "Machine unavailable" });
-    }
-    const opened = paneSources.open(
-      { nodeId, sessionId: `terminal:${row.id}`, paneId, expectedTerminalId }, options.stream.maxFrameRingBytes);
+    if (authority.controlReadiness(nodeId).leg === undefined) return refuse(context, requestId, NOT_CONNECTED);
+    const opened = paneSources.open(targetOf(row), options.stream.maxFrameRingBytes);
     if (opened.kind === "not-implemented") return refuse(context, requestId, { code: "not-implemented", message: "Terminal streams unavailable" });
     if (opened.kind === "unavailable") return refuse(context, requestId, { code: "machine-not-connected", message: opened.reason });
     let own = streams.get(context);
@@ -161,12 +175,60 @@ export function createTerminalView(options: TerminalViewOptions) {
     context.send({ type: "pane.detached", requestId, operatorTerminalId });
   };
 
+  const applySize = async (row: OpenRow, geometry: TerminalResize["geometry"], requestId: string,
+    context: RouterHandlerContext, deadline: Deadline): Promise<ServerMessage | Failure> => {
+    const { id, nodeId, paneId, terminalId } = row;
+    const grant = recordedGrant(record, { id, paneId, terminalId }, context);
+    const outcome = authority.dispatch(nodeId, callerOf(nodeId, context),
+      "pane.resize", { paneId, columns: geometry.width, rows: geometry.height, expectedTerminalId: terminalId },
+      // A resize that never goes out leaves what an agent page stored.
+      { deadline, mutation: true, operatorGrant: grant, onSent: () => options.forgetSizes(nodeId, paneId) });
+    if (outcome.kind === "refused") {
+      if (outcome.reason !== "not-authorized") return NOT_CONNECTED;
+      return grant() ? { code: "not-sent", message: "Terminal resize not sent" } : GONE;
+    }
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok") {
+      if (settlement.outcome === "unknown") return { code: "delivery-unconfirmed", message: "Terminal resize not confirmed" };
+      if (settlement.outcome === "unsupported" || settlement.cause !== "reply") {
+        return { code: "internal", message: notSentText(settlement) };
+      }
+      const { reason } = settlement;
+      if (typeof reason !== "object" || reason === null || !("code" in reason) || reason.code !== "not-found") {
+        return { code: "internal", message: "Terminal resize failed" };
+      }
+      options.reconcile(nodeId);
+      return GONE;
+    }
+    // What the pane holds now, which after a revert is not what was asked for.
+    const { columns, rows, outcome: applied = "applied", requested, confirmed } = settlement.result;
+    options.resizeStream(targetOf(row), { width: columns, height: rows });
+    return { type: "pane.resized", requestId, operatorTerminalId: id, geometry: { width: columns, height: rows }, outcome: applied,
+      ...(requested === undefined ? {} : { requested: { width: requested.columns, height: requested.rows } }),
+      ...(confirmed === undefined ? {} : { confirmed }) };
+  };
+
+  const resize = async ({ requestId, operatorTerminalId, geometry }: TerminalResize, context: RouterHandlerContext): Promise<void> => {
+    if (!live(context)) return refuse(context, requestId, SIGN_IN);
+    const row = openRow(operatorTerminalId);
+    if ("code" in row) return refuse(context, requestId, row);
+    const deadline = Deadline.after(options.resizeDeadlineMs(row.nodeId), monotonicNow);
+    const result = await withCurrentFenceReadiness<Promise<ServerMessage | Failure>>({
+      authority, nodeId: row.nodeId, deadline, timer: options.fenceTimer ?? realInputTimer,
+      runReady: () => applySize(row, geometry, requestId, context, deadline),
+      onTimedOut: () => Promise.resolve(NOT_CONNECTED),
+      onWaitRejected: (error) => Promise.reject(new Error("Fence wait failed", { cause: error })),
+    });
+    if (!live(context)) return refuse(context, requestId, SIGN_IN);
+    if ("code" in result) return refuse(context, requestId, result);
+    context.send(result);
+  };
+
   const readRecent = async (requestId: string, id: string, context: RouterHandlerContext): Promise<ServerMessage | Failure> => {
     const row = openRow(id);
     if ("code" in row) return row;
     const { nodeId, paneId, terminalId: expectedTerminalId } = row;
-    const outcome = authority.dispatch(nodeId,
-      { sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 },
+    const outcome = authority.dispatch(nodeId, callerOf(nodeId, context),
       "pane.read", { paneId, source: "recent", lines: MAX_PANE_RECENT_READ_LINES, expectedTerminalId },
       { deadline: Deadline.after(readDeadlineMs, monotonicNow), mutation: false });
     if (outcome.kind === "refused") return { code: "machine-not-connected", message: "Machine unavailable" };
@@ -199,6 +261,7 @@ export function createTerminalView(options: TerminalViewOptions) {
   return {
     attach,
     detach,
+    resize,
     dispositions,
     disconnect: (context: RouterHandlerContext): void => {
       for (const stream of [...streams.get(context)?.values() ?? []]) release(stream);

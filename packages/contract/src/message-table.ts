@@ -159,6 +159,8 @@ const rulingOriginField = { kind: "object", fields: {
   machine: nonEmptyStringField, receivedAt: nonEmptyStringField,
 } } satisfies FieldDefinition;
 
+/** The posting agent's checked owner/repo when it posted. Absent when the host had none. */
+const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
@@ -1236,7 +1238,8 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
-        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField },
+        "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
+          pane: { ...askLabelField, optional: true } },
         "get-answer": { id: askIdField },
         "open-answer": { id: askIdField },
         "list-answers": { offset: { kind: "integer", min: 0 } },
@@ -1260,7 +1263,7 @@ export const wireMessageTable = {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
-            reviewAnswers: reviewAnswersField,
+            reviewAnswers: reviewAnswersField, githubRepo: postedRepositoryField,
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {
@@ -1274,7 +1277,7 @@ export const wireMessageTable = {
         },
         answer: {
           link: { ...nonEmptyStringField, nullable: true },
-          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField } },
+          answer: { kind: "object", fields: { ...answerSummaryFields, body: askTextField, githubRepo: postedRepositoryField } },
         },
         director: {
           designation: directorDesignationField,
@@ -1552,14 +1555,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resize" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
-      epoch: epochField,
       geometry: paneResizeGeometryField,
     },
     variants: [
-      { sessionId: requiredIdentifier },
-      { occurrenceId: occurrenceIdField },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, sessionId: requiredIdentifier },
+      { nodeId: nodeIdField, paneId: requiredIdentifier, epoch: epochField, occurrenceId: occurrenceIdField },
+      { operatorTerminalId: terminalIdField },
     ],
   },
   "pane.detach": {
@@ -2632,13 +2633,12 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "pane.resized" },
       requestId: requestIdField,
-      nodeId: nodeIdField,
-      paneId: requiredIdentifier,
       geometry: paneResizeGeometryField,
       outcome: { kind: "enum", values: ["applied", "reverted"], optional: true },
       requested: { ...paneResizeGeometryField, optional: true },
       confirmed: { kind: "enum", values: ["rows"], optional: true },
     },
+    variants: [{ nodeId: nodeIdField, paneId: requiredIdentifier }, { operatorTerminalId: terminalIdField }],
   },
   "pane.detached": {
     direction: "server-to-client",

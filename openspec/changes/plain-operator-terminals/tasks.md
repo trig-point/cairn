@@ -25,7 +25,7 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Landed in #226, merged as `5e55dd275`.
 - [x] 2.4 The operator can type and paste, and every key reaches the shell as the browser sent it
   Landed in #219, merged as `7bddb276a`.
-- [ ] 2.5 The operator can resize a terminal, and the last tab to resize wins
+- [x] 2.5 The operator can resize a terminal, and the last tab to resize wins
   Tests: two resizes in a row; a resize arrives while the identity check runs; a resize takes no lease; it clears a size that an agent page stored; a refresh and a reconnect keep the last size.
 
 ## 3. The page

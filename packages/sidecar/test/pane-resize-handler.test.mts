@@ -111,7 +111,7 @@ function world() {
       daemonGeneration: 1,
     });
   };
-  return { acknowledgeFence, actionLeg, diagnostics, dispatcher, handle, leases, replies, sentFrames,
+  return { acknowledgeFence, actionLeg, diagnostics, dispatcher, handle, leases, reconciler, replies, sentFrames,
     expire: () => { assert.ok(deadline, "the resize armed a deadline"); deadline(); } };
 }
 
@@ -215,4 +215,20 @@ void test("releasing the pane lease retries a refused resize on the same fence",
     `${RESIZE_LOG} connectorRequestId="${sentFrames[1]?.requestId}" outcome=timed-out reason="deadline"`,
   ]);
   dispatcher.closeAll("shutdown");
+});
+
+void test("a forgotten pane's stored size is not applied again when the feed reports another size", async () => {
+  const { acknowledgeFence, actionLeg, dispatcher, handle, leases, reconciler, sentFrames } = world();
+  const granted = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, HOLDER, "claim-1");
+  acknowledgeFence();
+  handle(resizeMessage(granted.type === "lease.granted" ? granted.epoch : 0), HOLDER);
+  await new Promise((resolve) => setImmediate(resolve));
+  dispatcher.replyReceived(actionLeg, { type: "connector.action.reply", requestId: sentFrames[0]!.requestId,
+    action: "pane.resize", outcome: "ok", result: { columns: 185, rows: 52 } });
+  await new Promise((resolve) => setImmediate(resolve));
+  reconciler.forgetPane(NODE_ID, "w1D:p1");
+  reconciler.observeFeed({ nodeId: NODE_ID, message: { type: "agent.state", paneId: "w1D:p1", occurrenceId: "occ-1",
+    nativeRows: 30, nativeColumns: 100 } as unknown as AgentStateMessage });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sentFrames.length, 1);
 });

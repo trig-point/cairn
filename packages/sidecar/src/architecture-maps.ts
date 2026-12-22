@@ -1,17 +1,12 @@
 import { architectureModelSchema, type RepositoryLayout, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
-import { architecturePointerPaths, checkArchitectureModel } from "@cairn/contract/architecture";
+import { architecturePointerPaths, checkArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 
-export const REPOSITORY_MAP_FILE = ".cairn/architecture.json";
+export { REPOSITORY_MAP_FILE };
 
-/** The most one repository's read may take. Cairn's own map is 61 KB over 89 files of 2.7 MB, the largest 347 KB. */
 export const MAP_READ_CAPS = {
-  /** One stored copy can hold no more than this either. */
-  mapBytes: 256 * 1024,
-  pointerFiles: 200,
-  fileBytes: 512 * 1024,
-  totalBytes: 8 * 1024 * 1024,
+  ...MAP_FILE_LIMITS,
   problems: 5,
   problemLength: 300,
 } as const;

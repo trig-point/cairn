@@ -985,3 +985,13 @@ void test("a terminal variant names its terminal and nothing about its pane or l
   assert.deepEqual(parseWireMessage({ ...output, operatorTerminalId: "one" }), { ...output, operatorTerminalId: "one" });
   assert.throws(() => parseWireMessage({ ...output, operatorTerminalId: "one", paneId: "p1" }));
 });
+
+void test("a terminal resize and its reply name the terminal and no pane or lease epoch", () => {
+  const resize = { type: "pane.resize", requestId: "r", operatorTerminalId: "one", geometry: { width: 90, height: 20 } };
+  assert.deepEqual(parseClientMessage(resize), resize);
+  for (const mixed of [{ paneId: "p1" }, { nodeId: "node-1" }, { epoch: 1 }]) {
+    assert.throws(() => parseClientMessage({ ...resize, ...mixed }), Object.keys(mixed)[0]);
+  }
+  const resized = { ...resize, type: "pane.resized" };
+  assert.deepEqual(parseWireMessage(resized), resized);
+});

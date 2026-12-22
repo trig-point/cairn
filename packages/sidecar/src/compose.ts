@@ -1539,6 +1539,15 @@ async function composeStartedSidecar(
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
   const terminalView = createTerminalView({ record: terminalRecord, authority: machineAuthority, paneSources,
+    resizeDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
+      uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
+    fenceTimer: options.fenceReadinessTimer,
+    forgetSizes: (nodeId, paneId) => {
+      paneSizing.forgetPane(nodeId, paneId);
+      if (nodeId === config.daemon.nodeId) localAppliedPaneGeometry?.forget(paneId);
+    },
+    resizeStream: (target, geometry) => { uplink?.resizeObservation(target, geometry); },
+    reconcile: (nodeId) => { void terminals.current?.reconcile(nodeId); },
     stream: { maxQueueBytes: config.attach.maxQueueBytes,
       stalledSendTimeoutMs: config.attach.stalledSendTimeoutMilliseconds,
       maxFrameRingBytes: config.attach.maxFrameRingBytes,
@@ -1945,7 +1954,7 @@ function composedPaneSizing(options: Readonly<{
   callDeadlineMs: number;
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
-}>): Readonly<{ resizeHandler: PaneResizeHandler; removeSubscriptions: () => void }> {
+}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
     options.uplink?.offeredCapabilitiesFor(nodeId) ?? [];
@@ -1971,6 +1980,7 @@ function composedPaneSizing(options: Readonly<{
   ];
   return {
     resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    forgetPane: (nodeId, paneId) => reconciler.forgetPane(nodeId, paneId),
     removeSubscriptions: () => {
       for (const remove of removers) {
         remove();

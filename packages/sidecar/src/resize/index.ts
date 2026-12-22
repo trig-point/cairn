@@ -1,7 +1,10 @@
-import type { PaneResizeMessage, ServerMessage } from "@cairn/contract";
+import type { PaneResizeMessage as AnyPaneResize, ServerMessage } from "@cairn/contract";
 import type { LeaseRegistry } from "../lease/index.ts";
 import type { PaneSizeReconciler } from "./reconciler.ts";
 import { leaseHolder, resolvePaneSizeTarget, viewerMayResize, type PaneSizeFeed } from "./target.ts";
+
+/** An agent pane's resize; a plain terminal's is the terminal view's. */
+type PaneResizeMessage = Extract<AnyPaneResize, { nodeId: string }>;
 
 export { PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./reconciler.ts";
 export type { PaneSizeFeed } from "./target.ts";

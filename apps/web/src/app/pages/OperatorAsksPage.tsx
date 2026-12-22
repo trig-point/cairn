@@ -108,7 +108,7 @@ function AskContent({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   const sending = ask.delivery === "sending" || director?.delivery === "sending";
   return <>
     <ReviewRoundDetails ask={ask} />
-    <OperatorText text={ask.body} />
+    <OperatorText text={ask.body} githubRepo={ask.githubRepo} />
     <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
     {ask.status === "answered" && <p role="status">
       {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
@@ -281,7 +281,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : detail.isError ? <p role="alert">{detail.error.message}</p>
       : ask === undefined ? <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
-        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} /></> : <AskContent ask={ask} />}
+        {ask.status === "open" ? <><ReviewRoundDetails ask={ask} /><OperatorText text={ask.body} githubRepo={ask.githubRepo} /></> : <AskContent ask={ask} />}
         {ask.status === "open" && <>
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} reply={reply} setReply={setReply} selectedOption={selectedOption}
