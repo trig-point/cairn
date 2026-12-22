@@ -83,11 +83,14 @@ export function parsePromptSenderHeaders(
   const deliveryId = match?.[4];
   if (match === null || deliveryId === undefined) return undefined;
   const leading = { deliveryId, imagePrefix: `${match[1] ?? ""}${match[2] ?? ""}`, start: 0, end: match[0].length };
-  // Scanning only the rest keeps an image line right after the leading header with that prompt.
   const rest = text.slice(leading.end);
-  const later = [...rest.matchAll(LATER_SENDER_LINE_PATTERN)].map((found) => {
+  const matches = [...rest.matchAll(LATER_SENDER_LINE_PATTERN)];
+  const later = matches.map((found, index) => {
+    const before = matches[index - 1];
+    // An image line right after a header is that prompt's: an empty prompt is sent only with an image.
+    const headerEnd = before === undefined ? 0 : before.index + before[0].length;
     const prefix = found[1] ?? "";
-    const skipped = found.index === 0 && prefix.endsWith("\n") ? prefix.length : 0;
+    const skipped = found.index === headerEnd && prefix.endsWith("\n") ? prefix.length : 0;
     const start = leading.end + found.index;
     return { deliveryId: found[3] ?? "", imagePrefix: prefix.slice(skipped), start: start + skipped, end: start + found[0].length };
   });

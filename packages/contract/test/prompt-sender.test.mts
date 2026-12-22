@@ -89,3 +89,8 @@ void test("a later sender line after a Claude image token is extracted and the t
 void test("an image token on its own line straight after the leading header stays with that prompt", () => {
   assert.deepEqual(headers(`${line(ID)}\n[Image #1]\n${line(OTHER_ID)}`), [[ID, "", `${line(ID)}\n`], [OTHER_ID, "", line(OTHER_ID)]]);
 });
+
+void test("an image line straight after any header stays with that header's prompt", () => {
+  const text = `${line(ID)}\none\n${line(OTHER_ID)}\n[Image #2]\n${line(ID)}\nthree`;
+  assert.deepEqual(headers(text)?.slice(1), [[OTHER_ID, "", `${line(OTHER_ID)}\n`], [ID, "", `${line(ID)}\n`]]);
+});

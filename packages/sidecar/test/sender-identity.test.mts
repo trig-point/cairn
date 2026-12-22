@@ -356,3 +356,9 @@ void test("a clipped merged turn leaves the hidden bytes on the last piece only"
   assert.deepEqual(pieces(`${head}\n${stamp(SEND_THREE)}\n`), [["héllo", whole], ["nötice ✓", whole], ["", cut("")]], "cut after the line break");
   assert.deepEqual(pieces(stamp(SEND_ONE)), [[stamp(SEND_ONE), cut(stamp(SEND_ONE))]], "cut before the first line break");
 });
+
+void test("an empty image prompt in the middle of a turn keeps its image", { timeout: ceiling }, async (context) => {
+  const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: AUTOMATION, [SEND_THREE]: ASK });
+  assert.deepEqual(annotate(store, `${stamp(SEND_ONE)}\none\n${stamp(SEND_TWO)}\n[Image #2]\n${stamp(SEND_THREE)}\nthree`),
+    [["one", OPERATOR], ["[Image #2]", AUTOMATION], ["three", ASK]]);
+});
