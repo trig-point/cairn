@@ -536,7 +536,9 @@ const cutLines = (page: Page) => openBox(page).evaluate((root: HTMLElement) => {
       for (let up = node.parentElement; up !== null && up !== root.parentElement; up = up.parentElement) {
         if (getComputedStyle(up).overflow === "visible") continue;
         const { bottom } = up.getBoundingClientRect();
-        if (line.top < bottom - 1 && line.bottom > bottom + 1.5) cut.push(node.textContent ?? "");
+        // A font's box can be taller than its line, so a wholly hidden line's box may reach above the edge.
+        const lineTop = (line.top + line.bottom - parseFloat(getComputedStyle(node.parentElement ?? up).lineHeight)) / 2;
+        if (lineTop < bottom - 1 && line.bottom > bottom + 1.5) cut.push(node.textContent ?? "");
       }
     }
   }
