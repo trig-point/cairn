@@ -24,10 +24,13 @@ function world(context: TestContext) {
     rmSync(root, { recursive: true, force: true });
   });
   const sent: Sent[] = [];
+  /** What the dispatcher asks again as each frame goes onto the wire. */
+  const sendChecks: (() => string | undefined)[] = [];
   const replies = new Map<string, (Reply | Promise<Reply>)[]>();
   const answer = (action: string, ...queued: (Reply | Promise<Reply>)[]) => { replies.set(action, [...replies.get(action) ?? [], ...queued]); };
   const dispatcher: AuthorityDispatcherPort = {
-    dispatch: (_node, action, payload) => {
+    dispatch: (_node, action, payload, options) => {
+      sendChecks.push(() => options.beforeSend?.(() => undefined));
       sent.push({ action, payload });
       const reply = replies.get(action)?.shift() ?? { outcome: "unknown", cause: "deadline" };
       return Promise.resolve(reply).then((settled) => ({ requestId: "r", action, ...settled }) as never);
@@ -48,7 +51,7 @@ function world(context: TestContext) {
   };
   connect();
   const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, nowMs: () => 0,
-    resolveFolder: (_node, path) => Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/home/dev/${path}` }) });
+    resolveFolder: (_node, path) => Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
   const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: ServerMessage[] = [];
     const caller = { nodeIdDefault: "host", ownerId: "operator", ...access,
@@ -72,13 +75,13 @@ function world(context: TestContext) {
   };
   const rows = () => record.rows()?.map((row) => [row.state, row.paneId]);
   const actions = () => sent.map(({ action }) => action);
-  return { record, operator, page, rows, actions, sent, answer, clock };
+  return { record, operator, page, rows, actions, sent, sendChecks, answer, clock };
 }
 
 const ok = (result: object) => ({ outcome: "ok", cause: "reply", result });
 const lost = { outcome: "unknown", cause: "deadline" };
 const listed = (terminals: object[], panes: object[] = []) => ok({ terminals, panes });
-const row = { id: "one", nodeId: NODE, folder: "/home/dev/repo", label: "repo", openedAt: 0 };
+const row = { id: "one", nodeId: NODE, folder: "/work/repo", label: "repo", openedAt: 0 };
 const openRow = { ...row, state: "open", paneId: "p1", terminalId: "t1" };
 const refusal = (code: string, message: string) => ({ type: "error", requestId: "r", code, message });
 
@@ -118,7 +121,7 @@ void test("a retried open gives one terminal, and a retry after success keeps th
   const opened = { type: "terminal.opened", requestId: "r", terminal: openRow };
   assert.deepEqual(operator.take(), [opened, opened]);
   assert.deepEqual(await operator.open(), opened);
-  assert.deepEqual(state.sent, [{ action: "terminal.open", payload: { id: "one", workingDirectory: "/home/dev/repo" } }]);
+  assert.deepEqual(state.sent, [{ action: "terminal.open", payload: { id: "one", workingDirectory: "/work/repo" } }]);
   assert.deepEqual(state.rows(), [["open", "p1"]]);
 });
 
@@ -175,6 +178,24 @@ void test("close names the recorded pane and terminal, and the list then drops t
   assert.deepEqual(await operator.close(), { type: "terminal.closed", requestId: "r", id: "one", alreadyGone: true });
 });
 
+void test("a queued close goes out only while the operator is live and the record names that terminal", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const state = world(context);
+  const operator = state.page({ accessRequired: true,
+    operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
+  state.answer("terminal.open", ok(pane));
+  await operator.open();
+  state.answer("terminal.close", Promise.withResolvers<Reply>().promise);
+  void operator.close();
+  const check = state.sendChecks.at(-1)!;
+  assert.equal(check(), undefined);
+  state.record.markOpen("one", { ...pane, terminalId: "t2" });
+  assert.equal(check(), "not-authorized", "another terminal is recorded");
+  state.record.markOpen("one", pane);
+  context.mock.timers.tick(1_001);
+  assert.equal(check(), "not-authorized", "access ended");
+});
+
 void test("a refused close and an older connector each say what to do", async (context) => {
   const state = world(context);
   const operator = state.page();
@@ -222,7 +243,7 @@ void test("subscribing lists what each recorded machine still runs", async (cont
   state.answer("terminal.list", listed([], [{ paneId: "p1", state: "gone" }]));
   await operator.send({ type: "terminal.list.subscribe" });
   // The reply is the record as it stands; the machine's answer follows.
-  while (state.record.rows()!.length > 0) await new Promise((resolve) => setImmediate(resolve));
-  await Promise.resolve();
+  assert.equal(state.actions().at(-1), "terminal.list");
+  await new Promise<void>((resolve) => { state.record.onChange(resolve); });
   assert.deepEqual(operator.take().at(-1), { type: "terminal.list", requestId: "r", terminals: [] });
 });
