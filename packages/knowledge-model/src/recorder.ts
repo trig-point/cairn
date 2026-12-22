@@ -7,8 +7,9 @@ import {
   type TopicCalibration,
 } from "./calibration-store.ts";
 import {
+  describeTermMatch,
   findTopicByCorpusSlug,
-  resolveSurfaceForm,
+  resolveSurfaceFormAs,
   termInTopicMapKey,
   type IdentityState,
   type TermId,
@@ -31,7 +32,7 @@ import {
 import {planIdentityEvents, type IdentityEvent, type IdentityStore} from "./store.ts";
 import type {SubjectLevel} from "./subject-level.ts";
 
-/** Names a topic by an id returned earlier, its corpus slug, or a name the store resolves uniquely. */
+/** Names a topic by an id returned earlier, its corpus slug, or a name only one topic holds. */
 export interface RecordedTopic {
   readonly topicId?: TopicId;
   readonly name?: string;
@@ -169,12 +170,9 @@ function resolveTopic(
     if (slugTopic !== undefined) matchedIds.add(slugTopic.id);
   }
   if (topic.name !== undefined) {
-    const resolution = resolveSurfaceForm(state, topic.name);
-    if (resolution.status === "match" && resolution.candidate.kind === "topic") {
-      matchedIds.add(resolution.candidate.id);
-    } else if (resolution.status !== "unknown") {
-      refuse("ambiguous-topic", `${topic.name} does not name exactly one topic`);
-    }
+    const resolution = resolveSurfaceFormAs(state, topic.name, "topic");
+    if (resolution.status === "match") matchedIds.add(resolution.candidate.id);
+    else if (resolution.status === "ambiguous") refuse("ambiguous-topic", `${topic.name} names more than one topic`);
   }
   if (matchedIds.size > 1) {
     refuse("conflicting-topic-identity", "the topic id, corpus slug and name name different topics");
@@ -186,9 +184,11 @@ function resolveTopic(
     }
     return {topicId: matchedId, events: []};
   }
-  if (!mayCreate || topic.name === undefined) refuse("unknown-topic", "no existing topic matches the statement");
+  const termNote = topic.name === undefined ? null : describeTermMatch(state, topic.name);
+  const hint = termNote === null ? "" : `; ${termNote}`;
+  if (!mayCreate || topic.name === undefined) refuse("unknown-topic", `no existing topic matches the statement${hint}`);
   if (topic.newTopicConfirmed !== true) {
-    refuse("new-topic-unconfirmed", `the operator has not confirmed a new topic ${topic.name}`);
+    refuse("new-topic-unconfirmed", `the operator has not confirmed a new topic ${topic.name}${hint}`);
   }
   const topicId = mintTopicId();
   return {
@@ -210,13 +210,10 @@ function resolveTerm(
   mayCreate: boolean,
   mintTermId: () => TermId,
 ): {readonly termId: TermId; readonly events: readonly IdentityEvent[]} {
-  const resolution = resolveSurfaceForm(state, writtenForm, topicId);
-  const resolved = resolution.status === "match" ? [resolution.candidate]
-    : resolution.status === "ambiguous" ? resolution.candidates : [];
-  const activeTermIds = resolved.flatMap((candidate) => candidate.kind === "term" ? [candidate.id] : []);
+  const resolution = resolveSurfaceFormAs(state, writtenForm, "term", topicId);
   const ambiguous = `${writtenForm} names more than one term in topic ${topicId}`;
-  if (activeTermIds.length > 1) refuse("ambiguous-term", ambiguous, topicId);
-  if (activeTermIds[0] !== undefined) return {termId: activeTermIds[0], events: []};
+  if (resolution.status === "ambiguous") refuse("ambiguous-term", ambiguous, topicId);
+  if (resolution.status === "match") return {termId: resolution.candidate.id, events: []};
   if (!mayCreate) refuse("unknown-term", `${writtenForm} is not an active term in topic ${topicId}`, topicId);
 
   const listedTerms = [...state.terms.values()].filter((term) => term.topicIds.includes(topicId)

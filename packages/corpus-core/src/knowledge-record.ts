@@ -135,6 +135,7 @@ export function registerKnowledgeRecord(
 	server.registerTool(TOOL_NAME, {
 		title: "Record a confirmed knowledge statement",
 		description: "Record an attestation or lowering on the corpus host. Call only after the operator confirms the statement. " +
+			"That confirmation also covers whether the subject is a topic or a term, and for a term which topic. " +
 			"Use an existing conversation session reference with its own identity.",
 		inputSchema: knowledgeRecordInputSchema,
 	}, async (input) => {

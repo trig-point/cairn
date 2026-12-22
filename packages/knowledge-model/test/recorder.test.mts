@@ -19,6 +19,7 @@ import {
   type KnowledgeStatement,
   type ObservationContext,
   type ObservationStore,
+  type TermId,
   type RecordedSubject,
   type TopicId,
 } from "../src/index.ts";
@@ -488,4 +489,126 @@ void test("a malformed attestation leaves the identity and calibration control u
       assert.deepEqual(await logs.read(), {identity: "", calibration: "", observations: ""});
     });
   }
+});
+
+async function seedTerm(logs: Logs, writtenForm: string, topicId: TopicId): Promise<TermId> {
+  const termId = mintTermId();
+  await logs.identityStore.append({type: "term-created", termId, writtenForm, topicIds: [topicId]});
+  await logs.identityStore.append({type: "term-in-topic-asserted", termId, topicId});
+  return termId;
+}
+
+function refusesWithMessage(code: string, message: RegExp): (error: unknown) => boolean {
+  return (error) => {
+    assert.ok(rejectsWith(code, null)(error));
+    assert.match((error as KnowledgeRecorderError).message, message);
+    return true;
+  };
+}
+
+const named = (name: string, fields: Record<string, unknown> = {}): RecordedSubject =>
+  ({kind: "topic", topic: {name, ...fields}});
+
+void test("an unmatched topic name that terms hold is refused with each topic that holds it, writing nothing", async () => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], null);
+  const storageId = await seedTopic(logs, "Storage", [], null);
+  await seedTerm(logs, "Lease", raftId);
+  await seedTerm(logs, "lease", raftId);
+  await seedTerm(logs, "lease", storageId);
+  const before = await logs.read();
+  const hint = /lease is a term in topics Raft, Storage; nothing was written/u;
+
+  await assert.rejects(
+    () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease")})),
+    refusesWithMessage("new-topic-unconfirmed", hint),
+  );
+  await assert.rejects(
+    () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease"), event: "level-lowered", level: "new"})),
+    refusesWithMessage("unknown-topic", hint),
+  );
+  assert.deepEqual(await logs.read(), before);
+});
+
+void test("a confirmed topic is created under a name only terms hold and is then found by that name", async () => {
+  const logs = await createLogs();
+  await seedTerm(logs, "lease", await seedTopic(logs, "Raft", [], null));
+  await seedTerm(logs, "lease", await seedTopic(logs, "Storage", [], null));
+
+  const created = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("Lease", {newTopicConfirmed: true})}));
+  const found = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease")}));
+
+  assert.deepEqual([found.topicId, found.alreadyRecorded], [created.topicId, true]);
+  const topics = lines((await logs.read()).identity).filter((event) => event.type === "topic-created");
+  assert.equal(topics.length, 3);
+});
+
+void test("a term that has its topic's own name does not stop a re-submission by that name", async () => {
+  const logs = await createLogs();
+  const answer = statement({
+    subject: {kind: "term-in-topic", topic: {name: "Raft", newTopicConfirmed: true}, writtenForm: "Raft"},
+    event: "answered-question",
+    level: "encountered",
+    placementFloor: false,
+  });
+  const first = await recordKnowledgeStatement(logs.dependencies, answer);
+  const before = await logs.read();
+
+  const second = await recordKnowledgeStatement(logs.dependencies, answer);
+
+  assert.deepEqual([second.sourceId, second.alreadyRecorded], [first.sourceId, true]);
+  assert.deepEqual(await logs.read(), before);
+});
+
+void test("a term does not block a topic matched by one of its other names", async () => {
+  const logs = await createLogs();
+  const consensusId = await seedTopic(logs, "Consensus", ["quorum"], null);
+  await seedTerm(logs, "quorum", consensusId);
+
+  const recorded = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("Quorum")}));
+
+  assert.equal(recorded.topicId, consensusId);
+});
+
+void test("a topic id does not settle a name that two topics hold", async () => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], null);
+  await seedTopic(logs, "Replicated logs", ["raft"], null);
+
+  await assert.rejects(
+    () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("Raft", {topicId: raftId})})),
+    refusesWithMessage("ambiguous-topic", /Raft names more than one topic/u),
+  );
+});
+
+void test("a name only a term holds records against a known topic id or slug, and an unknown slug still needs confirmation", async () => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], "distributed-systems");
+  await seedTerm(logs, "lease", raftId);
+
+  const byId = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease", {topicId: raftId})}));
+  const bySlug = await recordKnowledgeStatement(logs.dependencies, statement({
+    subject: named("lease", {corpusSlug: "distributed-systems"}),
+    evidence: "Said by slug.",
+  }));
+
+  assert.deepEqual([byId.topicId, bySlug.topicId], [raftId, raftId]);
+  await assert.rejects(
+    () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease", {corpusSlug: "leases"})})),
+    refusesWithMessage("new-topic-unconfirmed", /lease is a term in topic Raft/u),
+  );
+});
+
+void test("a name whose only term is tombstoned takes the ordinary create path with no term hint", async () => {
+  const logs = await createLogs();
+  const raftId = await seedTopic(logs, "Raft", [], null);
+  const termId = await seedTerm(logs, "lease", raftId);
+  await logs.identityStore.append({type: "term-in-topic-tombstoned", termId, topicId: raftId});
+
+  await assert.rejects(
+    () => recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease")})),
+    refusesWithMessage("new-topic-unconfirmed", /new topic lease; nothing was written$/u),
+  );
+  const created = await recordKnowledgeStatement(logs.dependencies, statement({subject: named("lease", {newTopicConfirmed: true})}));
+  assert.notEqual(created.topicId, raftId);
 });
