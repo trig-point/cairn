@@ -45,7 +45,7 @@ function toGroupable({ nodeId, message }: AttributedAgentStateMessage): FleetGro
   };
 }
 
-function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage[], nodeId: string, ref: PromptSenderRef) {
+export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage[], nodeId: string, ref: PromptSenderRef) {
   const entries = roster.filter(entry => entry.nodeId === nodeId);
   if (ref.kind === "pane") {
     const matches = entries.filter(entry => entry.message.paneId === ref.value);

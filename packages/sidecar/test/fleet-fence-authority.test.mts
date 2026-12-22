@@ -767,3 +767,27 @@ void test("a lease holder can close an external pane without create evidence", a
   }
   await close.settled;
 });
+
+void test("every mutation that names a pane passes the terminal write check before it is sent", () => {
+  // Written out so that a new mutation fails here until someone decides whether it names a pane.
+  const namesPane: Readonly<Record<string, boolean>> = {
+    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true,
+    "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true,
+    "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
+    "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
+  };
+  assert.deepEqual(Object.entries(ACTION_AUTHORITY_TABLE).filter(([, row]) => row.mutation).map(([action]) => action).sort(),
+    Object.keys(namesPane).sort());
+  const world = acknowledgedRegistry();
+  const asked: string[] = [];
+  world.authority.usePaneWriteCheck((_nodeId, paneId, ownerId) => { asked.push(`${paneId} ${ownerId}`); return false; });
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "s" }, ownerId: "lane-report", epoch: 1 };
+  for (const [action, hasPane] of Object.entries(namesPane)) {
+    if (!hasPane) continue;
+    const outcome = world.authority.dispatch(NODE_ID, caller, action as "pane.input", { paneId: "pane-1", text: "" },
+      authorityMutationOptions());
+    assert.deepEqual([action, outcome.kind === "refused" && outcome.reason], [action, "not-authorized"]);
+  }
+  assert.equal(asked.length, Object.values(namesPane).filter(Boolean).length);
+  assert.equal(world.dispatches.length, 0);
+});

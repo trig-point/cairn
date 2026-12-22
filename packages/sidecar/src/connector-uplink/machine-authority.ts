@@ -588,6 +588,12 @@ export class MachineAuthorityRegistry {
     return { accepted: true, fence: frame.fence, remoteGeneration: frame.daemonGeneration };
   }
 
+  private paneWriteAllowed: ((nodeId: string, paneId: string, ownerId: string) => boolean) | undefined;
+
+  public usePaneWriteCheck(check: (nodeId: string, paneId: string, ownerId: string) => boolean): void {
+    this.paneWriteAllowed = check;
+  }
+
   /**
    * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
    * the dispatcher's send, or a fence raise could slip between them and the write would go out
@@ -829,6 +835,10 @@ export class MachineAuthorityRegistry {
     }
     if (!mutation) {
       return undefined;
+    }
+    const { paneId } = payload as { paneId?: string };
+    if (paneId !== undefined && this.paneWriteAllowed?.(nodeId, paneId, caller.ownerId) === false) {
+      return { reason: "not-authorized" };
     }
     if (state.acknowledgedFence !== state.fence) {
       return { reason: "stale-fence" };
