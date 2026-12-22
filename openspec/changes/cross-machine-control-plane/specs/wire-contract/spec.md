@@ -176,7 +176,7 @@ a row on that machine (a feed row's `agentId` is that ID). Every rule above and 
 recorded pane means such a pane. A pane moved to another workspace keeps its terminal ID under a new
 pane ID: `terminal.list` reports the recorded pane with `movedTo` (`paneId`, `workspaceId`) beside its
 state, and the sidecar moves the row there, never by the workspace mark. No event reports a move; the
-feed showing a row's terminal in another pane asks for one list. After a Herdr restart a moved terminal
+feed showing a row's terminal in another pane asks for a list. After a Herdr restart a moved terminal
 has a new terminal ID and no mark, so a second move of it cannot be followed. A machine with a pending
 row is asked again every list deadline until none is pending, except while it is not connected.
 

@@ -225,7 +225,9 @@ export class TerminalProtection {
     options.authority.onFenceAcknowledged((nodeId) => { void this.reconcile(nodeId); });
     // The last agent leaving a recorded pane is what lets a kept record row go.
     options.feed.subscribe(({ nodeId, message }) => {
-      if (message.type === "agent.gone" && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId)) {
+      if (message.type === "agent.gone"
+        // By terminal ID too: after a move the feed can still have held the agent at the old pane.
+        && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId || row.terminalId === message.agentId)) {
         void this.reconcile(nodeId);
       } else if (message.type === "agent.state"
         // A terminal shown away from its recorded pane has moved: the row follows, for the operator's own messages.

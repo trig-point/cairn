@@ -417,9 +417,11 @@ void test("every identifier a client message can carry has a decision about pane
 
 const movedPane = { paneId: "p1", state: "gone" as const, movedTo: { paneId: "p7", workspaceId: "w7" } };
 const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
-/** An agent's feed row, as the protection and a subscription both receive it; its ID is its terminal's. */
+/** An agent's feed row, as the protection and a subscription both receive it; its ID is its terminal's, so it is in one pane only. */
 const agentIn = (state: ReturnType<typeof world>, paneId: string, agentId: string) => {
   const message = { ...agent, occurrenceId: `o-${paneId}`, paneId, agentId, sessionId: `s-${paneId}` };
+  const before = state.roster.findIndex((row) => row.message.agentId === agentId);
+  if (before !== -1) state.roster.splice(before, 1);
   state.roster.push({ nodeId: NODE, message });
   for (const departure of state.departures) departure({ nodeId: NODE, message });
   return message;
@@ -452,12 +454,28 @@ void test("a list that moves the row while the feed still has the agent at the o
   state.lane.view.deliver(NODE, agentIn(state, "p1", "t1"));
   await state.list({ terminals: [], panes: [movedPane] });
   await settle();
-  state.lane.view.deliver(NODE, agentIn(state, "p7", "t1"));
-  assert.deepEqual(state.lane.types(), []);
-  for (const paneId of ["p1", "p7"]) {
+  const refused = (paneId: string) => {
     assert.deepEqual(state.protection.requestRefusal(request({ paneId }), callers.lane), signIn, paneId);
     assert.equal(state.protection.paneOpenToOthers(NODE, paneId, "a write"), false, paneId);
+  };
+  refused("p1");
+  state.lane.view.deliver(NODE, agentIn(state, "p7", "t1"));
+  refused("p7");
+  assert.deepEqual(state.lane.types(), []);
+});
+
+void test("a moved row goes once the agent the feed still had at the old pane departs", async (context) => {
+  const state = moving(context);
+  const message = agentIn(state, "p1", "t1");
+  await state.list({ terminals: [], panes: [movedPane] });
+  await state.list({ terminals: [], panes: [{ paneId: "p7", state: "gone" }] });
+  assert.deepEqual(state.record.rows()?.map((row) => row.paneId), ["p7"]);
+  state.roster.length = 0;
+  for (const departure of state.departures) {
+    departure({ nodeId: NODE, message: { type: "agent.gone", agentId: "t1", paneId: "p1", occurrenceId: message.occurrenceId } });
   }
+  await settle();
+  assert.deepEqual(state.record.rows(), []);
 });
 
 void test("the terminal's agent in a new pane is kept from lanes although the list fails", async (context) => {
@@ -466,7 +484,7 @@ void test("the terminal's agent in a new pane is kept from lanes although the li
   state.lane.view.deliver(NODE, message);
   await settle();
   assert.deepEqual([state.asked, state.record.rows()?.[0]?.paneId], [[NODE], "p1"]);
-  assert.deepEqual(state.protection.requestRefusal(request({ sessionId: "s1", paneId: "p7" }), callers.lane), signIn);
+  assert.deepEqual(state.protection.requestRefusal(request({ paneId: "p7" }), callers.lane), signIn);
   assert.equal(state.protection.hidesPane(NODE, "p7"), true);
   state.roster.length = 0;
   state.lane.view.deliver(NODE, { type: "agent.gone", agentId: "t1", sessionId: message.sessionId, paneId: "p7",
