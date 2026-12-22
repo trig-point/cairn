@@ -111,7 +111,6 @@ void test("CAI-3180: Docker listing failures print once without local balancer e
   assert.deepEqual(remaining, ["Docker could not list balancer volumes and images."]);
 }));
 
-await finishTests();
 
 void test("uninstall removes a container the record never got an ID for before its volume, and leaves a foreign one", async () => {
   for (const label of ["1", ""]) await sandbox(async (fixture) => {
@@ -140,3 +139,5 @@ void test("uninstall removes a container the record never got an ID for before i
     assert.deepEqual([[...new Set(removals)], state.container, state.volume], label === "1" ? [[id], false, false] : [[], true, false], fixture.output.join("\n"));
   });
 });
+
+await finishTests();
