@@ -31,6 +31,21 @@ function withSighting(document: ArchitectureDocument, repository: string, at: st
   return { ...document, repositories: { ...document.repositories, [repository]: { ...held, firstSeenAt, lastSeenAt } } };
 }
 
+/** What is kept of one repository's map. The accepted model is unchecked here: its reader runs the current check. */
+export type StoredMap = Readonly<{
+  checkedAt: string;
+  /** Set while the latest read could not finish. */
+  failure?: Readonly<{ reason: string; count: number }>;
+  /** What the latest finished read found, at which commit. */
+  decided?: Readonly<{ commit: string; outcome: "no-map" | "accepted" } | { commit: string; outcome: "invalid"; reason: string }>;
+  accepted?: Readonly<{ model: unknown; commit: string; readAt: string }>;
+}>;
+
+function isStoredMap(value: unknown): value is StoredMap {
+  return isRecord(value) && typeof value.checkedAt === "string" && !Number.isNaN(Date.parse(value.checkedAt))
+    && [value.failure, value.decided, value.accepted].every(part => part === undefined || isRecord(part));
+}
+
 export type RepositoryListing =
   | Readonly<{ kind: "read"; repositories: readonly Readonly<{ repository: string; lastSeenAt: string }>[] }>
   | Readonly<{ kind: "unreadable" }>;
@@ -76,7 +91,20 @@ export class ArchitectureStore {
       .map(([repository, { lastSeenAt }]) => ({ repository, lastSeenAt: new Date(lastSeenAt).toISOString() })) };
   }
 
-  /** Resolves once every sighting recorded so far is on disk or given up. */
+  /** A repository whose stored map has an unknown form has none. Undefined when the store cannot be read. */
+  public async maps(): Promise<ReadonlyMap<string, StoredMap> | undefined> {
+    await this.#queue;
+    const document = await this.#current();
+    if (document === undefined) return undefined;
+    const maps = isRecord(document.maps) ? Object.entries(document.maps) : [];
+    return new Map(maps.filter((entry): entry is [string, StoredMap] => isStoredMap(entry[1])));
+  }
+
+  public saveMap(repository: string, map: StoredMap): void {
+    this.#update(document => ({ ...document, maps: { ...(isRecord(document.maps) ? document.maps : {}), [repository]: map } }));
+  }
+
+  /** Resolves once every change recorded so far is on disk or given up. */
   public written(): Promise<void> { return this.#queue; }
 
   #update(change: (document: ArchitectureDocument) => ArchitectureDocument | undefined): void {

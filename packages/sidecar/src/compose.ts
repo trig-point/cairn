@@ -68,6 +68,7 @@ import {
 } from "@cairn/connector";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
+import { RepositoryMaps } from "./architecture-maps.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
@@ -879,7 +880,7 @@ async function composeStartedSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, repositories, onStartReply, close: closeFleetState } = composeLaneReservations({
+  const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -1752,7 +1753,8 @@ async function composeStartedSidecar(
         reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
-      readRepositories: async () => await repositories?.list() ?? { kind: "unavailable" },
+      readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
+      readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
@@ -2146,13 +2148,16 @@ function composeLaneReservations(options: Readonly<{
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
+  const maps = store === undefined ? undefined : new RepositoryMaps({ store, diagnostics: options.diagnostics });
   return {
     reservations,
     repositories: store,
+    repositoryMaps: maps,
     onStartReply: store === undefined ? undefined : startSightings({
       store, diagnostics: options.diagnostics, startedAt: id => reservations?.startedAt(id),
     }),
     close: async () => {
+      await maps?.stop();
       await store?.written();
       try { reservations?.close(); }
       finally { await closeLock(); }

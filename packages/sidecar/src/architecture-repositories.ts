@@ -3,18 +3,15 @@ import { REPOSITORY_LIST_PATH, type RepositoryRow } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import type { AccessAssertionVerifier } from "./access/index.ts";
-import type { RepositoryListing } from "./architecture-store.ts";
+import type { RepositoryMaps } from "./architecture-maps.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
 
-export type RepositoryRecordRead = () => Promise<RepositoryListing | Readonly<{ kind: "unavailable" }>>;
+export type RepositoryRecordRead = () => Promise<Awaited<ReturnType<RepositoryMaps["list"]>> | Readonly<{ kind: "unavailable" }>>;
 
 const rank = ({ repository }: RepositoryRow): number => repository === CAIRN_SOURCE_REPOSITORY ? 0 : 1;
 
-/** No map is read yet, so every status is unread. */
-function rows(repositories: Extract<RepositoryListing, { kind: "read" }>["repositories"]): RepositoryRow[] {
-  return repositories
-    .map(({ repository, lastSeenAt }): RepositoryRow => ({ repository, onboarding: { state: "unread" }, map: { state: "unread" }, lastReadAt: null, lastSeenAt }))
-    .sort((left, right) => rank(left) - rank(right) || (left.repository < right.repository ? -1 : 1));
+function cairnFirst(repositories: readonly RepositoryRow[]): RepositoryRow[] {
+  return [...repositories].sort((left, right) => rank(left) - rank(right) || (left.repository < right.repository ? -1 : 1));
 }
 
 function reply(response: ServerResponse, status: number, body: { repositories: RepositoryRow[] } | { error: string }): void {
@@ -47,5 +44,5 @@ async function serve(
   const record = await readRepositories();
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (record.kind !== "read") return reply(response, 503, { error: `Repository record ${record.kind}` });
-  reply(response, 200, { repositories: rows(record.repositories) });
+  reply(response, 200, { repositories: cairnFirst(record.repositories) });
 }

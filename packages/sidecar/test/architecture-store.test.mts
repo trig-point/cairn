@@ -214,3 +214,14 @@ void test("a tracked-work store that cannot open or be read leaves no marker, so
   await store.written();
   assert.deepEqual(await repositories(path), seen(EARLY));
 });
+
+void test("a sighting write leaves a stored map as it was, and a map of unknown form counts as none", async context => {
+  const { path, store } = await scratch(context);
+  const map = { checkedAt: EARLY, decided: { commit: "a".repeat(40), outcome: "no-map" as const } };
+  await writeFile(path, JSON.stringify({ version: 1, repositories: {}, maps: { "owner/odd": { checkedAt: 7 } } }));
+  store.saveMap(REPOSITORY, map);
+  store.record(REPOSITORY, LATE);
+  await store.written();
+  const reread = new ArchitectureStore(path, () => {});
+  assert.deepEqual([...await reread.maps() ?? []], [[REPOSITORY, map]]);
+});

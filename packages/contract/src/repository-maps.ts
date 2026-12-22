@@ -3,6 +3,8 @@ import { architectureModelSchema } from "./architecture/model-check.ts";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const REPOSITORY_LIST_PATH = "/api/architecture/repositories";
+/** Takes exactly one `repo=owner/name`. */
+export const REPOSITORY_MAP_PATH = "/api/architecture/map";
 
 const repositoryKeySchema = z.string().refine((value) => normalizeRepositoryKey(value) === value);
 
@@ -33,7 +35,7 @@ export const repositoryListResponseSchema = z.strictObject({ repositories: z.arr
 
 const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
-/** The model and its commit are both null until a copy of the map has been accepted. */
+/** The model and its commit are both null when the host holds no copy to draw. */
 export const repositoryMapResponseSchema = z.union([
   z.strictObject({ model: architectureModelSchema, commit: commitSchema, refreshing: z.boolean() }),
   z.strictObject({ model: z.null(), commit: z.null(), refreshing: z.boolean() }),
