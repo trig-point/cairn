@@ -13,7 +13,7 @@ type KeptAnswer<Value> = Readonly<{ value: Value; readAt: number; dropped: () =>
 type Held<Value> = Readonly<{ holder: string; cancel: AbortController; answer: KeptAnswer<Value> }>;
 type Running<Value> = Readonly<{ holder: string; cancel: AbortController; ended: Promise<void>; answer: Promise<KeptAnswer<Value> | undefined> }>;
 
-/** Keeps successful reads for a while and shares a running one, per connection, context and key. */
+/** Keeps successful reads for a while and shares a running one, per holder, context and key. */
 export class KeptReads<Value> {
   readonly #kept = new Map<string, Held<Value>>();
   readonly #running = new Map<string, Running<Value>>();

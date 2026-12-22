@@ -15,7 +15,7 @@ export const githubPullRequestRequestSchema = z.strictObject({
 const count = z.int().nonnegative();
 const checkCountsSchema = z.strictObject({ passed: count, failed: count, skipped: count, running: count });
 
-/** The checks of the head commit. `none` means it has none; `unknown` means they could not be read. */
+/** The head commit's checks. `none` means it has none; `unknown` means they could not be read. */
 const checksSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.enum(["passed", "failed", "skipped", "running"]), counts: checkCountsSchema.optional() }),
   z.strictObject({ state: z.enum(["none", "unknown"]) }),

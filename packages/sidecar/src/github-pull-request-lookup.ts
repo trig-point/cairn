@@ -52,7 +52,7 @@ export function createPullRequestLookUp(options: Readonly<{
   reader: Reader | undefined;
   /** Takes a normalized repository key. Asked before any key is read, and again before the reply. */
   allows: (repository: string) => boolean;
-  /** Aborts when the host starts to stop. */
+  /** Aborts when the host starts stopping. */
   stopping: AbortSignal;
   diagnostics: (message: unknown) => void;
   now?: () => number;
