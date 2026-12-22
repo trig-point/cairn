@@ -1547,6 +1547,7 @@ async function composeStartedSidecar(
       if (nodeId === config.daemon.nodeId) localAppliedPaneGeometry?.forget(paneId);
     },
     resizeStream: (target, geometry) => { uplink?.resizeObservation(target, geometry); },
+    reconcile: (nodeId) => { void terminals.current?.reconcile(nodeId); },
     stream: { maxQueueBytes: config.attach.maxQueueBytes,
       stalledSendTimeoutMs: config.attach.stalledSendTimeoutMilliseconds,
       maxFrameRingBytes: config.attach.maxFrameRingBytes,

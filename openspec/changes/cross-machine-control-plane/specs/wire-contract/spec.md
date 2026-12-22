@@ -206,7 +206,9 @@ A terminal is resized with `pane.resize` naming `operatorTerminalId` and the geo
 asked for. The resize takes no lease and goes out under an operator grant that holds only while the
 record names the same pane and terminal, so the last page to resize wins. It waits for the machine
 fence under the deadline of agent input, clears a size an agent page stored for the pane, and the
-stream follows the answered geometry. A stream opened again after a lost connection keeps it.
+stream follows the answered geometry. A stream opened again after a lost connection keeps it. Two pages
+that resize within one round trip can end at the older size until the next resize. After an unconfirmed
+resize the stream keeps its size, and the page sends its size again.
 
 Non-operators get no feed row and no lease frame for an agent in a recorded pane; a lease frame whose
 pane cannot be found is withheld on a machine with a recorded terminal. A row already sent that

@@ -30,7 +30,7 @@ export const UNREADABLE: Failure = { code: "internal", message: "Terminal record
 /** A connection that has closed is no operator's, however long its sign-in still runs. */
 export const live = (context: RouterHandlerContext): boolean => isLiveOperator(context) && context.socketOpen?.() !== false;
 
-const callerOf = (nodeId: string, context: RouterHandlerContext) =>
+export const callerOf = (nodeId: string, context: RouterHandlerContext) =>
   ({ sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 });
 
 /** The dispatcher adds the sentence that names an older connector. */

@@ -13,7 +13,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import { ObservationUnavailableError } from "./connector-uplink/server.ts";
 import { realInputTimer } from "./input/index.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { live, notSentText, recordedGrant, SIGN_IN, UNREADABLE, type Failure } from "./terminal-operator.ts";
+import { callerOf, live, notSentText, recordedGrant, SIGN_IN, UNREADABLE, type Failure } from "./terminal-operator.ts";
 import type { TerminalRecord, TerminalRow } from "./terminal-record.ts";
 
 export type TerminalViewOptions = Readonly<{
@@ -27,6 +27,8 @@ export type TerminalViewOptions = Readonly<{
   fenceTimer?: FenceReadinessTimer | undefined;
   /** Drops what agent pages asked this pane to be, so none of it is applied over the terminal's size. */
   forgetSizes: (nodeId: string, paneId: string) => void;
+  /** Asks the machine what became of its terminals, one whose pane has moved included. */
+  reconcile: (nodeId: string) => void;
   resizeStream: (target: PaneSourceTarget, geometry: Readonly<{ width: number; height: number }>) => void;
   diagnostics: (error: unknown) => void;
   monotonicNow?: MonotonicClock | undefined;
@@ -177,11 +179,10 @@ export function createTerminalView(options: TerminalViewOptions) {
     context: RouterHandlerContext, deadline: Deadline): Promise<ServerMessage | Failure> => {
     const { id, nodeId, paneId, terminalId } = row;
     const grant = recordedGrant(record, { id, paneId, terminalId }, context);
-    options.forgetSizes(nodeId, paneId);
-    const outcome = authority.dispatch(nodeId,
-      { sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 },
+    const outcome = authority.dispatch(nodeId, callerOf(nodeId, context),
       "pane.resize", { paneId, columns: geometry.width, rows: geometry.height, expectedTerminalId: terminalId },
-      { deadline, mutation: true, operatorGrant: grant });
+      // A resize that never goes out leaves what an agent page stored.
+      { deadline, mutation: true, operatorGrant: grant, onSent: () => options.forgetSizes(nodeId, paneId) });
     if (outcome.kind === "refused") {
       if (outcome.reason !== "not-authorized") return NOT_CONNECTED;
       return grant() ? { code: "not-sent", message: "Terminal resize not sent" } : GONE;
@@ -193,8 +194,11 @@ export function createTerminalView(options: TerminalViewOptions) {
         return { code: "internal", message: notSentText(settlement) };
       }
       const { reason } = settlement;
-      return typeof reason === "object" && reason !== null && "code" in reason && reason.code === "not-found"
-        ? GONE : { code: "internal", message: "Terminal resize failed" };
+      if (typeof reason !== "object" || reason === null || !("code" in reason) || reason.code !== "not-found") {
+        return { code: "internal", message: "Terminal resize failed" };
+      }
+      options.reconcile(nodeId);
+      return GONE;
     }
     // What the pane holds now, which after a revert is not what was asked for.
     const { columns, rows, outcome: applied = "applied", requested, confirmed } = settlement.result;
@@ -224,8 +228,7 @@ export function createTerminalView(options: TerminalViewOptions) {
     const row = openRow(id);
     if ("code" in row) return row;
     const { nodeId, paneId, terminalId: expectedTerminalId } = row;
-    const outcome = authority.dispatch(nodeId,
-      { sessionKey: { nodeId, sessionId: "terminal" }, ownerId: context.ownerId, epoch: 0 },
+    const outcome = authority.dispatch(nodeId, callerOf(nodeId, context),
       "pane.read", { paneId, source: "recent", lines: MAX_PANE_RECENT_READ_LINES, expectedTerminalId },
       { deadline: Deadline.after(readDeadlineMs, monotonicNow), mutation: false });
     if (outcome.kind === "refused") return { code: "machine-not-connected", message: "Machine unavailable" };

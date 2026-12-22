@@ -47,6 +47,7 @@ function world(context: TestContext) {
       sendChecks.push(() => options.beforeSend?.(() => undefined));
       sent.push({ action, payload });
       const reply = replies.get(action)?.shift() ?? { outcome: "unknown", cause: "deadline" };
+      if ((reply as Reply).outcome !== "unsupported") options.onSent?.("r");
       return Promise.resolve(reply).then((settled) => ({ requestId: "r", action, ...settled }) as never);
     },
     resolveMutations: () => undefined,
@@ -698,7 +699,8 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
   const sized: unknown[] = [];
   const view = createTerminalView({ resizeDeadlineMs: () => 20, fenceTimer: () => () => undefined,
     forgetSizes: (nodeId, paneId) => { forgotten.push(`${nodeId} ${paneId}`); },
-    resizeStream: (target, geometry) => { sized.push([target.sessionId, geometry]); }, record: state.record, authority: state.authority, paneSources, readDeadlineMs: 1_000,
+    resizeStream: (target, geometry) => { sized.push([target.sessionId, geometry]); }, record: state.record,
+    reconcile: (nodeId) => { void state.protection.reconcile(nodeId); }, authority: state.authority, paneSources, readDeadlineMs: 1_000,
     stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
     diagnostics: () => undefined, monotonicNow: () => state.clock.now });
   const viewer = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
@@ -990,4 +992,25 @@ void test("a resize that did not happen says so and leaves the stream's size", a
   assert.deepEqual(answers, [["not-found", "Terminal is gone"], ["internal", `Update Cairn on ${NODE}`],
     ["delivery-unconfirmed", "Terminal resize not confirmed"]]);
   assert.deepEqual(state.sized, []);
+});
+
+void test("a resize that never goes out keeps the size an agent page stored", async (context) => {
+  const state = viewWorld(context);
+  state.answer("pane.resize", { outcome: "unsupported", cause: "unsupported", reason: "unsupported", message: `Update Cairn on ${NODE}` });
+  const page = state.viewer();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "internal");
+  state.away();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "machine-not-connected");
+  assert.deepEqual(state.forgotten, []);
+});
+
+void test("a resize answered not found asks what became of the terminal", async (context) => {
+  const state = viewWorld(context);
+  state.answer("pane.resize", { outcome: "refused", cause: "reply", reason: { code: "not-found" } });
+  const page = state.viewer();
+  await page.resize(90, 20);
+  assert.equal((await page.next()).code, "not-found");
+  assert.equal(state.actions().at(-1), "terminal.list");
 });
