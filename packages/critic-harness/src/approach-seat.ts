@@ -29,7 +29,7 @@ export interface ApproachSeat {
 export const approachSeats: readonly ApproachSeat[] = [
   { id: "codex", kind: "codex", model: "gpt-6.2-sol", effort: "max", billing: "Codex standard subscription" },
   { id: "claude-opus", kind: "claude", model: "claude-opus-5-6", effort: "high", billing: "Claude subscription" },
-  { id: "claude-fable", kind: "claude", model: "claude-fable-5-2", effort: "high", billing: "Claude subscription" },
+  { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   { id: "gemini-neon", kind: "direct", model: "gemini-4-neon", effort: "xhigh", billing: "Google API", tokens: 65_536 },
   { id: "muse-wonder", kind: "muse", model: "muse-wonder-full-1.0", effort: "high", billing: "Muse Code plan" },
   { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: 32_000 },
