@@ -60,10 +60,11 @@ it("names an unreadable reads file instead of counting zero", async () => {
 	await knowledgeLog();
 	const unreadable = {code: "knowledge-reads-unreadable"};
 	await writeFile(join(directory, "reads.jsonl"), "not a record\n");
-	await expect(countKnowledgeReads(env)).rejects.toMatchObject(unreadable);
+	await expect(countKnowledgeReads(env)).rejects.toMatchObject({...unreadable, message: expect.stringContaining("holds no readable line") as unknown});
 	await rm(join(directory, "reads.jsonl"));
 	await mkdir(join(directory, "reads.jsonl"));
 	await expect(countKnowledgeReads(env)).rejects.toMatchObject(unreadable);
+	await expect(countKnowledgeReads({AIDB_CORPUS_CONFIG: scratch})).rejects.toMatchObject({...unreadable, cause: {code: "EISDIR"}});
 });
 
 it("refuses a machine without the knowledge log and creates nothing", async () => {

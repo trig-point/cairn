@@ -23,8 +23,8 @@ export interface KnowledgeReadCount {
 }
 
 export class KnowledgeReadCountError extends Error {
-	constructor(readonly code: "no-knowledge-log" | "knowledge-reads-unreadable", message: string) {
-		super(message);
+	constructor(readonly code: "no-knowledge-log" | "knowledge-reads-unreadable", message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.name = "KnowledgeReadCountError";
 	}
 }
@@ -34,7 +34,7 @@ const noLog = () => new KnowledgeReadCountError("no-knowledge-log",
 
 const unreadable = (path: string, cause?: unknown) => {
 	const code = (cause as NodeJS.ErrnoException | undefined)?.code;
-	return new KnowledgeReadCountError("knowledge-reads-unreadable", `Could not read ${path}${code === undefined ? "" : ` (${code})`}.`);
+	return new KnowledgeReadCountError("knowledge-reads-unreadable", `Could not read ${path}${code === undefined ? "" : ` (${code})`}.`, {cause});
 };
 
 function absentAs<Value>(value: Value) {
@@ -121,7 +121,9 @@ function tally(path: string, text: string, since: number): KnowledgeReadCount {
 		if (record.time >= since) statuses.set(record.status, (statuses.get(record.status) ?? 0) + 1);
 	}
 	// A lone half line is a crash; finished lines with no record among them are not this file.
-	if (parsed === 0 && damagedWholeLines > 0) throw unreadable(path);
+	if (parsed === 0 && damagedWholeLines > 0) {
+		throw new KnowledgeReadCountError("knowledge-reads-unreadable", `${path} holds no readable line.`);
+	}
 	const reads = [...statuses.values()].reduce((sum, count) => sum + count, 0);
 	return {reads, byStatus: Object.fromEntries(statuses), damagedLines};
 }
