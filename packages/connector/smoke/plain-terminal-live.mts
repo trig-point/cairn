@@ -50,11 +50,25 @@ async function clearsScreen(harness: Harness, target: Readonly<{ paneId: string;
   }) === true;
 }
 
+async function interrupt(harness: Harness, opened: readonly string[], check: Check): Promise<void> {
+  try {
+    const { panes } = await harness.daemonClient.request(harness.nodeId, "pane.list", {}, "pane_list");
+    for (const pane of panes as Frame[]) {
+      if (!opened.includes(pane.workspace_id as string)) continue;
+      await harness.daemonClient.request(harness.nodeId, "pane.send_text", { pane_id: pane.pane_id, text: "\u0003" }, "ok");
+    }
+  } catch (error: unknown) {
+    check("long-running commands interrupted", false, error instanceof Error ? error.message : String(error));
+  }
+}
+
 /** Each close is tried on its own, and one that fails is named as left behind. */
 async function closeOpened(harness: Harness, opened: readonly string[], check: Check): Promise<void> {
   // Without a list every opened workspace is closed, so one that already went is named too.
   const listed = await harness.daemonClient.request(harness.nodeId, "workspace.list", {}, "workspace_list")
     .then((reply) => reply.workspaces as Frame[], () => undefined);
+  // A Windows close leaves a long ping behind, so a run that stopped halfway interrupts it before closing.
+  if (windows) await interrupt(harness, opened, check);
   for (const workspaceId of opened) {
     if (listed !== undefined && !listed.some((workspace) => workspace.workspace_id === workspaceId)) continue;
     try {

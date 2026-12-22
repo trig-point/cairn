@@ -1620,29 +1620,36 @@ export class ActionExecutor {
   }
 
   private async executeTerminalClose(entry: PendingAction, payload: TerminalCloseActionPayload): Promise<TerminalCloseActionResult> {
-    const { paneId, expectedTerminalId } = payload;
-    // Panes first, so a terminal that opens between the two reads is never taken for one with no mark.
-    const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
-    const { workspaces } = await this.requestDaemon(entry, "workspace.list", {}, "workspace_list", undefined, { readOnly: true });
-    const found = terminalToClose(workspaces, listed.panes, payload);
+    const look = async () => {
+      // Panes first, so a terminal that opens between the two reads is never taken for one with no mark.
+      const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+      const { workspaces } = await this.requestDaemon(entry, "workspace.list", {}, "workspace_list", undefined, { readOnly: true });
+      const found = terminalToClose(workspaces, listed.panes, payload);
+      if (found !== "gone" && "refusal" in found) throw new ActionRefusalError("not-found", found.refusal);
+      return found;
+    };
+    const found = await look();
     if (found === "gone") return { alreadyGone: true };
-    if ("refusal" in found) throw new ActionRefusalError("not-found", found.refusal);
     const { workspaceId, paneIds } = found;
     const processTable = this.processTable;
     // Ending a workspace leaves the same surviving Windows processes as a pane close.
+    // One read for every pane: a read per pane would queue behind the others inside its own time limit.
+    let table: Promise<ProcessTableRead> | undefined;
     const trees = processTable?.platform === "windows"
-      ? await Promise.all(paneIds.map(async (id) => ({ id, tree: (await this.paneTreeBeforeClose(entry, id, processTable, undefined))?.tree })))
+      ? await Promise.all(paneIds.map(async (id) => ({ id, tree: (await this.paneTreeBeforeClose(entry, id, processTable, undefined,
+        (boundMs) => table ??= this.readTable(entry, processTable, boundMs)))?.tree })))
       : [];
+    const gone = new Error("The terminal is already gone");
     try {
       await this.requestDaemon(entry, "workspace.close", { workspace_id: workspaceId }, "ok", undefined, { beforeWrite: async () => {
-        const pane = requireRecord((await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined,
-          { readOnly: true })).pane, "pane.get pane");
-        if (pane.terminal_id !== expectedTerminalId || pane.workspace_id !== workspaceId) {
-          throw new ActionRefusalError("not-found", "The terminal's pane changed");
+        const again = await look();
+        if (again === "gone") throw gone;
+        if (again.workspaceId !== workspaceId || again.paneIds.length !== paneIds.length || !again.paneIds.every((id) => paneIds.includes(id))) {
+          throw new ActionRefusalError("not-found", "The terminal's panes changed; ask again");
         }
       } });
     } catch (error: unknown) {
-      if (!(error instanceof HerdrDaemonResponseError && error.daemonError.code === "workspace_not_found")) throw error;
+      if (error !== gone && !(error instanceof HerdrDaemonResponseError && error.daemonError.code === "workspace_not_found")) throw error;
       this.forgetClosedPanes(entry, paneIds);
       return { alreadyGone: true };
     }
@@ -1723,6 +1730,7 @@ export class ActionExecutor {
   private async paneTreeBeforeClose(
     entry: PendingAction, paneId: string, processTable: ProcessTablePort,
     report: Extract<ConnectorActionRequestFrame, { action: "pane.close" }>["payload"]["processCapture"],
+    tableRead = (boundMs: number) => this.readTable(entry, processTable, boundMs),
   ): Promise<Readonly<{ tree?: Extract<ProcessCapture, { status: "observed" }>; processCapture?: PaneProcessesActionResult }> | undefined> {
     const availableMs = entry.deadline.remainingMs() - CLOSE_REPLY_RESERVE_MS;
     const sharedBoundMs = Math.min(
@@ -1751,7 +1759,7 @@ export class ActionExecutor {
       const [info, table] = await Promise.allSettled([
         this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
           Deadline.after(boundMs, this.clock), { readOnly: true }),
-        this.readTable(entry, processTable, boundMs),
+        tableRead(boundMs),
       ]);
       if (table.status === "rejected") throw table.reason;
       const { queueWaitMs, queryMs, queryElapsedMs } = table.value;
@@ -1925,7 +1933,7 @@ export class ActionExecutor {
   private async captureMarkedGeminiPid(entry: PendingAction, paneId: string, kind: string | undefined,
     info: ReturnType<typeof paneProcessInfoFrom>): Promise<number | undefined> {
     if (kind !== "gemini" || !info.foreground.some(process => isGeminiMarkerLink(process.argv[0]))) return undefined;
-    const reserveMs = entry.request.action === "pane.close" || entry.request.action === "terminal.close" ? CLOSE_REPLY_RESERVE_MS : 0;
+    const reserveMs = entry.request.action === "pane.close" ? CLOSE_REPLY_RESERVE_MS : 0;
     const deadline = Deadline.at(entry.deadline.atMs - reserveMs, this.clock);
     if (deadline.expired()) return undefined;
     const stop = new AbortController();

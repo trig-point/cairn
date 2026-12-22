@@ -60,13 +60,18 @@ class HeldDaemonClient implements ActionDaemonRequestClient {
     options: DaemonRequestOptions = {},
   ): Promise<Readonly<Record<string, unknown>>> {
     const { promise, resolve, reject } = Promise.withResolvers<Readonly<Record<string, unknown>>>();
-    const verdict = options.admission?.admit();
-    if (verdict !== undefined && verdict.kind !== "ok") {
-      reject(new Error(`admission refused: ${verdict.kind}`));
-      return promise;
-    }
-    options.onAdmitted?.(7);
-    this.calls.push({ method, options, resolve, reject });
+    const write = (): void => {
+      const verdict = options.admission?.admit();
+      if (verdict !== undefined && verdict.kind !== "ok") {
+        reject(new Error(`admission refused: ${verdict.kind}`));
+        return;
+      }
+      options.onAdmitted?.(7);
+      this.calls.push({ method, options, resolve, reject });
+    };
+    // As the real client does, nothing is written until the last check passes.
+    if (options.beforeWrite === undefined) write();
+    else void options.beforeWrite().then(write, reject);
     return promise;
   }
 }
@@ -949,28 +954,50 @@ void test("on Windows, a process that cannot be confirmed as the pane's own is l
   assert.deepEqual(ended, [], "a reused or unproven pid would end a process outside the pane");
 });
 
-void test("on Windows, a terminal close ends what outlives it in every pane of the workspace", async () => {
-  const { executor, link, replies, tableReads, statusReads, client, ended } = world({ windows: true });
-  executor.receive(request("terminal.close", { id: "one", paneId: "w1:p1", expectedTerminalId: "term-a" }, 5_000), link);
+/** A close of a two-pane terminal, answering each daemon read by method; `relisted` is every listing after the first. */
+async function closeSplitTerminal(relisted?: readonly Readonly<Record<string, string>>[]) {
+  const made = world({ windows: true });
+  const { executor, link, tableReads, statusReads, client } = made;
   const pane = { pane_id: "w1:p1", terminal_id: "term-a", workspace_id: "w1" };
-  client.calls[0]?.resolve({ panes: [pane, { ...pane, pane_id: "w1:p2", terminal_id: "term-b" }] });
-  await turns(10);
-  client.calls[1]?.resolve({ workspaces: [{ workspace_id: "w1", label: "cairn-terminal-one" }] });
-  await turns(10);
+  const panes = [pane, { ...pane, pane_id: "w1:p2", terminal_id: "term-b" }];
   const shells = [11844, 12844];
   const table = tableOk([row(900, 1, "herdr.exe"), ...shells.map(pid => row(pid, 900, "powershell.exe"))]);
-  client.calls.slice(2).forEach((call, index) => call.resolve({ process_info: { shell_pid: shells[index], foreground_processes: [] } }));
-  tableReads.forEach(read => read.resolve(table));
-  await turns(20);
-  client.calls[4]?.resolve({});
-  await turns(10);
-  statusReads.forEach(read => read.resolve({ status: "read",
-    rows: read.pids.map(pid => ({ pid, kind: "identity" as const, startedAtMs: pid * 1_000 })) }));
-  await turns(20);
-  assert.deepEqual(client.calls.map(call => call.method),
-    ["pane.list", "workspace.list", "pane.process_info", "pane.process_info", "workspace.close"]);
+  let listings = 0;
+  let processReads = 0;
+  const answer = (method: string): Readonly<Record<string, unknown>> => {
+    if (method === "pane.list") return { panes: (listings++ === 0 ? panes : relisted) ?? panes };
+    if (method === "workspace.list") return { workspaces: [{ workspace_id: "w1", label: "cairn-terminal-one" }] };
+    if (method === "pane.process_info") return { process_info: { shell_pid: shells[processReads++], foreground_processes: [] } };
+    return method === "pane.get" ? { pane } : {};
+  };
+  executor.receive(request("terminal.close", { id: "one", paneId: "w1:p1", expectedTerminalId: "term-a" }, 5_000), link);
+  let answered = 0;
+  for (let round = 0; round < 10; round += 1) {
+    await turns(10);
+    for (const call of client.calls.slice(answered)) { answered += 1; call.resolve(answer(call.method)); }
+    tableReads.forEach(read => read.resolve(table));
+    statusReads.forEach(read => read.resolve({ status: "read",
+      rows: read.pids.map(pid => ({ pid, kind: "identity" as const, startedAtMs: pid * 1_000 })) }));
+  }
+  return { ...made, shells };
+}
+
+void test("on Windows, a terminal close ends what outlives it in every pane of the workspace", async () => {
+  const { replies, ended, shells, tableReads, client } = await closeSplitTerminal();
+  assert.equal(tableReads.length, 1, "one table read serves every pane");
+  assert.equal(client.calls.filter(call => call.method === "workspace.close").length, 1);
   assert.deepEqual(ended.map(target => target.pid).sort(), shells);
   assert.equal(replies[0]?.outcome, "ok");
+});
+
+void test("on Windows, a sibling moved away while a terminal close runs keeps its processes", async () => {
+  const { replies, ended, client } = await closeSplitTerminal([
+    { pane_id: "w1:p1", terminal_id: "term-a", workspace_id: "w1" },
+    { pane_id: "w2:p9", terminal_id: "term-b", workspace_id: "w2" },
+  ]);
+  assert.equal(client.calls.some(call => call.method === "workspace.close"), false);
+  assert.deepEqual(ended, []);
+  assert.equal(replies[0]?.outcome, "refused");
 });
 
 void test("Windows close reports the requested agent and process limit from one table", async () => {
