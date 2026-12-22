@@ -32,6 +32,7 @@ function connected() {
   const sent: ClientMessage[] = [];
   const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
   transport.connect();
+  transport.client.subscribe(() => undefined);
   const listRequest = sent[0];
   assert.equal(listRequest?.type, "terminal.list.subscribe");
   const receive = (message: Record<string, unknown>) => transport.receive(parseServerMessage(message));
@@ -39,6 +40,19 @@ function connected() {
   const lastId = () => (sent.at(-1) as Readonly<{ requestId: string }>).requestId;
   return { sent, transport, client: transport.client, receive, list, listRequest, lastId };
 }
+
+void test("nothing is asked for until a page shows terminals, and an open needs no list", () => {
+  const sent: ClientMessage[] = [];
+  const transport = createTerminalTransport((text) => { sent.push(clientMessageSchema.parse(JSON.parse(text))); return true; });
+  transport.connect();
+  assert.equal(sent.length, 0);
+  void transport.client.open({ id: "one", nodeId: "mac", workingDirectory: "build" });
+  assert.deepEqual(sent.map((message) => message.type), ["terminal.open"]);
+  transport.client.subscribe(() => undefined);
+  transport.client.subscribe(() => undefined);
+  assert.deepEqual(sent.map((message) => message.type), ["terminal.open", "terminal.list.subscribe"]);
+  transport.disconnect();
+});
 
 void test("the list is asked for on each connection and dropped with it", () => {
   const { transport, client, list, sent } = connected();

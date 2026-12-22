@@ -9,6 +9,7 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   const listeners = new Set<() => void>();
   const pending = new Map<string, Readonly<{ settle: (problem: string | null) => void; unconfirmed: string }>>();
   let view: TerminalView;
+  let connected = false;
   let listRequestId: string | undefined;
   const publish = (next: TerminalView): void => {
     view = next;
@@ -22,6 +23,12 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       return false;
     }
   };
+  /** Asked only once a page shows terminals, so a connection sends nothing for the others. */
+  const askForList = (): void => {
+    if (!connected || listRequestId !== undefined || listeners.size === 0) return;
+    listRequestId = createClientRequestId("terminal-list");
+    post({ type: "terminal.list.subscribe", requestId: listRequestId });
+  };
   const ask = (message: ClientMessage & Readonly<{ requestId: string }>, unconfirmed: string): Promise<string | null> =>
     new Promise((resolve) => {
       const settle = (problem: string | null): void => {
@@ -31,11 +38,12 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       };
       const timer = setTimeout(() => settle(unconfirmed), REPLY_WAIT_MS);
       pending.set(message.requestId, { settle, unconfirmed });
-      if (listRequestId === undefined || !post(message)) settle("Not sent");
+      if (!connected || !post(message)) settle("Not sent");
     });
   const client: TerminalClient = {
     subscribe(listener) {
       listeners.add(listener);
+      askForList();
       return () => { listeners.delete(listener); };
     },
     view: () => view,
@@ -47,10 +55,12 @@ export function createTerminalTransport(send: (text: string) => boolean) {
   return {
     client,
     connect(): void {
-      listRequestId = createClientRequestId("terminal-list");
-      post({ type: "terminal.list.subscribe", requestId: listRequestId });
+      connected = true;
+      listRequestId = undefined;
+      askForList();
     },
     disconnect(): void {
+      connected = false;
       listRequestId = undefined;
       for (const request of [...pending.values()]) request.settle(request.unconfirmed);
       if (view !== undefined) publish(undefined);
