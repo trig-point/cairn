@@ -39,8 +39,8 @@ export async function runArchitectureCommand(args: readonly string[], context: A
   return exitCode;
 }
 
-/** Keeps each problem on one line, whatever a path or symbol in the map holds. */
-const oneLine = (text: string): string => text.replace(/[\n\r\u2028\u2029\u0085\v\f]+/gu, " ");
+/** Keeps each problem on one line and sends the terminal no control sequence, whatever a path or symbol in the map holds. */
+const oneLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
 
 async function architectureCheck(args: readonly string[], context: ArchitectureCommandContext): Promise<number> {
   if (args.at(-1) === "--help") {
@@ -67,7 +67,7 @@ function gitRunner(directory: string, environment: NodeJS.ProcessEnv): Git {
       maxBuffer: 2 * MAP_FILE_LIMITS.totalBytes, windowsHide: true,
     });
     const { child } = running;
-    // A git that exits early breaks the pipe; its exit status is what fails the call.
+    // A git that exits early breaks the pipe; the pipe error, passed to the child, fails the call.
     child.stdin?.on("error", error => { child.emit("error", error); });
     child.stdin?.end(input);
     return (await running).stdout;
@@ -247,7 +247,7 @@ async function checkCommittedMap(file: string | undefined, context: Architecture
   const problems = pointed.problems.length > 0 ? pointed.problems : checkArchitectureModel(model, name => pointed.files.get(name));
   if (problems.length > 0) {
     for (const problem of problems) context.warn(oneLine(`FAIL: ${problem}`));
-    context.warn(`${problems.length} problem(s) in ${path}`);
+    context.warn(oneLine(`${problems.length} problem(s) in ${path}`));
     return 1;
   }
   // No problems means the model has the grouped shape, and the counts line reads only its arrays.

@@ -6,6 +6,7 @@ export const MAP_FILE_LIMITS = {
   /** One stored copy can hold no more than this either. */
   mapBytes: 256 * 1024,
   pointerFiles: 200,
-  fileBytes: 512 * 1024,
+  /** Where GitHub cuts a file's text, not a choice of ours: a longer file cannot be read. */
+  fileBytes: 512_000,
   totalBytes: 8 * 1024 * 1024,
 } as const;

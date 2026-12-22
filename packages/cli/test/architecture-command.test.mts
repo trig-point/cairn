@@ -69,6 +69,10 @@ void test("a committed map passes from a folder inside another repository, whate
 void test("a problem the model check finds is printed on its own line with the box", timeout, async context => {
   const root = await repository(context, { [REPOSITORY_MAP_FILE]: map(), [CODE]: "function stop() {}" });
   assert.deepEqual(await check(root), failed(`box "app": ${CODE} does not contain "function run"`, `box "worker": ${CODE} does not contain "function run"`));
+  const hostile = JSON.parse(map()) as { boxes: { pointers: { path: string; symbol: string }[] }[] };
+  hostile.boxes[1]!.pointers = [{ path: CODE, symbol: "a\u001b[2J\u0007\u009b\nb" }];
+  await commit(root, { [REPOSITORY_MAP_FILE]: JSON.stringify(hostile), [CODE]: "function run() {}" });
+  assert.deepEqual(await check(root), failed(`box "worker": ${CODE} does not contain "a [2J b"`));
 });
 
 void test("a pointer at a symlink names the box and the real file", timeout, async context => {
@@ -108,18 +112,20 @@ void test("a map or file the host would not read is refused with the host's limi
   assert.deepEqual(await check(root), failed(`the map points at ${MAP_FILE_LIMITS.pointerFiles + 1} files, over the limit of ${MAP_FILE_LIMITS.pointerFiles}`));
   await commit(root, { [REPOSITORY_MAP_FILE]: map(), [CODE]: "function run".padEnd(MAP_FILE_LIMITS.fileBytes + 1) });
   assert.deepEqual(await check(root), failed(...["app", "worker"].map(id => `box "${id}": ${CODE} is ${MAP_FILE_LIMITS.fileBytes + 1} bytes, over the limit of ${MAP_FILE_LIMITS.fileBytes}`)));
+  await commit(root, { [CODE]: "function run".padEnd(513_264) });
+  assert.deepEqual(await check(root), failed(...["app", "worker"].map(id => `box "${id}": ${CODE} is 513264 bytes, over the limit of 512000`)));
   await commit(root, { [CODE]: "function run\0" });
   assert.deepEqual(await check(root), failed(...["app", "worker"].map(id => `box "${id}": ${CODE} is a binary file`)));
 });
 
 void test("pointed-at files over the total limit are refused", timeout, async context => {
-  const count = MAP_FILE_LIMITS.totalBytes / MAP_FILE_LIMITS.fileBytes;
+  const count = Math.floor(MAP_FILE_LIMITS.totalBytes / MAP_FILE_LIMITS.fileBytes) + 1;
   const paths = Array.from({ length: count }, (_, index) => `src/${index}.ts`);
   const many = JSON.parse(map()) as { boxes: { pointers: { path: string; symbol: string }[] }[] };
   many.boxes[1]!.pointers = paths.map(path => ({ path, symbol: "function run" }));
   const full = "function run".padEnd(MAP_FILE_LIMITS.fileBytes);
   const root = await repository(context, { [REPOSITORY_MAP_FILE]: JSON.stringify(many), [CODE]: "function run", ...Object.fromEntries(paths.map(path => [path, full])) });
-  assert.deepEqual(await check(root), failed(`the pointed-at files are ${MAP_FILE_LIMITS.totalBytes + "function run".length} bytes together, over the limit of ${MAP_FILE_LIMITS.totalBytes}`));
+  assert.deepEqual(await check(root), failed(`the pointed-at files are ${count * MAP_FILE_LIMITS.fileBytes + "function run".length} bytes together, over the limit of ${MAP_FILE_LIMITS.totalBytes}`));
 });
 
 void test("a missing map or a folder that is not a checkout fails", timeout, async context => {

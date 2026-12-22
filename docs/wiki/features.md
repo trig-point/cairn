@@ -129,9 +129,8 @@ Run `cairn architecture check` anywhere inside a repository's checkout to check 
 `.cairn/architecture.json`, before you push. Give a file path to check another map. It reads what is
 committed, so commit the map and the files it points at first.
 
-It prints one line when the map passes. Otherwise it prints one line per problem, naming the box or
-connection, and exits non-zero. It refuses what the host refuses: a symlink, a binary file, a file
-or map that is too large, or too many pointed-at files.
+It prints one line when the map passes. Otherwise it prints one line per problem and exits non-zero.
+A symlink, a binary file, or files too large or too many also fail.
 
 ## Managed lanes
 
