@@ -213,6 +213,8 @@ function sendSeatRequest(
     let guarded = false;
     let owned: { finish(): void } | undefined;
     const release = () => { owned?.finish(); owned = undefined; };
+    // A paid launch must not run before its receipt commits, whatever the caller supervises.
+    const held = supervised || record.paid === true;
     try {
       requestSignal.throwIfAborted();
       const target = curlLaunch(endpoint, protocol, requestArguments(endpoint, protocol, "/dev/fd/3"), ownerCeilingMs);
@@ -220,12 +222,12 @@ function sendSeatRequest(
       descriptor = openHeader();
       // Only curl reads the header file, through FD 3 bound to the file Cairn just verified. On plain HTTP the
       // guard relays curl's request bytes; this process reads only the response.
-      const launch = reviewProcessCommand(target.command, target.args, supervised ? 4 : undefined);
+      const launch = reviewProcessCommand(target.command, target.args, held ? 4 : undefined);
       const bind = bindSeatLaunch(record, requestSignal);
       attempted = true;
       // A paid birth binds only to a session leader, as a CLI seat is.
       const child = spawn(launch.command, launch.args, { env: {},
-        stdio: supervised ? ["pipe", "pipe", "ignore", descriptor, "pipe"] : ["pipe", "pipe", "ignore", descriptor],
+        stdio: held ? ["pipe", "pipe", "ignore", descriptor, "pipe"] : ["pipe", "pipe", "ignore", descriptor],
         signal: requestSignal, killSignal: "SIGKILL", detached: bind !== undefined, windowsHide: true });
       started = true;
       closeSync(descriptor);
@@ -284,7 +286,7 @@ function sendSeatRequest(
       try {
         owned = bindPaidLaunch(record, bind, child.pid);
         requestSignal.throwIfAborted();
-        if (supervised) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
+        if (held) releaseReviewProcess(child, 4, () => { child.kill("SIGKILL"); waitForClose(); });
       }
       catch { child.kill("SIGKILL"); waitForClose(); }
       if (requestSignal.aborted) waitForClose();
