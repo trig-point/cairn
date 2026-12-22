@@ -28,6 +28,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
+import { createTerminalOperator } from "./terminal-operator.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { homedir } from "node:os";
@@ -1559,6 +1560,12 @@ async function composeStartedSidecar(
   controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId) => paneProtection.writeAllowed(nodeId, paneId, ownerId));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
+  const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
+  const terminalOperator = createTerminalOperator({
+    record: terminalRecord, protection: paneProtection, authority: machineAuthority,
+    resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
+    openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+  });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -1627,6 +1634,7 @@ async function composeStartedSidecar(
         context.send({ type: "fleet.machine.name.saved", requestId });
       } },
       "fleet.rail-groups.request": railGroups.disposition,
+      ...terminalOperator.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         diagnostics, fleet: () => readFleet(consumer, stampsTickets, machineNameFor),
@@ -1665,6 +1673,7 @@ async function composeStartedSidecar(
     onConnectionClose: (context) => {
       asks.disconnect(context);
       railGroups.disconnect(context);
+      terminalOperator.disconnect(context);
       agentRoles.disconnect(context);
       controller.closeConnection(context);
     },

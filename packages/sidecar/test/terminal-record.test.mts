@@ -331,7 +331,7 @@ void test("an expired sign-in takes back no row that was sent to an operator", a
   assert.deepEqual(page.types(), ["agent.gone during"]);
 });
 
-void test("a status that finds the record readable again follows the rows", (context) => {
+void test("a status that finds the record readable again follows the rows", async (context) => {
   const state = world(context, true);
   const lane = watch(state.protection, callers.lane);
   const feed = consumer(state, lane);
@@ -340,6 +340,7 @@ void test("a status that finds the record readable again follows the rows", (con
   lane.types();
   rmSync(state.file, { recursive: true });
   feed.status(online);
+  await Promise.resolve();
   assert.deepEqual(lane.types(), ["agent.state plain", "feed-available"]);
 });
 
@@ -392,7 +393,7 @@ void test("every identifier a client message can carry has a decision about pane
     session: "a kind of reference, no pane", name: "a new or configured name; a relayed parent name is checked in the relay",
     resumeSessionId: "starts a new pane from a closed conversation", requestId: "the request itself", resumeToken: "the caller's own connection",
     joinRequestId: "a machine join", confirmationToken: "a placement offer", startId: "a new start", startAttemptId: "a reservation, never a terminal",
-    questionId: "a question of the agent the sessionId names", id: "an ask or inbox entry", itemId: "a transcript item of the named session",
+    questionId: "a question of the agent the sessionId names", id: "an ask, an inbox entry, or a terminal that only the operator names", itemId: "a transcript item of the named session",
     reportId: "an inbox report", saveId: "a corpus save", storeId: "a corpus store", rootId: "a directory root",
     canonicalNodeId: "the corpus machine", memberIds: "rail group members, no pane action",
     agentName: "confirms the agent the agentId and paneId name", checkPane: "a yes or no, names no pane",

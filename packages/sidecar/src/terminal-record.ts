@@ -96,6 +96,12 @@ export class TerminalRecord {
       workspaceId: null, paneId: null, terminalId: null };
     this.#save(db, row);
     this.#rows.set(row.id, row);
+    this.#changed();
+  }
+
+  /** For an open that never left the sidecar; one that was sent leaves only through a list. */
+  public discardPending(id: string): void {
+    if (this.#rows.get(id)?.state === "pending") this.#delete(id);
   }
 
   public markOpen(id: string, { workspaceId, paneId, terminalId }: TerminalOpenActionResult): void {

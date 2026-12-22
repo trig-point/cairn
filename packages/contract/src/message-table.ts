@@ -7,6 +7,7 @@ import { FLEET_NODE_ROLES } from "./fleet/registry-role.ts";
 import { LIVE_PERMISSION_MODES } from "./fleet/feed-types.ts";
 import { LANE_TICKET_PATTERN } from "./fleet/lane-ticket.ts";
 import { CLAUDE_RESUME_PROFILE_STATUSES } from "./fleet/claude-resume.ts";
+import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // Protocol version 3 adds not-implemented and optional nodeId attribution on feed and lease events.
 // Protocol version 7 carries the pane stream as render frames: full, observer geometry, and the
 // reason the epoch began, plus the frame-too-large resync reason.
@@ -110,6 +111,18 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+const terminalIdField = { kind: "string", pattern: TERMINAL_ID_PATTERN.source } as const;
+/** A recorded terminal; the pane names are absent until its open is confirmed. */
+const terminalRowFields = {
+  id: terminalIdField,
+  nodeId: nodeIdField,
+  folder: nonEmptyStringField,
+  label: { kind: "string" },
+  openedAt: { kind: "integer", min: 0 },
+  state: { kind: "enum", values: ["pending", "open"] },
+  paneId: { ...nonEmptyStringField, optional: true },
+  terminalId: { ...nonEmptyStringField, optional: true },
+} as const;
 
 const rulingOffsetField = { kind: "integer", min: 1 } as const;
 const rulingRevisionField = { kind: "integer", min: 0 } as const;
@@ -972,6 +985,56 @@ export const wireMessageTable = {
           },
         },
       },
+    },
+  },
+  "terminal.open": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.open" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      nodeId: nodeIdField,
+      workingDirectory: nonEmptyStringField,
+    },
+  },
+  "terminal.close": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.close" },
+      requestId: requestIdField,
+      id: terminalIdField,
+    },
+  },
+  "terminal.list.subscribe": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "terminal.list.subscribe" },
+      requestId: requestIdField,
+    },
+  },
+  "terminal.opened": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.opened" },
+      requestId: requestIdField,
+      terminal: { kind: "object", fields: terminalRowFields },
+    },
+  },
+  "terminal.closed": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.closed" },
+      requestId: requestIdField,
+      id: terminalIdField,
+      alreadyGone: { kind: "boolean" },
+    },
+  },
+  "terminal.list": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "terminal.list" },
+      requestId: requestIdField,
+      terminals: { kind: "array", items: { kind: "object", fields: terminalRowFields } },
     },
   },
   "fleet.rail-groups.request": {
