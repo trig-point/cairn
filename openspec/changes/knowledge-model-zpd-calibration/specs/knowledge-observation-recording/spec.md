@@ -583,11 +583,13 @@ years at single-user volume. This is a stated V1 tradeoff, not a reason to add a
 ### Requirement: The knowledge log lives in the host's corpus folder
 The host SHALL keep the knowledge log in three JSON-lines files relative to its corpus folder:
 `_knowledge/identity.jsonl`, `_knowledge/calibration.jsonl`, and `_knowledge/observations.jsonl`.
+A fourth file beside them, `_knowledge/reads.jsonl`, counts reads and is not part of the log.
 These files are store data outside the AIDB document collection. The folder is host-only and
 MUST be excluded from member snapshots. Corpus backup covers the folder and uninstall leaves it
 in place. The host SHALL reserve the folder case-insensitively, exclude it from document
 listing, reads, indexing and search, and refuse generic corpus writes there. Only the host recorder
-may write it. The recorder creates the folder on demand after host and destination authorization,
+may write the three log files, and only the host's knowledge read may append to the count file,
+one line per read and none while no log exists. The recorder creates the folder on demand after host and destination authorization,
 and refuses symlink paths.
 
 Agents SHALL read the log through a dedicated host read tool, forwarded by members over the Cairn
