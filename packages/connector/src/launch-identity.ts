@@ -206,7 +206,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       agentKind: kind,
       tuple,
       ...codexProfileFields(request, sessionValue),
-      ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo }),
+      ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {
@@ -333,6 +333,8 @@ export type ResumeIdentityRequest = Readonly<{
   sessionId: string;
   expectedCodexProfileDigest?: string;
   storeUnreadable?: true;
+  /** This resume checked its folder against the record's saved repository. */
+  repoVerified?: true;
   priorLaunch?: AgentIdentityRecord;
   /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
@@ -448,6 +450,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
       launchSettings: resumedLaunchSettings(resumeSettings, request.bypass),
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
+    ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {

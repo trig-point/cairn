@@ -4983,6 +4983,7 @@ export class ActionExecutor {
       paneId,
       sessionId: resume.sessionId,
       ...(github.kind === "unreadable" ? { storeUnreadable: true } : {}),
+      ...(github.kind === "recorded" ? { repoVerified: true as const } : {}),
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
