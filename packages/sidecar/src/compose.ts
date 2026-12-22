@@ -774,6 +774,24 @@ export async function composeSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions = {},
 ): Promise<ComposedSidecar> {
+  // A throw after the fleet-state lock opens returns no handle, so nothing else could release the lock or the lane
+  // store. The caller sees the original error; a failed close is only reported (CAI-6354).
+  const startup: { close?: () => Promise<void> } = {};
+  try { return await composeStartedSidecar(config, options, startup); }
+  catch (error) {
+    await startup.close?.().catch((closeError: unknown) => {
+      try { (options.onDiagnostic ?? console.error)(`could not close the fleet state after a failed start: ${closeError instanceof Error ? closeError.message : String(closeError)}`); }
+      catch { /* A failing sink must not replace the original error. */ }
+    });
+    throw error;
+  }
+}
+
+async function composeStartedSidecar(
+  config: CairnConfig,
+  options: ComposeSidecarOptions,
+  startup: { close?: () => Promise<void> },
+): Promise<ComposedSidecar> {
   const diagnostics = options.onDiagnostic ?? ((error: unknown): void => {
     console.error(error);
   });
@@ -821,6 +839,7 @@ export async function composeSidecar(
     revocationStore = injectedStore;
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   }
+  startup.close = () => closeRevocationStore();
   // Read before the uplink listens. A document this sidecar cannot read must never become a
   // listening socket, because the reload would then be deciding admission from a revoked set it
   // could not load. The browser is unaffected: only the fleet leg is closed.
@@ -857,7 +876,7 @@ export async function composeSidecar(
     const reading = uplink?.laneCalibrationFor(nodeId, generation);
     return reading?.kind === "current" ? reading.record.maxVerifiedLanes : undefined;
   });
-  const { reservations, close: closeFleetState } = await composeLaneReservations({
+  const { reservations, close: closeFleetState } = composeLaneReservations({
     config, statePath, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
@@ -1234,7 +1253,6 @@ export async function composeSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
-      await closeRevocationStore();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
     }
     // The store remembers admissions across a restart, so a machine carried unchanged or rotated
@@ -1729,7 +1747,6 @@ export async function composeSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
-    await closeRevocationStore();
     throw error;
   }
 
@@ -2073,7 +2090,7 @@ function laneReservationPolicy(
     : { ...policy, mode: mode ?? "configured" };
 }
 
-async function composeLaneReservations(options: Readonly<{
+function composeLaneReservations(options: Readonly<{
   config: CairnConfig;
   statePath: string;
   policy: ReservationPolicy | undefined;
@@ -2085,15 +2102,10 @@ async function composeLaneReservations(options: Readonly<{
 }>) {
   const { config, policy, statePath, closeLock } = options;
   let reservations: LaneReservations | undefined;
-  try {
-    if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
-      reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
-        readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
-    } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
-  } catch (error) {
-    await closeLock();
-    throw error;
-  }
+  if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
+    reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
+      readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
+  } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   return {
     reservations,
     close: async () => {

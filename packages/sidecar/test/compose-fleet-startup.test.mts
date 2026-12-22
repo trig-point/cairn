@@ -20,7 +20,7 @@ machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
 import { runClientHello } from "../src/handshake/hello.ts";
-import { configSchema,type CairnConfig } from "@cairn/contract/config";
+import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { INDETERMINATE_COMMIT_MARKER } from "../src/connector-uplink/revocation-store.ts";
@@ -77,6 +77,7 @@ void test("startup refuses a director row while management roles are off and adm
       fleet: { ...input.sidecar.fleet!, machines: [world.rowA, director], crews: [{ id: "ops", repositories: ["example/repo"] }] } } };
     const onDiagnostic = (message: unknown): void => { world.diagnostics.push(message); };
     await assert.rejects(composeSidecar(world, config, { onDiagnostic }), /fleet row machine-b has role director, which is turned off/u);
+    assert.deepEqual(world.diagnostics.filter((message) => String(message).startsWith("could not close the fleet state")), []);
     const composed = await composeSidecar(world, config, { onDiagnostic, allowManagementRoles: true });
     try {
       assert.notEqual(composed.connectorUplink, undefined);
@@ -533,6 +534,22 @@ void test("a second sidecar on one state directory refuses to start and names th
     } finally {
       await first.close();
     }
+  });
+});
+
+void test("a start that fails after the fleet-state lock opens reports its own error and releases the lock", async () => {
+  await withFleetWorld(async (world) => {
+    // No XDG_STATE_HOME or HOME: the gateway folder cannot resolve, a step after the lock and lane store open.
+    let unexpected: ComposedSidecar | undefined;
+    try {
+      await assert.rejects(startSidecar(world.configWith([world.rowA]), { stateEnvironment: {} })
+        .then((composed) => { unexpected = composed; }), ConfigResolutionError);
+    } finally { await unexpected?.close(); }
+    const next = await composeSidecar(world, world.configWith([world.rowA]), {
+      onDiagnostic: (message) => world.diagnostics.push(message),
+    });
+    await next.close();
+    await rm(join(world.statePath, ".."), { recursive: true });
   });
 });
 

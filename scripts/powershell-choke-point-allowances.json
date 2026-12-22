@@ -2104,7 +2104,7 @@
         "reloadFleet"
       ],
       "arguments": "launch",
-      "reason": "composeSidecar: hands out a PowerShell value; a parameter reaches composeGatewayCleanupStatus"
+      "reason": "composeSidecar: hands out a PowerShell value; a parameter reaches composeStartedSidecar"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts#captureRegistryReloadReporter": {
       "value": [
@@ -3139,8 +3139,8 @@
       "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
     },
     "packages/sidecar/src/compose.ts": {
-      "count": 13,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeSidecar; composeProfile in composeSidecar; createSelfRevokeHandler in composeSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeSidecar (2); secureFleetGatewayCaDirectory in composeSidecar; startSidecar in composeSidecar; startTrackedWork in composeSidecar; verifyReloadConfigDigest in reloadFleet"
+      "count": 14,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startSidecar in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
