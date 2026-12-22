@@ -344,20 +344,68 @@ void test("a section index button scrolls the canvas to its section and marks it
   }
 });
 
-void test("the wheel over a section scrolls the canvas instead of zooming that section", async () => {
+void test("the wheel over a section scrolls the canvas, and its zoom buttons or ctrl with the wheel zoom only that section", async () => {
   const context = await browser.newContext({ viewport: WINDOW });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await openPrograms(page);
-    const box = await page.getByRole("region", { name: "Architecture map" }).boundingBox();
+    const canvas = page.getByRole("region", { name: "Architecture map" });
+    const sections = page.locator("section[data-section]");
+    const first = sections.first();
+    const transforms = () => sections.locator(".react-flow__viewport").evaluateAll((views) => views.map((view) => (view as HTMLElement).style.transform));
+    const scale = async () => Number(/scale\(([\d.]+)\)/u.exec((await transforms())[0] ?? "")?.[1]);
+    const scrollTop = () => canvas.evaluate((element) => element.scrollTop);
+    const places = () => sections.evaluateAll((all) => all.map((section) => (section as HTMLElement).offsetTop));
+    const changedFrom = (previous: string) => page.waitForFunction((value) => document.querySelector<HTMLElement>("section[data-section] .react-flow__viewport")?.style.transform !== value, previous);
+    /** Runs a change to the first section and returns its scale afterwards. */
+    const zoomed = async (change: () => Promise<void>) => {
+      const [previous = ""] = await transforms();
+      await change();
+      await changedFrom(previous);
+      return scale();
+    };
+    const box = await canvas.boundingBox();
     assert.ok(box !== null);
-    const transform = () => page.locator(".react-flow__viewport").first().evaluate((element) => (element as HTMLElement).style.transform);
-    const before = await transform();
+    const [unwheeled] = await transforms();
     await page.mouse.move(box.x + box.width / 2, box.y + 120);
     await page.mouse.wheel(0, 300);
     await page.waitForFunction(() => (document.querySelector('[role="region"][aria-label="Architecture map"]')?.scrollTop ?? 0) > 0);
-    assert.equal(await transform(), before);
+    assert.equal((await transforms())[0], unwheeled, "a plain wheel turn leaves the zoom alone");
+    await canvas.evaluate((element) => { element.scrollTop = 0; });
+
+    const others = (await transforms()).slice(1);
+    const tops = await places();
+    const card = first.locator(".react-flow__node").first();
+    const fitted = { scale: await scale(), width: (await card.boundingBox())?.width ?? Number.NaN };
+    const buttonIn = await zoomed(() => first.getByRole("button", { name: "Zoom In" }).click());
+    assert.ok(buttonIn > fitted.scale, "Zoom In enlarges its section");
+    assert.ok(((await card.boundingBox())?.width ?? 0) > fitted.width, "a card in a zoomed section is larger on screen");
+    assert.ok(await zoomed(() => first.getByRole("button", { name: "Zoom Out" }).click()) < buttonIn, "Zoom Out shrinks its section");
+
+    await page.evaluate(() => {
+      window.addEventListener("wheel", (event) => { (window as unknown as { lastWheel: WheelEvent }).lastWheel = event; }, { capture: true });
+    });
+    const beforeWheel = { scale: await scale(), scroll: await scrollTop() };
+    await page.mouse.move(box.x + box.width / 2, box.y + 120);
+    await page.keyboard.down("Control");
+    const wheelIn = await zoomed(() => page.mouse.wheel(0, -200));
+    await page.keyboard.up("Control");
+    assert.ok(wheelIn > beforeWheel.scale, "ctrl with the wheel enlarges the section under the pointer");
+    assert.equal(await page.evaluate(() => (window as unknown as { lastWheel: WheelEvent }).lastWheel.defaultPrevented), true, "the browser is not left to zoom the page");
+    assert.equal(await scrollTop(), beforeWheel.scroll);
+    await capture(page, "section-zoomed-in");
+
+    const pane = await first.locator(".diagram").boundingBox();
+    assert.ok(pane !== null);
+    await zoomed(async () => {
+      await page.mouse.move(pane.x + 8, pane.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(pane.x + 208, pane.y + 78, { steps: 8 });
+      await page.mouse.up();
+    });
+    assert.deepEqual((await transforms()).slice(1), others, "no other section zooms or pans");
+    assert.deepEqual(await places(), tops, "no section moves");
   } finally {
     await context.close();
   }
