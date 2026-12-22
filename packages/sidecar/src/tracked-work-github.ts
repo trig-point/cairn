@@ -130,7 +130,7 @@ export class GitHubMergeReader {
     return settledOnAbort(run, signal, () => ({ reads: new Map(refs.map((ref) => [refKey(ref), { result: failed("aborted", this.#now()), terminal: false, sent: false }])), sends: [] }));
   }
 
-  /** The only place that decides an owner's access, from its Settings vault row and any credential generation GitHub rejected. */
+  /** An owner's access, from its Settings vault row and any credential generation GitHub rejected; a sweep also rechecks the latter before it sends. */
   async accessDecision(owner: string): Promise<AccessDecision> {
     const access = await this.#resolveAccess(owner);
     return access.kind === "ready" ? { kind: "allowed" } : access;
@@ -168,7 +168,7 @@ export class GitHubMergeReader {
         const reply = await this.#post(key, access, gated, { ...call, aliases: 1 }, signal);
         return { reply, report: "failure" in reply ? null : reply.report };
       });
-      return "failure" in posted.reply ? { failure: posted.reply.failure, record: true } : posted.reply;
+      return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
     }, () => ({ failure: "aborted", record: false }));
   }
 
@@ -179,7 +179,7 @@ export class GitHubMergeReader {
   async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result): Promise<Result> {
     const ahead = this.#slots.get(owner) ?? Promise.resolve();
     const held = Promise.withResolvers<void>();
-    this.#slots.set(owner, Promise.all([ahead, held.promise]));
+    this.#slots.set(owner, ahead.then(() => held.promise));
     try {
       await settledOnAbort(ahead, signal, () => undefined);
       return signal.aborted ? aborted() : await send();

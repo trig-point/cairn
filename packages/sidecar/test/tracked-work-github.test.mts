@@ -566,18 +566,21 @@ void test("CAI-6013: a retried PR keeps its priority against the later PRs alrea
 /** Holds every call until released, so a test sees what is in flight. */
 function heldSetup(options: Parameters<typeof setup>[0] = {}, limit: Fields = {}) {
   const releases: (() => void)[] = [];
+  const failures: ((reason: unknown) => void)[] = [];
   const mock = setup({ ...options, respond: async (call) => {
     const held = Promise.withResolvers<void>();
     releases.push(held.resolve);
+    failures.push(held.reject);
     await held.promise;
     return Response.json(answer(call, undefined, limit));
   } });
   /** Every step before a send is a resolved promise, so one turn of the event loop runs all of them. */
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const release = async (index: number) => { releases[index]!(); await settle(); };
+  const drop = async (index: number) => { failures[index]!(new DOMException("aborted", "AbortError")); await settle(); };
   const single = (number: number, signal = new AbortController().signal, owner = "trig-point") =>
     mock.reader.sendCall(owner, { query: "query Single($number0: Int!) { rateLimit { cost } }", variables: { number0: number } }, signal);
-  return { ...mock, settle, release, single };
+  return { ...mock, settle, release, drop, single };
 }
 const sentNumbers = (calls: readonly Call[]) => calls.map((call) => call.variables.number0);
 const failureIn = (reply: Awaited<ReturnType<GitHubMergeReader["sendCall"]>>) => "failure" in reply ? reply.failure : null;
@@ -622,7 +625,7 @@ void test("a waiting call the budget refuses is answered without being sent", as
 });
 
 void test("an aborted waiting call ends at once and sends nothing, and the call behind it waits for the one in flight and then goes", async () => {
-  const { calls, settle, release, single } = heldSetup();
+  const { calls, settle, release, drop, single } = heldSetup();
   const first = single(1);
   const removal = new AbortController();
   const abandoned = single(2, removal.signal);
@@ -636,6 +639,12 @@ void test("an aborted waiting call ends at once and sends nothing, and the call 
   await release(1);
   assert.deepEqual(sentNumbers(calls), [1, 3]);
   await Promise.all([first, next]);
+  const midway = new AbortController();
+  const sending = single(4, midway.signal);
+  await settle();
+  midway.abort();
+  await drop(2);
+  assert.deepEqual(await sending, { failure: "aborted", record: false });
 });
 
 void test("a send that throws frees its owner's slot", async () => {
