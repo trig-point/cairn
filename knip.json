@@ -216,7 +216,6 @@
     "packages/connector": {
       "entry": [
         "src/index.ts",
-        "src/launch-identity.ts", // agent-config lane tooling reads agent identities from the built module.
         "src/bin.ts",
         "src/env-probe.ts",
         "src/github-lane-entry.ts",

@@ -336,8 +336,10 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (cairn #3211 merged, 0f9987f49).
 - [x] 8.3 CAI-6234 cairn lane start --pane starts a briefed lane in an existing Herdr pane
   - Dropped: no code. Dropped by decision; lanes start in a workspace of their own.
-- [ ] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3, 8.13)
-- [ ] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
+- [x] 8.4 CAI-6235 agent-config: every skill, director dispatch and plane-agent-check start lanes with cairn lane start (depends on: 8.2, 8.3, 8.13)
+  - Done (agent-config #644 merged, 8b4599d48).
+- [x] 8.5 CAI-6236 agent-config: delete lane-start.mts and its tests (depends on: 8.4, 8.7)
+  - Done (agent-config #667 merged, fbeb5b5d2).
 - [ ] 8.6 CAI-6237 Source cut: Cairn drops what it kept only for agent-config's lane-start.mts (depends on: 8.5)
 - [x] 8.7 CAI-6301 The connector sets CAIRN_AGENT_KIND and CLAUDE_CODE_AUTO_COMPACT_WINDOW at agent.start (depends on: 8.10)
   - Standard. Done (cairn #9 merged, 6e1aa2c2e). lane-start.mts sets the kind today, so 8.5 deletes it only after the connector sets it. The connector does not set CAIRN_PARENT_AGENT_ID: the roster owns the parent, and the two agent-config hooks that read the variable work without it.
@@ -353,10 +355,12 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
   - Done (agent-config #646 merged, 32aa47aaf).
 - [x] 8.13 CAI-5556 cairn lane start asks the installed checker about every new start and passes its name and pins (depends on: 8.11, 8.12)
   - Done (cairn #237 merged, 0c2a7ccb2).
-- [ ] 8.14 CAI-6560 agent-config: the lane start check lets listed teams of an unreadable Linear workspace through on one machine, and never says that their tickets do not exist (depends on: 8.12)
-  - Standard. agent-config #654.
+- [x] 8.14 CAI-6560 agent-config: the lane start check lets listed teams of an unreadable Linear workspace through on one machine, and never says that their tickets do not exist (depends on: 8.12)
+  - Standard. Done (agent-config #654 merged, f4cb52e1c).
 - [x] 8.15 CAI-6561 cairn lane start shows the note that the lane checker writes beside its approval (depends on: 8.13)
   - Standard. Done in the pull request that added this row. agent-config writes the note from #654; an older Cairn discards it.
+- [x] 8.16 CAI-6573 agent-config: an unread start's row begins a line of its own, whatever the record ends with (depends on: 8.14)
+  - Done (agent-config #661 merged, 0afb3fa3).
 
 ## 9. Gemini lane state and the Fleet restart menu
 
@@ -535,6 +539,7 @@ Blockers outside this keel: CAI-6208 (done) blocks 7.2.
     { "task": "8.13", "ticket": "CAI-5556", "noPr": null, "dependsOn": ["8.11", "8.12"], "complexity": "judgment", "gate": "none" },
     { "task": "8.14", "ticket": "CAI-6560", "noPr": null, "dependsOn": ["8.12"], "complexity": "standard", "gate": "none" },
     { "task": "8.15", "ticket": "CAI-6561", "noPr": null, "dependsOn": ["8.13"], "complexity": "standard", "gate": "none" },
+    { "task": "8.16", "ticket": "CAI-6573", "noPr": null, "dependsOn": ["8.14"], "complexity": "mechanical", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

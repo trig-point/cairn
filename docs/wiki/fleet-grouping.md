@@ -69,9 +69,7 @@ sequenceDiagram
   C-->>O: started <name> on <node> in <pane> under <parent>
 ```
 
-Spawning from the web app under an orchestrator takes the same path from the host onward. The
-agent-config tool `codex/cairn-tooling/lane-start.mts` starts a lane on the local machine: it starts the agent first and
-writes the roster entry after.
+Spawning from the web app under an orchestrator takes the same path from the host onward.
 
 When Cairn can't find the parent, it refuses before starting anything. `parent-unconfirmed` means
 `cairn lane start` couldn't confirm which orchestrator the calling pane sits under, and
