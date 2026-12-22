@@ -4009,9 +4009,10 @@ export class ActionExecutor {
       CODEX_SQLITE_HOME: reading.sqliteHome || undefined };
     const { launchArgs } = await this.checkLaunchHookTrust(entry, "codex", { executable: target.executable,
       context: { executable: target.executable, cwd: reading.cwd, environment } }, args, trustSeeded);
-    // Herdr starts Windows agents through Windows PowerShell 5.1, which strips embedded double quotes.
-    if (this.platform === "win32" && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg))) {
-      this.onDiagnostic(noHookTrustBypass("the Windows launch shell would strip the plugin hook switch-off quotes").message);
+    // Herdr runs a script through Windows PowerShell 5.1, which strips embedded double quotes; a native .exe keeps them.
+    if (this.platform === "win32" && !reading.path.toLowerCase().endsWith(".exe")
+      && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg))) {
+      this.onDiagnostic(noHookTrustBypass(`the script shim ${win32.basename(reading.path)} may strip the plugin hook switch-off quotes`).message);
       return args;
     }
     return launchArgs;
