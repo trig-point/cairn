@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // CAI-2040 across the real boundary: the cairn-connector executable beside a throwaway headless
-// herdr session, a sidecar composed here, and two browser sockets subscribed to the feed, one at
-// protocol 26 and one capped at 25. The smoke starts its own Claude and Codex agents in its own
-// workspaces and records every agent.state and agent.gone frame both sockets receive while:
+// herdr session, a sidecar composed here, and one browser socket subscribed to the feed at the newest
+// protocol. The smoke starts its own Claude and Codex agents in its own workspaces and records every
+// agent.state and agent.gone frame the socket receives while:
 //   1. Claude sits at its prompt (expect screen-pending, then waiting or a named unknown);
 //   2. Codex asks a question in prose, and Claude asks one with its question tool (expect question
 //      with an id);
@@ -10,7 +10,6 @@
 //      screen-unparsed); the smoke never answers it;
 //   4. each agent's own process group is killed while it rests, to see whether the feed publishes
 //      screen-unreadable or agent.gone first.
-// The 25 socket must read blocked, with no question id or reason, wherever 26 reads unknown.
 // No prompt.answer or session input is sent through the sidecar; agents are driven only by herdr
 // CLI calls against the throwaway session.
 //
@@ -44,7 +43,6 @@ const ALLOWED_ORIGIN = "https://127.0.0.1";
 const NODE_ID = "cai-2040-smoke-machine";
 const SIDECAR_LOCAL_NODE_ID = "cai-2040-smoke-local";
 const CREDENTIAL: MachineCredential = { nodeId: NODE_ID, secret: "cai-2040-smoke-secret-value" };
-const OLDER_PROTOCOL_VERSION = 25;
 const CLAUDE_AGENT = "cai2040-claude";
 const CODEX_AGENT = "cai2040-codex";
 const SETTLE_TIMEOUT_MS = 90_000;
@@ -233,11 +231,10 @@ function smokeConfigInput(
   };
 }
 
-type FeedFrame = Readonly<{ socket: string; receivedAt: string; raw: string; message: ServerMessage }>;
+type FeedFrame = Readonly<{ socket: string; receivedAt: string; message: ServerMessage }>;
 
 type FeedSocket = Readonly<{
   label: string;
-  version: number;
   socket: WebSocket;
   received: FeedFrame[];
   waitFor(predicate: (frame: FeedFrame) => boolean, description: string, timeoutMs: number): Promise<FeedFrame>;
@@ -249,11 +246,7 @@ function isFeedFrame(message: ServerMessage): boolean {
   return message.type === "agent.state" || message.type === "agent.gone";
 }
 
-async function openFeedSocket(
-  sidecar: SidecarHandle,
-  label: string,
-  maxVersion: number,
-): Promise<FeedSocket> {
+async function openFeedSocket(sidecar: SidecarHandle, label: string): Promise<FeedSocket> {
   const url = new URL(`ws://${sidecar.address.host}:${String(sidecar.address.port)}`);
   url.pathname = SIDECAR_WEBSOCKET_PATH;
   const socket = new WebSocket(url, [SIDECAR_AUTH_SUBPROTOCOL], { origin: ALLOWED_ORIGIN });
@@ -263,7 +256,7 @@ async function openFeedSocket(
   });
   const hello = await runClientHello(socket, {
     requestId: `cai-2040-hello-${label}`,
-    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: maxVersion },
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
     capabilities: [],
     timeoutMilliseconds: 10_000,
   });
@@ -276,7 +269,7 @@ async function openFeedSocket(
     if (!isFeedFrame(message)) {
       return;
     }
-    const frame: FeedFrame = { socket: label, receivedAt: new Date().toISOString(), raw, message };
+    const frame: FeedFrame = { socket: label, receivedAt: new Date().toISOString(), message };
     if (message.type === "agent.state") {
       agentNames.set(message.agentId, message.name);
     }
@@ -293,7 +286,6 @@ async function openFeedSocket(
   socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: `cai-2040-feed-${label}` }));
   return {
     label,
-    version: hello.version,
     socket,
     received,
     waitFor: async (predicate, description, timeoutMs) => {
@@ -440,7 +432,7 @@ async function foregroundProcessGroup(paneId: string): Promise<number | undefine
 
 type Crossing = { name: string; verdict: "CROSSED" | "NOT CROSSED"; observed: string; notes: string[] };
 
-type SmokeRun = Readonly<{ current: FeedSocket; older: FeedSocket; crossings: Crossing[] }>;
+type SmokeRun = Readonly<{ current: FeedSocket; crossings: Crossing[] }>;
 
 const QUESTION_PROMPT = "Ask me, as a question ending in a question mark, whether to continue, then stop and wait.";
 
@@ -540,9 +532,11 @@ async function crossClaudeProse(run: SmokeRun, claudeId: string): Promise<void> 
   const claudeMarker = run.current.received.length;
   stamp(`claude question turn: ${await herdrTolerant(["agent", "prompt", CLAUDE_AGENT, QUESTION_PROMPT, "--wait", "--until", "idle", "--until", "done", "--until", "blocked"], 180_000)}`);
   await settle(5_000);
+  const answered = run.current.received.some((frame) =>
+    afterActivity(run.current, CLAUDE_AGENT, claudeMarker)(frame) && isSettledReading(frame));
   run.crossings.push({
     name: "2b Claude prose question (comparison)",
-    verdict: "CROSSED",
+    verdict: answered ? "CROSSED" : "NOT CROSSED",
     observed: timeline(framesFor(run.current, claudeId, claudeMarker)),
     notes: ["Claude prose is not parsed by design; recorded for the reading it produces"],
   });
@@ -646,43 +640,6 @@ async function crossUnreadableKill(run: SmokeRun, name: string, agentId: string,
   stamp(`crossing 4 ${name}: ${label}: ${timeline(after)}`);
 }
 
-function olderPairMismatch(older: FeedSocket, frame: FeedFrame): string | undefined {
-  if (frame.message.type !== "agent.state") {
-    return undefined;
-  }
-  const { agentId, sidecarNow, changedAt } = frame.message;
-  const pair = older.received.find((candidate) =>
-    candidate.message.type === "agent.state" && candidate.message.agentId === agentId
-    && candidate.message.sidecarNow === sidecarNow && candidate.message.changedAt === changedAt);
-  if (pair === undefined || pair.message.type !== "agent.state") {
-    return `no v25 frame for ${describe(frame)} at ${sidecarNow}`;
-  }
-  const olderFrame = pair.message;
-  if (olderFrame.state !== "blocked" || olderFrame.questionId !== null || "unknownReason" in olderFrame) {
-    return `v25 read ${pair.raw.slice(0, 200)} for v26 ${describe(frame)}`;
-  }
-  return undefined;
-}
-
-/** 5. The 25 socket reads blocked, with nothing new, wherever 26 reads unknown. */
-function crossOlderProtocol(run: SmokeRun): void {
-  const { current, older } = run;
-  const isUnknown = (frame: FeedFrame): boolean =>
-    frame.message.type === "agent.state" && frame.message.state === "unknown";
-  const unknownFrames = current.received.filter(isUnknown);
-  const mismatches = unknownFrames
-    .map((frame) => olderPairMismatch(older, frame))
-    .filter((mismatch): mismatch is string => mismatch !== undefined);
-  const matched = unknownFrames.length - mismatches.length;
-  const olderUnknown = older.received.filter(isUnknown).length;
-  run.crossings.push({
-    name: "5 protocol 25 socket",
-    verdict: unknownFrames.length > 0 && mismatches.length === 0 && olderUnknown === 0 ? "CROSSED" : "NOT CROSSED",
-    observed: `v26 unknown frames ${String(unknownFrames.length)}, v25 blocked pairs ${String(matched)}, v25 unknown frames ${String(olderUnknown)}; negotiated ${String(current.version)} and ${String(older.version)}`,
-    notes: mismatches,
-  });
-}
-
 async function runCrossings(run: SmokeRun, createdWorkspaces: Workspace[]): Promise<void> {
   const claudeWorkspace = await createWorkspace(claudeDirectory, "cai2040-claude-ws");
   createdWorkspaces.push(claudeWorkspace);
@@ -695,7 +652,6 @@ async function runCrossings(run: SmokeRun, createdWorkspaces: Workspace[]): Prom
   await crossCodexApproval(run, codexWorkspace, codexId);
   await crossUnreadableKill(run, CODEX_AGENT, codexId, codexWorkspace.paneId);
   await crossUnreadableKill(run, CLAUDE_AGENT, claudeId, claudeWorkspace.paneId);
-  crossOlderProtocol(run);
 }
 
 async function main(): Promise<void> {
@@ -719,9 +675,8 @@ async function main(): Promise<void> {
 
   const sidecar = await composeSidecar(sidecarConfig);
   const connector = await spawnConnector(connectorConfigHome);
-  const current = await openFeedSocket(sidecar, "v26", PROTOCOL_VERSION_MAX);
-  const older = await openFeedSocket(sidecar, "v25", OLDER_PROTOCOL_VERSION);
-  const run: SmokeRun = { current, older, crossings: [] };
+  const current = await openFeedSocket(sidecar, "current");
+  const run: SmokeRun = { current, crossings: [] };
   const createdWorkspaces: Workspace[] = [];
 
   try {
@@ -732,7 +687,6 @@ async function main(): Promise<void> {
     }
     await settle(2_000);
     current.socket.close();
-    older.socket.close();
     void connector.stop();
     await settle(300);
     await sidecar.close();

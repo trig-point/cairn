@@ -16,7 +16,7 @@ export interface RestartTarget {
 /** "sending": the switch is on the wire and runs until the sidecar answers, minutes for a busy agent. */
 type RestartStatus = "claiming" | "sending" | "restarted" | "refused" | "failed";
 
-type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "sidecar-too-old";
+type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "not-connected";
 
 export interface RestartRecord extends RestartTarget {
   readonly permissionMode: AgentPermissionMode;
@@ -69,8 +69,9 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
     case "target-not-found":
       return "Agent gone";
     case "unknown-message-type":
-    case "sidecar-too-old":
       return "Plane can't restart agents";
+    case "not-connected":
+      return "Pane not connected";
     case "operator-session-required":
       return "Operator sign-in required";
     case "not-sent":
