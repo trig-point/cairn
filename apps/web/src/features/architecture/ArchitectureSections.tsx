@@ -151,7 +151,7 @@ export function ArchitectureSections({ model, sections, layout, onSelect, onView
               {index + 1}. {section.name} <span className="font-normal text-ink-2">{countText(section)}</span>
             </h2>
             <div className="h-[calc(100cqh-2rem)] min-h-60">
-              {/* A new layout needs a new diagram: a fit asked for when only positions change never finishes. */}
+              {/* A new layout needs a new diagram: a fit requested when only positions change never finishes. */}
               <SectionCanvas key={layout} model={model} section={section} preset={preset} onSelect={onSelect} onViewParts={onViewParts} />
             </div>
           </section>

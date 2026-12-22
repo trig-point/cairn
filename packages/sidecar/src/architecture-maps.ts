@@ -178,7 +178,7 @@ export class RepositoryMaps {
     await this.settled();
   }
 
-  /** The bundled repository is known with no sighting. Undefined when the store cannot be read. */
+  /** The bundled repository is known even without a sighting. Undefined when the store cannot be read. */
   async #known(repository: string): Promise<boolean | undefined> {
     const listing = await this.#options.store.list();
     if (listing.kind !== "read") return undefined;

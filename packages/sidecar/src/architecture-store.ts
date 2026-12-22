@@ -113,7 +113,7 @@ export class ArchitectureStore {
     return new Map(layouts.filter((entry): entry is [string, RepositoryLayout] => entry[1] === "layered" || entry[1] === "force"));
   }
 
-  /** False when the setting did not reach disk; it is then not held for a later write either. */
+  /** False when the setting did not reach disk; it is not held for a later write either. */
   public saveLayout(repository: string, layout: RepositoryLayout): Promise<boolean> {
     const saved = this.#queue.then(async () => {
       const current = await this.#current();

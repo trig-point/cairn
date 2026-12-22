@@ -38,7 +38,7 @@ export function ArchitecturePage(): React.JSX.Element {
   const row = rows.find((entry) => entry.repository === key);
   const unlisted = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
   const map = (): React.JSX.Element => {
-    // Cairn's map standing in still asks the host for Cairn's layout; the list has nothing to learn from that reply.
+    // Cairn's stand-in map still asks the host for Cairn's layout; the list ignores that reply.
     if (oldLink || unlisted) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
     if (key === undefined || (row === undefined && !list.isFetched)) return <p>Loading the map.</p>;

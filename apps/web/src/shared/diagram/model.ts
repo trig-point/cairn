@@ -1,7 +1,7 @@
 /** Layout and viewport settings for one kind of diagram, kept as plain data so a page can tune them. */
 export type DiagramPreset = {
   readonly elkOptions: Readonly<Record<string, string>>;
-  /** ELK options for a second run that starts from the positions the first one gave. */
+  /** ELK options for a second run starting from the first run's positions. */
   readonly secondPass?: Readonly<Record<string, string>>;
   /** When true, every node must carry a column, and ELK keeps each column in its own partition. */
   readonly needsColumns: boolean;

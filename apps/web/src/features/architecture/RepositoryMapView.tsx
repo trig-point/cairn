@@ -14,7 +14,7 @@ type MapProps = {
   readonly onNavigate: (search: ArchitectureSearch) => void;
 };
 
-/** The chosen layout applies at once; a save that fails puts back the last one the host took. */
+/** The chosen layout applies at once; a failed save reverts to the last one the host accepted. */
 function useLayoutSetting(repository: string, accessToken: string | undefined, stored: RepositoryLayout | undefined) {
   const [chosen, setChosen] = useState<RepositoryLayout>();
   const confirmed = useRef<RepositoryLayout>(undefined);
@@ -64,7 +64,7 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   const setting = useLayoutSetting(repository, access.accessToken, data?.layout);
   const drawn = { search, onNavigate, layout: setting.layout, controls: <LayoutSelect {...setting} /> };
   const bundled = repository === CAIRN_SOURCE_REPOSITORY;
-  // Nothing is drawn before the host says which layout; with no host to ask, Cairn's map is Layered.
+  // Nothing is drawn before the host names the layout; with no host to ask, Cairn's map is Layered.
   if (data === undefined && !isError && (access.enabled || !bundled)) return <p>Loading the map.</p>;
   if (data === undefined || data.model === null) {
     // The host holds only a marker for Cairn's map, which ships with the page.
