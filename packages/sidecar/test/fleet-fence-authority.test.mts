@@ -70,6 +70,8 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "terminal.open", mutation: true, scope: "operator", evidence: "none" },
   { action: "terminal.list", mutation: false, scope: "read", evidence: "none" },
   { action: "terminal.close", mutation: true, scope: "operator", evidence: "none" },
+  { action: "terminal.run", mutation: true, scope: "operator", evidence: "none" },
+  { action: "terminal.run.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.rename", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.parent.set", mutation: true, scope: "lease", evidence: "none" },
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
@@ -790,7 +792,7 @@ void test("a lease holder can close an external pane without create evidence", a
 void test("every mutation that names a pane passes the terminal write check before it is sent", () => {
   // Written out so that a new mutation fails here until someone decides whether it names a pane.
   const namesPane: Readonly<Record<string, boolean>> = {
-    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true,
+    "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
     "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true,
     "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
     "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
@@ -814,7 +816,7 @@ void test("every mutation that names a pane passes the terminal write check befo
 void test("a terminal open or close goes out only under its own operator grant", () => {
   const world = acknowledgedRegistry();
   const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "terminal" }, ownerId: "owner", epoch: 0 };
-  for (const action of ["terminal.open", "terminal.close"] as const) {
+  for (const action of ["terminal.open", "terminal.close", "terminal.run"] as const) {
     const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, action, { id: "one" } as never,
       { ...authorityMutationOptions(), ...(operatorGrant === undefined ? {} : { operatorGrant }) });
     for (const refused of [send(), send(() => false)]) {
@@ -822,7 +824,7 @@ void test("a terminal open or close goes out only under its own operator grant",
     }
     assert.equal(send(() => true).kind, "dispatched", action);
   }
-  assert.equal(world.dispatches.length, 2);
+  assert.equal(world.dispatches.length, 3);
 });
 
 void test("a lane's lease is granted while an open is unanswered", () => {

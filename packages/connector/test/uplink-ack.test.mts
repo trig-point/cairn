@@ -77,6 +77,8 @@ const TRANSCRIPT_ACTIONS: readonly string[] = ["transcript.read", "transcript.it
 const FLAG_OFFERED_ACTIONS: readonly string[] = [
   "agent.rename", "agent.parent.set", "agent.start.attempt", "bulk-move.hold", "review-round.write",
   "corpus.approval.read", "corpus.approval.save", "review-round.checkpoint", "terminal.open", "terminal.list", "terminal.close",
+  // Test contract corrected because: CAI-6525 offers the two run actions by the terminalRun hello flag.
+  "terminal.run", "terminal.run.read",
 ];
 // Test contract corrected because: the past-conversation list is offered only by a connector with a
 // session lister, which these connectors are not (CAI-2459).
@@ -414,6 +416,7 @@ void test("an installed executor advertises directory.list with a configured roo
     if (hello.type === "connector.hello") {
       assert.equal(hello.terminals, true);
       assert.equal(hello.terminalClose, true);
+      assert.equal(hello.terminalRun, true);
       assert.deepEqual(
         hello.capabilities,
         UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),

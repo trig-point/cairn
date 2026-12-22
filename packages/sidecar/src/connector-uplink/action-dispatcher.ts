@@ -27,6 +27,7 @@ export type UplinkActionLeg = Readonly<{
   boundPrompt?: true;
   terminals?: true;
   terminalClose?: true;
+  terminalRun?: true;
 }>;
 
 function supportsBoundPrompt(leg: UplinkActionLeg, action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
@@ -37,6 +38,7 @@ function supportsBoundPrompt(leg: UplinkActionLeg, action: UplinkActionName, pay
 /** An older connector drops an expected terminal ID while parsing and would write unchecked. */
 function lacksTerminalSupport(leg: UplinkActionLeg, action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): boolean {
   if (action === "terminal.close") return leg.terminalClose !== true;
+  if (action === "terminal.run" || action === "terminal.run.read") return leg.terminalRun !== true;
   return leg.terminals !== true && (action === "terminal.open" || action === "terminal.list"
     || ("expectedTerminalId" in payload && payload.expectedTerminalId !== undefined));
 }

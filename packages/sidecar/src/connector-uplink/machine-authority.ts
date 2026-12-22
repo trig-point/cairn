@@ -274,6 +274,8 @@ const ACTION_AUTHORITY = {
   "terminal.open": { mutation: true, scope: "operator", evidence: "none" },
   "terminal.list": { mutation: false, scope: "read", evidence: "none" },
   "terminal.close": { mutation: true, scope: "operator", evidence: "none" },
+  "terminal.run": { mutation: true, scope: "operator", evidence: "none" },
+  "terminal.run.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.rename": { mutation: true, scope: "lease", evidence: "none" },
   "agent.parent.set": { mutation: true, scope: "lease", evidence: "none" },
   // The spawn form's list of past conversations reads session stores and changes nothing.
