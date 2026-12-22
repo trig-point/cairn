@@ -45,6 +45,7 @@ import {
 } from "@cairn/contract";
 import { DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS } from "@cairn/contract/config";
 import { isLiveAutomation, isLiveOperator } from "../access/index.ts";
+import type { TerminalProtection } from "../terminal-record.ts";
 import type { LaneReservations } from "../spawn/reservations.ts";
 import type { QuestionAnswerHandler } from "../answer/index.ts";
 import {
@@ -717,10 +718,15 @@ export class FeedLeaseRouterController {
     // a screen that meets an agent before its lease renders it unowned and offers a claim control
     // to the tab that already holds it.
     this.replayHeldLeases(context);
+    const view = this.#terminals?.feedView(context, (frame) => context.send(frame));
     const subscription = this.feedConsumer.subscribe(({ message, nodeId }) => {
-      context.send({ ...message, nodeId });
+      if (view === undefined) context.send({ ...message, nodeId });
+      else view.deliver(nodeId, message);
     });
-    subscriptions.set(message.requestId, subscription);
+    subscriptions.set(message.requestId, () => {
+      view?.close();
+      subscription();
+    });
   }
 
   /**
@@ -731,6 +737,7 @@ export class FeedLeaseRouterController {
   private replayHeldLeases(context: RouterHandlerContext): void {
     for (const heldLease of this.leases.heldLeases()) {
       try {
+        if (this.hidesLeaseFrom(context, this.#terminals?.hidesLease(heldLease.key) === true)) continue;
         context.send({
           ...leaseResultForWire(
             heldLease.wireMessage,
@@ -1130,6 +1137,16 @@ export class FeedLeaseRouterController {
       context.send({ ...leaseResultForWire(result, occurrenceIdFromLeaseKey(key)), nodeId: key.nodeId });
     }
     return { epoch: result.epoch };
+  }
+
+  #terminals: TerminalProtection | undefined;
+
+  public useTerminalProtection(terminals: TerminalProtection): void {
+    this.#terminals = terminals;
+  }
+
+  private hidesLeaseFrom(context: RouterHandlerContext, hidden: boolean): boolean {
+    return hidden && !isLiveOperator(context);
   }
 
   public holdsLiveOperator(ownerId: string): boolean {
@@ -1969,7 +1986,7 @@ export class FeedLeaseRouterController {
     );
     const frame = { ...leaseResultForWire(result, occurrenceIdFromLeaseKey(key)), nodeId: message.nodeId };
     if (frame.type === "lease.released") {
-      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, context);
+      this.sendLeaseFrame(this.contexts.get(context.ownerId) ?? [], { ...frame, ...legacyLeaseNotification(frame.requestId) }, this.#terminals?.hidesLease(key) === true, context);
     }
     context.send(frame);
   }
@@ -1979,8 +1996,9 @@ export class FeedLeaseRouterController {
       // One frame to everyone, owner included: it names both keys and the owner, so each client
       // reads the whole move from it instead of stitching a release and a grant together.
       const transferFrame = { ...event.wireMessage, nodeId: event.toKey.nodeId };
+      const hidden = [event.fromKey, event.toKey].some(key => this.#terminals?.hidesLease(key) === true);
       for (const [, ownerContexts] of this.contexts) {
-        this.sendLeaseFrame(ownerContexts, transferFrame);
+        this.sendLeaseFrame(ownerContexts, transferFrame, hidden);
       }
       return;
     }
@@ -1990,22 +2008,24 @@ export class FeedLeaseRouterController {
       ...legacyLeaseNotification(event.wireMessage.requestId),
       nodeId: event.key.nodeId,
     };
+    const hidden = this.#terminals?.hidesLease(event.key) === true;
     const tellTheOwnerToo = claimant !== undefined || (event.kind === "released" && event.reason === "expired");
     for (const [ownerId, ownerContexts] of this.contexts) {
       if (ownerId === event.ownerId && !tellTheOwnerToo) {
         continue;
       }
-      this.sendLeaseFrame(ownerContexts, leaseFrame, claimant);
+      this.sendLeaseFrame(ownerContexts, leaseFrame, hidden, claimant);
     }
   }
 
   private sendLeaseFrame(
     ownerContexts: Iterable<RouterHandlerContext>,
     message: ServerMessage,
+    hidden: boolean,
     except?: RouterHandlerContext,
   ): void {
     for (const context of ownerContexts) {
-      if (context === except) continue;
+      if (context === except || this.hidesLeaseFrom(context, hidden)) continue;
       try {
         context.send(message);
       } catch (error: unknown) {

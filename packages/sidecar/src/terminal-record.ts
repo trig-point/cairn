@@ -2,13 +2,14 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
-import type { ClientMessage } from "@cairn/contract";
+import type { AgentStateMessage, ClientMessage, ServerMessage } from "@cairn/contract";
 import type { TerminalListActionResult, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import { isLiveOperator } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/consumer.ts";
+import type { AgentFeedMessage } from "./feed/types.ts";
 import type { RouterHandlerContext } from "./router/router.ts";
-import { OCCURRENCE_LEASE_KEY_PREFIX } from "./lease/index.ts";
+import { OCCURRENCE_LEASE_KEY_PREFIX, occurrenceIdFromLeaseKey, type LeaseKey } from "./lease/index.ts";
 import { namesAgent } from "./operator-ask-delivery.ts";
 import { resolveSenderOnNode } from "./sender-identity.ts";
 
@@ -35,6 +36,7 @@ export class TerminalRecord {
   #rows = new Map<string, TerminalRow>();
   #loadFailureLogged = false;
   #closed = false;
+  readonly #listeners = new Set<() => void>();
 
   public constructor(options: TerminalRecordOptions) {
     this.#options = options;
@@ -58,6 +60,7 @@ export class TerminalRecord {
         + " terminal_id AS terminalId, folder, label, opened_at AS openedAt, open_deadline AS openDeadline, state FROM terminals").all();
       this.#rows = new Map(rows.map((row) => [row.id as string, row as unknown as TerminalRow]));
       this.#db = db;
+      if (this.#loadFailureLogged) this.#changed();
       this.#loadFailureLogged = false;
     } catch (error: unknown) {
       db?.close();
@@ -67,6 +70,17 @@ export class TerminalRecord {
       this.#loadFailureLogged = true;
     }
     return this.#db;
+  }
+
+  /** Called after the recorded panes change, or the record can be read again. */
+  public onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  /** Deferred: a change can be found while a frame is being filtered. */
+  #changed(): void {
+    queueMicrotask(() => { for (const listener of [...this.#listeners]) listener(); });
   }
 
   #save(db: DatabaseSync, row: TerminalRow): void {
@@ -91,6 +105,7 @@ export class TerminalRecord {
     const open: TerminalRow = { ...row, state: "open", workspaceId, paneId, terminalId };
     // Memory first: the protection holds even when the write fails.
     this.#rows.set(id, open);
+    this.#changed();
     try { this.#save(db, open); }
     catch (error: unknown) { this.#options.diagnostics(`Terminal record write failed: ${causeOf(error)}`); }
   }
@@ -99,6 +114,7 @@ export class TerminalRecord {
     try {
       this.#load()?.prepare("DELETE FROM terminals WHERE id = ?").run(id);
       this.#rows.delete(id);
+      this.#changed();
     } catch (error: unknown) {
       this.#options.diagnostics(`Terminal record delete failed: ${causeOf(error)}`);
     }
@@ -111,7 +127,8 @@ export class TerminalRecord {
   }
 
   /** `asked` and `startedAt` are from before the list was sent, so a newer row is left alone. */
-  public applyList(asked: readonly TerminalRow[], startedAt: number, result: TerminalListActionResult): void {
+  public applyList(asked: readonly TerminalRow[], startedAt: number, result: TerminalListActionResult,
+    occupied: (paneId: string) => boolean = () => false): void {
     for (const before of asked) {
       const row = this.#rows.get(before.id);
       if (row === undefined) continue;
@@ -124,7 +141,8 @@ export class TerminalRecord {
       const pane = result.panes.find((entry) => entry.paneId === row.paneId)?.state;
       if (marker === undefined) {
         // "replaced" is a restarted Herdr: the shell may be the same one, so only "gone" removes a row.
-        if (pane === "gone") this.#delete(row.id);
+        // A row the feed still holds would reach everyone once its pane is no longer recorded.
+        if (pane === "gone" && !occupied(row.paneId)) this.#delete(row.id);
       } else if (pane === "replaced" && marker.paneId === row.paneId && marker.workspaceId === row.workspaceId) {
         this.markOpen(row.id, marker);
       }
@@ -138,7 +156,7 @@ export class TerminalRecord {
   }
 }
 
-type Feed = Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
+type Feed = Pick<FeedConsumer, "subscribe" | "getRoster" | "getFeedStatuses" | "locateSession" | "locateOccurrence" | "lookupKillTarget">;
 
 export type TerminalProtectionOptions = Readonly<{
   record: TerminalRecord;
@@ -158,6 +176,14 @@ type PaneNames = Readonly<{
   operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
 }>;
 
+type FeedShown = Pick<AgentStateMessage, "agentId" | "sessionId" | "paneId" | "occurrenceId">
+  & { nodeId: string; operatorOnly: boolean };
+
+export type FeedView = Readonly<{
+  deliver: (nodeId: string, message: AgentFeedMessage["message"]) => void;
+  close: () => void;
+}>;
+
 export type PaneRefusal = Readonly<{ code: "unauthorized" | "not-found"; message: string }>;
 
 export class TerminalProtection {
@@ -169,6 +195,12 @@ export class TerminalProtection {
     this.#options = options;
     // A machine's feed opens before its fence is acknowledged, and a list sent in between is refused.
     options.authority.onFenceAcknowledged((nodeId) => { void this.reconcile(nodeId); });
+    // The last agent leaving a recorded pane is what lets a kept record row go.
+    options.feed.subscribe(({ nodeId, message }) => {
+      if (message.type === "agent.gone" && options.record.rows(nodeId)?.some((row) => row.paneId === message.paneId)) {
+        void this.reconcile(nodeId);
+      }
+    });
   }
 
   /** The one check for a request: the refusal to send, or undefined to let it through. */
@@ -180,6 +212,11 @@ export class TerminalProtection {
       return undefined;
     }
     const names = message as PaneNames & ClientMessage;
+    // Saved conversations name no pane, so nothing below could tell a terminal's from another.
+    if (message.type === "agent.sessions.list") {
+      this.#options.diagnostics(`Refused ${message.type} from a non-operator: saved sessions are the operator's`);
+      return { code: "unauthorized", message: "Operator sign-in required" };
+    }
     const rows = this.#options.record.rows();
     const refused = (reason: string, refusal?: PaneRefusal): PaneRefusal => {
       this.#options.diagnostics(`Refused ${message.type} from a non-operator: ${reason}`);
@@ -236,6 +273,98 @@ export class TerminalProtection {
     return found;
   }
 
+  #occupied(nodeId: string, paneId: string): boolean {
+    return this.#options.feed.getRoster().some((entry) => entry.nodeId === nodeId && entry.message.paneId === paneId);
+  }
+
+  /** Whether what runs in a pane is kept from everyone but the operator; an unreadable record keeps all of it. */
+  public hidesPane(nodeId: string, paneId: string): boolean {
+    const rows = this.#options.record.rows(nodeId);
+    return rows === undefined || rows.some((row) => row.paneId === paneId);
+  }
+
+  /** Whether a lease frame names an agent in a terminal. An agent that cannot be found may be one. */
+  public hidesLease({ nodeId, sessionId }: LeaseKey): boolean {
+    const { feed, record } = this.#options;
+    const occurrenceId = occurrenceIdFromLeaseKey({ nodeId, sessionId });
+    const paneId = occurrenceId === undefined ? feed.locateSession(nodeId, sessionId)?.paneId
+      : feed.locateOccurrence(nodeId, occurrenceId)?.paneId;
+    return paneId === undefined ? record.rows(nodeId)?.length !== 0 : this.hidesPane(nodeId, paneId);
+  }
+
+  /**
+   * One feed subscription as its caller may see it, remembering only what it was shown: a row that
+   * becomes hidden is taken back with agent.gone. While the record is unreadable the machine's feed
+   * reads as unavailable instead, so that nobody takes a removal to mean an agent ended.
+   */
+  public feedView(context: RouterHandlerContext, send: (message: ServerMessage) => void): FeedView {
+    const { record, feed } = this.#options;
+    const shown = new Map<string, FeedShown>();
+    const toldUnreadable = new Map<string, boolean>();
+    const unreadable = (nodeId: string) => !isLiveOperator(context) && record.rows(nodeId) === undefined;
+    const hidden = (nodeId: string, paneId: string) => !isLiveOperator(context) && this.hidesPane(nodeId, paneId);
+    /** Takes back a row that was public; one sent with its pane already hidden went to an operator, and stays. */
+    const takeBack = (key: string): void => {
+      const row = shown.get(key);
+      if (row === undefined || row.operatorOnly) return;
+      shown.delete(key);
+      const { operatorOnly, ...gone } = row;
+      void operatorOnly;
+      send({ type: "agent.gone", ...gone, reason: "snapshot-absent" });
+    };
+    const sync = (machine: string): void => {
+      for (const { nodeId, message } of feed.getRoster()) {
+        if (nodeId !== machine) continue;
+        const sent = shown.has(JSON.stringify([nodeId, message.occurrenceId]));
+        if (sent === hidden(nodeId, message.paneId)) deliver(nodeId, message);
+      }
+    };
+    const deliverStatus = (nodeId: string, message: Extract<Parameters<FeedView["deliver"]>[1], { type: "agent.feed.status" }>): void => {
+      const closed = unreadable(nodeId);
+      const recovered = !closed && toldUnreadable.get(nodeId) === true;
+      toldUnreadable.set(nodeId, closed);
+      // Rows first, then the status, as a new subscription is answered.
+      if (recovered) sync(nodeId);
+      // A client drops a machine's rows when its feed is lost and regained, so none of them count as shown.
+      if (closed || message.status === "feed-unavailable") {
+        for (const [key, row] of shown) if (row.nodeId === nodeId) shown.delete(key);
+      }
+      send(closed ? { ...message, nodeId, status: "feed-unavailable", reason: "Terminal record unreadable" } : { ...message, nodeId });
+    };
+    const deliver: FeedView["deliver"] = (nodeId, message) => {
+      if (message.type === "agent.feed.status") {
+        deliverStatus(nodeId, message);
+        return;
+      }
+      const key = JSON.stringify([nodeId, message.occurrenceId]);
+      if (message.type === "agent.gone") {
+        if (shown.delete(key) || (!unreadable(nodeId) && !hidden(nodeId, message.paneId))) send({ ...message, nodeId });
+        return;
+      }
+      if (unreadable(nodeId)) return;
+      if (hidden(nodeId, message.paneId)) {
+        takeBack(key);
+        return;
+      }
+      const { agentId, sessionId, paneId, occurrenceId } = message;
+      shown.set(key, { nodeId, agentId, sessionId, paneId, occurrenceId, operatorOnly: this.hidesPane(nodeId, paneId) });
+      send({ ...message, nodeId });
+    };
+    const stop = record.onChange(() => {
+      // An operator's shown rows are marked, so an expired sign-in does not take them back.
+      if (isLiveOperator(context)) {
+        for (const row of shown.values()) row.operatorOnly = this.hidesPane(row.nodeId, row.paneId);
+        return;
+      }
+      for (const status of feed.getFeedStatuses()) {
+        const { nodeId } = status;
+        if (toldUnreadable.has(nodeId) && toldUnreadable.get(nodeId) !== unreadable(nodeId)) deliver(nodeId, status.message);
+        else if (!unreadable(nodeId)) sync(nodeId);
+      }
+    });
+    return { deliver, close: stop };
+  }
+
   /** The same rule again as a write is sent, for work queued or delayed past the request check. */
   public writeAllowed(nodeId: string, paneId: string, ownerId: string): boolean {
     return this.#options.holdsLiveOperator(ownerId) || this.paneOpenToOthers(nodeId, paneId, "a write");
@@ -273,7 +402,9 @@ export class TerminalProtection {
       if (outcome.kind === "refused") reportFailure(outcome.reason);
       else {
         const { settlement } = await outcome.settled;
-        if (settlement.outcome === "ok") record.applyList(asked, startedAt, settlement.result);
+        if (settlement.outcome === "ok") {
+          record.applyList(asked, startedAt, settlement.result, (paneId) => this.#occupied(nodeId, paneId));
+        }
         else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
         else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
       }
