@@ -11,10 +11,11 @@ export interface ArchitectureMapProps {
   readonly model: GroupedArchitectureModel;
   readonly search: ArchitectureSearch;
   readonly onNavigate: (search: ArchitectureSearch) => void;
+  readonly fileHref: (path: string) => string;
 }
 
 /** One level of the model on the shared diagram, as one screen or as scrolling sections, a breadcrumb above it and the shown box's details beside it. */
-export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapProps): React.JSX.Element {
+export function ArchitectureMap({ model, search, onNavigate, fileHref }: ArchitectureMapProps): React.JSX.Element {
   const view = useMemo(() => viewOf(model, search), [model, search]);
   const { level, selected } = view;
   const preset = useArchitecturePreset();
@@ -68,7 +69,7 @@ export function ArchitectureMap({ model, search, onNavigate }: ArchitectureMapPr
             ? <Diagram key={level?.id ?? "system"} nodes={nodes} edges={layout.drawn.lines} preset={preset} refit label="Architecture map" onOpen={select} onAction={open} />
             : <ArchitectureSections key={level?.id} model={model} sections={layout.sections} onSelect={select} onViewParts={open} />}
         </div>
-        {shown === undefined ? null : <DetailsPanel model={model} box={shown} onViewParts={shown.id !== level?.id && hasChildren(model, shown.id) ? open : undefined} />}
+        {shown === undefined ? null : <DetailsPanel model={model} box={shown} fileHref={fileHref} onViewParts={shown.id !== level?.id && hasChildren(model, shown.id) ? open : undefined} />}
       </div>
     </div>
   );

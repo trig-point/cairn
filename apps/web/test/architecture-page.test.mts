@@ -4,11 +4,13 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import type { GroupedArchitectureModel } from "@cairn/contract/architecture";
+import { REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { layoutLevel } from "../src/features/architecture/levels.ts";
+import { REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
 
 const screenshotDirectory = process.env.CAIRN_ARCHITECTURE_SCREENSHOT_DIR;
 let browser: Browser;
@@ -45,7 +47,8 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/architecture`, { waitUntil: "load" });
+    await serveHost(page, { rows: [], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } });
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, { waitUntil: "load" });
     await mount(page);
     const details = page.getByRole("complementary", { name: "Details" });
     await node(page, "cairn").waitFor();
@@ -55,11 +58,11 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "cairn").click();
     await details.getByRole("button", { name: "View Cairn parts" }).click();
     await node(page, "sidecar").waitFor();
-    assert.deepEqual(search(page), { level: "cairn" });
+    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY, level: "cairn" });
     await node(page, "sidecar").click();
     await details.getByRole("button", { name: "View Sidecar parts" }).click();
     await node(page, "sidecar-web-server").waitFor();
-    assert.deepEqual(search(page), { level: "sidecar" });
+    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY, level: "sidecar" });
     assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Sidecar");
     await capture(page, "sidecar-parts");
 
@@ -75,7 +78,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await page.reload({ waitUntil: "load" });
     await mount(page);
     await node(page, "sidecar-web-server").waitFor();
-    assert.deepEqual(search(page), { level: "sidecar", box: "sidecar-web-server" });
+    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY, level: "sidecar", box: "sidecar-web-server" });
     assert.equal(await details.getByRole("heading", { level: 2 }).textContent(), "Web server");
     assert.equal(await page.getByRole("navigation", { name: "Levels" }).locator('[aria-current="page"]').textContent(), "Sidecar");
   } finally {
@@ -88,10 +91,13 @@ void test("the Architecture URL asks for a larger screen below 640 pixels", asyn
   const page = await browser.newPage({ viewport: { width: 639, height: 900 } });
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/architecture`, { waitUntil: "load" });
+    const asked = await serveHost(page, { rows: [], maps: {} });
+    await page.goto(`${sharedWebTestServerUrl()}/architecture?repo=${encodeURIComponent(OLD)}`, { waitUntil: "load" });
     await mount(page);
-    const mainText = await page.getByRole("main").textContent({ timeout: WEB_TEST_HANG_CEILING_MS });
-    assert.ok(mainText === "Open this page on a larger screen.", "Expected only the larger-screen line");
+    await page.getByText("Open this page on a larger screen.").waitFor({ timeout: WEB_TEST_HANG_CEILING_MS });
+    assert.equal(await page.getByRole("main").textContent(), "Open this page on a larger screen.");
+    await askSentinel(page);
+    assert.deepEqual(asked, [SENTINEL]);
   } finally {
     await page.context().close();
   }
@@ -787,4 +793,222 @@ void test("a Tracked Work map line routed beyond the outermost card stays inside
   } finally {
     await context.close();
   }
+});
+
+const OLD = "octo/old-tool";
+const COMMIT = "a1".repeat(20);
+const NO_COPY: RepositoryMapResponse = { model: null, commit: null, refreshing: false };
+const SENTINEL = "/api/architecture/sentinel";
+
+const storedPointers = [{ path: "src dir/a#b.ts", symbol: "start(" }];
+const storedBox = (id: string, kind: "system" | "program", parent: string | null, name: string) =>
+  ({ id, kind, name, technology: "TypeScript", description: "A stored box.", details: "A stored box.", parent, pointers: storedPointers });
+const STORED: NonNullable<RepositoryMapResponse["model"]> = {
+  boxes: [storedBox("widget", "system", null, "Widget"), storedBox("server", "program", "widget", "Server")],
+  connections: [],
+  levels: [{ level: null, groups: [{ name: "All", boxes: ["widget"] }] }, { level: "widget", groups: [{ name: "All", boxes: ["server"] }] }],
+};
+const DRAWABLE: RepositoryMapResponse = { model: STORED, commit: COMMIT, refreshing: false };
+
+const listed = (repository: string, onboarding: RepositoryRow["onboarding"], map: RepositoryRow["map"], lastReadAt: string | null): RepositoryRow =>
+  ({ repository, onboarding, map, lastReadAt, lastSeenAt: "2026-03-04T20:30:00Z" });
+const PULL_REQUEST = `${GITHUB_WEB_ORIGIN}/octo/new-tool/pull/12`;
+const ROWS: RepositoryRow[] = [
+  listed(CAIRN_SOURCE_REPOSITORY, { state: "onboarded" }, { state: "accepted" }, null),
+  listed("octo/broken", { state: "not-onboarded" }, { state: "invalid", reason: "box \"a\" has no name" }, null),
+  listed("octo/empty", { state: "not-onboarded" }, { state: "no-map" }, null),
+  listed("octo/new-tool", { state: "onboarding", step: "Drafting the map", pullRequest: PULL_REQUEST }, { state: "unread" }, null),
+  listed(OLD, { state: "onboarded" }, { state: "could-not-check" }, "2026-01-02T03:04:00Z"),
+  listed("octo/quiet", { state: "unread" }, { state: "could-not-check" }, null),
+];
+
+type Host = {
+  /** Undefined makes the list request fail. */
+  readonly rows: readonly RepositoryRow[] | undefined;
+  /** A repository with no entry is one the host refuses; a list of replies is given out in order, the last one kept. */
+  readonly maps: Readonly<Record<string, RepositoryMapResponse | readonly RepositoryMapResponse[]>>;
+};
+
+/** Stands in for the host's two routes and returns what the page asked, in order. */
+async function serveHost(page: Page, host: Host): Promise<string[]> {
+  const asked: string[] = [];
+  await page.route("**/api/architecture/**", (route) => {
+    const url = new URL(route.request().url());
+    const repository = url.searchParams.get("repo");
+    asked.push(repository === null ? url.pathname : `${url.pathname} ${repository}`);
+    if (url.pathname === SENTINEL) return route.fulfill({ json: {} });
+    if (url.pathname === REPOSITORY_LIST_PATH) return host.rows === undefined ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { repositories: host.rows } });
+    const replies = [host.maps[repository ?? ""] ?? []].flat();
+    const reply = replies[Math.min(asked.filter((entry) => entry === asked.at(-1)).length, replies.length) - 1];
+    return reply === undefined ? route.fulfill({ status: 404, json: {} }) : route.fulfill({ json: reply });
+  });
+  return asked;
+}
+
+/** A request the test makes itself, so that any the page made before it has been seen. */
+const askSentinel = (page: Page) => page.evaluate((path) => fetch(path).then(() => undefined), SENTINEL);
+const mapAsk = (repository: string) => `${REPOSITORY_MAP_PATH} ${repository}`;
+
+async function onHost(host: Host, path: string, check: (page: Page, asked: string[]) => Promise<void>, clock = false): Promise<void> {
+  const context = await browser.newContext({ viewport: WINDOW });
+  const page = await context.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    if (clock) await page.clock.install();
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    const asked = await serveHost(page, host);
+    await page.goto(`${sharedWebTestServerUrl()}${path}`, { waitUntil: "load" });
+    await mount(page);
+    await check(page, asked);
+  } finally {
+    await context.close();
+  }
+}
+
+const repositoryRow = (page: Page, repository: string) => page.locator(`tr[data-repository="${repository}"]`);
+const openMap = (page: Page, repository: string) => page.getByRole("link", { name: `Open map of ${repository}` }).click();
+const listedNames = (page: Page) => page.locator("tr[data-repository]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-repository")));
+
+void test("the address with nothing in it lists every repository in the host's order with its status and times", async () => {
+  await onHost({ rows: ROWS, maps: {} }, "/architecture", async (page, asked) => {
+    await repositoryRow(page, OLD).waitFor();
+    assert.deepEqual(await listedNames(page), ROWS.map((entry) => entry.repository));
+    const text = async (repository: string) => await repositoryRow(page, repository).innerText();
+    assert.match(await text(OLD), /octo\s+old-tool\s+Last used Mar 4, 3:30 PM ET[\s\S]*Onboarded[\s\S]*Updated Jan 1, 10:04 PM ET[\s\S]*Could not check the map/u);
+    assert.match(await text("octo/new-tool"), /Onboarding\s+Drafting the map #12[\s\S]*Never read/u);
+    assert.equal(await repositoryRow(page, "octo/new-tool").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
+    assert.match(await text("octo/empty"), /Not onboarded/u);
+    assert.match(await text("octo/quiet"), /Not read yet[\s\S]*Could not check the map/u);
+    await repositoryRow(page, "octo/broken").getByText("Map invalid").click();
+    await repositoryRow(page, "octo/broken").getByText('box "a" has no name').waitFor();
+    await page.getByText("Not counted: earlier work, and starts without a checked GitHub repository.").waitFor();
+    const filters = page.getByRole("group", { name: "Status" }).getByRole("button");
+    assert.deepEqual(await filters.allInnerTexts(), ["All 6", "Onboarded 2", "Onboarding 1", "Not onboarded 2"]);
+    await filters.filter({ hasText: "Not onboarded" }).click();
+    assert.deepEqual(await listedNames(page), ["octo/broken", "octo/empty"]);
+    await capture(page, "repository-list");
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+  });
+});
+
+void test("a repository from before opens its stored copy with the time it was read and links its files at that commit", async () => {
+  await onHost({ rows: ROWS, maps: { [OLD]: DRAWABLE } }, "/architecture", async (page, asked) => {
+    await openMap(page, OLD);
+    await node(page, "widget").waitFor();
+    assert.deepEqual(search(page), { repo: OLD });
+    await page.getByText("Read Jan 1, 10:04 PM ET").waitFor();
+    const code = panel(page).getByRole("region", { name: "Code" }).getByRole("link");
+    assert.equal(await code.getAttribute("href"), `${GITHUB_WEB_ORIGIN}/${OLD}/blob/${COMMIT}/src%20dir/a%23b.ts`);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk(OLD)]);
+  });
+});
+
+void test("a refresh, back and forward restore the chosen repository and level, and another repository starts at its system level", async () => {
+  await onHost({ rows: ROWS, maps: { [OLD]: DRAWABLE, "octo/new-tool": DRAWABLE } }, "/architecture", async (page) => {
+    await openMap(page, OLD);
+    await node(page, "widget").getByRole("button", { name: "View Widget parts" }).click();
+    await atSearch(page, { repo: OLD, level: "widget" });
+    await levelCrumbs(page).getByRole("button", { name: "System" }).click();
+    await atSearch(page, { repo: OLD, box: "widget" });
+    await panel(page).getByRole("button", { name: "View Widget parts" }).click();
+    await node(page, "server").click();
+    await atSearch(page, { repo: OLD, level: "widget", box: "server" });
+    await page.reload({ waitUntil: "load" });
+    await mount(page);
+    await panel(page).getByRole("heading", { level: 2, name: "Server" }).waitFor();
+    assert.deepEqual(search(page), { repo: OLD, level: "widget", box: "server" });
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await openMap(page, "octo/new-tool");
+    await node(page, "widget").waitFor();
+    assert.deepEqual(search(page), { repo: "octo/new-tool" });
+    await page.goBack();
+    await repositoryRow(page, OLD).waitFor();
+    await page.goBack();
+    await panel(page).getByRole("heading", { level: 2, name: "Server" }).waitFor();
+    assert.deepEqual(search(page), { repo: OLD, level: "widget", box: "server" });
+    await page.goForward();
+    await repositoryRow(page, OLD).waitFor();
+  });
+});
+
+void test("a repository with no map to draw says why in one line and draws nothing", async () => {
+  const cases = [
+    { repository: "octo/broken", line: "This map is invalid.", reason: 'box "a" has no name' },
+    { repository: "octo/empty", line: "This repository has no map.", reason: undefined },
+    { repository: "octo/quiet", line: "The map could not be checked.", reason: undefined },
+    { repository: "octo/new-tool", line: "The map is not read yet.", reason: undefined },
+  ];
+  await onHost({ rows: ROWS, maps: Object.fromEntries(cases.map((entry) => [entry.repository, NO_COPY])) }, "/architecture", async (page) => {
+    for (const { repository, line, reason } of cases) {
+      await openMap(page, repository);
+      await page.getByRole("main").getByText(line, { exact: true }).waitFor();
+      assert.equal(await page.locator(".react-flow__node").count(), 0, repository);
+      if (reason !== undefined) {
+        await page.locator("details > summary").click();
+        await page.getByRole("main").getByText(reason).waitFor();
+        await capture(page, "invalid-map");
+      } else {
+        assert.equal(await page.locator("details").count(), 0, repository);
+      }
+      await page.getByRole("link", { name: "Repositories" }).click();
+    }
+  });
+});
+
+for (const trigger of ["the delay", "window focus"] as const) {
+  void test(`a map still being read is asked for once more after ${trigger}, and not again`, async () => {
+    const reading: RepositoryMapResponse = { model: null, commit: null, refreshing: true };
+    await onHost({ rows: ROWS, maps: { "octo/new-tool": [reading, { ...DRAWABLE, refreshing: true }] } }, "/architecture?repo=octo/new-tool", async (page, asked) => {
+      await page.getByText("Reading the map.").waitFor();
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 100);
+      assert.deepEqual(asked, [REPOSITORY_LIST_PATH, mapAsk("octo/new-tool")]);
+      const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
+      if (trigger === "the delay") await page.clock.runFor(REFRESH_RECHECK_MS);
+      else await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await second;
+      await page.clock.resume();
+      await node(page, "widget").waitFor();
+      await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await askSentinel(page);
+      assert.equal(asked.filter((entry) => entry === mapAsk("octo/new-tool")).length, 2);
+      assert.equal(asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length, 2);
+    }, true);
+  });
+}
+
+void test("Cairn is listed and draws its bundled map when the host's list cannot be read", async () => {
+  await onHost({ rows: undefined, maps: {} }, "/architecture", async (page) => {
+    await page.getByText("Repository list unavailable.").waitFor();
+    assert.deepEqual(await listedNames(page), [CAIRN_SOURCE_REPOSITORY]);
+    await openMap(page, CAIRN_SOURCE_REPOSITORY);
+    await node(page, "cairn").waitFor();
+    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY });
+  });
+});
+
+void test("Cairn is listed first when the host's list does not have it", async () => {
+  await onHost({ rows: ROWS.slice(4, 5), maps: {} }, "/architecture", async (page) => {
+    await repositoryRow(page, OLD).waitFor();
+    assert.deepEqual(await listedNames(page), [CAIRN_SOURCE_REPOSITORY, OLD]);
+  });
+});
+
+void test("an unlisted repository shows Cairn's map with one line and keeps the address", async () => {
+  await onHost({ rows: ROWS, maps: {} }, "/architecture?repo=octo/gone&level=cairn", async (page, asked) => {
+    await page.getByText("Repository not listed.").waitFor();
+    await settled(page);
+    assert.deepEqual(search(page), { repo: "octo/gone", level: "cairn" });
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH]);
+  });
+});
+
+void test("a link with a level and no repository shows Cairn's map and asks the host nothing", async () => {
+  await onHost({ rows: ROWS, maps: {} }, "/architecture?level=sidecar", async (page, asked) => {
+    await node(page, "sidecar-web-server").waitFor();
+    await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
+    await atSearch(page, { level: "cairn", box: "sidecar" });
+    await askSentinel(page);
+    assert.deepEqual(asked, [SENTINEL]);
+  });
 });

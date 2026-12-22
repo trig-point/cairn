@@ -6,8 +6,8 @@ import {
 
 type Connection = ArchitectureModel["connections"][number];
 
-/** The URL search: the box whose children are shown, and the selected box. Absent means the system level. */
-export type ArchitectureSearch = { readonly level?: string; readonly box?: string };
+/** The URL search: the repository, the box whose children are shown, and the selected box. No level means the system level. */
+export type ArchitectureSearch = { readonly repo?: string; readonly level?: string; readonly box?: string };
 
 export type ArchitectureView = { readonly level: Box | null; readonly selected: Box | null };
 
@@ -27,6 +27,12 @@ export type LevelLayout =
 export type ListedConnection = { readonly connection: Connection; readonly from: Box; readonly to: Box };
 
 export const GITHUB_MAIN = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/`;
+
+/** Where a pointer's file is in the given repository at the commit its map was read from. */
+export const fileAtCommit = (repository: string, commit: string) => (path: string): string =>
+  `${GITHUB_WEB_ORIGIN}/${repository}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
+
+export const fileOnMain = (path: string): string => `${GITHUB_MAIN}${path}`;
 
 export const hasChildren = (model: ArchitectureModel, id: string): boolean => model.boxes.some((box) => box.parent === id);
 
@@ -103,14 +109,15 @@ export function searchOf(view: ArchitectureView): ArchitectureSearch {
 }
 
 /**
- * Types the route search as two optional strings. TanStack merges the root route's raw search over
+ * Types the route search as optional strings. TanStack merges the root route's raw search over
  * this result, so it does not gate the URL; viewOf is the check that falls back.
  */
 export function validateArchitectureSearch(search: Record<string, unknown>): ArchitectureSearch {
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
+  const repo = text(search.repo);
   const level = text(search.level);
   const box = text(search.box);
-  return { ...(level === undefined ? {} : { level }), ...(box === undefined ? {} : { box }) };
+  return { ...(repo === undefined ? {} : { repo }), ...(level === undefined ? {} : { level }), ...(box === undefined ? {} : { box }) };
 }
 
 /** Choosing a box selects it on the current level, whether or not it has parts. */

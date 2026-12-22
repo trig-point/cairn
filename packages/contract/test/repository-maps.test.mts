@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
-import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, requestRepositoryList, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
+import { normalizeRepositoryKey, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, requestRepositoryList, requestRepositoryMap, repositoryListResponseSchema, repositoryMapResponseSchema } from "../src/index.ts";
 
 void test("mixed-case slugs and https and ssh addresses give one repository key", () => {
   const host = new URL(GITHUB_WEB_ORIGIN).host;
@@ -97,4 +97,22 @@ void test("the repository list request presents the token and refuses a failed o
   await assert.rejects(requestRepositoryList({ accessToken: undefined }), /failed \(503\)/u);
   answer = Response.json({ repositories: [{}] });
   await assert.rejects(requestRepositoryList({ accessToken: undefined }));
+});
+
+void test("the repository map request asks for one encoded repository and refuses a failed or malformed answer", async (context) => {
+  const sent: unknown[] = [];
+  const reply = { model: null, commit: null, refreshing: true };
+  let answer = Response.json(reply);
+  const original = fetch;
+  context.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = ((path: string, init: RequestInit & { headers: Headers }) => {
+    sent.push([path, init.headers.get("authorization"), init.mode, init.cache]);
+    return Promise.resolve(answer);
+  }) as typeof fetch;
+  assert.deepEqual(await requestRepositoryMap({ repository: "owner/a&b=c", accessToken: "token" }), reply);
+  assert.deepEqual(sent, [[`${REPOSITORY_MAP_PATH}?repo=owner%2Fa%26b%3Dc`, "Bearer token", "same-origin", "no-store"]]);
+  answer = Response.json({ error: "Unknown repository" }, { status: 404 });
+  await assert.rejects(requestRepositoryMap({ repository: "owner/repo", accessToken: undefined }), /failed \(404\)/u);
+  answer = Response.json({ model: null, commit: "0".repeat(40), refreshing: false });
+  await assert.rejects(requestRepositoryMap({ repository: "owner/repo", accessToken: undefined }));
 });
