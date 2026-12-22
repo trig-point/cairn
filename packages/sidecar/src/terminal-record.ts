@@ -262,7 +262,7 @@ export class TerminalProtection {
     const asked = record.rows(nodeId) ?? [];
     if (asked.length === 0) return;
     this.#listing.set(nodeId, false);
-    const failed = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
+    const reportFailure = (reason: string) => diagnostics(`Terminal list on ${nodeId} failed: ${reason}`);
     try {
       const startedAt = nowMs();
       const panes: TerminalPaneRef[] = asked.flatMap((row) => row.state === "open"
@@ -270,15 +270,15 @@ export class TerminalProtection {
       const outcome = authority.dispatch(nodeId,
         { sessionKey: { nodeId, sessionId: "terminal.list" }, ownerId: "terminal.list", epoch: 0 },
         "terminal.list", { panes }, { deadline: Deadline.after(listDeadlineMs, monotonicNowMs), mutation: false });
-      if (outcome.kind === "refused") failed(outcome.reason);
+      if (outcome.kind === "refused") reportFailure(outcome.reason);
       else {
         const { settlement } = await outcome.settled;
         if (settlement.outcome === "ok") record.applyList(asked, startedAt, settlement.result);
-        else if (settlement.outcome === "unsupported") failed(`Update Cairn on ${nodeId}`);
-        else failed(settlement.outcome === "unknown" ? settlement.cause : String(settlement.reason));
+        else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
+        else reportFailure(settlement.outcome === "unknown" ? settlement.cause : String(settlement.reason));
       }
     } catch (error: unknown) {
-      failed(causeOf(error));
+      reportFailure(causeOf(error));
     }
     const again = this.#listing.get(nodeId) === true;
     this.#listing.delete(nodeId);
