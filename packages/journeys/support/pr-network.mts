@@ -157,6 +157,7 @@ export class PrNetwork {
           cursor: "pr-cursor", reachedEnd: true });
       }, true),
       replyEntry("pane.attach", request => {
+        if (!("paneId" in request)) return;
         send({ type: "pane.attached", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
           ...("sessionId" in request ? { sessionId: request.sessionId } : { occurrenceId: request.occurrenceId }) });
         send({ type: "pane.snapshot", requestId: request.requestId, paneId: request.paneId, epoch: 1, sequence: 0,
