@@ -109,8 +109,10 @@ void test("an open sends the machine, the folder and the label only", async () =
   receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
   assert.equal(await opening, null);
   const first = openId();
-  void client.open({ ...FIELDS, label: "build" });
+  const second = client.open({ ...FIELDS, label: "build" });
   assert.notEqual(openId(), first);
+  receive({ type: "terminal.opened", requestId: lastId(), terminal: ROW });
+  assert.equal(await second, null);
 });
 
 void test("a lost connection ends a close, and no open", async (context) => {
@@ -190,7 +192,7 @@ void test("a refused open and close answer with the sidecar's words", async () =
   assert.deepEqual([await opening, await closing], ["Folder is invalid", "Close this terminal in Herdr"]);
 });
 
-void test("a pending or unconfirmed reply ends nothing, and after thirty seconds the list names it", async (context) => {
+void test("a pending or unconfirmed reply ends nothing, and after thirty seconds even a pending row reads not confirmed", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const { client, list, receive, lastId, openId } = connected();
   let ended: string | null | undefined;
@@ -203,7 +205,7 @@ void test("a pending or unconfirmed reply ends nothing, and after thirty seconds
   assert.equal(ended, undefined);
   context.mock.timers.tick(1);
   await opening;
-  assert.equal(ended, "Terminal is still opening");
+  assert.equal(ended, "Not confirmed. Check Terminals first.");
 });
 
 let browser: Browser;

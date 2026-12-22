@@ -68,8 +68,8 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       if (!connected || !post({ type: "terminal.open", requestId, id, ...fields })) return Promise.resolve("Not sent");
       let end: Open["end"] = () => undefined;
       const answer = new Promise<string | null>((resolve) => {
-        const timer = setTimeout(() => end(view?.terminals.some((row) => row.id === id && row.state === "pending") === true
-          ? "Terminal is still opening" : "Not confirmed. Check Terminals first."), REPLY_WAIT_MS);
+        // A pending row proves nothing: the sidecar writes it before it asks the machine.
+        const timer = setTimeout(() => end("Not confirmed. Check Terminals first."), REPLY_WAIT_MS);
         end = (problem) => {
           clearTimeout(timer);
           opens.delete(requestId);
