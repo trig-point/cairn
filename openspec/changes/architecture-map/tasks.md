@@ -68,6 +68,12 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
   The command runs the model check on the committed files at HEAD, as GitHub serves them, and refuses what the host refuses: symlinks, binaries, too large files, too many pointer files. The map's path and the read limits get one owner in contract. Tests: a valid committed map passes from another repository's checkout; a pointer at a symlink fails and names the box; an uncommitted change is refused; a map over a limit fails with the host's limit; a missing map exits non-zero.
 - [ ] 4.8b Prove on one repository that a lane can draft its map from the fixed brief
   One ordinary lane, started by hand with the brief that onboarding will use, drafts agent-config's map, passes the check and opens a pull request there. The result says whether the map is true, how many tries it took and what got in the way. If one lane cannot do it, 4.8 changes before more is built.
+- [ ] 4.8c Let a lane start name the repository it expects
+  The machine compares the named repository with the folder's checkout before folder trust, identity, Git config or launch, and refuses another repository, a folder that is not a checkout and a missing GitHub lane setup. The check only reads. A start that names none is unchanged, and a member on an older version refuses with the update message. Tests: the named repository starts; another one is refused with nothing left behind; an older member refuses.
+- [ ] 4.8d Work out each repository's onboarding state from its pull request
+  The host looks up pull requests on the branch `agent/architecture-map` for each listed repository without an accepted map and decides the row's state in one fixed order. A failed lookup never counts as "no pull request", and a merge leads to one read of the map. The lookup runs once with a saved GitHub key before the build. Tests: each state wins over the ones after it; a failed lookup keeps the last state; a merged pull request ends "Reading map" even with an invalid map.
+- [ ] 4.8e Start one onboarding lane from the host, with the fixed brief
+  An operator-only route claims the repository, starts a managed lane through the published profile and delivers the brief that the pilot ended with. A second start is refused until a pull request is seen, the lane is proven ended or the operator releases the claim. Tests: one start delivers the brief once; a second one is refused, even after a host restart; a lost reply keeps the claim.
 - [ ] 4.8 Onboard a repository from the page
   Onboard on a repository without a map starts a lane that drafts the map and opens a pull request in that repository; the list shows the onboarding step and the pull request link until it merges, and says so and offers Onboard again if it closes unmerged. Starts lanes and writes to other repositories, so the approach gate runs before the lane starts. Tests: Onboard starts one lane and marks the repository onboarding; the pull request link appears once the lane opens it; a closed unmerged pull request offers Onboard again; a second Onboard while one runs is refused. The approach was approved on Dec 22 with requirements: the start uses managed placement, the machine checks that the folder holds the chosen repository before anything starts, the host keeps a claim so that no second lane starts, and the pull request on GitHub shows the progress. After 4.8b the host work gets its own rows here, one pull request each: the status and the pull request lookup, the repository check at the start, and the start with its brief. This row is then the page.
 - [x] 4.9 Add a layout setting per repository
@@ -101,7 +107,10 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.7d", "ticket": "CAI-6431", "noPr": null, "dependsOn": ["4.7b", "4.7"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8a", "ticket": "CAI-6543", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
     { "task": "4.8b", "ticket": "CAI-6544", "noPr": null, "dependsOn": ["4.8a"], "complexity": "standard", "gate": "none" },
-    { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8c", "ticket": "CAI-6563", "noPr": null, "dependsOn": ["4.8b"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8d", "ticket": "CAI-6564", "noPr": null, "dependsOn": ["4.8b"], "complexity": "standard", "gate": "none" },
+    { "task": "4.8e", "ticket": "CAI-6565", "noPr": null, "dependsOn": ["4.8c", "4.8d"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b", "4.8e"], "complexity": "judgment", "gate": "none" },
     { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" }
   ]
 }
