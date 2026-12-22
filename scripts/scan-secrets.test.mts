@@ -42,6 +42,12 @@ void test("a clean range passes with its count", () => {
   assert.deepEqual(scan(finished(0, "10 commits scanned.\n")), { status: 0, printed: "10 commits scanned.\n" });
 });
 
+void test("an error part way through a range fails the scan", () => {
+  const result = scan(finished(0, "\u001b[31mERR\u001b[0m [git] fatal: unable to read a blob\n300 commits scanned.\n"));
+  assert.equal(result.status, 1);
+  assert.match(result.printed, /not everything was read/u);
+});
+
 void test("a missing gitleaks fails and says so", () => {
   const result = scan(() => ({ status: null, stdout: null, stderr: null, error: new Error("spawnSync gitleaks ENOENT") }));
   assert.equal(result.status, 1);

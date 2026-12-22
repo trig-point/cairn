@@ -29,9 +29,15 @@ export function scanSecrets(args: readonly string[], run: ScanRunner, output: Ou
   if (result.status !== 0) return result.status ?? 1;
   const log = stripVTControlCharacters(result.stderr ?? "");
   const scanned = /\b(\d+) commits scanned\./u.exec(log)?.[1];
-  if (scanned !== undefined && Number(scanned) > 0) return 0;
+  // gitleaks exits 0 when git dies part way, after counting the commits it did read.
+  const logged = /\bERR\b/u.test(log);
+  if (scanned !== undefined && Number(scanned) > 0) {
+    if (!logged) return 0;
+    output.err("secret scan failed: gitleaks logged an error, so not everything was read\n");
+    return 1;
+  }
   // gitleaks counts only commits that add text, so 0 can also mean a range of deletions or renames.
-  if (scanned === "0" && !/\bERR\b/u.test(log)) {
+  if (scanned === "0" && !logged) {
     const listed = run("git", ["rev-list", "--count", ...range.split(" ")]);
     if (listed.status === 0 && Number(listed.stdout) > 0) {
       output.out("secret scan passed: no commit added text\n");
