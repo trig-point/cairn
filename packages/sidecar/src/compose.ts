@@ -2,6 +2,8 @@ import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-re
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
+import { allowsRepository } from "./tracked-work-read.ts";
 import { githubAccessVault, linearConnectionsVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
@@ -1637,6 +1639,10 @@ async function composeStartedSidecar(
   const trackedWork = await startTrackedWork({ onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault,
     keelNotices: { reports: reportPrompts, fleet: () => readFleet(consumer, stampsTickets, machineNameFor), director: () => directorNoticeTarget(consumer, readDesignatedDirector()) } });
   seedRepositories(repositories, trackedWork.access?.store());
+  const pullRequestsStopping = new AbortController();
+  const repositorySources = { fleet: () => readFleet(consumer, stampsTickets, machineNameFor), tracked: () => trackedWork.access };
+  const lookUpPullRequest = createPullRequestLookUp({ reader: github, allows: (repository) => allowsRepository(repository, repositorySources),
+    stopping: pullRequestsStopping.signal, diagnostics });
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1800,6 +1806,7 @@ async function composeStartedSidecar(
       readRepositoryMap: async repository => await repositoryMaps?.open(repository) ?? { kind: "unavailable" },
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
+      githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
@@ -1854,6 +1861,7 @@ async function composeStartedSidecar(
         shuttingDown = true;
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        pullRequestsStopping.abort();
         laneAutoClose?.close();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);

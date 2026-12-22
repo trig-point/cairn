@@ -5,7 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import { isFinalMergeSnapshot, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
-import { KeptReads, TICKET_ANSWER_KEPT_MS, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
+import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
@@ -933,7 +934,7 @@ export async function startTrackedWork(options: Readonly<{
   };
   const notices = keelNoticesFor(store, options.keelNotices, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
-  const ticketReads = new KeptReads<TicketRead>(TICKET_ANSWER_KEPT_MS);
+  const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const lookups = new AbortController();
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, teamKeys, ticketReads, onKeelSource: options.onKeelSource });
