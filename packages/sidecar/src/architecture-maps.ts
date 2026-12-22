@@ -185,7 +185,7 @@ export class RepositoryMaps {
     const repositories = listing.repositories.map(({ repository, lastSeenAt }) => {
       const { row } = this.#load(repository, maps.get(repository));
       const looked = this.#looked.get(repository);
-      if (row.onboarding.state !== "onboarded") {
+      if (!this.#hasMap(repository, maps.get(repository))) {
         if (isLookupDue(looked, now)) due.push(repository);
         if (looked?.unreadMerge !== undefined) {
           this.#readAfterMerge(repository, maps.get(repository));
@@ -249,6 +249,11 @@ export class RepositoryMaps {
     return repository === this.#bundled() ? BUNDLED_VIEW : storedView(stored);
   }
 
+  /** A repository with an accepted map is never looked up. */
+  #hasMap(repository: string, stored: StoredMap | undefined): boolean {
+    return this.#load(repository, stored).row.onboarding.state === "onboarded";
+  }
+
   #now(): Date { return this.#options.now?.() ?? new Date(); }
 
   /** At most one refresh runs per repository. */
@@ -281,7 +286,7 @@ export class RepositoryMaps {
         if (maps === undefined) return;
         // A map may have been accepted since the lookup began.
         const batch = repositories.slice(start, start + MAP_PULLS_PER_CALL)
-          .filter(repository => this.#load(repository, maps.get(repository)).row.onboarding.state !== "onboarded");
+          .filter(repository => !this.#hasMap(repository, maps.get(repository)));
         if (batch.length === 0) continue;
         const answers = await source.pulls(owner, batch, signal)
           .catch((error: unknown) => batch.map(() => ({ kind: "could-not-check" as const, reason: String(error) })));
