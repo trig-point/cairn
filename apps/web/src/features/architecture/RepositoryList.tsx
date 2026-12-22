@@ -3,7 +3,7 @@ import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, 
 import { useState } from "react";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import { useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+import { useRecheckOnce, useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
 
 type State = ListedRepository["onboarding"]["state"];
 
@@ -26,6 +26,8 @@ const pullRequestText = (url: string): string => {
   return number === undefined ? "Pull request" : `#${number}`;
 };
 
+const PullRequestLink = ({ url }: { readonly url: string }) => <a className={LINK} href={url} target="_blank" rel="noreferrer">{pullRequestText(url)}</a>;
+
 function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element {
   const { onboarding } = row;
   const { word, icon: Icon, tone } = STATUS[onboarding.state];
@@ -37,9 +39,10 @@ function Status({ row }: { readonly row: ListedRepository }): React.JSX.Element 
       {onboarding.state !== "onboarding" ? null : (
         <div className="text-ink-2">
           {onboarding.step}
-          {onboarding.pullRequest === undefined ? null : <> <a className={LINK} href={onboarding.pullRequest} target="_blank" rel="noreferrer">{pullRequestText(onboarding.pullRequest)}</a></>}
+          {onboarding.pullRequest === undefined ? null : <> <PullRequestLink url={onboarding.pullRequest} /></>}
         </div>
       )}
+      {row.closedPullRequest === undefined ? null : <div className="text-ink-2">Closed without merging <PullRequestLink url={row.closedPullRequest} /></div>}
     </div>
   );
 }
@@ -76,7 +79,8 @@ function Row({ row }: { readonly row: ListedRepository }): React.JSX.Element {
 /** Every repository the host has on record, in the host's order. */
 export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
   // Its own reader of the list, so coming back from a map reads the list again.
-  const { data, isPending, isError } = useRepositoryList(access);
+  const { data, isPending, isError, refreshing, refetch } = useRepositoryList(access);
+  useRecheckOnce(refreshing, refetch);
   const rows = withCairn(data);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { REPOSITORY_LIST_PATH, type RepositoryRow } from "@cairn/contract";
+import { REPOSITORY_LIST_PATH, type RepositoryList, type RepositoryRow } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -14,7 +14,7 @@ function cairnFirst(repositories: readonly RepositoryRow[]): RepositoryRow[] {
   return [...repositories].sort((left, right) => rank(left) - rank(right) || (left.repository < right.repository ? -1 : 1));
 }
 
-function reply(response: ServerResponse, status: number, body: { repositories: RepositoryRow[] } | { error: string }): void {
+function reply(response: ServerResponse, status: number, body: RepositoryList | { error: string }): void {
   if (response.destroyed) return;
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   response.end(JSON.stringify(body));
@@ -44,5 +44,5 @@ async function serve(
   const record = await readRepositories();
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (record.kind !== "read") return reply(response, 503, { error: `Repository record ${record.kind}` });
-  reply(response, 200, { repositories: cairnFirst(record.repositories) });
+  reply(response, 200, { repositories: cairnFirst(record.repositories), refreshing: record.refreshing });
 }

@@ -1,4 +1,6 @@
-import { MAP_READ_CAPS, type RepositoryMapSource } from "./architecture-maps.ts";
+import { REPOSITORY_MAP_BRANCH } from "@cairn/contract/architecture";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { MAP_READ_CAPS, type PullRequestLookup, type RepositoryMapSource } from "./architecture-maps.ts";
 import { REVISION, record, type GitHubMergeReader } from "./tracked-work-github.ts";
 
 /** What one text call may carry, so no reply holds the owner's slot for the whole byte limit. */
@@ -8,9 +10,14 @@ type Fields = Record<string, unknown>;
 type CouldNotRead = Readonly<{ kind: "could-not-check"; reason: string }>;
 type Blob = Readonly<{ path: string; bytes: number }>;
 
+/** A fork's pull request can carry the branch name too, so more than one is asked for. */
+const PULLS_PER_STATE = 20;
+const PULLS = (states: string) => `pullRequests(headRefName: $branch, states: ${states}, first: ${PULLS_PER_STATE}, orderBy: { field: CREATED_AT, direction: DESC }) {
+      pageInfo { hasNextPage } nodes { url state baseRefName isCrossRepository } }`;
+
 const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", reason });
 
-/** Reads a repository's files at one commit through GitHub, with the key of the repository's own owner and no other. */
+/** Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository owner's key only. */
 export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): RepositoryMapSource {
   /** Any error fails the call: a partial reply would make a file look missing. */
   async function ask(repository: string, parameters: string, selection: string, variables: Fields, signal: AbortSignal) {
@@ -62,7 +69,57 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall">): Re
     return { kind: "sizes" as const, blobs };
   }
 
+  /** One connection's pull requests from this repository to its default branch, newest first. */
+  function own(connection: unknown, base: string): Readonly<{ pulls: Fields[]; more: boolean }> | undefined {
+    const found = record(connection);
+    const more = record(found?.pageInfo)?.hasNextPage;
+    if (!Array.isArray(found?.nodes) || typeof more !== "boolean") return undefined;
+    const nodes = found.nodes.map(node => record(node));
+    if (nodes.some(node => typeof node?.url !== "string" || !node.url.startsWith(`${GITHUB_WEB_ORIGIN}/`))) return undefined;
+    return { more, pulls: (nodes as Fields[]).filter(node => node.isCrossRepository === false && node.baseRefName === base) };
+  }
+
+  function lookedUp(repository: string, value: unknown): PullRequestLookup {
+    const found = record(value);
+    if (found === undefined) return couldNot("repository-unreadable");
+    if (String(found.nameWithOwner).toLowerCase() !== repository) return couldNot("repository-mismatch");
+    const base = record(found.defaultBranchRef)?.name;
+    if (typeof base !== "string") return couldNot("no default branch");
+    const open = own(found.open, base);
+    const finished = own(found.finished, base);
+    if (open === undefined || finished === undefined) return couldNot("malformed-response");
+    // None among the newest is not "none" while older ones are unread.
+    if ([open, finished].some(list => list.more && list.pulls.length === 0)) return couldNot("too many pull requests to check");
+    const [newest] = finished.pulls;
+    const newestUrl = (state: string): string | undefined => newest?.state === state ? newest.url as string : undefined;
+    return { kind: "read", open: open.pulls[0]?.url as string | undefined, merged: newestUrl("MERGED"), closed: newestUrl("CLOSED") };
+  }
+
   return {
+    async pulls(owner, repositories, signal) {
+      const names = repositories.map(repository => repository.split("/")[1]!);
+      const parameters = names.map((_, index) => `, $name${index}: String!`).join("");
+      const aliases = names.map((_, index) => `repo${index}: repository(owner: $owner, name: $name${index}) {
+    nameWithOwner defaultBranchRef { name }
+    open: ${PULLS("[OPEN]")}
+    finished: ${PULLS("[CLOSED, MERGED]")}
+  }`).join("\n  ");
+      const query = `query RepositoryMapPulls($owner: String!, $branch: String!${parameters}) {
+  rateLimit { cost limit remaining resetAt }
+  ${aliases}
+}`;
+      const variables = { owner, branch: REPOSITORY_MAP_BRANCH, ...Object.fromEntries(names.map((name, index) => [`name${index}`, name])) };
+      const reply = await github.sendCall(owner, { query, variables }, signal, "map");
+      if ("failure" in reply) return repositories.map(() => couldNot(reply.failure));
+      return repositories.map((repository, index) => {
+        // An error that names no repository may have touched any of them.
+        const error = reply.errors.find(each => {
+          const alias = Array.isArray(each.path) ? String(each.path[0]) : "";
+          return alias === `repo${index}` || !/^repo\d+$/u.test(alias);
+        });
+        return error === undefined ? lookedUp(repository, reply.data[`repo${index}`]) : couldNot(`read-error: ${String(error.message)}`);
+      });
+    },
     async head(repository, signal) {
       const asked = await ask(repository, "", "defaultBranchRef { target { oid } }", {}, signal);
       if (asked.kind !== "found") return asked;

@@ -43,13 +43,14 @@ const row = {
 };
 
 void test("the repository list response takes every status and refuses a row outside its shape", () => {
-  const accepts = (change: object) => repositoryListResponseSchema.safeParse({ repositories: [{ ...row, ...change }] }).success;
+  const accepts = (change: object) => repositoryListResponseSchema.safeParse({ repositories: [{ ...row, ...change }], refreshing: false }).success;
   for (const change of [
     {},
     { onboarding: { state: "onboarding", step: "Drafting" } },
     ...["onboarded", "not-onboarded", "unread"].map((state) => ({ onboarding: { state } })),
     ...["unread", "no-map", "could-not-check", "accepted"].map((state) => ({ map: { state } })),
     { lastReadAt: null },
+    { closedPullRequest: `${GITHUB_WEB_ORIGIN}/owner/repo/pull/2` },
   ]) assert.equal(accepts(change), true, JSON.stringify(change));
   for (const change of [
     { extra: true },
@@ -58,6 +59,7 @@ void test("the repository list response takes every status and refuses a row out
     { onboarding: { state: "onboarded", step: "Drafting" } },
     { onboarding: { state: "onboarding" } },
     { map: { state: "invalid" } },
+    { closedPullRequest: "#2" },
     { lastReadAt: "2026-01-02T03:04:05-05:00" },
     { lastSeenAt: null },
   ]) assert.equal(accepts(change), false, JSON.stringify(change));
@@ -85,14 +87,14 @@ void test("the map response carries a model with its commit, or neither", () => 
 
 void test("the repository list request presents the token and refuses a failed or malformed answer", async (context) => {
   const sent: unknown[] = [];
-  let answer = Response.json({ repositories: [row] });
+  let answer = Response.json({ repositories: [row], refreshing: true });
   const original = fetch;
   context.after(() => { globalThis.fetch = original; });
   globalThis.fetch = ((path: string, init: { headers: Headers }) => {
     sent.push([path, init.headers.get("authorization")]);
     return Promise.resolve(answer);
   }) as typeof fetch;
-  assert.deepEqual(await requestRepositoryList({ accessToken: "token" }), [row]);
+  assert.deepEqual(await requestRepositoryList({ accessToken: "token" }), { repositories: [row], refreshing: true });
   assert.deepEqual(sent, [[REPOSITORY_LIST_PATH, "Bearer token"]]);
   answer = Response.json({ error: "Repository record unreadable" }, { status: 503 });
   await assert.rejects(requestRepositoryList({ accessToken: undefined }), /failed \(503\)/u);

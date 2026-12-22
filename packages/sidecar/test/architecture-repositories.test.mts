@@ -33,7 +33,8 @@ void test("the repository list answers only an operator's GET, Cairn first and t
   assert.equal((await fetch(url, { method: "POST", headers })).status, 405);
   const ok = await fetch(`${url}?fresh`, { headers });
   assert.deepEqual([ok.status, ok.headers.get("cache-control")], [200, "no-store"]);
-  const { repositories } = repositoryListResponseSchema.parse(await ok.json());
+  const { repositories, refreshing } = repositoryListResponseSchema.parse(await ok.json());
+  assert.equal(refreshing, false);
   assert.deepEqual(repositories.map(row => row.repository), ["trig-point/cairn", "alpha/first", "zed/last"]);
   assert.deepEqual(repositories.slice(0, 2), [
     { repository: "trig-point/cairn", onboarding: { state: "onboarded" }, map: { state: "accepted" }, lastReadAt: null, lastSeenAt: "2026-12-01T00:00:00.000Z" },

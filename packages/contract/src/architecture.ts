@@ -3,5 +3,5 @@ export {
   architecturePointerPaths, checkArchitectureModel, CONNECTION_KINDS, describeCheckedModel, PARENT_KIND_BY_BOX_KIND,
   type ArchitectureFileReader,
 } from "./architecture/model-check.ts";
-export { MAP_FILE_LIMITS, REPOSITORY_MAP_FILE } from "./architecture/map-files.ts";
+export { MAP_FILE_LIMITS, REPOSITORY_MAP_BRANCH, REPOSITORY_MAP_FILE } from "./architecture/map-files.ts";
 export type { ArchitectureModel, BoxKind, ConnectionKind, GroupedArchitectureModel } from "./architecture/model.ts";

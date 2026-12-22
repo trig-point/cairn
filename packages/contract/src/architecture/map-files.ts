@@ -1,5 +1,7 @@
 /** Where a repository keeps its map, relative to its root. */
 export const REPOSITORY_MAP_FILE = ".cairn/architecture.json";
+/** The head branch of the pull request that adds a repository's first map. */
+export const REPOSITORY_MAP_BRANCH = "agent/architecture-map";
 
 /** The most one repository's read may take. Cairn's own map is 61 KB over 89 files of 2.7 MB, the largest 347 KB. */
 export const MAP_FILE_LIMITS = {

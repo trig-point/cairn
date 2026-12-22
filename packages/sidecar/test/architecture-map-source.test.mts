@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { MAP_CALL_CAPS, githubMapSource } from "../src/architecture-map-source.ts";
 import { MAP_READ_CAPS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
@@ -15,6 +16,9 @@ const FIRST = "a".repeat(40);
 const SECOND = "b".repeat(40);
 const CODE = "src/app.ts";
 const CAPTURED = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as { errors: { type: string; message: string }[] };
+
+// The capture holds this name in place of the host it was read from.
+const PULLS = JSON.parse(readFileSync(new URL("./fixtures/architecture-map-pulls-captured.json", import.meta.url), "utf8").replaceAll("GITHUB_WEB_ORIGIN", GITHUB_WEB_ORIGIN)) as Record<"open" | "closed" | "merged" | "none", { data: Record<string, unknown>; errors?: Record<string, unknown>[] }>;
 
 type Call = Readonly<{ query: string; variables: Record<string, string>; authorization: string | null }>;
 type Entry = Record<string, unknown> | null;
@@ -69,7 +73,9 @@ async function setup(context: TestContext, repository = REPOSITORY) {
   });
   const source = githubMapSource(github);
   let now = START;
-  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => assert.fail(message) });
+  const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics: message => {
+    if (!message.startsWith("Repository pull request lookup")) assert.fail(message);
+  } });
   const refreshed = async (wait = MAP_STALE_MS) => {
     now += wait;
     await maps.open(repository);
@@ -78,6 +84,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     assert.ok(opened.kind === "map");
     const listed = await maps.list();
     assert.ok(listed.kind === "read");
+    await maps.settled();
     const stored = (await store.maps())?.get(repository);
     return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason };
   };
@@ -156,5 +163,55 @@ void test("text calls are split by bytes and by file count, and every file comes
 void test("an owner with no key is could-not-check and no other owner's key is tried", async context => {
   const { remote, asked, refreshed } = await setup(context, "stranger/repo");
   const after = await refreshed(0);
-  assert.deepEqual([after.map, remote.calls, asked], ["could-not-check", [], ["stranger"]]);
+  // The map read and the pull request lookup each ask for a key.
+  assert.deepEqual([after.map, remote.calls, [...new Set(asked)]], ["could-not-check", [], ["stranger"]]);
+});
+
+const PUBLIC = "trig-point/cairn";
+
+async function pullsOf(context: TestContext, body: unknown, repositories: readonly string[]) {
+  const { remote } = await setup(context);
+  remote.reply = () => Response.json(body);
+  const source = githubMapSource(new GitHubMergeReader({
+    access: () => Promise.resolve({ kind: "ready", token: "token", generation: "1" }),
+    refreshIntervalMs: 3_600_000,
+    fetchRequest: (_input, init) => {
+      remote.calls.push({ ...JSON.parse(init!.body as string) as Omit<Call, "authorization">, authorization: null });
+      return Promise.resolve(remote.reply!());
+    },
+  }));
+  return { read: await source.pulls(repositories[0]!.split("/")[0]!, repositories, new AbortController().signal), calls: remote.calls };
+}
+
+const none = { kind: "read", open: undefined, merged: undefined, closed: undefined } as const;
+const link = (number: number) => `${GITHUB_WEB_ORIGIN}/${PUBLIC}/pull/${number}`;
+
+void test("captured pull request replies give the open, closed and merged links, and one error fails only its repository", async context => {
+  const open = await pullsOf(context, PULLS.open, [PUBLIC, "trig-point/no-such-repository"]);
+  assert.deepEqual(open.read[0], { ...none, open: link(275) });
+  assert.match(open.read[1]!.kind === "could-not-check" ? open.read[1]!.reason : "", /read-error: Could not resolve/u);
+  assert.equal(open.calls.length, 1);
+  assert.deepEqual(open.calls[0]!.variables, { owner: "trig-point", branch: "agent/architecture-map", name0: "cairn", name1: "no-such-repository" });
+  for (const [name, expected] of [["closed", { ...none, closed: link(210) }], ["merged", { ...none, merged: link(268) }], ["none", none]] as const) {
+    assert.deepEqual((await pullsOf(context, PULLS[name], [PUBLIC])).read, [expected], name);
+  }
+});
+
+void test("only the newest finished pull request of this repository decides between merged and closed", async context => {
+  const node = (number: number, state: string) => ({ url: link(number), state, baseRefName: "main", isCrossRepository: false });
+  const reply = (nodes: object[]) => ({ data: { repo0: { nameWithOwner: PUBLIC, defaultBranchRef: { name: "main" },
+    open: { pageInfo: { hasNextPage: false }, nodes: [] }, finished: { pageInfo: { hasNextPage: true }, nodes } } } });
+  assert.deepEqual((await pullsOf(context, reply([node(2, "CLOSED"), node(1, "MERGED")]), [PUBLIC])).read, [{ ...none, closed: link(2) }]);
+  assert.deepEqual((await pullsOf(context, reply([node(2, "MERGED"), node(1, "CLOSED")]), [PUBLIC])).read, [{ ...none, merged: link(2) }]);
+});
+
+void test("a fork's pull request, another base or an unread older page is never taken for an answer", async context => {
+  const node = (change: object) => ({ url: link(1), state: "OPEN", baseRefName: "main", isCrossRepository: false, ...change });
+  const reply = (nodes: object[], hasNextPage = false) => ({ data: { repo0: { nameWithOwner: PUBLIC, defaultBranchRef: { name: "main" },
+    open: { pageInfo: { hasNextPage }, nodes }, finished: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
+  const others = [node({ isCrossRepository: true }), node({ baseRefName: "release" })];
+  assert.deepEqual((await pullsOf(context, reply(others), [PUBLIC])).read, [none]);
+  assert.deepEqual((await pullsOf(context, reply(others, true), [PUBLIC])).read, [{ kind: "could-not-check", reason: "too many pull requests to check" }]);
+  assert.deepEqual((await pullsOf(context, { ...reply([]), errors: [{ message: "timeout" }] }, [PUBLIC])).read,
+    [{ kind: "could-not-check", reason: "read-error: timeout" }]);
 });

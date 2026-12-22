@@ -215,6 +215,21 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
 
+void test("a list whose lookup is running is asked for once more and then shows the closed pull request", async () => {
+  const later: RepositoryRow[] = [{ ...NEVER_READ, onboarding: { state: "not-onboarded" }, closedPullRequest: PULL_REQUEST }];
+  await onHost({ rows: [NEVER_READ], later, refreshing: true, maps: {} }, "/architecture", async (page, asked) => {
+    await stepUntil(page, repositoryRow(page, "octo/fresh"));
+    const second = page.waitForResponse((response) => response.url().includes(REPOSITORY_LIST_PATH));
+    await page.clock.runFor(REFRESH_RECHECK_MS);
+    await second;
+    await stepUntil(page, repositoryRow(page, "octo/fresh").getByText("Closed without merging"));
+    assert.equal(await repositoryRow(page, "octo/fresh").getByRole("link", { name: "#12" }).getAttribute("href"), PULL_REQUEST);
+    await page.clock.runFor(REFRESH_RECHECK_MS * 3);
+    await askSentinel(page);
+    assert.deepEqual(asked, [REPOSITORY_LIST_PATH, REPOSITORY_LIST_PATH, SENTINEL]);
+  }, true);
+});
+
 void test("a map reply newer than the list is shown with the time the list then gives it", async () => {
   const later = [listed("octo/fresh", { state: "onboarded" }, { state: "accepted" }, "2026-01-02T03:04:00Z")];
   await onHost({ rows: [NEVER_READ], later, maps: { "octo/fresh": DRAWABLE } }, "/architecture?repo=octo/fresh", async (page) => {
