@@ -164,6 +164,15 @@ const postedRepositoryField = { ...nonEmptyStringField, optional: true } as cons
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+// The operator has to see what runs. The set is what is allowed, because a forbidden list always misses one more
+// character. Of the allowed classes, only what draws nothing is taken out again.
+const askCommandCharacters = "(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$";
+const askCommandLineField = (longest?: number) =>
+  ({ kind: "string", pattern: `^${longest === undefined ? "" : `(?=.{1,${longest}}$)`}${askCommandCharacters}` }) as const;
+/** The one command an ask offers the operator to run. */
+const askCommandField = { kind: "object", optional: true, fields: {
+  nodeId: askCommandLineField(120), folder: askCommandLineField(1024), text: askCommandLineField(),
+} } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
 const askTicketField = { kind: "string", pattern: `^(?=.{1,64}$)${KEEL_TICKET_KEY.source.slice(1)}`, optional: true } as const;
@@ -1229,7 +1238,7 @@ export const wireMessageTable = {
           pane: { ...askLabelField, optional: true }, ticket: askTicketField,
           reviewRound: { kind: "object", optional: true, fields: {
             ...reviewRoundFields, checkpoint: { ...reviewRoundFields.checkpoint, optional: true },
-          } }, reviewAnswers: reviewAnswersField },
+          } }, reviewAnswers: reviewAnswersField, command: askCommandField },
         update: { id: askIdField, body: askTextField },
         withdraw: { id: askIdField },
         get: { id: askIdField },
@@ -1263,7 +1272,7 @@ export const wireMessageTable = {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
-            reviewAnswers: reviewAnswersField, githubRepo: postedRepositoryField,
+            reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
             ...askDeliveryFields,
             directorDelivery: { kind: "object", optional: true, fields: {

@@ -510,6 +510,11 @@ export type OperatorAskRequestMessage = {
       checkpoint?: number | undefined;
     } | undefined;
     reviewAnswers?: Array<string> | undefined;
+    command?: {
+      nodeId: string;
+      folder: string;
+      text: string;
+    } | undefined;
   } | {
     action: "update";
     id: string;
@@ -601,6 +606,11 @@ export type OperatorAskResultMessage = {
         checkpoint: number;
       } | undefined;
       reviewAnswers?: Array<string> | undefined;
+      command?: {
+        nodeId: string;
+        folder: string;
+        text: string;
+      } | undefined;
       githubRepo?: string | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
       delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;

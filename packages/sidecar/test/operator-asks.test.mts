@@ -1283,6 +1283,75 @@ void test("CAI-6450: an existing ask store opens while another connection holds 
   }
 });
 
+void test("CAI-6545: an ask stores one command as posted, and a command it could not run is refused", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-command-"));
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true,
+    { resolve: () => ({ target: { paneId: "pane", sessionId: "session" }, githubRepo: "owner/name" }) } as unknown as AskDelivery, undefined,
+    nodeId => nodeId === "m5");
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const lane = { version: PROTOCOL_VERSION_MAX, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  const send = async (operation: AskOperation) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { ...lane, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent.map(message => parseServerMessage(JSON.parse(JSON.stringify(message))));
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? reply.result.ask.command ?? "no command"
+      : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const command = { nodeId: "m5", folder: "/repo/work tree", text: "  git  push -u origin 'agent/x y'  " };
+  const post = (id: string, extra: object = {}) => ({ action: "post" as const, id, crew: "build", title: "Push?", body: "Run it.", options: [], ...extra });
+  const [id, plain] = [randomUUID(), randomUUID()];
+  assert.deepEqual(await send(post(id, { command })), command);
+  assert.deepEqual(await send({ action: "get", id }), command);
+  assert.deepEqual(await send(post(id, { command })), command, "the same post replays");
+  for (const changed of [{ nodeId: "m1" }, { folder: "/repo" }, { text: "git push" }]) {
+    assert.equal(await send(post(id, { command: { ...command, ...changed } })), "Ask ID already used");
+  }
+  assert.equal(await send(post(id)), "Ask ID already used");
+  assert.equal(await send(post(plain)), "no command");
+  const paned = post(randomUUID(), { command, pane: "pane" });
+  assert.deepEqual([await send(paned), await send(paned), await send({ ...paned, command: { ...command, text: "git push" } })],
+    [command, command, "Ask ID already used"], "a command beside a posted repository");
+  assert.equal(disposition.openDatabase()!.prepare("SELECT json_extract(record, '$.githubRepo') AS repo FROM asks WHERE id = ?").get(paned.id)?.repo, "owner/name");
+  for (const folder of ["C:\\repo", "D:/repo", "\\\\server\\share"]) {
+    assert.deepEqual(await send(post(randomUUID(), { command: { ...command, folder } })), { ...command, folder });
+  }
+  const longest = "x".repeat(4_000);
+  assert.deepEqual(await send(post(randomUUID(), { command: { ...command, text: longest } })), { ...command, text: longest });
+
+  const refused: readonly [object, string][] = [
+    [{ command: { ...command, nodeId: "m9" } }, "Command machine is not known"],
+    [{ command: { ...command, folder: "repo" } }, "Command folder must be an absolute path"],
+    [{ command: { ...command, folder: "C:repo" } }, "Command folder must be an absolute path"],
+    [{ command: { ...command, text: `${longest}x` } }, "Command must be at most 4,000 characters"],
+    // 2001 characters to a reader, 4002 as the connector counts them.
+    [{ command: { ...command, text: "😀".repeat(2_001) } }, "Command must be at most 4,000 characters"],
+    [{ command, reviewRound: { repository: "a/b", pr: 1, round: 2 }, reviewAnswers: ["a", "b", "c"] }, "A review round ask cannot hold a command"],
+  ];
+  const fresh = randomUUID();
+  for (const [extra, message] of refused) assert.equal(await send(post(fresh, extra)), message);
+  assert.equal(await send({ action: "get", id: fresh }), "Ask not found", "a refused post stores nothing");
+
+  const parses = (extra: object) => operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: "r", operation: post(id, extra) }).success;
+  assert.equal(parses({ command }), true);
+  for (const field of ["nodeId", "folder", "text"] as const) {
+    for (const bad of ["", "   ", "/a\nb", "/a\u0007b", "/a\u202eb", "/a\u200bb", "/a\u2028b", "/a\u2029b",
+      // Each looks like nothing or like a space, so the operator would not see what runs.
+      "/a\u034fb", "\u3164", "/a\u3164b", "/a\u115fb", "/a\u2800b", "/a\u00a0b", "/a\u3000b", "/a\u202fb", "/a\ufe0fb", "/a\u{e0041}b", "/a\ud800b",
+      "/a\ufffcb", "/a\ue000b", "/a\u0378b", "/a\ufeffb", "/a\u200db"]) {
+      assert.equal(parses({ command: { ...command, [field]: bad } }), false, `${field} ${JSON.stringify(bad)}`);
+    }
+    for (const good of ["/srv/m/\u00dcbung", "/srv/m/U\u0308bung", "/\u4ed3\u5e93", "/a \u{1f680} b", "/a \u201cb\u201d",
+      "/\u0645\u0644\u0641", "/\u0e44\u0e1f\u0e25\u0e4c", "/\u092b\u093c\u093e\u0907\u0932", "/ !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"]) {
+      assert.equal(parses({ command: { ...command, [field]: good } }), true, `${field} ${JSON.stringify(good)}`);
+    }
+  }
+  for (const [field, longestField] of [["nodeId", 120], ["folder", 1_024]] as const) {
+    assert.equal(parses({ command: { ...command, [field]: "x".repeat(longestField) } }), true, field);
+    assert.equal(parses({ command: { ...command, [field]: "x".repeat(longestField + 1) } }), false, field);
+  }
+});
+
 async function repositoryHost(context: TestContext, agents: Parameters<typeof agentList>[0]) {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-repository-"));
   const source = new ScriptedFeedSource("member");

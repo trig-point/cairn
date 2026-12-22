@@ -1062,7 +1062,7 @@ export type TerminalRunActionPayload = TerminalRunReadActionPayload & Readonly<{
 export type TerminalRunActionResult = Readonly<{ sent: true }> | Readonly<{ sent: false; shell: string }>;
 export type TerminalRunReadActionResult = Readonly<{ ended: false }> | Readonly<{ ended: true; exitCode: number; output: string }>;
 /** The longest command: the longest line measured to arrive whole. */
-const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
+export const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
 export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
 export type TerminalListActionResult = Readonly<{
   terminals: readonly (TerminalOpenActionResult & Readonly<{ id: string }>)[];

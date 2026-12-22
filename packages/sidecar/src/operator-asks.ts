@@ -1,7 +1,7 @@
 import { isLiveOperator } from "./access/index.ts";
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, posix } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
@@ -9,6 +9,7 @@ import {
   operatorAskResultSchema,
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
 } from "@cairn/contract";
+import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -199,7 +200,7 @@ function repositoryAtPosting(delivery: AskDelivery | undefined, machine: string,
   return repositoryField(resolved === "starting" ? undefined : resolved?.githubRepo);
 }
 
-function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link, delivery }: AskAccess):
+function answerOperation(db: DatabaseSync, operation: Exclude<AnswerOperation, { action: "list-answers" }>, { operator, machine, owner, link, delivery }: Omit<AskAccess, "knowsMachine">):
   OperatorAskResultMessage["result"] | Pick<ErrorMessage, "code" | "message"> {
   const existing = db.prepare("SELECT record FROM answers WHERE id = ?").get(operation.id)?.record;
   const answer = existing === undefined ? undefined : readAnswer(existing);
@@ -276,6 +277,8 @@ export function askOwner(credential: AdmittedCredential | undefined): string | u
     : createHash("sha256").update(`${credential.credentialGeneration}:${credential.secretHash}`).digest("hex");
 }
 
+type KnowsMachine = (nodeId: string) => boolean;
+
 type AskDisposition = AskHandler & {
   close(): void;
   disconnect(context: RouterHandlerContext): void;
@@ -286,7 +289,8 @@ type AskDisposition = AskHandler & {
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
 
-export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort): AskDisposition {
+export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
+  knowsMachine: KnowsMachine = () => false): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -446,7 +450,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
-    const outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault }, sending);
+    const outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
     if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry");
     const ask = outcome.ask;
@@ -466,7 +470,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const outcome = persistAsk(database, {
       ...operation, crew: crew.success ? crew.data : "Director inbox", ticket: ticket.data,
     }, {
-      operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, inboxPane: paneId,
+      operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, inboxPane: paneId, knowsMachine,
     }, sending);
     return "code" in outcome ? outcome.message : undefined;
   }
@@ -488,7 +492,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk): void {
   if (existing !== undefined) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
@@ -502,6 +506,7 @@ function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandle
 
 async function verifyReviewPost(operation: Extract<AskOperation, { action: "post" }>, context: RouterHandlerContext,
   store: () => DatabaseSync, review: ReviewRoundPort | undefined): Promise<AskAccess["verified"] | AskFailure> {
+  if (operation.command !== undefined) return { code: "validation-failed", message: "A review round ask cannot hold a command" };
   if (operation.reviewRound === undefined) return { code: "validation-failed", message: "Review round required" };
   const { laneNodeId: nodeId, laneAskOwner: owner } = context;
   if (nodeId === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
@@ -602,15 +607,33 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
 
 const repositoryField = (githubRepo: string | undefined) => githubRepo === undefined ? {} : { githubRepo };
 
-function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticket, reviewRound, reviewAnswers }: Extract<AskOperation, { action: "post" }>,
-  { machine, owner, link, delivery, verified, inboxPane }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
+function commandRefusal(command: OperatorAsk["command"], knowsMachine: KnowsMachine): string | undefined {
+  if (command === undefined) return undefined;
+  const { nodeId, folder, text } = command;
+  if (!knowsMachine(nodeId)) return "Command machine is not known";
+  // The named machine may run either OS, whatever the host runs.
+  if (!posix.isAbsolute(folder) && !/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(folder)) return "Command folder must be an absolute path";
+  // UTF-16 units, as the connector counts them.
+  return text.length > TERMINAL_RUN_COMMAND_CHARACTERS ? `Command must be at most ${TERMINAL_RUN_COMMAND_CHARACTERS.toLocaleString("en-US")} characters` : undefined;
+}
+
+function askPostHash({ crew, title, body, options, pane, ticket, reviewRound, reviewAnswers, command }: Extract<AskOperation, { action: "post" }>): string {
+  // The ticket is a named object, so it never hashes like a pane string; an untagged post keeps its old hash.
+  return createHash("sha256").update(JSON.stringify([crew, title, body, options, ...(pane === undefined ? [] : [pane]),
+    ...(reviewRound === undefined ? [] : [reviewRound, reviewAnswers]), ...(ticket === undefined ? [] : [{ ticket }]),
+    ...(command === undefined ? [] : [{ command: [command.nodeId, command.folder, command.text] }])])).digest("hex");
+}
+
+function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "post" }>,
+  { machine, owner, link, delivery, verified, inboxPane, knowsMachine }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
+  const { id, crew, title, body, options, pane, ticket, reviewAnswers, command } = operation;
   if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
   if (link === null) return { code: "not-implemented", message: "Ask link unavailable" };
-  // The ticket is a named object, so it never hashes like a pane string; an untagged post keeps its old hash.
-  const postHash = createHash("sha256").update(JSON.stringify([crew, title, body, options, ...(pane === undefined ? [] : [pane]),
-    ...(reviewRound === undefined ? [] : [reviewRound, reviewAnswers]), ...(ticket === undefined ? [] : [{ ticket }])])).digest("hex");
+  const postHash = askPostHash(operation);
   if (existing !== undefined) return existing.postHash === postHash ? { ask: existing, changed: false }
     : { code: "validation-failed", message: "Ask ID already used" };
+  const refusal = commandRefusal(command, knowsMachine);
+  if (refusal !== undefined) return { code: "validation-failed", message: refusal };
   if (openCount(db) >= maxOpen) return { code: "validation-failed", message: "Too many open asks" };
   const requestedPane = pane ?? inboxPane;
   const resolved = requestedPane === undefined ? undefined : delivery?.resolve(machine, requestedPane);
@@ -621,7 +644,8 @@ function postAsk(db: DatabaseSync, { id, crew, title, body, options, pane, ticke
   const choices = verified === undefined ? options : [...new Set([APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, ...options])];
   if (!askSchema.shape.options.safeParse(choices).success) return { code: "validation-failed", message: "Too many review options" };
   const now = new Date().toISOString();
-  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }), 
+  const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }),
+    ...(command === undefined ? {} : { command }),
     // A pane-less post came through the inbox: its pane is the director's, and the text is the sender's.
     ...repositoryField(pane === undefined ? undefined : bound?.githubRepo),
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),

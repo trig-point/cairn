@@ -36,12 +36,16 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Tests: the card shows a command in full with its spaces; a card for a changed ask offers no Run until it was read again; the prepared answer is sent only by the operator; the CLI refuses a host that dropped the command.
 - [x] 3.3 Cairn Web opens a terminal from the Spawn form, lists it in the rail and closes it
   Landed in #229, merged as `f0d28ccef`.
-- [ ] 3.4 The connector runs one approved command in a plain terminal and tells its exit code and last output
-  Tests: the typed line for each shell, quotes included; an unknown shell is refused and nothing is typed; a refused send is repeated and an unknown one is not; a marker counts only as a whole line; output is cut between the markers; a machine without the flag names the update.
-- [ ] 3.5 The sidecar runs an ask's command once after the operator's click, keeps the result and closes the terminal
-  Tests: a changed, answered or withdrawn ask is refused; a second click joins the run; a restart in each state never types again; the close works after the page and the sign-in are gone, and nothing else does; no lane reply holds output; an ask without a command keeps its hash.
+- [x] 3.4 The connector runs one approved command in a plain terminal and tells its exit code and last output
+  Landed in #238, merged as `6c2629bdd`.
+- [ ] 3.5 The sidecar runs an ask's command once after the operator's click, stores the exit code and closes the terminal
+  Tests: a changed, answered or withdrawn ask is refused; a second click joins the run; a restart in each state never types again; the close works after the page and the sign-in are gone, and nothing else does; typing into the run's terminal before the line is out is refused; a terminal that opens after its run was given up is closed.
 - [ ] 3.6 The operator types and pastes on a terminal's page, on a phone too, and the user docs explain plain terminals
   Tests: Ctrl+Enter sends a return and no key name; text is not sent again after an unconfirmed or unauthorized answer; two quick keys keep their order; an answer that xterm gives by itself is not sent; the kill dialog names the terminal for an agent inside one, and only then.
+- [x] 3.7 An Operator Ask stores one command, and its detail shows it as posted
+  Tests: an ask without a command keeps its hash; a command with a character that the reader does not see, a blank field, over 4000 characters, a relative folder or an unknown machine is refused; a review round ask cannot hold one.
+- [ ] 3.8 The output of an ask's command is kept for the operator only, and goes when the ask is settled
+  Tests: the raw reply for the posting machine, another member and an operator whose sign-in ended holds no output; output that arrives after the ask is answered or withdrawn is not stored; answering or withdrawing removes it; the tracked-work backup holds none.
 
 ## Keel
 
@@ -60,11 +64,13 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "2.4", "ticket": "CAI-6508", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-6523", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-6467", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4", "2.5", "3.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1", "3.5", "3.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-6474", "noPr": null, "dependsOn": ["3.1", "3.5", "3.6", "3.8"], "complexity": "judgment", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-6524", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.4", "ticket": "CAI-6525", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.5", "ticket": "CAI-6526", "noPr": null, "dependsOn": ["2.2", "2.3", "3.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.6", "ticket": "CAI-6539", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "3.5", "ticket": "CAI-6526", "noPr": null, "dependsOn": ["2.2", "2.3", "3.4", "3.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-6539", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.7", "ticket": "CAI-6545", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-6546", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
