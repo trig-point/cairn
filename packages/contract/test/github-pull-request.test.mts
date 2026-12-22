@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
 import { githubPullRequestRequestSchema, githubPullRequestResponseSchema } from "../src/github-pull-request.ts";
 
 void test("a pull request reply holds only its fixed fields, and counts come only with a read rollup", () => {
@@ -15,7 +16,7 @@ void test("a pull request reply holds only its fixed fields, and counts come onl
 void test("a pull request request names a repository as owner and name, never an address", () => {
   const accepted = (repository: string, number = 1) => githubPullRequestRequestSchema.safeParse({ repository, number }).success;
   assert.deepEqual(
-    [accepted("Trig-Point/Cairn"), accepted("https://github.com/trig-point/cairn"), accepted("trig-point/cairn.git"), accepted("cairn"), accepted("trig-point/cairn", 0), accepted("trig-point/cairn", 1.5)],
+    [accepted("Trig-Point/Cairn"), accepted(`${GITHUB_WEB_ORIGIN}/trig-point/cairn`), accepted("trig-point/cairn.git"), accepted("cairn"), accepted("trig-point/cairn", 0), accepted("trig-point/cairn", 1.5)],
     [true, false, false, false, false, false],
   );
 });
